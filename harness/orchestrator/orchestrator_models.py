@@ -21,6 +21,11 @@ model. One thread calls the driver.
 WHAT IT HOLDS TO:
   * It unloads only models it loaded (each through its own `ModelLoader`, whose rule that is). A load whose outcome is not
     clear is reported as "may be left loaded" and never unloaded.
+  * A failed load request is not forgotten: LM Studio may finish it later. For the rest of the run, that model being loaded
+    without the run holding it is reported as "may be left loaded", and so is a request LM Studio never answered, seen
+    loaded or not.
+  * It asks again only after LM Studio answers a load with an error (not enough memory, say). After a timeout or a dropped
+    connection it does not, since the first request may still be running and a second could load a second copy.
   * It never asks LM Studio for a load that the memory rule says does not fit.
   * It writes what it is about to load to the run's record BEFORE the request, so a run that is killed leaves a trace.
   * Every pass through `next_ready` makes a model usable, gives up on one, pins one or learns that a set does not fit, and
@@ -37,6 +42,7 @@ import os
 import sys
 import threading
 import time
+import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
@@ -60,7 +66,11 @@ CHECK_TIMEOUT_SECONDS = 90
 # change only a few times per model.
 MAX_PASSES = 200
 # The record's events after which a model may still be loaded on the run's account.
-_MAY_BE_LOADED = frozenset({"loading", "loaded", "load_unconfirmed", "unload_failed"})
+_MAY_BE_LOADED = frozenset({"loading", "loaded", "load_failed", "load_unconfirmed", "unload_failed"})
+_LOAD_PATH = "/api/v1/models/load"  # the one request that asks LM Studio to load a model
+# HTTP statuses that something between here and LM Studio sends when LM Studio did not answer it: a load may still be running.
+_NO_ANSWER_STATUSES = frozenset({408, 502, 504})
+_NOT_ASKED_AGAIN = "LM Studio did not answer, so it was not asked again: it may still load it (check `lms ps`)"
 
 
 class Stopped(Exception):
@@ -77,6 +87,18 @@ class CheckFailed(Exception):
     def __init__(self, problems: list):
         super().__init__("\n".join(problems))
         self.problems = list(problems)
+
+
+@dataclass(frozen=True)
+class _Failure:
+    why: str
+    unanswered: bool = False  # a load was asked for and LM Studio never answered, so it may still be carrying it out
+
+
+def _answered_with_error(exc: Optional[BaseException]) -> bool:
+    """Whether a load request that raised `exc` was answered by LM Studio with an error, which means it is done with it.
+    Anything else (a timeout, a dropped connection, a gateway's status, a reply that cannot be read) is no answer."""
+    return isinstance(exc, urllib.error.HTTPError) and exc.code not in _NO_ANSWER_STATUSES
 
 
 @dataclass(frozen=True)
@@ -187,7 +209,7 @@ def check_yes_no(base_url: str, model: str, ask: Callable = _ask_yes_probability
     try:
         value, (kind, detail) = ask(base_url, model, "You check whether a statement is true.",
                                     "Statement: 2 is greater than 1.\n\nIs the statement true?")
-    except Exception as exc:
+    except Exception as exc:  # whatever stops the question (no `openai` package, say) fails this check, not the others
         return f"{model}: could not ask it a yes/no question ({memory.error_detail(exc)})"
     if value is not None:
         return None
@@ -264,6 +286,7 @@ class ModelDriver:
         self._bad: list = []  # sets of models that were seen not to load together
         self._unclear: dict = {}  # model -> why it may be loaded on this run's account
         self._failed: set = set()  # models a load request of this run failed for: LM Studio may still finish one
+        self._unanswered: set = set()  # of those, the ones whose request got no answer and has not been seen to finish
         self._loading: Optional[str] = None  # the model whose load request is in flight, or was interrupted
         self._report: Optional[CloseReport] = None
 
@@ -340,17 +363,23 @@ class ModelDriver:
             except BaseException as exc:  # a second Ctrl+C: the other models must still be unloaded
                 interrupted = exc
                 report.left[model] = "its unload was interrupted"
-        if self._unclear:
+        suspects = self._failed | set(self._unclear)
+        if suspects:
             try:
                 loaded = {model for model, info in self._listed().items() if info.loaded}
             except DriverError:
-                loaded = set(self._unclear)  # LM Studio cannot be asked, so say they may be
-            for model, why in self._unclear.items():
+                loaded = suspects  # LM Studio cannot be asked, so say they may be
+            for model in sorted(suspects - set(report.left)):
                 if model in loaded:
+                    why = self._unclear.get(model, "a request of this run to load it failed")
                     report.left[model] = f"may be left loaded: {why}"
-        if self._loading is not None:
-            # Said without looking: LM Studio can still finish a load after the request for it was abandoned.
-            report.left[self._loading] = "may be left loaded: its load was interrupted; check `lms ps`"
+                elif model in self._unanswered:
+                    # Said although it is not there: LM Studio may still carry the request out, after the run has gone.
+                    report.left[model] = ("may be left loaded: LM Studio never answered the request to load it; check "
+                                          "`lms ps`")
+        if self._loading is not None and self._loading not in report.unloaded:
+            # Said without looking, for the same reason: an abandoned load can still finish.
+            report.left.setdefault(self._loading, "may be left loaded: its load was interrupted; check `lms ps`")
         self._report = report
         for model, why in report.left.items():
             self._tell(f"MAY BE LEFT LOADED: {model}: {why}")
@@ -502,6 +531,7 @@ class ModelDriver:
 
     def _note_unclear(self, model: str, why: str) -> None:
         """`model` is loaded, and it cannot be told whether this run's request did that: it is reported, never unloaded."""
+        self._unanswered.discard(model)  # it has been seen loaded, so it is no longer something still to come
         self._unclear[model] = why
         self._record.write("load_unconfirmed", model)
         self._tell(f"MAY BE LEFT LOADED: {model}: {why}. This run will not unload it")
@@ -545,19 +575,23 @@ class ModelDriver:
         self._load(caller)
 
     def _load(self, model: str) -> None:
-        """Loads `model`, and if that fails tries once more with nothing else the run can unload beside it. If that fails
-        too, gives up on the model, or on the run when it is the calling model."""
-        error = self._load_once(model)
-        if error is None:
+        """Loads `model`. When LM Studio refuses, unloads what else the run can and tries once more. When it does not answer
+        at all, does not ask again. When that is the end of it, gives up on the model, or on the run when it is the calling
+        model."""
+        failure = self._load_once(model)
+        if failure is None:
             return
-        self._tell(f"could not load {model} ({error}): trying once more with nothing else of this run's beside it")
+        is_caller = model == self._demand.caller
+        if failure.unanswered:
+            self._abandon(model, failure)
+            return
+        self._tell(f"could not load {model} ({failure.why}): trying once more with nothing else of this run's beside it")
         beside = sorted(self._loadable_resident() - {model})
         for other in beside:
             self._unload(other)
         gone = frozenset(other for other in beside if other not in self._ours)
-        is_caller = model == self._demand.caller
         if not is_caller and not self._fits()(self._loadable_resident() | {model}):
-            self._give_up(model, f"could not load: {error}")
+            self._give_up(model, f"could not load: {failure.why}")
             return
         again = self._load_once(model)
         if again is None:
@@ -565,46 +599,74 @@ class ModelDriver:
                 self._bad.append(gone | {model})
                 self._tell(f"{model} loaded without {', '.join(sorted(gone))}: this run will not hold them together again")
             return
-        if is_caller:
-            raise DriverError(f"cannot load the calling model {model}: {again}")
-        self._give_up(model, f"could not load: {again}")
+        self._abandon(model, again)
 
-    def _load_once(self, model: str) -> Optional[str]:
-        """One load request. None when the model is now loaded (by this run or, as it turns out, by someone else), else why
-        it is not."""
+    def _abandon(self, model: str, failure: _Failure) -> None:
+        """`model` will not be asked for again: its reviewers cannot run, and without the calling model nothing can."""
+        why = f"{failure.why}. {_NOT_ASKED_AGAIN}" if failure.unanswered else failure.why
+        if model == self._demand.caller:
+            raise DriverError(f"cannot load the calling model {model}: {why}")
+        self._give_up(model, f"could not load: {why}")
+
+    def _load_once(self, model: str) -> Optional[_Failure]:
+        """One load request. None when the model is now loaded (by this run or, as it turns out, by someone else), else how
+        it failed."""
         self._check_stop()
         context = self._demand.needs[model].context
         self._record.write("loading", model, context=context)
         self._tell(f"loading {model}" + (f" with {context} tokens of context" if context else ""))
-        loader = ModelLoader(self._base_url, http=self._http)
+        asked: list = []
+
+        def http(method: str, url: str, body: Optional[dict], timeout: float) -> object:
+            if url.endswith(_LOAD_PATH):
+                asked.append(url)  # the loader looks first, and when that look fails it has asked for nothing
+            return self._http(method, url, body, timeout)
+
+        loader = ModelLoader(self._base_url, http=http)
         self._loading = model  # not cleared by an interrupt, so that `close` reports it
         started = time.monotonic()
         try:
             loaded_now = loader.acquire(model, load_on_demand=True, context_length=context)
         except ModelLoadError as exc:
+            unanswered = bool(asked) and not _answered_with_error(exc.__cause__)
             self._record.write("load_failed", model, error=str(exc))
-            self._failed.add(model)
+            if asked:
+                self._failed.add(model)
+            if unanswered:
+                self._unanswered.add(model)
             info = self._listed().get(model)
             self._loading = None
             if info is None or not info.loaded:
-                return str(exc)
+                return _Failure(str(exc), unanswered)
             # Loaded all the same (a request that timed out, say). Nothing shows that it is this run's, so it is not unloaded.
-            self._note_unclear(model, f"the request to load it failed ({exc}), yet it is loaded")
-            self._pin(model, info)
+            if asked:
+                self._note_unclear(model, f"the request to load it failed ({exc}), yet it is loaded")
+                self._pin(model, info)
+            else:
+                self._adopt(model, info)
             return None
-        self._loading = None
         if loaded_now:
-            self._ours[model] = loader
+            self._ours[model] = loader  # before `_loading` is cleared: at every moment one of the two names the model
+            self._loading = None
             self._record.write("loaded", model)
             self._tell(f"loaded {model} in {time.monotonic() - started:.1f}s")
         else:
+            self._loading = None
             info = self._listed().get(model)
             if info is None or not info.loaded:
-                return "it was reported as loaded, and then was not"
-            self._record.write("found_loaded", model)
-            self._pin(model, info)
+                return _Failure("it was reported as loaded, and then was not")
+            self._adopt(model, info)
         self._check_stop()
         return None
+
+    def _adopt(self, model: str, info: memory.ModelInfo) -> None:
+        """`model` turned out to be loaded without the request just made having loaded it. It is not this run's to unload,
+        and if an earlier request of this run for it failed, that one may be what loaded it, so it is reported."""
+        if model in self._failed:
+            self._note_unclear(model, "a request of this run to load it failed, and it is loaded now")
+        else:
+            self._record.write("found_loaded", model)
+        self._pin(model, info)
 
     def _unload(self, model: str) -> bool:
         """Unloads a model this run loaded. False when it would not unload: it is then in the way until it goes."""

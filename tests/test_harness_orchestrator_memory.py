@@ -102,8 +102,10 @@ class Estimates(unittest.TestCase):
 
     def test_a_model_id_that_looks_like_an_option_is_never_given_to_lms(self):
         run = Commands(lms=done(stderr=REAL_OUTPUT))
-        self.assertEqual(m.estimate_model("--yes", 1, size_bytes=1000, lms="/usr/bin/lms", run=run).source, m.FALLBACK_SOURCE)
-        self.assertEqual(run.asked, [])
+        estimate = m.estimate_model("--yes", 1, size_bytes=1000, lms="/usr/bin/lms", run=run)
+        self.assertEqual((estimate.source, run.asked), (m.FALLBACK_SOURCE, []))
+        self.assertIn('starts with "-"', estimate.note)  # the reason it was not asked, not that `lms` is missing
+        self.assertIn("not available", m.estimate_model("--yes", 1, size_bytes=1000, lms=None, run=run).note)
 
     def test_with_neither_lms_nor_a_file_size_it_cannot_be_estimated(self):
         with self.assertRaisesRegex(m.EstimateError, "no file size"):

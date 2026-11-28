@@ -53,15 +53,19 @@ class PlanError(ValueError):
 
 @dataclass(frozen=True)
 class Phase:
-    """One change of what is resident. Apply `unload`, then `load`; the loaded models' work can then run.
+    """One change of what is resident. Apply `unload`, then `load`; `serves` can then run.
 
     `stage` is the index, in the stages given to `plan_loads`, of the stage that needs this change. Work whose model is
-    already resident when a stage starts runs BEFORE the stage's first phase, so a phase may unload such a model."""
+    already resident when a stage starts runs BEFORE the stage's first phase, so a phase may unload such a model.
+
+    `serves` is the work that runs while this phase's set is resident, as `(stage index, model)` in stage order. It starts
+    in `stage` and can reach later stages, whose models this set also holds."""
 
     stage: int
     unload: tuple  # model ids, sorted
     load: tuple  # model ids, in load order
     resident: frozenset  # the loadable models resident after this phase
+    serves: tuple
 
 
 @dataclass(frozen=True)
@@ -69,6 +73,7 @@ class Plan:
     phases: tuple
     all_fit: bool  # every model the stages need fits at once
     bytes_loaded: int
+    already: tuple  # the `(stage index, model)` work that what was resident to begin with serves, before the first phase
 
     @property
     def loads(self) -> int:
@@ -142,14 +147,18 @@ def plan_loads(stages: Sequence[Iterable[str]], sizes: Mapping[str, int], fits: 
 def _load_everything(wanted: list, needed: frozenset, sizes: Mapping[str, int], fits: Fits, resident: frozenset) -> Plan:
     """The plan when everything fits: one phase that loads what is missing, so no review has to wait for another's stage."""
     missing = needed - resident
+    start = (0, frozenset(), resident)
+    # The first stage that what is already resident does not serve, as in the search.
+    first = _advance(wanted, *start)
+    already = tuple(_served(wanted, start, first))
     if not missing:
-        return Plan((), True, 0)
+        return Plan((), True, 0, already)
     # Only models nothing needs can be in the way here, and as few of them as possible are unloaded.
     evicted = _minimal_evictions(resident, needed, fits)[0]
-    # The first stage that what is already resident does not serve, as in the search.
-    current = _advance(wanted, 0, frozenset(), resident)[0]
-    phase = Phase(current, tuple(sorted(evicted)), tuple(sorted(missing)), (resident - evicted) | needed)
-    return Plan((phase,), True, sum(sizes[model] for model in missing))
+    after = (resident - evicted) | needed
+    rest = tuple(_served(wanted, first, (len(wanted), frozenset(), after)))
+    phase = Phase(first[0], tuple(sorted(evicted)), tuple(sorted(missing)), after, rest)
+    return Plan((phase,), True, sum(sizes[model] for model in missing), already)
 
 
 def _advance(wanted: list, stage: int, served: frozenset, resident: frozenset) -> tuple:
@@ -161,6 +170,16 @@ def _advance(wanted: list, stage: int, served: frozenset, resident: frozenset) -
             break
         stage, served = stage + 1, frozenset()
     return stage, served, resident
+
+
+def _served(wanted: list, before: tuple, after: tuple) -> list:
+    """The `(stage, model)` work served on the way from the state `before` to the state `after`, in stage order."""
+    work = []
+    for stage in range(before[0], min(after[0] + 1, len(wanted))):
+        done = wanted[stage] if stage < after[0] else after[1]
+        had = before[1] if stage == before[0] else frozenset()
+        work.extend((stage, model) for model in sorted(done - had))
+    return work
 
 
 def _search(wanted: list, sizes: Mapping[str, int], fits: Fits, resident: frozenset) -> Plan:
@@ -175,7 +194,8 @@ def _search(wanted: list, sizes: Mapping[str, int], fits: Fits, resident: frozen
             continue  # a cheaper way to this state was found after this entry was queued
         stage, served, held = state
         if stage == len(wanted):
-            return Plan(_phases(came_from, state), False, loaded_bytes)
+            already = tuple(_served(wanted, (0, frozenset(), resident), start))
+            return Plan(_phases(wanted, came_from, state), False, loaded_bytes, already)
         for model in sorted(wanted[stage] - served):
             for evicted in _minimal_evictions(held, frozenset({model}), fits):
                 after = _advance(wanted, stage, served, (held - evicted) | {model})
@@ -188,7 +208,7 @@ def _search(wanted: list, sizes: Mapping[str, int], fits: Fits, resident: frozen
     raise PlanError("no sequence of loads serves every stage")
 
 
-def _phases(came_from: dict, goal: tuple) -> tuple:
+def _phases(wanted: list, came_from: dict, goal: tuple) -> tuple:
     """The steps that led to `goal`, as phases. Consecutive steps of one stage merge when the later one evicts nothing
     the phase has loaded: those models fit together, so they are loaded together and their work can run side by side.
     Moving the later step's evictions to the start of the phase only makes less resident, which still fits."""
@@ -197,13 +217,14 @@ def _phases(came_from: dict, goal: tuple) -> tuple:
     while state in came_from:
         before, stage, model, evicted = came_from[state]
         # The resident set right after the load, which `_advance` never changes.
-        steps.append((stage, model, evicted, state[2]))
+        steps.append((stage, model, evicted, state[2], tuple(_served(wanted, before, state))))
         state = before
     phases: list = []
-    for stage, model, evicted, after in reversed(steps):
+    for stage, model, evicted, after, serves in reversed(steps):
         last = phases[-1] if phases else None
         if last is not None and last.stage == stage and not evicted & set(last.load):
-            phases[-1] = Phase(stage, tuple(sorted(set(last.unload) | evicted)), (*last.load, model), after)
+            phases[-1] = Phase(stage, tuple(sorted(set(last.unload) | evicted)), (*last.load, model), after,
+                               (*last.serves, *serves))
         else:
-            phases.append(Phase(stage, tuple(sorted(evicted)), (model,), after))
+            phases.append(Phase(stage, tuple(sorted(evicted)), (model,), after, serves))
     return tuple(phases)

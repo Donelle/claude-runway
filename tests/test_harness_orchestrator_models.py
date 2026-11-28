@@ -10,6 +10,7 @@ Stdlib-only (unittest, no pytest).
     .venv/bin/python -m unittest discover -s tests
 """
 
+import http.client
 import io
 import json
 import random
@@ -416,6 +417,201 @@ class LoadsThatFail(unittest.TestCase):
         self.assertIn("deepseek", run.studio.loaded_ids())
 
 
+def no_answers() -> list:
+    """Ways a load request ends with LM Studio not having answered it: it may still be carrying it out. New objects each
+    time, since an HTTP error's body can be read only once."""
+    return [TimeoutError("timed out"), ConnectionResetError("reset by peer"), urllib.error.URLError("unreachable"),
+            http.client.RemoteDisconnected("closed without a reply"), ValueError("the reply is not JSON"),
+            *(fake.http_error(status) for status in (408, 502, 504))]
+
+
+# One model beside the calling model, so every load request for it belongs to the one load under test: with more, a retry
+# that works teaches the run a set to avoid, and that brings reloads of its own.
+ONE_TO_LOAD = [("general", CALLER, "reasoning"), ("second", "llama", "reasoning")]
+
+
+class LoadsLMStudioNeverAnswers(unittest.TestCase):
+    """After a timeout or a dropped connection the run sends no second request, and does not forget the first."""
+
+    def unanswered_in_verification(self, run, driver):
+        """A run at 21 GiB that has done its checks and reasoning, then asks for the verifier's model and gets nothing."""
+        remaining = run.remaining()
+        driver.prepare(remaining)
+        run.studio.load_faults["deepseek"] = ["no-answer"]
+        remaining[0].clear()
+        run.unavailable.update(driver.next_ready(remaining).unavailable)
+        return remaining
+
+    def test_it_is_not_asked_again(self):
+        for fault in no_answers():
+            with self.subTest(repr(fault)):
+                run = Run(self, budget=32)
+                run.studio.load_faults["llama"] = [fault]
+                driver = run.driver()
+                with self.assertRaises(m.CheckFailed) as caught, driver:
+                    driver.prepare(run.remaining())
+                self.assertEqual(run.studio.requested.count("llama"), 1)
+                self.assertIn("it was not asked again", "\n".join(caught.exception.problems))
+                self.assertIn("never answered", driver.close().left["llama"])
+                run.safe()
+
+    def test_an_error_lm_studio_answers_with_is_tried_once_more(self):
+        for status in (400, 404, 500, 503):
+            with self.subTest(status):
+                run = Run(self, ONE_TO_LOAD, budget=32)
+                run.studio.load_faults["llama"] = [status]
+                report = run.finish()
+                self.assertEqual(run.studio.requested.count("llama"), 2)
+                self.assertEqual((run.unavailable, report.left), ({}, {}))
+                run.safe()
+
+    def test_when_the_second_try_gets_no_answer_there_is_no_third(self):
+        run = Run(self, budget=32)
+        run.studio.load_faults["llama"] = ["refuse", "no-answer"]
+        driver = run.driver()
+        with self.assertRaises(m.CheckFailed) as caught, driver:
+            driver.prepare(run.remaining())
+        self.assertEqual(run.studio.requested.count("llama"), 2)
+        self.assertIn("it was not asked again", "\n".join(caught.exception.problems))
+        self.assertIn("never answered", driver.close().left["llama"])
+        run.safe()
+
+    def test_later_in_the_run_it_costs_only_its_own_reviewers_and_is_still_named_at_the_end(self):
+        run = Run(self, budget=21)
+        driver = run.driver()
+        with driver:
+            run.work(driver, self.unanswered_in_verification(run, driver))
+        self.assertIn("it was not asked again", run.unavailable["deepseek"])
+        self.assertIn(("classifier", "llama"), run.served)
+        self.assertEqual(run.studio.requested.count("deepseek"), 2)  # its check's, and the one never answered
+        self.assertIn("never answered", driver.close().left["deepseek"])  # though it is not there
+        run.studio.finish_load("deepseek")  # LM Studio finishes it after the run has gone: the record still points at it
+        self.assertEqual(m.left_behind(run.record, run.studio.loaded_ids()), ["deepseek"])
+        run.safe()
+
+    def test_one_that_finishes_while_the_run_goes_on_is_reported_and_never_unloaded(self):
+        run = Run(self, budget=21)
+        driver = run.driver()
+        with driver:
+            remaining = self.unanswered_in_verification(run, driver)
+            run.studio.finish_load("deepseek")
+            run.work(driver, remaining)
+        self.assertTrue(any(event.startswith("MAY BE LEFT LOADED: deepseek") for event in run.events))
+        self.assertIn("a request of this run to load it failed", driver.close().left["deepseek"])
+        self.assertIn("deepseek", run.studio.loaded_ids())
+        run.safe()  # unloading what the run was never told it loaded would be a violation
+
+    def test_one_that_finishes_after_the_runs_last_look_is_reported(self):
+        run = Run(self, budget=21)
+        driver = run.driver()
+        with driver:
+            run.work(driver, self.unanswered_in_verification(run, driver))
+            run.studio.finish_load("deepseek")
+        self.assertIn("a request of this run to load it failed", driver.close().left["deepseek"])
+        self.assertEqual(m.left_behind(run.record, run.studio.loaded_ids()), ["deepseek"])
+        run.safe()
+
+    def test_one_that_finished_and_is_gone_again_is_not_reported(self):
+        run = Run(self, budget=21)
+        driver = run.driver()
+        with driver:
+            remaining = self.unanswered_in_verification(run, driver)
+            run.studio.finish_load("deepseek")
+            driver.next_ready(remaining)  # sees it
+            run.studio.drop("deepseek")
+            run.work(driver, remaining)
+        self.assertNotIn("deepseek", driver.close().left)
+
+    def test_for_the_calling_model_it_stops_the_run_after_one_request(self):
+        run = Run(self, budget=32)
+        run.studio.load_faults["gemma"] = ["no-answer"]
+        driver = run.driver()
+        with self.assertRaisesRegex(m.DriverError, "cannot load the calling model gemma.*it was not asked again"), driver:
+            driver.prepare(run.remaining())
+        self.assertEqual(run.studio.requested, ["gemma"])
+        self.assertIn("never answered", driver.close().left["gemma"])
+
+    def test_a_look_that_fails_before_anything_is_asked_for_is_not_a_failed_load(self):
+        for someone_else_loads_it in (False, True):
+            with self.subTest(someone_else_loads_it=someone_else_loads_it):
+                run = Run(self, ONE_TO_LOAD, budget=32)
+                state = {"armed": False, "used": False}
+
+                def lose_one_look(method, url, body, run=run, state=state, theirs=someone_else_loads_it):
+                    if state["armed"] and method == "GET" and url.endswith("/api/v0/models"):
+                        state.update(armed=False, used=True)
+                        if theirs:
+                            run.studio.load_by_hand("llama", 8192)
+                        raise OSError("connection reset")
+
+                def arm(message, state=state):
+                    if message.startswith("loading llama") and not state["used"]:
+                        state["armed"] = True
+
+                run.studio.before_request = lose_one_look
+                run.on_event = arm
+                report = run.finish()
+                self.assertTrue(state["used"])
+                self.assertEqual(report.left, {})  # nothing was asked for, so nothing of the run's can turn up
+                self.assertEqual(run.studio.requested.count("llama"), 0 if someone_else_loads_it else 1)
+                run.safe()
+
+
+class ARefusedLoadThatIsThereAfterAll(unittest.TestCase):
+    """LM Studio is not known to load a model after refusing to, but nothing shows it cannot, so every failed request is
+    watched until the run ends."""
+
+    def test_one_that_is_there_by_the_retry_is_reported_and_never_unloaded(self):
+        for budget in (21, 32):
+            with self.subTest(budget=budget):
+                run = Run(self, budget=budget)
+                run.studio.load_faults["llama"] = ["refuse"]
+
+                def turns_up(message, run=run):
+                    if message.startswith("could not load llama"):
+                        run.studio.load_by_hand("llama", 8192)
+
+                run.on_event = turns_up
+                report = run.finish()
+                self.assertIn("may be left loaded", report.left["llama"])
+                self.assertNotIn("llama", run.studio.unloads())
+                self.assertEqual(m.left_behind(run.record, run.studio.loaded_ids()), ["llama"])
+                run.safe()
+
+    def refused_twice(self, before_close):
+        """A run whose checks lose `llama` to two refusals; `before_close(run)` happens after its last look."""
+        run = Run(self, budget=21)
+        run.studio.load_faults["llama"] = ["refuse", "refuse"]
+        driver = run.driver()
+        with self.assertRaises(m.CheckFailed), driver:
+            try:
+                driver.prepare(run.remaining())
+            finally:
+                before_close(run)
+        return run, driver.close()
+
+    def test_one_that_is_there_only_when_the_run_ends_is_reported(self):
+        run, report = self.refused_twice(lambda run: run.studio.load_by_hand("llama", 8192))
+        self.assertIn("a request of this run to load it failed", report.left["llama"])
+        self.assertEqual(m.left_behind(run.record, run.studio.loaded_ids()), ["llama"])
+        run.safe()
+
+    def test_one_that_never_turns_up_is_not_reported(self):
+        _run, report = self.refused_twice(lambda run: None)
+        self.assertEqual(report.left, {})
+
+    def test_when_lm_studio_cannot_be_asked_at_the_end_it_is_named(self):
+        def gone(run):
+            def refuse_looks(method, url, body):
+                if method == "GET":
+                    raise OSError("connection refused")
+
+            run.studio.before_request = refuse_looks
+
+        _run, report = self.refused_twice(gone)
+        self.assertIn("may be left loaded", report.left["llama"])
+
+
 class UnloadsThatFail(unittest.TestCase):
     def test_nothing_is_loaded_on_top_of_a_model_that_will_not_unload(self):
         for budget in (21, None):
@@ -493,6 +689,37 @@ class Stopping(unittest.TestCase):
         self.assertIn("its load was interrupted", driver.close().left["llama"])
         self.assertEqual(m.left_behind(run.record, {"llama", "deepseek"}), ["llama"])
 
+    def test_ctrl_c_as_a_load_returns_still_leaves_its_model_named(self):
+        class InterruptedAsItIsFiled(dict):
+            def __setitem__(self, model, loader):
+                if model == "llama":
+                    raise KeyboardInterrupt  # the load has returned, and the run has not yet filed it as its own
+                super().__setitem__(model, loader)
+
+        run = Run(self, budget=32)
+        driver = run.driver()
+        driver._ours = InterruptedAsItIsFiled()
+        with self.assertRaises(KeyboardInterrupt), driver:
+            driver.prepare(run.remaining())
+        self.assertIn("llama", run.studio.loaded_ids())
+        self.assertIn("llama", driver.close().left)
+
+    def test_ctrl_c_just_after_a_load_is_filed_unloads_it_and_does_not_also_call_it_left(self):
+        class InterruptedOnceItIsFiled(dict):
+            def __setitem__(self, model, loader):
+                super().__setitem__(model, loader)
+                if model == "llama":
+                    raise KeyboardInterrupt  # filed as the run's own, and not yet taken off the load in flight
+
+        run = Run(self, budget=32)
+        driver = run.driver()
+        driver._ours = InterruptedOnceItIsFiled()
+        with self.assertRaises(KeyboardInterrupt), driver:
+            driver.prepare(run.remaining())
+        report = driver.close()
+        self.assertIn("llama", report.unloaded)
+        self.assertEqual((report.left, run.studio.loaded_ids()), ({}, set()))
+
     def test_a_second_ctrl_c_while_closing_still_unloads_the_others(self):
         run = Run(self, budget=32)
         driver = run.driver()
@@ -549,7 +776,8 @@ class TheRecord(unittest.TestCase):
         with open(run.record, "a", encoding="utf-8") as handle:
             handle.write('{"event": "loading", "mod')  # cut short by the kill
         everything = set("abcdefg")
-        self.assertEqual(m.left_behind(run.record, everything), ["a", "b", "f"])
+        # `e` too: a load that failed may still finish.
+        self.assertEqual(m.left_behind(run.record, everything), ["a", "b", "e", "f"])
         self.assertEqual(m.left_behind(run.record, {"b", "z"}), ["b"])
         self.assertEqual(m.left_behind(run.record.with_name("none.jsonl"), everything), [])
 
@@ -561,8 +789,11 @@ class TheRecord(unittest.TestCase):
 
 
 class RandomTrouble(unittest.TestCase):
-    """Many runs in which loads and unloads fail and models come and go at random. Whatever happens, the run must end, must
-    never unload what it did not load or load past the budget, and must leave nothing of its own that it does not report."""
+    """Many runs in which loads and unloads fail, some load requests get no answer and finish later (even after the run),
+    and models come and go at random. Whatever happens, the run must end, must never unload what it did not load, load past
+    the budget or ask again for a load that had no answer, and must leave nothing it asked for that it does not report."""
+
+    finished_late = 0
 
     def one_run(self, seed):
         rng = random.Random(seed)
@@ -580,11 +811,19 @@ class RandomTrouble(unittest.TestCase):
             return False
         for model in sizes:
             if model != "intruder" and rng.random() < 0.3:
-                run.studio.load_faults[model] = [rng.choice(["refuse", "refuse", "loads-anyway", None]) for _ in range(rng.randint(1, 3))]
+                run.studio.load_faults[model] = [rng.choice(["refuse", "refuse", "no-answer", "loads-anyway", None])
+                                                 for _ in range(rng.randint(1, 3))]
         stubborn = {model for model in sizes if rng.random() < 0.1}
         driver = run.driver()
 
+        def finish_some(chance):
+            for model in sorted(run.studio.pending):
+                if rng.random() < chance:
+                    run.studio.finish_load(model)
+                    self.finished_late += 1
+
         def trouble(step):
+            finish_some(0.3)
             if rng.random() < 0.2 and run.studio.loaded:
                 run.studio.drop(rng.choice(sorted(run.studio.loaded)))
             if rng.random() < 0.15 and "intruder" not in run.studio.loaded:
@@ -597,15 +836,17 @@ class RandomTrouble(unittest.TestCase):
                 remaining = run.remaining()
                 driver.prepare(remaining)
                 run.work(driver, remaining, trouble)
+                finish_some(0.5)  # after the run's last look
         except m.CheckFailed:
             pass
         except m.DriverError as exc:
             self.assertNotIn("stopped making progress", str(exc))
         report = driver.close()
+        finish_some(1.0)  # after the run has gone
         run.safe()
         # Whatever is still loaded was loaded by someone else, or is in the report.
         for model, held in run.studio.loaded.items():
-            if held["ours"]:
+            if held["ours"] or held.get("requested"):
                 self.assertIn(model, report.left, f"{model} was left loaded and not reported")
         self.assertLessEqual(set(driver.owned), set(report.left) | set())
         return True
@@ -616,6 +857,7 @@ class RandomTrouble(unittest.TestCase):
             with self.subTest(seed=seed):
                 ran += bool(self.one_run(seed))
         self.assertGreater(ran, 400)  # most cases must really run, or this proves little
+        self.assertGreater(self.finished_late, 100)  # and loads must really finish late
 
 
 class TheModelChecks(unittest.TestCase):

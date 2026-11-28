@@ -120,7 +120,7 @@ def error_detail(exc: BaseException) -> str:
     if isinstance(exc, urllib.error.HTTPError):
         try:
             body = exc.read().decode("utf-8", errors="replace")
-        except Exception:
+        except Exception:  # the body only adds detail: if it cannot be read, the status still says what happened
             body = ""
         return f"HTTP {exc.code}" + (f": {display_safe(body)}" if body.strip() else "")
     return display_safe(str(exc)) or type(exc).__name__
@@ -293,8 +293,10 @@ def estimate_model(model: str, context: Optional[int], *, size_bytes: Optional[i
     describe. It prints its estimate on stderr. Whenever it gives no readable estimate, the file size times FALLBACK_FACTOR
     is used and the estimate says why. Raises EstimateError when there is no file size either."""
     why = "lms is not available for this LM Studio"
-    # A model id is the person's own text: one that starts with "-" would be read by `lms` as an option.
-    if lms and not model.startswith("-"):
+    if lms and model.startswith("-"):
+        # A model id is the person's own text, and `lms` would read this one as an option.
+        why = 'lms was not asked: it would read an id that starts with "-" as an option'
+    elif lms:
         command = [lms, "load", model, "--estimate-only", "-y"]
         if context:
             command += ["--context-length", str(context)]

@@ -1,12 +1,15 @@
 """A stand-in for LM Studio's REST API, for the harness orchestrator's tests. It tracks what is loaded, so that the tests
 run the REAL `ModelLoader` against it, and it can be told to fail. Not a test module itself.
 
-It also watches for the two things the model driver must never do: unload an instance the driver did not load, and send a
-chat request to a model that is not loaded (real LM Studio would silently load it with its own settings).
+It also watches for the things the model driver must never do: unload an instance the driver did not load, send a chat
+request to a model that is not loaded (real LM Studio would silently load it with its own settings), and ask again for a
+model while an earlier request for it has had no answer.
 """
 
+import io
 import itertools
 import sys
+import urllib.error
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -25,6 +28,11 @@ def gib(value: float) -> int:
     return int(value * GIB)
 
 
+def http_error(status: int, body: bytes = b"") -> urllib.error.HTTPError:
+    """A new one each time: its body can be read only once."""
+    return urllib.error.HTTPError(URL, status, "error", {}, io.BytesIO(body))  # pyright: ignore[reportArgumentType]
+
+
 class FakeLMStudio:
     """`sizes` is `{model id: bytes}`: every downloaded model. Call it as the `http` function."""
 
@@ -32,6 +40,8 @@ class FakeLMStudio:
         self.sizes = dict(sizes)
         self.loaded: dict = {}  # model -> {"context": int, "instance": str, "ours": bool}
         self.history: list = []  # ("load", model, context) and ("unload", model)
+        self.requested: list = []  # every load request, whatever became of it
+        self.pending: dict = {}  # model -> context: asked for, never answered and not loaded (yet): see `finish_load`
         self.chats: list = []  # (model, max_tokens)
         self.violations: list = []
         self.load_faults: dict = {}  # model -> a list, one entry used per attempt: see `_load`
@@ -46,6 +56,14 @@ class FakeLMStudio:
     def load_by_hand(self, model: str, context: int = 4096) -> None:
         """Something other than the run loads `model`."""
         self.loaded[model] = {"context": context, "instance": f"{model}#hand{next(self._instances)}", "ours": False}
+
+    def finish_load(self, model: str) -> None:
+        """LM Studio carries out, late, a request it never answered. The run asked for it but was never told it has an
+        instance, so unloading it would be a violation, and leaving it unreported would be a silent leftover."""
+        context = self.pending.pop(model, None)
+        if context is not None and model not in self.loaded:
+            self.loaded[model] = {"context": context, "instance": f"{model}#late{next(self._instances)}", "ours": False,
+                                  "requested": True}
 
     def drop(self, model: str) -> None:
         """`model` goes away without the run asking."""
@@ -88,23 +106,36 @@ class FakeLMStudio:
         return entry
 
     def _load(self, body: dict) -> dict:
-        """A fault is one of: "refuse" (fails, nothing loaded), "loads-anyway" (fails, and the model is loaded),
-        "interrupt" (Ctrl+C while the request is in flight)."""
+        """A fault is one of:
+        "refuse"        LM Studio answers with an error; nothing is loaded
+        a number        the same, with that HTTP status
+        "no-answer"     the request times out; nothing is loaded now, and `finish_load` can load it later
+        an exception    the same, raising that exception
+        "loads-anyway"  the request times out, and the model is already loaded
+        "interrupt"     Ctrl+C while the request is in flight"""
         model = body["model"]
+        context = body.get("context_length") or 4096
+        self.requested.append(model)
+        if model in self.pending:
+            self.violations.append(f"asked to load {model} again while an earlier request for it had no answer")
         queued = self.load_faults.get(model)
         fault = queued.pop(0) if queued else None
-        if fault == "refuse":
-            raise OSError("insufficient system resources")
+        if fault == "refuse" or isinstance(fault, int):
+            raise http_error(500 if fault == "refuse" else fault, b"insufficient system resources")
+        if fault == "no-answer" or isinstance(fault, BaseException):
+            self.pending[model] = context
+            raise fault if isinstance(fault, BaseException) else TimeoutError("timed out")
         if fault == "interrupt":
             raise KeyboardInterrupt
         if model in self.loaded:
             self.violations.append(f"asked to load {model}, which is already loaded")
         instance = f"{model}#{next(self._instances)}"
-        self.loaded[model] = {"context": body.get("context_length") or 4096, "instance": instance, "ours": True}
+        # An instance the run is never told of is not one it may unload.
+        self.loaded[model] = {"context": context, "instance": instance, "ours": fault != "loads-anyway", "requested": True}
         self.history.append(("load", model, body.get("context_length")))
         self.after_load(model)
         if fault == "loads-anyway":
-            raise OSError("the request timed out")
+            raise TimeoutError("timed out")
         return {"instance_id": instance}
 
     def _unload(self, body: dict) -> dict:

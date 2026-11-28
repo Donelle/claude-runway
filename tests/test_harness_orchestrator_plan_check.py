@@ -9,6 +9,7 @@ Stdlib-only (unittest, no pytest).
 """
 
 import json
+import random
 import subprocess
 import sys
 import tempfile
@@ -74,6 +75,100 @@ class PlanCheck(unittest.TestCase):
         self.assertIn("1. before model checks: load deepseek, llama", self.text)
         self.assertIn("2 load(s)", self.text)
         self.assertIn("everything fits at once", self.text)
+
+    def shown_plan(self) -> str:
+        """The preview's plan: from its heading to the count of loads."""
+        return self.text[self.text.index("plan (the models"):self.text.index(" load(s), ")].split("\n", 1)[1]
+
+    def write_reviewers(self, reviewers: list) -> None:
+        self.reviewers.write_text(json.dumps(fake.reviewers_data(reviewers)), encoding="utf-8")
+
+    def test_the_preview_says_which_work_runs_while_each_set_is_loaded(self):
+        self.assertEqual(self.run_it("--memory-gb", "21", "--reviews", "6"), 0, self.text)
+        self.assertEqual(self.shown_plan().rsplit("\n", 1)[0], "\n".join([
+            "  1. before model checks: load deepseek",
+            "       runs: model checks of deepseek, gemma",
+            "  2. before model checks: unload deepseek; load llama",
+            "       runs: model checks of llama",
+            # No load is made for reasoning, and the calling model's own reviewer is not in the plan: both still show.
+            "       runs: 12 reasoning session(s): general on gemma, second on llama",
+            "  3. before verifier: unload llama; load deepseek",
+            "       runs: 6 verifier session(s): verifier on deepseek",
+            "  4. before classifier: unload deepseek; load llama",
+            "       runs: 6 classifier session(s): classifier on llama"]))
+
+    def test_when_everything_fits_the_one_set_runs_all_the_work(self):
+        self.assertEqual(self.run_it("--memory-gb", "32"), 0, self.text)
+        self.assertEqual(self.shown_plan().rsplit("\n", 1)[0], "\n".join([
+            "  1. before model checks: load deepseek, llama",
+            "       runs: model checks of deepseek, gemma, llama",
+            "       runs: 2 reasoning session(s): general on gemma, second on llama",
+            "       runs: 1 verifier session(s): verifier on deepseek",
+            "       runs: 1 classifier session(s): classifier on llama"]))
+
+    def test_with_nothing_to_load_the_work_is_still_listed(self):
+        for model in ("llama", "deepseek"):
+            self.studio.load_by_hand(model, 8192)
+        self.assertEqual(self.run_it("--memory-gb", "32"), 0, self.text)
+        self.assertIn("\n".join([
+            "  nothing to load: every model it needs stays loaded",
+            "       runs: model checks of deepseek, gemma, llama",
+            "       runs: 2 reasoning session(s): general on gemma, second on llama",
+            "       runs: 1 verifier session(s): verifier on deepseek",
+            "       runs: 1 classifier session(s): classifier on llama",
+            "0 load(s)"]), self.text)
+
+    def test_a_stage_only_a_model_that_stays_works_in_shows_under_the_set_loaded_then(self):
+        self.studio = fake.FakeLMStudio({CALLER: gib(1), "alpha": gib(1), "beta": gib(1)})
+        self.write_reviewers([("a", "alpha", "reasoning"), ("v", CALLER, "verifier"), ("c", "beta", "classifier")])
+        self.assertEqual(self.run_it("--memory-gb", "2"), 0, self.text)
+        self.assertIn("\n".join([
+            "  2. before model checks: unload beta; load alpha",
+            "       runs: model checks of alpha",
+            "       runs: 1 reasoning session(s): a on alpha",
+            "       runs: 1 verifier session(s): v on gemma",
+            "  3. before classifier: unload alpha; load beta",
+            "       runs: 1 classifier session(s): c on beta"]), self.text)
+
+    def test_a_stage_that_needs_two_sets_shows_its_sessions_under_each(self):
+        self.studio = fake.FakeLMStudio({CALLER: gib(1), "alpha": gib(1), "beta": gib(1)})
+        self.write_reviewers([("a", "alpha", "reasoning"), ("a2", "alpha", "reasoning"), ("b", "beta", "reasoning")])
+        self.assertEqual(self.run_it("--memory-gb", "2", "--reviews", "3"), 0, self.text)
+        self.assertIn("6 reasoning session(s): a on alpha, a2 on alpha", self.text)
+        self.assertIn("3 reasoning session(s): b on beta", self.text)
+
+    def test_every_piece_of_work_is_shown_exactly_once_and_in_stage_order(self):
+        rng = random.Random(223)
+        shown = 0
+        for number in range(500):
+            names = ["alpha", "beta", "gamma", "delta"][: rng.randint(1, 4)]
+            sizes = {CALLER: gib(rng.randint(1, 3)), **{name: gib(rng.randint(1, 6)) for name in names}}
+            reviewers = [(f"{role}-{count}", rng.choice([*names, CALLER]), role)
+                         for role in ("reasoning", "verifier", "classifier")
+                         for count in range(rng.randint(1 if role == "reasoning" else 0, 3))]
+            studio = fake.FakeLMStudio(sizes)
+            for name in names:
+                if rng.random() < 0.2:
+                    studio.load_by_hand(name, 8192)
+            demand = memory.demand_from_config(fake.config(reviewers), CALLER)
+            budget = memory.Budget(None if rng.random() < 0.2 else gib(rng.randint(6, 30)), "test")
+            try:
+                inventory = memory.survey(demand, budget, memory.list_models(URL, studio), fake.estimator)
+            except memory.PlanRefused:
+                continue
+            shown += 1
+            with self.subTest(case=number):
+                _names, plan = models.preview(inventory)
+                sets = plan_check.work_by_phase(inventory, plan)
+                self.assertEqual(len(sets), len(plan.phases) + 1)
+                if plan.phases:
+                    self.assertEqual(sets[0], [])
+                everything = [(0, model) for model in demand.needs]
+                everything += [(index, model) for index, stage in enumerate(demand.stages, start=1) for model in stage.models]
+                self.assertEqual(sorted(pair for work in sets for pair in work), sorted(everything))
+                stages = [index for work in sets for index, _model in work]
+                self.assertEqual(stages, sorted(stages))
+        self.assertGreater(shown, 300)
 
     def test_the_budget_can_come_from_the_variable(self):
         self.assertEqual(self.run_it(env={memory.BUDGET_ENV_VAR: "32"}), 0, self.text)

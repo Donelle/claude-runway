@@ -75,22 +75,28 @@ def exhaustive_cost(wanted, sizes, fits, resident=frozenset(), reviews=1):
 def replay(test, plan, wanted, sizes, fits, resident=frozenset()):
     """Carries `plan` out on paper, as a caller would, and asserts that it is a valid schedule: a stage's resident work runs
     first; every phase belongs to the stage that is current; everything resident fits after every load; only loaded models
-    are unloaded; every stage is served; and the plan's own totals are right."""
+    are unloaded; every stage is served; each phase says exactly which work its resident set serves; and the plan's own
+    totals are right."""
     wanted = [frozenset(stage) for stage in wanted]
     held = frozenset(resident)
-    stage, served = 0, frozenset()
     loaded_bytes = loads = 0
 
     def settle(stage, served):
+        """As far as what is resident takes it: the new position, and the work served on the way."""
+        done = []
         while stage < len(wanted):
-            served = served | (wanted[stage] & held)
+            new = (wanted[stage] & held) - served
+            done.extend((stage, model) for model in new)
+            served = served | new
             if served != wanted[stage]:
                 break
             stage, served = stage + 1, frozenset()
-        return stage, served
+        return stage, served, sorted(done)
 
+    stage, served, work = settle(0, frozenset())
+    test.assertEqual(sorted(plan.already), work, "what needs no load")
+    everything = list(plan.already)
     for phase in plan.phases:
-        stage, served = settle(stage, served)
         test.assertEqual(phase.stage, stage if stage < len(wanted) else None, "a phase for a stage that is not current")
         test.assertTrue(set(phase.unload) <= held, "unloads something that is not loaded")
         held = held - set(phase.unload)
@@ -101,8 +107,12 @@ def replay(test, plan, wanted, sizes, fits, resident=frozenset()):
             loaded_bytes += sizes[model]
             loads += 1
         test.assertEqual(phase.resident, held)
-    stage, served = settle(stage, served)
+        stage, served, work = settle(stage, served)
+        test.assertEqual(sorted(phase.serves), work, "what a phase says it serves")
+        test.assertEqual([s for s, _model in phase.serves], sorted(s for s, _model in phase.serves), "in stage order")
+        everything.extend(phase.serves)
     test.assertEqual(stage, len(wanted), "not every stage was served")
+    test.assertEqual(sorted(everything), sorted((index, model) for index, stage in enumerate(wanted) for model in stage))
     test.assertEqual((plan.bytes_loaded, plan.loads), (loaded_bytes, loads))
 
 
@@ -185,6 +195,8 @@ class TheWorkedExample(unittest.TestCase):
         self.assertEqual(plan.loads, 2)
         self.assertEqual(len(plan.phases), 1)
         self.assertEqual(plan.phases[0].unload, ())
+        self.assertEqual(plan.phases[0].serves, ((0, "deepseek"), (0, "llama"), (1, "llama"), (2, "deepseek"), (3, "llama")))
+        self.assertEqual(plan.already, ())
 
     def test_with_room_for_one_the_checks_end_on_the_reasoning_model(self):
         plan = self.plan(21)
@@ -193,6 +205,8 @@ class TheWorkedExample(unittest.TestCase):
         # Checking `deepseek` first means `llama` is still loaded when reasoning starts. The other order takes five loads.
         self.assertEqual([phase.load for phase in plan.phases], [("deepseek",), ("llama",), ("deepseek",), ("llama",)])
         self.assertEqual([phase.stage for phase in plan.phases], [0, 0, 2, 3])
+        self.assertEqual([phase.serves for phase in plan.phases],
+                         [((0, "deepseek"),), ((0, "llama"), (1, "llama")), ((2, "deepseek"),), ((3, "llama"),)])
 
 
 class NamedBehaviour(unittest.TestCase):
