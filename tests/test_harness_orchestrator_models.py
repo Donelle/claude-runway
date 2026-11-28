@@ -613,7 +613,10 @@ class ARefusedLoadThatIsThereAfterAll(unittest.TestCase):
 
 
 class UnloadsThatFail(unittest.TestCase):
-    def test_nothing_is_loaded_on_top_of_a_model_that_will_not_unload(self):
+    """A model that will not unload is counted as loaded. What still fits beside it may be loaded: its memory is just never
+    taken as free."""
+
+    def test_what_would_need_the_memory_of_a_model_that_will_not_unload_is_not_loaded(self):
         for budget in (21, None):
             with self.subTest(budget=budget):
                 run = Run(self, budget=budget)
@@ -628,6 +631,50 @@ class UnloadsThatFail(unittest.TestCase):
                 self.assertIn(("classifier", "llama"), run.served)  # the stuck model is still usable
                 self.assertEqual(report.left, {"llama": "it would not unload"})
                 self.assertEqual(run.studio.loaded_ids(), {"llama"})
+                run.safe()
+
+    def test_beside_it_what_still_fits_is_loaded_and_nothing_more(self):
+        reviewers = [("r", "stays", "reasoning"), ("v", "toobig", "verifier"), ("k", "small", "classifier")]
+        sizes = {CALLER: gib(2), "stays": gib(6), "toobig": gib(5), "small": gib(1)}  # 4 GiB are free beside `stays`
+        run = Run(self, reviewers, sizes, budget=12)
+        with run.driver() as driver:
+            remaining = run.remaining()
+            driver.prepare(remaining)
+            run.studio.unload_faults = {"stays"}
+            run.studio.drop("small")  # so that it has to be loaded while `stays` will not go
+            asked = len(run.studio.requested)
+            run.work(driver, remaining)
+        self.assertEqual(run.studio.requested[asked:], ["small"])
+        self.assertEqual(list(run.unavailable), ["toobig"])  # it would fit only if that memory were free
+        self.assertIn("does not fit", run.unavailable["toobig"])
+        self.assertIn(("classifier", "small"), run.served)
+        self.assertEqual(driver.close().left, {"stays": "it would not unload"})
+        run.safe()
+
+    def test_a_lost_calling_model_is_loaded_again_beside_it_where_it_fits(self):
+        reviewers = [("r", "a", "reasoning"), ("v", "b", "verifier"), ("k", "c", "classifier")]
+        sizes = {CALLER: gib(2), "a": gib(5), "b": gib(5), "c": gib(3), "intruder": gib(6)}
+        for label, budget, intruder, fits in (("no budget", None, False, True), ("room", 12, False, True),
+                                              ("no room", 12, True, False)):
+            with self.subTest(label):
+                run = Run(self, reviewers, sizes, budget)
+                with run.driver() as driver:
+                    remaining = run.remaining()
+                    driver.prepare(remaining)
+                    run.studio.unload_faults = {"a"}
+                    remaining[0].clear()
+                    driver.next_ready(remaining)  # `a` has no work left, and its unload fails
+                    self.assertIn("a", run.studio.loaded)
+                    run.studio.drop(CALLER)
+                    if intruder:
+                        run.studio.load_by_hand("intruder")  # with `a`, leaves 1 GiB for a 2 GiB calling model
+                    asked = run.studio.requested.count(CALLER)
+                    if fits:
+                        driver.next_ready(remaining)
+                    else:
+                        with self.assertRaisesRegex(m.DriverError, "no longer fits"):
+                            driver.next_ready(remaining)
+                self.assertEqual(run.studio.requested.count(CALLER) - asked, 1 if fits else 0)
                 run.safe()
 
 
@@ -780,6 +827,15 @@ class TheRecord(unittest.TestCase):
         self.assertEqual(m.left_behind(run.record, everything), ["a", "b", "e", "f"])
         self.assertEqual(m.left_behind(run.record, {"b", "z"}), ["b"])
         self.assertEqual(m.left_behind(run.record.with_name("none.jsonl"), everything), [])
+
+    def test_a_url_with_a_password_gets_no_request_and_leaves_no_record_of_it(self):
+        run = Run(self, budget=32)
+        driver = m.ModelDriver(run.inventory, "http://admin:hunter2@localhost:1234/v1", record_path=run.record,
+                               estimator=fake.estimator, http=run.studio, on_event=run._event)
+        with self.assertRaisesRegex(m.DriverError, "not supported") as caught, driver:
+            driver.prepare(run.remaining())
+        self.assertEqual((run.studio.requested, run.record.exists()), ([], False))
+        self.assertNotIn("hunter2", "\n".join([str(caught.exception), *run.events]))
 
     def test_every_line_is_json(self):
         run = Run(self, budget=21)

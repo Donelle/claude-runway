@@ -219,13 +219,27 @@ class ListingModels(unittest.TestCase):
 
         self.assertIsNone(m.list_models(URL, http)["a@4bit"].size_bytes)
 
-    def test_an_unreachable_server_is_an_error_that_hides_the_password(self):
+    def test_an_unreachable_server_is_an_error_that_names_it(self):
         def http(method, url, body, timeout):
             raise OSError("connection refused")
 
+        with self.assertRaisesRegex(m.InventoryError, "at http://localhost:1234 .*connection refused"):
+            m.list_models(URL, http)
+
+    def test_a_url_with_a_user_name_or_password_is_refused_before_anything_is_asked(self):
+        asked: list = []
+        for url in ("http://someone:hunter2@localhost:1234/v1", "http://someone:hunter2@localhost/v1",
+                    "http://hunter2@localhost:1234/v1", "http://someone:hunter2/more@localhost:1234/v1"):
+            with self.subTest(url):
+                with self.assertRaisesRegex(m.InventoryError, "not supported") as caught:
+                    m.list_models(url, lambda *a: asked.append(a) or {"data": []})
+                self.assertNotIn("hunter2", str(caught.exception))
+        self.assertEqual(asked, [])
+
+    def test_the_real_http_function_never_gets_to_quote_a_password(self):
+        # With no port, `urllib` puts what follows the first ":" into its error. No network: it never gets that far.
         with self.assertRaises(m.InventoryError) as caught:
-            m.list_models("http://someone:hunter2@localhost:1234/v1", http)
-        self.assertIn("***@localhost:1234", str(caught.exception))
+            m.list_models("http://someone:hunter2@127.0.0.1/v1", m.urllib_http)
         self.assertNotIn("hunter2", str(caught.exception))
 
     def test_an_unexpected_shape_is_an_error(self):

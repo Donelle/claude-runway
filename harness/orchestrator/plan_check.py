@@ -201,7 +201,7 @@ def main(argv: Optional[list] = None, *, env: Optional[Mapping[str, str]] = None
     except (ConfigError, ValueError, memory.InventoryError) as exc:  # BudgetError and PlanError are ValueErrors
         out(f"error: {exc}")
         return EXIT_CANNOT_RUN
-    out(f"LM Studio: {memory.display_url(base_url)}")
+    out(f"LM Studio: {base_url}")  # the survey has refused one that holds a password
     out(describe_preview(inventory, stage_names, plan, args.reviews))
     if not args.apply:
         out("preview only: nothing was loaded")
@@ -234,15 +234,22 @@ def main(argv: Optional[list] = None, *, env: Optional[Mapping[str, str]] = None
         return code
 
     report = driver.close()  # already closed on leaving the block: this returns that report
-    carried = [entry["model"] for entry in models.read_record(record)
-               if entry["event"] == "loaded" and entry["model"] != demand.caller]
-    carried_bytes = sum(inventory.need_estimates[model].bytes for model in carried)
-    out(f"\nloads carried out (without the calling model): {len(carried)}, {memory.gib(carried_bytes)}; "
-        f"the preview planned {plan.loads}, {memory.gib(plan.bytes_loaded)}")
-    # Only a run that went all the way is held to the preview: a stopped or failed one was cut short.
-    if code == EXIT_FINE and (len(carried), carried_bytes) != (plan.loads, plan.bytes_loaded):
-        out("MISMATCH: the loads differ from the preview")
-        code = EXIT_MISMATCH
+    try:
+        entries = models.read_record(record)
+    except OSError as exc:
+        # The rest still has to be said: above all, what is loaded now.
+        out(f"\ncould not read the run's record back, so its loads cannot be compared with the preview ({exc})")
+        if code == EXIT_FINE:
+            code = EXIT_CANNOT_RUN
+    else:
+        carried = [entry["model"] for entry in entries if entry["event"] == "loaded" and entry["model"] != demand.caller]
+        carried_bytes = sum(inventory.need_estimates[model].bytes for model in carried)
+        out(f"\nloads carried out (without the calling model): {len(carried)}, {memory.gib(carried_bytes)}; "
+            f"the preview planned {plan.loads}, {memory.gib(plan.bytes_loaded)}")
+        # Only a run that went all the way is held to the preview: a stopped or failed one was cut short.
+        if code == EXIT_FINE and (len(carried), carried_bytes) != (plan.loads, plan.bytes_loaded):
+            out("MISMATCH: the loads differ from the preview")
+            code = EXIT_MISMATCH
     try:
         after = loaded_now()
     except memory.InventoryError as exc:

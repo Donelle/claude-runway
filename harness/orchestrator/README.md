@@ -45,7 +45,7 @@ A skipped stage, a failed load and a model something else loaded all go through 
 | LM Studio answers a load with an error | Unloads its other models and tries that one alone, once. If that works, it never holds that set together again; if not, that model's reviewers are "could not load" and the run goes on (the run stops if it is the calling model) |
 | A load gets no answer: a timeout or a dropped connection, a gateway's 408, 502 or 504 included | Does not ask again, since LM Studio may still be carrying it out and a second request could load a second copy. That model's reviewers are "could not load" (the run stops if it is the calling model), and at the end it is reported as "may be left loaded" even if it never turned up |
 | A model whose load failed turns out to be loaded, then or later in the run | Reports it as "may be left loaded" and does not unload it, since nothing shows the run loaded it |
-| An unload fails | Loads nothing on top of it |
+| An unload fails | Counts the model as still loaded, so its memory is never taken as free: beside it, loads only what still fits in the budget, and with no budget no other reviewer model. A calling model that is lost is still loaded again (within the budget, when there is one). The model's own work goes on, and the unload is tried again when the run ends |
 | No room is left for a reviewer | Reports that reviewer unavailable; nothing is loaded over the budget |
 
 ## Preview a plan, or try it out
@@ -59,7 +59,8 @@ A skipped stage, a failed load and a model something else loaded all go through 
 On Windows use `.venv\Scripts\python.exe`. `REVIEWERS_FILE` is in the codebase-reviewer's own format
 (`libs/codebase_reviewer_config_lib.py`); a `harness/live-tests/configs/*.json` file is not one, because of its `stages`
 key. Model ids are the ones `lms ls` shows. `--reviews N` only changes the session counts printed. `--lmstudio-url`
-defaults to `CLAUDE_RUNWAY_LMSTUDIO_URL`.
+defaults to `CLAUDE_RUNWAY_LMSTUDIO_URL`. A URL with a user name or password in it (an `@`) is refused before anything
+is asked of it: nothing here signs in with them, and an error message could repeat the password.
 
 A **preview** asks LM Studio what it has and asks `lms` for estimates. It loads nothing and sends no model a request. It
 shows each load and unload and, under each, the model checks and the number of review sessions that run while that set of

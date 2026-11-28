@@ -16,6 +16,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
@@ -287,6 +288,26 @@ class PlanCheck(unittest.TestCase):
                 self.assertEqual(self.run_it(*arguments, env=env), 2, self.text)
                 self.assertIn(words, self.text)
         self.assertEqual(self.studio.history, [])
+
+    def test_a_url_with_a_password_is_refused_and_nothing_is_asked_loaded_or_written(self):
+        asked: list = []
+        self.studio.before_request = lambda method, url, body: asked.append(url)
+        url = "http://admin:hunter2@localhost:1234/v1"
+        self.assertEqual(self.run_it("--memory-gb", "32", "--apply", "--lmstudio-url", url), 2, self.text)
+        self.assertIn("not supported", self.text)
+        self.assertNotIn("hunter2", self.text)
+        self.assertEqual((asked, self.record.exists()), ([], False))
+
+    def test_a_record_that_cannot_be_read_back_does_not_stop_the_end_from_being_checked(self):
+        for finish_reasons, code in (({}, 2), ({"llama": "length"}, 1)):  # a failed check stays a failed check
+            with self.subTest(code=code):
+                self.setUp()
+                self.studio.finish_reasons = finish_reasons
+                unreadable = PermissionError(13, "Permission denied")
+                with mock.patch.object(plan_check.models, "read_record", side_effect=unreadable):
+                    self.assertEqual(self.run_it("--memory-gb", "32", "--apply"), code, self.text)
+                self.assertIn("could not read the run's record back", self.text)
+                self.assertIn("at the end, as before it started: nothing", self.text)
 
     def test_a_bad_or_missing_reviewers_file(self):
         for content in ("{not json", json.dumps({"reviewers": []}), None):

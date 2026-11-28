@@ -28,7 +28,6 @@ import shutil
 import subprocess
 import sys
 import urllib.error
-import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -93,13 +92,17 @@ class PlanRefused(Exception):
         self.problems = list(problems)
 
 
-def display_url(url: str) -> str:
-    """`url` safe to print: a user name and password in it become `***`."""
-    parts = urllib.parse.urlsplit(url)
-    _userinfo, at, host = parts.netloc.rpartition("@")
-    if not at:
-        return url
-    return urllib.parse.urlunsplit(parts._replace(netloc=f"***@{host}"))
+def check_url(base_url: str) -> None:
+    """Raises InventoryError for an LM Studio URL with a user name or password in it, in words that do not repeat it.
+
+    `urllib` does not sign in with them (they only travel in the address), while its errors and the model loader's can carry
+    the password into the output and the run's record: with no port in the URL, the first request's error quotes it; through
+    an HTTP proxy the requests work, so a later error holds the whole address. So nothing is asked of such a URL, and no
+    error has to be cleaned. Any "@" counts: a password with a "/" left unencoded in it does not parse as one."""
+    if "@" in base_url:
+        raise InventoryError('the LM Studio URL has an "@" in it, as one with a user name or password does. These are not '
+                             "supported: nothing signs in with them, and an error could repeat the password. Take them out "
+                             "of --lmstudio-url or CLAUDE_RUNWAY_LMSTUDIO_URL.")
 
 
 def gib(count: Optional[int]) -> str:
@@ -221,17 +224,21 @@ def _positive_int(value: object) -> Optional[int]:
 def list_models(base_url: str, http: Http = urllib_http) -> dict:
     """Every model LM Studio has downloaded, by id. Which are loaded comes from its `/api/v0/models` (what the reviewer's own
     loader reads); file sizes come from `/api/v1/models`, matched by exactly the same id. A size that cannot be had is left
-    unknown, never borrowed from another build of the model, which can be twice the size. Raises InventoryError."""
+    unknown, never borrowed from another build of the model, which can be twice the size. Raises InventoryError.
+
+    It is the first request of a survey and of every pass of the model driver, ahead of anything the model loader asks, so
+    it is also where a URL that must not be used is refused."""
+    check_url(base_url)
     root = rest_root(base_url)
     try:
         payload = http("GET", f"{root}/api/v0/models", None, LIST_TIMEOUT_SECONDS)
     except Exception as exc:
         raise InventoryError(
-            f"cannot list LM Studio's models at {display_url(root)} ({error_detail(exc)}); is LM Studio's server running?"
+            f"cannot list LM Studio's models at {root} ({error_detail(exc)}); is LM Studio's server running?"
         ) from exc
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
-        raise InventoryError(f"LM Studio's model list at {display_url(root)} has an unexpected shape")
+        raise InventoryError(f"LM Studio's model list at {root} has an unexpected shape")
     sizes: dict = {}
     try:
         detailed = http("GET", f"{root}/api/v1/models", None, LIST_TIMEOUT_SECONDS)
