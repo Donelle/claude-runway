@@ -20,6 +20,7 @@ import threading
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
@@ -610,6 +611,90 @@ class ARefusedLoadThatIsThereAfterAll(unittest.TestCase):
 
         _run, report = self.refused_twice(gone)
         self.assertIn("may be left loaded", report.left["llama"])
+
+
+class AModelListAnsweredWithAServerError(unittest.TestCase):
+    """A real LM Studio answered HTTP 500 to a list asked for just as a load started, and was well again a moment later."""
+
+    def setUp(self):
+        patched = mock.patch("time.sleep")
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    @staticmethod
+    def errors(studio, times):
+        """The next `times` requests for the model list are answered with HTTP 500. Returns how many are still to come."""
+        left = [times]
+
+        def before(method, url, body):
+            if method == "GET" and url.endswith("/api/v0/models") and left[0]:
+                left[0] -= 1
+                raise fake.http_error(500, b"Internal Server Error")
+
+        studio.before_request = before
+        return left
+
+    def test_on_the_look_before_a_load_it_is_not_taken_for_a_refused_load(self):
+        run = Run(self, budget=32)
+        armed: list = []
+
+        def arm(message):
+            if message.startswith("loading llama") and not armed:  # the loader looks next, and then loads
+                armed.append(self.errors(run.studio, 1))
+
+        run.on_event = arm
+        driver = run.driver()
+        with driver:
+            remaining = run.remaining()
+            driver.prepare(remaining)
+            self.assertEqual(run.studio.unloads(), [])  # nothing was moved out of llama's way
+            run.work(driver, remaining)
+        self.assertEqual(armed, [[0]])  # the error was given
+        self.assertEqual(run.studio.loads(), ["gemma", "deepseek", "llama"])
+        self.assertFalse([e for e in run.events if "trying once more" in e or "hold them together" in e])
+        self.assertEqual((run.studio.loaded_ids(), driver.close().left, run.unavailable), (set(), {}, {}))
+        run.safe()
+
+    def test_on_the_runs_own_look_the_run_goes_on(self):
+        run = Run(self, budget=21)
+        driver = run.driver()
+        with driver:
+            remaining = run.remaining()
+            driver.prepare(remaining)
+            left = self.errors(run.studio, 2)
+            run.work(driver, remaining)
+        self.assertEqual((left, run.unavailable, driver.close().left), ([0], {}, {}))
+        self.assertEqual(run.studio.loaded_ids(), set())
+        run.safe()
+
+    def test_right_after_an_unanswered_load_the_run_goes_on_and_does_not_ask_for_the_load_again(self):
+        run = Run(self, ONE_TO_LOAD, budget=32)
+        run.studio.load_faults["llama"] = ["no-answer"]
+        armed: list = []
+
+        def arm(method, url, body):
+            if method == "POST" and url.endswith("/api/v1/models/load") and body["model"] == "llama":
+                armed.append(self.errors(run.studio, 1))  # for the look that follows the failed request
+
+        run.studio.before_request = arm
+        driver = run.driver()
+        with self.assertRaises(m.CheckFailed), driver:
+            driver.prepare(run.remaining())
+        self.assertEqual(armed, [[0]])
+        self.assertEqual(run.studio.requested.count("llama"), 1)
+        self.assertIn("never answered", driver.close().left["llama"])
+        run.safe()
+
+    def test_one_that_goes_on_answering_errors_still_stops_the_run(self):
+        run = Run(self, budget=32)
+        driver = run.driver()
+        with self.assertRaisesRegex(m.DriverError, "HTTP 500"), driver:
+            remaining = run.remaining()
+            driver.prepare(remaining)
+            self.errors(run.studio, 1000)
+            run.work(driver, remaining)
+        self.assertEqual(run.studio.loaded_ids(), set())  # what the run loaded is still unloaded
+        run.safe()
 
 
 class UnloadsThatFail(unittest.TestCase):

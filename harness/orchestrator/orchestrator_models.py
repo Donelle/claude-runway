@@ -620,7 +620,7 @@ class ModelDriver:
         def http(method: str, url: str, body: Optional[dict], timeout: float) -> object:
             if url.endswith(_LOAD_PATH):
                 asked.append(url)  # the loader looks first, and when that look fails it has asked for nothing
-            return self._http(method, url, body, timeout)
+            return memory.listing_retried(self._http)(method, url, body, timeout)  # retries that look, never the load
 
         loader = ModelLoader(self._base_url, http=http)
         self._loading = model  # not cleared by an interrupt, so that `close` reports it

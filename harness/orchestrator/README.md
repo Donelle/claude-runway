@@ -47,6 +47,7 @@ A skipped stage, a failed load and a model something else loaded all go through 
 | A model whose load failed turns out to be loaded, then or later in the run | Reports it as "may be left loaded" and does not unload it, since nothing shows the run loaded it |
 | An unload fails | Counts the model as still loaded, so its memory is never taken as free: beside it, loads only what still fits in the budget, and with no budget no other reviewer model. A calling model that is lost is still loaded again (within the budget, when there is one). The model's own work goes on, and the unload is tried again when the run ends |
 | No room is left for a reviewer | Reports that reviewer unavailable; nothing is loaded over the budget |
+| LM Studio answers a request for its model list with a server error (HTTP 5xx) | Asks for the list again, up to three times in all, half a second apart, before treating the request as failed. Only the list is asked for again this way: a load or an unload is not |
 
 ## Preview a plan, or try it out
 
@@ -100,10 +101,13 @@ another source would win.
 - **Nothing measures what other programs use**, and the estimates do not show what concurrent requests cost.
 - **A failed load is a weak safety net.** The driver reacts to a load LM Studio refuses. An over-committed Mac may swap
   instead of refusing.
-- **A load that got no answer may still be running** when the run asks for the next one. Its memory is not set aside, so
-  the two can pass the budget together until the run's next look finds it and counts it. Whether LM Studio does finish a
-  load whose request was abandoned has not been seen: in two Ctrl+C tests the model had not appeared 30 seconds later.
-- **Another program can load a model** between the driver's look and its load.
+- **A load that got no answer might still be running** when the run asks for the next one. Its memory is not set aside, so
+  such a load and the next one could pass the budget together until the run's next look finds it and counts it. This was
+  decided after a test: LM Studio on a MacBook cancelled every load whose client gave up and closed the connection (see
+  "Checked for real"). It cannot cancel what it does not see: behind a gateway that holds its own connection open, or
+  after a network break that LM Studio does not notice, expect the load to go on. Neither has been tested.
+- **Another program can load a model** between the driver's look and its load. While that load is running, the model is
+  not counted: LM Studio lists it as `loading`, and the driver counts only `loaded`.
 - If you unload and reload, while a run is going, a model that the run had loaded, the run may still treat it as its own.
 
 ## What a killed run leaves behind
@@ -137,5 +141,37 @@ use when the next began (30, then 30, then 476 MiB at the start of each).
   loaded model, exited 3 and reported the interrupted model as "may be left loaded". That model did not appear in
   `lms ps` in the 30 seconds afterwards.
 - **Not checked for real** (tested with a fake only): a load that LM Studio refuses, which means over-committing a machine
-  on purpose, so how it answers one has not been seen (the driver takes an HTTP error reply as a refusal); and a load that
-  gets no answer. Anything on **Windows** is not done yet.
+  on purpose, so how it answers one has not been seen (the driver takes an HTTP error reply as a refusal); and a load
+  whose answer is lost while LM Studio sees the connection as still open. Anything on **Windows** is not done yet.
+
+### A load the client gives up on
+
+The same day and machine, LM Studio 0.4.29+2. A load request was given a short client timeout, so that the connection
+closed while the load was under way.
+
+| Model | Client gave up after | A load left to finish |
+| :-- | :-- | :-- |
+| `meta-llama-3.1-8b-instruct` | 0.2, 1.0, 2.4 and 2.5 s | about 3 to 5 s (23 s the first time that day) |
+| `google/gemma-4-e4b` | 2.0 and 3.8 s | about 4.4 to 5.2 s |
+| `deepseek-r1-distill-qwen-7b`, through the driver | 1.5 s | about 3 to 3.6 s |
+
+- For all seven, LM Studio's server log said `Model load request cancelled by client disconnect`, and the model was not
+  seen loaded afterwards: watched until 45 s after each of the first six requests, and for the seventh through the run and
+  for 45 s after it.
+- Through the driver (`plan_check.py --apply` with only that one load's timeout shortened): one request for that model
+  and no second, the next model loaded after the cancel, the model reported as "may be left loaded", and nothing loaded at
+  the end.
+- Not tried: giving up in the last half second or so of a load, or deliberately during a slow one like that first load.
+- While a load runs, `lms ps` lists the model from the start, as `idle`, so that does not show it has finished. LM
+  Studio's `/api/v0/models` says `loading` (from about 0.2 s), then `loaded`.
+
+### A model list answered with HTTP 500
+
+In that test, LM Studio answered HTTP 500 to a list asked for just as a load started, during 2 of 4 loads that were
+watched closely. Before the list was asked for again, one such answer would stop the run, and one given to the loader's
+look before a load was taken for a refused load (against the fake: seven loads instead of three, and a wrong lesson that
+two models cannot be held together). With the retry, on the same machine:
+
+- 12 loads with the list asked for over and over: LM Studio gave HTTP 500 seven times, and the list never failed to be
+  read (1,680 reads).
+- `plan_check.py --apply` at 21 GiB: 4 loads, as previewed, every model check passed, and nothing loaded at the end.

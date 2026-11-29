@@ -11,7 +11,9 @@ Stdlib-only (unittest, no pytest).
 import subprocess
 import sys
 import unittest
+import urllib.error
 from pathlib import Path
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
@@ -225,6 +227,57 @@ class ListingModels(unittest.TestCase):
 
         with self.assertRaisesRegex(m.InventoryError, "at http://localhost:1234 .*connection refused"):
             m.list_models(URL, http)
+
+    @staticmethod
+    def answering(*answers):
+        """An `http` that raises or returns each of `answers` in turn for the model list, the last one from then on."""
+        asked: list = []
+
+        def http(method, url, body, timeout):
+            if url.endswith("/api/v1/models"):
+                return {"models": []}
+            asked.append((method, url))
+            answer = answers[min(len(asked), len(answers)) - 1]
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        return http, asked
+
+    def test_a_server_error_is_asked_again_after_a_pause(self):
+        http, asked = self.answering(fake.http_error(500), fake.http_error(503), {"data": [{"id": "a"}]})
+        with mock.patch("time.sleep") as sleep:
+            self.assertEqual(list(m.list_models(URL, http)), ["a"])
+        self.assertEqual(len(asked), 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(0.5), mock.call(0.5)])
+
+    def test_a_server_error_every_time_is_given_up_on_after_three(self):
+        http, asked = self.answering(*(fake.http_error(500, b"Internal Server Error") for _ in range(3)))
+        with mock.patch("time.sleep"), self.assertRaisesRegex(m.InventoryError, "HTTP 500: Internal Server Error"):
+            m.list_models(URL, http)
+        self.assertEqual(len(asked), 3)
+
+    def test_any_other_failure_is_not_asked_again(self):
+        for failure in (fake.http_error(404), OSError("connection refused"), TimeoutError("timed out")):
+            with self.subTest(repr(failure)):
+                http, asked = self.answering(failure)
+                with self.assertRaises(m.InventoryError):
+                    m.list_models(URL, http)
+                self.assertEqual(len(asked), 1)
+
+    def test_only_the_list_is_ever_asked_for_again(self):
+        for method, path in (("POST", "/api/v1/models/load"), ("POST", "/api/v1/models/unload"),
+                             ("POST", "/v1/chat/completions"), ("GET", "/api/v1/models")):
+            with self.subTest(path):
+                asked: list = []
+
+                def http(method, url, body, timeout, asked=asked):
+                    asked.append(url)
+                    raise fake.http_error(500)
+
+                with mock.patch("time.sleep"), self.assertRaises(urllib.error.HTTPError):
+                    m.listing_retried(http)(method, "http://localhost:1234" + path, None, 1.0)
+                self.assertEqual(len(asked), 1)
 
     def test_a_url_with_a_user_name_or_password_is_refused_before_anything_is_asked(self):
         asked: list = []

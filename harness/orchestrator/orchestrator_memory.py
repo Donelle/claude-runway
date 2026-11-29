@@ -27,6 +27,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -65,6 +66,11 @@ LMS_SOURCE = "lms estimate"
 
 COMMAND_TIMEOUT_SECONDS = 60
 LIST_TIMEOUT_SECONDS = 15.0
+LIST_PATH = "/api/v0/models"  # the list that says which models are loaded
+# How often that list is asked for while LM Studio answers with a server error (HTTP 5xx), and the pause before each new
+# try. A real LM Studio answered 500 to a list asked for just as a load started, and was well again a moment later.
+LIST_ATTEMPTS = 3
+LIST_RETRY_PAUSE_SECONDS = 0.5
 
 # (method, url, json body or None, timeout seconds) -> parsed JSON. The shape `ModelLoader` takes, so one fake serves both.
 Http = Callable[[str, str, Optional[dict], float], object]
@@ -127,6 +133,24 @@ def error_detail(exc: BaseException) -> str:
             body = ""
         return f"HTTP {exc.code}" + (f": {display_safe(body)}" if body.strip() else "")
     return display_safe(str(exc)) or type(exc).__name__
+
+
+def listing_retried(http: Http) -> Http:
+    """`http`, except that a request for the model list that LM Studio answers with a server error is made again. Only that
+    one: it changes nothing, so asking twice is safe. Everything else, a load above all, is sent once. Without this, one
+    such answer ends the run, and on the loader's look before a load it passes for a refused load."""
+    def ask(method: str, url: str, body: Optional[dict], timeout: float) -> object:
+        attempts = LIST_ATTEMPTS if method == "GET" and url.endswith(LIST_PATH) else 1
+        for _ in range(attempts - 1):
+            try:
+                return http(method, url, body, timeout)
+            except urllib.error.HTTPError as exc:
+                if exc.code < 500:
+                    raise
+            time.sleep(LIST_RETRY_PAUSE_SECONDS)
+        return http(method, url, body, timeout)  # the last try: whatever it raises is the answer
+
+    return ask
 
 
 def run_command(command: list, timeout: float) -> Optional[subprocess.CompletedProcess]:
@@ -231,7 +255,7 @@ def list_models(base_url: str, http: Http = urllib_http) -> dict:
     check_url(base_url)
     root = rest_root(base_url)
     try:
-        payload = http("GET", f"{root}/api/v0/models", None, LIST_TIMEOUT_SECONDS)
+        payload = listing_retried(http)("GET", f"{root}{LIST_PATH}", None, LIST_TIMEOUT_SECONDS)
     except Exception as exc:
         raise InventoryError(
             f"cannot list LM Studio's models at {root} ({error_detail(exc)}); is LM Studio's server running?"
