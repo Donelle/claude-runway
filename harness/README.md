@@ -28,9 +28,9 @@ their fixtures without LM Studio; without it they run the stage.
 
 `pi/pi_driver.py` runs Pi (a coding agent) in a throwaway Docker container, gives it the reviewer's MCP server and asks it to call the `review` tool on a change of the `harness-live-tests` branch (below), so the path a real caller takes is tested and not only the libraries. One run is one session of one review type (reasoning, verifier or classifier). It caps turns, tool calls and time, leaves `~/.claude` and `~/.pi` untouched, and writes nothing in the checkout except the harness database, `live-tests/logs/db/` (and a `--log` file you ask for). `pi/score_run.py` scores a reasoning run's output against the branch's answer key. `orchestrator/shared_db_check.py` checks that containers can share that database on this machine. See [pi/README.md](pi/README.md).
 
-## Which models to load, and when: `orchestrator/`
+## Every reviewer in its own session: `orchestrator/`
 
-The first part of an orchestrator that will run every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget, and `orchestrator/plan_check.py` previews that plan on this machine or tries it out with no review sessions. It runs no reviews yet. See [orchestrator/README.md](orchestrator/README.md).
+Two of the three parts of an orchestrator that will run every reviewer in its own Pi session. The first plans which LM Studio models to load, when, and which can stay loaded, within a memory budget; `orchestrator/plan_check.py` previews that plan on this machine or tries it out with no review sessions. The second runs each review's sessions in order, combines each stage's results and applies the failure rules, given a function that runs one session. No command runs a review with it yet. See [orchestrator/README.md](orchestrator/README.md).
 
 ## Checks to run: `live-tests/`
 
