@@ -1,9 +1,9 @@
 # The harness orchestrator
 
 The code that will run every reviewer of a codebase-reviewer config in its own Pi session and combine the results. It is
-being built in three parts. **Two exist today: planning and loading the models, and running a review's sessions and
-combining their results.** The commands to run, watch and stop a test are not here yet, so nothing here runs a real
-review session.
+being built in three parts. **Two are complete: planning and loading the models, and running a review's sessions and
+combining their results.** Of the third, run control is here; config loading, reports and the commands to run, watch and
+stop a test are not, so no command here runs a real review session yet.
 
 A development tool, not product code: CI does not lint or type-check `harness/`. The tests for this folder
 (`tests/test_harness_orchestrator_*.py`) need no LM Studio, `lms`, Docker or network.
@@ -16,6 +16,7 @@ A development tool, not product code: CI does not lint or type-check `harness/`.
 | `plan_check.py` | Previews a plan on this machine, and can try it out with no review sessions. |
 | `orchestrator_combine.py` | Whether a session's result can be used, and one stage's usable results merged into one. Pure. |
 | `orchestrator_pipeline.py` | Runs each review's sessions in order, passes findings between stages, saves what they gave. |
+| `orchestrator_control.py` | One run per machine, its folder and state, stopping it, and when the harness database may be read. |
 | `shared_db_check.py` | Checks that several containers can record into one reviewer database (see `../pi/README.md`). |
 
 ## Running a review's sessions
@@ -93,8 +94,49 @@ Under the findings folder the caller gives, in a folder per review:
 
 The combined results are returned to the caller. No report is written yet.
 
-None of this has run with real sessions, Docker or LM Studio: the tests use the review tool itself with only the model
-calls stubbed.
+The tests use the review tool itself with only the model calls stubbed. With real sessions, the pipeline has only run its
+reasoning stage (see "Run control, checked for real"); **verification and classification have not run for real.**
+
+## Controlling a run
+
+`orchestrator_control.py` is what sits around the pipeline. No command uses it yet.
+
+- **One run per machine.** An OS file lock at `~/.claude/claude-runway/harness-orchestrator.lock`, which the OS drops if
+  the process dies. A file beside it names the active run's folder.
+- **A run's folder** (`<date-time>-<name>`) holds `state.json`, `models.jsonl` (the model record), `findings/` and a stop
+  request when there is one.
+- **Stopping.** `stop_run` writes the request into the active run's folder and waits for the lock to be freed.
+  `run_controlled` runs the work in a worker thread while the main thread watches for the request. Ctrl+C, `SIGTERM` and
+  (not on Windows) `SIGHUP` set the same stop signal; a second Ctrl+C does not interrupt the cleanup. A stop during a
+  model load takes effect when the load returns.
+- **Sessions must be started with `pi_driver.spawn_isolated`.** Otherwise a terminal's Ctrl+C also reaches the `docker`
+  client, which exits at once, often before the session sees the stop: on macOS, 2 of 5 stopped sessions were then judged
+  failed. With it, 5 of 5 were judged stopped.
+- **The harness database is read only when nothing suggests a container may still be writing it:** every session
+  returned a result that confirms its container is gone (a session that raised is a doubt, since no result came back;
+  one that never started is not), and Docker lists no `claude-runway-pi-` or `claude-runway-db-check-` container. Then
+  its integrity is checked and each session's record is matched by run id and review ID. It is never written or created.
+- **"Complete" means clean.** A run whose reviews are complete is incomplete when a model may be left loaded, a record is
+  missing or under another review ID, the integrity check fails or the database could not be read. Exit codes: 0
+  complete, 1 incomplete, 2 could not start, 3 stopped.
+- **A killed run** leaves its state saying `running`. `dead_runs` names the models loaded now that such a run may have
+  left. Its containers stay until their own time limit. Nothing is removed or unloaded for you.
+
+### Run control, checked for real
+
+2026-11-28, MacBook (Apple M5 Max, 48 GiB), Docker 29.9.3. A temporary script bound `change-6` to `run_review`: two
+reasoning reviewers and the calling model, all `google/gemma-4-e4b` (MLX, 4-bit), two sessions at once.
+
+| Run | Result |
+| :-- | :-- |
+| Left to finish | Incomplete, exit 1: one session was usable; the other's `review` call hit the model's output token limit. Database read, integrity ok, the usable session's record matched and the other was "unconfirmed" |
+| `stop_run` from another process, two sessions running | Both judged stopped, exit 3; no container left and the model unloaded 1.5 s after the request |
+| `stop_run` during the model load | The load finished, no session started, the model was unloaded; exit 3 |
+| Ctrl+C (typed into a pseudo-terminal), a second model loaded by hand first | Both judged stopped, exit 3; only the run's model was unloaded |
+| `kill -9` with two sessions running | The lock was freed; both containers and the model stayed; `dead_runs` named the model; the database check refused to read while the containers were listed |
+
+Not checked for real: several different models in one run, verification and classification, a failed save, an unexpected
+error, a second Ctrl+C during cleanup, `SIGTERM`, a hangup, and anything on Windows.
 
 ## Why plan the loads
 
