@@ -25,6 +25,10 @@ returns the driver's `RunResult`. It is not told which change a review is of or 
 those. A review's stages run in order (reasoning, then verification and classification, as selected); reviews are
 independent. A selection with no reasoning stage is refused, since starting from fixed findings is not built yet.
 
+The demand it is given (what each stage needs loaded, which the model driver plans from) must be the one made from the
+same reviewers file: one with a reviewer of a stage missing, added or out of order is refused. **A demand that leaves out
+a whole stage is accepted**, because that is how stages are selected, so the caller has to mean it.
+
 - **Each session** gets a reviewers file with that one reviewer as written, but `loadOnDemand: false` (the model driver
   loads the models, so the review tool in the container only checks), and the rubric. A verifier or classifier session
   also gets its stage's findings file.
@@ -50,15 +54,19 @@ usable, for one, the classifier is skipped here.) Two things are needed for the 
   a changed file), because the tool drops a finding whose quoted code is not there even when no verifier is active.
 
 A line number above what a findings file allows (a model can invent one) is lowered to the limit, so that it does not
-fail every verifier.
+fail every verifier. **This is the one exception to the match:** two findings of one file and class whose line ranges are
+apart only above the limit overlap once lowered, so the merged reasoning findings hold one, with the other claim as its
+alternate, where the tool lists two. A verifier gets the lowered numbers either way, and checks each claim.
 
 ### When a reviewer fails
 
 **A session can pass while its reviewer failed**, so each result is looked into. A reviewer failed when its session
 could not run or did not pass; saved no results file of its stage, or more than one (nothing says which call was the
 review); saved one for another review; has an `error` in its entry, or no entry when there was something to check; sent
-requests and got no readable reply; or saved data of the wrong shape. A classifier whose results list other findings
-than it was given failed too. A failed reviewer's output is saved and not combined. No session is retried.
+requests and got no readable reply; or saved data of the wrong shape, two entries for the reviewer included. A
+classifier failed too when its results list other findings than it was given, or an answer does not rate each rubric
+entry once (an entry left out would count as 0, "does not fit"). A failed reviewer's output is saved and not combined.
+No session is retried.
 
 | What happened | Later stages | Run |
 | :-- | :-- | :-- |
@@ -79,7 +87,8 @@ saved. If the driver's checks before the first session fail, nothing runs.
 Under the findings folder the caller gives, in a folder per review:
 
 - `sessions/<stage>-<position>-<reviewer>.json`: what the session was asked, its whole result and the verdict on it,
-  written as soon as it ends. A reviewer whose model could not be had ran no session, so it has no file.
+  written as soon as it ends. When an unexpected error ends the run, the sessions still running are stopped, waited for
+  and saved too. A reviewer whose model could not be had ran no session, so it has no file.
 - `verifier-input.json` and `classifier-input.json`: what each of those stages was given.
 
 The combined results are returned to the caller. No report is written yet.

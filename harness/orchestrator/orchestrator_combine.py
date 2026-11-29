@@ -104,12 +104,14 @@ class StageResult:
 
 
 def judge_session(stage: str, reviewer: str, review_id: str, result: Any, *, error: Optional[str] = None,
-                  stop_asked: bool = False, given: Optional[Sequence] = None) -> SessionVerdict:
+                  stop_asked: bool = False, given: Optional[Sequence] = None,
+                  rubric: Optional[Sequence[str]] = None) -> SessionVerdict:
     """Whether `reviewer`'s `stage` session gave a result that can be combined.
 
     `result` is the driver's `RunResult` (used by its shape); None when the session runner raised, and `error` then says
-    what it raised. `given` is the findings a classifier session was given: its answers refer to them by position, so a
-    results file that lists others cannot be used."""
+    what it raised. For a classifier session, `given` is the findings it was given (its answers refer to them by position,
+    so a results file that lists others cannot be used) and `rubric` the names of the rubric's entries (each answer has to
+    rate every one, once)."""
 
     def failed(reason: str) -> SessionVerdict:
         return SessionVerdict(reviewer, FAILED, reason)
@@ -136,7 +138,7 @@ def judge_session(stage: str, reviewer: str, review_id: str, result: Any, *, err
         section = files[0].get(stage)
         if not isinstance(section, dict):
             return failed(f"its results file has no {stage} section")
-        return _judge_section(stage, reviewer, _capped_section(section), given)
+        return _judge_section(stage, reviewer, _capped_section(section), given, rubric)
     except Exception as exc:  # the data comes out of a container: whatever shape it has, this reviewer alone fails
         return failed(f"its results do not have the expected shape ({type(exc).__name__}: {exc})")
 
@@ -153,7 +155,8 @@ def _why_not_passed(result: Any, status: int) -> str:
     return "; ".join(parts)
 
 
-def _judge_section(stage: str, reviewer: str, section: dict, given: Optional[Sequence]) -> SessionVerdict:
+def _judge_section(stage: str, reviewer: str, section: dict, given: Optional[Sequence],
+                   rubric: Optional[Sequence[str]]) -> SessionVerdict:
     """The rules that look inside the results: a session can pass while its reviewer failed."""
 
     def failed(reason: str) -> SessionVerdict:
@@ -198,6 +201,9 @@ def _judge_section(stage: str, reviewer: str, section: dict, given: Optional[Seq
         answers = classifier_answers(entry)
         _check_positions(answers, len(listed))
         for answer in answers.values():
+            # An entry left out would be averaged as 0, "does not fit", and one rated twice would be counted twice.
+            if rubric is not None and sorted(rating.entry for rating in answer.ratings) != sorted(rubric):
+                return failed("an answer does not rate each entry of the rubric once")
             for rating in answer.ratings:
                 if isinstance(rating.probability, bool) or not isinstance(rating.probability, (int, float)):
                     raise TypeError("a probability is not a number")
@@ -216,7 +222,11 @@ def _capped(finding: object) -> object:
     The reply parser takes any line number a model writes, and the all-in-one review passes it on in memory; reading it
     back from a file refuses one above the limit, which would fail every verifier over one invented number. Capping keeps
     the order of the two numbers, and where a quote occurs more than once the occurrence nearest the claim stays the same
-    for any real file."""
+    for any real file.
+
+    ONE EXCEPTION to matching the all-in-one review: two findings of one file and class whose ranges are apart only above
+    the limit come to overlap once capped, so the merged reasoning findings hold one (the other claim kept as its
+    alternate) where the tool lists two. The verifier gets capped numbers either way, and checks each claim."""
     if not isinstance(finding, dict):
         return finding  # left for the reader to refuse
     capped = dict(finding)

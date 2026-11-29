@@ -22,8 +22,8 @@ WHAT IT HOLDS TO:
   * No session starts after the stop signal. Running sessions are given the same signal.
   * No session is retried.
   * Each session's result is saved as soon as it ends, whatever became of it.
-  * On an unexpected exception it sets the stop signal and waits for the running sessions before the exception goes on,
-    so no container is left running behind it.
+  * On an unexpected exception it sets the stop signal, waits for the running sessions and saves what each gave before
+    the exception goes on, so no container is left running behind it.
 
 SAVED FILES, under `<findings folder>/<review key>/`: `sessions/<stage>-<position>-<reviewer>.json` (what was asked for,
 the whole result and the verdict on it) and `verifier-input.json` and `classifier-input.json` (each stage's input).
@@ -50,6 +50,7 @@ from codebase_reviewer_config_lib import ConfigError, validate_reviewers  # noqa
 from reviewer_files_lib import findings_document  # noqa: E402
 
 import orchestrator_combine as combining  # noqa: E402
+import orchestrator_memory as memory  # noqa: E402
 import orchestrator_models as models  # noqa: E402
 
 # LM Studio runs this many requests at once for one model by default; more are queued.
@@ -93,8 +94,9 @@ ReaderFactory = Callable[[Review], Callable[[str], Optional[str]]]
 @dataclass(frozen=True)
 class ReviewResult:
     """What one review came to. `findings` are the reasoning stage's, merged. `verification` holds the review tool's
-    `Verified` items (all unchecked when there is no verifier stage) and None when verification has no result;
-    `classification` holds its `Classified` items, or None the same way."""
+    `Verified` items. With a classifier and no verifier stage they are all unchecked, and there are none when nothing was
+    left to classify. `classification` holds its `Classified` items. Either is None when nothing produced it, which
+    includes a stage skipped as nothing to check: the stage's outcome tells that from a failure."""
 
     review: Review
     stages: tuple  # a StageResult for every stage of the run, in order
@@ -133,7 +135,8 @@ def run_pipeline(reviews: Sequence[Review], reviewers_doc: dict, demand, driver,
 
     `reviewers_doc` is a reviewers file's content as written (`rubric` and `reviewers`; a `promptFile` in it is an
     absolute path) and `demand` is what `orchestrator_memory.demand_from_config` made of it, which is also the model
-    driver's. `on_event` is called with one line per event, only from this thread. `reader_for` is needed for a run with
+    driver's. A demand that has a reviewer of one of its stages missing, added or out of order is refused. One that
+    leaves out a whole stage is not: that is how stages are selected, so the caller must mean it. `on_event` is called with one line per event, only from this thread. `reader_for` is needed for a run with
     a classifier stage and no verifier stage, where the findings are grounded here.
 
     Raises ValueError for arguments that cannot work (nothing has run then), the model driver's CheckFailed and
@@ -169,7 +172,6 @@ class _ReviewState:
         self.pending: list = list(entries)
         self.verdicts: dict = {}  # position -> SessionVerdict, for the current stage
         self.size = len(entries)
-        self.running: set = set()  # positions
         self.input_file: Optional[Path] = None
         self.results: dict = {}  # stage index -> StageResult
         self.findings: tuple = ()
@@ -227,18 +229,25 @@ class _Pipeline:
     def _entries(self, doc: dict, config, demand) -> list:
         """For each stage, its reviewers in the review tool's own order (`demand.stages`), each with the reviewers file its
         session gets."""
+        # Compared both ways: a reviewer the demand left out would never run, and its review would still read as complete.
+        roles = tuple(stage.role for stage in demand.stages)
+        expected = memory.demand_from_config(config, demand.caller, roles).stages
+        if expected != demand.stages:
+            def listed(found) -> str:
+                return "; ".join(
+                    f"{stage.role}: " + ", ".join(f"{name!r} on {model!r}" for name, model in stage.reviewers)
+                    for stage in found)
+
+            raise ValueError(f"the demand was not made from this reviewers file: for its stages the file gives "
+                             f"[{listed(expected)}] and the demand has [{listed(demand.stages)}]")
         # The validated reviewers are in the file's order, one for each entry of it.
-        written = {reviewer.name: (reviewer, raw) for reviewer, raw in zip(config.reviewers, doc["reviewers"], strict=True)}
+        written = {reviewer.name: raw for reviewer, raw in zip(config.reviewers, doc["reviewers"], strict=True)}
         stages = []
         for stage in demand.stages:
             entries = []
             for position, (name, model) in enumerate(stage.reviewers, start=1):
-                reviewer, raw = written.get(name, (None, None))
-                if reviewer is None or not reviewer.active or stage.role not in reviewer.roles or reviewer.model != model:
-                    raise ValueError(f"the demand names an active {stage.role} reviewer {name!r} on {model!r} that the "
-                                     "reviewers file does not have")
                 # The containers neither load nor unload: the model driver does, so the review tool only checks.
-                entry = {**copy.deepcopy(raw), "loadOnDemand": False}
+                entry = {**copy.deepcopy(written[name]), "loadOnDemand": False}
                 session_file = {"rubric": copy.deepcopy(doc.get("rubric", [])), "reviewers": [entry]}
                 entries.append(_Entry(position, name, model, session_file))
             stages.append(entries)
@@ -336,25 +345,46 @@ class _Pipeline:
                     return
                 request = self._request(state, entry)
                 state.pending.remove(entry)
-                state.running.add(entry.position)
                 self.tell(f"{state.review.key}: {request.stage} {entry.name!r} started")
                 futures[pool.submit(self._call, request)] = (started, state, entry, request)
                 started += 1
 
-        fill()
-        while futures:
-            done, _waiting = wait(futures, return_when=FIRST_COMPLETED)
-            for future in sorted(done, key=lambda item: futures[item][0]):
-                _order, state, entry, request = futures.pop(future)
-                state.running.discard(entry.position)
-                before = self._remaining()
-                verdict = self._ended(state, entry, request, *future.result())
-                left = any(was - now for was, now in zip(before, self._remaining(), strict=True))
-                replan = replan or left or verdict.status == combining.FAILED
-            # With nothing running the model driver is asked again before anything else starts.
-            if futures and not replan:
-                fill()
+        try:
+            fill()
+            while futures:
+                done, _waiting = wait(futures, return_when=FIRST_COMPLETED)
+                for future in sorted(done, key=lambda item: futures[item][0]):
+                    # Raises what a runner raised that is not an Exception, while the session is still listed to be saved.
+                    answer = future.result()
+                    _order, state, entry, request = futures.pop(future)
+                    before = self._remaining()
+                    verdict = self._ended(state, entry, request, *answer)
+                    left = any(was - now for was, now in zip(before, self._remaining(), strict=True))
+                    replan = replan or left or verdict.status == combining.FAILED
+                # With nothing running the model driver is asked again before anything else starts.
+                if futures and not replan:
+                    fill()
+        except BaseException:
+            self.stop.set()
+            self._save_abandoned(futures)
+            raise
         return started > 0
+
+    def _save_abandoned(self, futures: dict) -> None:
+        """On the way out of an unexpected exception: waits for the sessions that were running and saves what each gave. None
+        of it is combined. A second interrupt during a wait goes through."""
+        for future, (_order, state, entry, request) in sorted(futures.items(), key=lambda item: item[1][0]):
+            wait([future])  # outside the `try`: an interrupt of this wait is not something the session raised
+            try:
+                ran, result, error = future.result()
+            except BaseException as exc:  # what the runner raised that is not an Exception
+                ran, result, error = True, None, f"{type(exc).__name__}: {exc}"
+            if not ran:
+                continue
+            try:
+                self._save_session(request, result, error, self._judge(state, entry, request, result, error))
+            except Exception as exc:  # the exception already on its way out must not be replaced by one from here
+                print(f"warning: could not save a session's result ({type(exc).__name__}: {exc})", file=sys.stderr)
 
     def _request(self, state: _ReviewState, entry: _Entry) -> SessionRequest:
         return SessionRequest(
@@ -375,12 +405,18 @@ class _Pipeline:
         if not ran:
             verdict = combining.SessionVerdict(entry.name, combining.STOPPED, "the run was stopped before it started")
         else:
-            verdict = combining.judge_session(
-                request.stage, entry.name, state.review.review_id, result, error=error, stop_asked=self.stop.is_set(),
-                given=state.given if request.stage == "classifier" else None)
+            verdict = self._judge(state, entry, request, result, error)
             self._save_session(request, result, error, verdict)
         self._record(state, entry, verdict)
         return verdict
+
+    def _judge(self, state: _ReviewState, entry: _Entry, request: SessionRequest, result: object,
+               error: Optional[str]) -> combining.SessionVerdict:
+        classifying = request.stage == "classifier"
+        return combining.judge_session(
+            request.stage, entry.name, request.review.review_id, result, error=error, stop_asked=self.stop.is_set(),
+            given=state.given if classifying else None,
+            rubric=[item.name for item in self.rubric] if classifying else None)
 
     def _record(self, state: _ReviewState, entry: _Entry, verdict: combining.SessionVerdict) -> None:
         why = "" if verdict.status == combining.USABLE else f": {verdict.reason}"
@@ -432,9 +468,11 @@ class _Pipeline:
         if following == "verifier":
             findings: tuple = state.findings
         else:
-            if done.stage == "reasoning" and state.findings:  # no verifier stage: ground here, as the review tool does
-                assert self.reader_for is not None  # checked before anything ran
-                verified, ungrounded = combining.ground_unverified(state.findings, self.reader_for(state.review))
+            if done.stage == "reasoning":  # no verifier stage: ground here, as the review tool does
+                verified, ungrounded = [], []
+                if state.findings:
+                    assert self.reader_for is not None  # checked before anything ran
+                    verified, ungrounded = combining.ground_unverified(state.findings, self.reader_for(state.review))
                 state.verification, state.ungrounded = tuple(verified), tuple(ungrounded)
             given, found = combining.classification_inputs(state.verification or ())
             state.given, state.statuses = tuple(given), tuple(found)

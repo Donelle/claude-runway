@@ -8,12 +8,14 @@ with the all-in-one review of the same config and the same replies. Tests of the
 """
 
 import copy
+import io
 import json
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
@@ -491,6 +493,19 @@ class WhatEndsEarly(Base):
         self.assertEqual(len(review.verification), 1)
         self.assertIsNone(review.classification)
 
+    def test_a_classifier_that_leaves_out_a_rubric_entry_failed(self):
+        def before(request, stop):
+            if request.reviewer == "c1":
+                result = self.sessions.review(request)
+                del result.results[0]["classifier"]["reviewers"][0]["answers"][0]["probabilities"][0]
+                return result
+
+        outcome = self.run_it(ALL_STAGES, world=ONE_FINDING, before=before)
+        [review] = outcome.reviews
+        self.assertEqual((outcome.status, review.stages[2].outcome), ("incomplete", combine.NO_USABLE_REVIEWER))
+        self.assertIn("each entry of the rubric once", review.stage("classifier").problems[0])
+        self.assertIsNone(review.classification)
+
     def test_verifiers_that_list_different_findings_combine_nothing(self):
         reviewers = doc(("r1", "reasoning"), ("v1", "verifier"), ("v2", "verifier"), ("c1", "classifier"))
 
@@ -537,15 +552,17 @@ class NothingToPassOn(Base):
 
     def test_no_findings_with_no_verifier_stage_reads_no_file(self):
         reviewers = doc(("r1", "reasoning"), ("c1", "classifier"))
-        self.check(World(), ["combined", combine.NOTHING_TO_CHECK], reviewers,
-                   reader_for=lambda review: self.fail("nothing to ground"))
+        review = self.check(World(), ["combined", combine.NOTHING_TO_CHECK], reviewers,
+                            reader_for=lambda review: self.fail("nothing to ground"))
+        # Empty, as when every finding is dropped: None would read as a verification with no result.
+        self.assertEqual((review.verification, review.ungrounded, review.classification), ((), (), None))
 
     def test_every_finding_ungrounded_with_no_verifier_stage(self):
         reviewers = doc(("r1", "reasoning"), ("c1", "classifier"))
         review = self.check(World(findings={"m-r1": [raised("made up", "q = 9")]}),
                             ["combined", combine.NOTHING_TO_CHECK], reviewers,
                             reader_for=lambda review: lambda path: FILE_TEXT)
-        self.assertEqual(len(review.ungrounded), 1)
+        self.assertEqual((review.verification, len(review.ungrounded)), ((), 1))
 
     def test_an_earlier_incomplete_mark_stays(self):
         reviewers = doc(("r1", "reasoning"), ("r2", "reasoning"), ("v1", "verifier"))
@@ -826,6 +843,55 @@ class ErrorsThatEndTheRun(Base):
         self.assertEqual(finished, [True], "the other session was told to stop and waited for")
         self.assertEqual(len(self.sessions.requests), 2)
         self.assertEqual(self.sessions.active, 0)
+        saved = self.saved_verdicts()
+        self.assertEqual(saved["reasoning-02-r2.json"], ("usable", None))
+        self.assertEqual(saved["reasoning-01-r1.json"], ("failed", "Boom: "))
+        self.assertEqual(len(saved), 2)
+
+    def saved_verdicts(self):
+        found = {}
+        for path in self.findings_dir.rglob("sessions/*.json"):
+            data = json.loads(path.read_text(encoding="utf-8"))
+            found[path.name] = (data["verdict"]["status"], data["error"])
+        return found
+
+    def test_when_the_callers_own_code_raises_the_running_session_is_still_saved(self):
+        both = threading.Barrier(2, timeout=WAIT_SECONDS)
+
+        def before(request, stop):
+            both.wait()
+            if request.reviewer == "r2":
+                stop.wait(WAIT_SECONDS)
+                return RunResult(stopped_by="stopped")
+
+        def on_event(message):
+            if "'r1' usable" in message:
+                raise RuntimeError("the progress output is gone")
+
+        self.on_event = on_event
+        with self.assertRaisesRegex(RuntimeError, "progress output"):
+            self.run_it(THREE, before=before, max_running=2)
+        self.assertEqual({name: status for name, (status, _error) in self.saved_verdicts().items()},
+                         {"reasoning-01-r1.json": "usable", "reasoning-02-r2.json": "stopped"})
+
+    def test_a_save_that_fails_on_the_way_out_does_not_replace_the_exception(self):
+        def on_event(message):
+            if message.startswith("the run cannot go on"):
+                raise RuntimeError("and so is the progress output")
+
+        class Boom(BaseException):
+            pass
+
+        def before(request, stop):
+            raise Boom
+
+        taken = self.root / "taken"
+        taken.write_text("a file", encoding="utf-8")
+        self.on_event = on_event
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as errors:
+            with self.assertRaises(Boom):
+                self.run_it(doc(("r1", "reasoning")), before=before, findings_dir=taken)
+        self.assertIn("could not save a session's result", errors.getvalue())
 
 
 class ArgumentsThatCannotWork(Base):
@@ -852,9 +918,34 @@ class ArgumentsThatCannotWork(Base):
         self.refused("needs reader_for", doc(("r1", "reasoning"), ("c1", "classifier")))
 
     def test_a_demand_made_from_another_reviewers_file(self):
-        self.refused("does not have", doc(("r1", "reasoning")), demand=demand_of(doc(("other", "reasoning"))))
-        self.refused("does not have", doc(("r1", "reasoning")),
+        refusal = "was not made from this reviewers file"
+        self.refused(refusal, doc(("r1", "reasoning")), demand=demand_of(doc(("other", "reasoning"))))
+        self.refused(refusal, doc(("r1", "reasoning")),
                      demand=demand_of(doc(("r1", "reasoning", {"model": "another"}))))
+
+    def test_a_demand_that_leaves_out_or_reorders_a_reviewer(self):
+        written = doc(("r1", "reasoning"), ("r2", "reasoning"), ("v1", "verifier"))
+        for label, other in (
+            ("one missing", doc(("r1", "reasoning"), ("v1", "verifier"))),
+            ("one missing and its stage too", doc(("r1", "reasoning"))),
+            ("another order", doc(("r2", "reasoning"), ("r1", "reasoning"), ("v1", "verifier"))),
+            ("one the file does not have", doc(("r1", "reasoning"), ("r2", "reasoning"), ("r3", "reasoning"),
+                                               ("v1", "verifier"))),
+            ("a stage the file does not have", {**written, "reviewers": written["reviewers"]
+                                                + doc(("c1", "classifier"))["reviewers"]}),
+        ):
+            with self.subTest(label):
+                self.refused("was not made from this reviewers file", written, demand=demand_of(other))
+
+    def test_any_selection_of_whole_stages_is_accepted(self):
+        config = validate_reviewers(copy.deepcopy(SEVERAL))
+        for roles in (("reasoning",), ("reasoning", "verifier"), ("reasoning", "classifier"),
+                      ("reasoning", "verifier", "classifier")):
+            with self.subTest(roles):
+                self.sessions = Sessions(self.root, SEVERAL_WORLD)
+                outcome = self.run_it(SEVERAL, demand=memory.demand_from_config(config, CALLER, roles),
+                                      reader_for=lambda review: lambda path: FILE_TEXT)
+                self.assertEqual([stage.stage for stage in outcome.reviews[0].stages], list(roles))
 
     def test_a_reviewers_file_that_is_not_valid(self):
         good = doc(("r1", "reasoning"))

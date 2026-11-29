@@ -270,6 +270,24 @@ class DataOfTheWrongShape(Failing):
     def test_a_result_that_is_not_a_run_result(self):
         self.assertFailed(judge("reasoning", object()), "do not have the expected shape")
 
+    def test_each_answer_has_to_rate_every_rubric_entry_once(self):
+        names = [entry.name for entry in RUBRIC]
+
+        def judged(change):
+            section = classifier(findings=[finding()], probabilities={0: (0.9, 0.1)})
+            change(section["reviewers"][0]["answers"][0]["probabilities"])
+            return judge("classifier", session("classifier", section), "c", rubric=names)
+
+        self.assertEqual(judged(lambda ratings: ratings.reverse()).status, combine.USABLE)
+        for label, change in (
+            ("one left out", lambda ratings: ratings.pop()),
+            ("none", lambda ratings: ratings.clear()),
+            ("one twice", lambda ratings: ratings.append(dict(ratings[0]))),
+            ("one the rubric does not have", lambda ratings: ratings[0].update(entry="other")),
+        ):
+            with self.subTest(label):
+                self.assertFailed(judged(change), "each entry of the rubric once")
+
     def test_a_classifier_that_lists_other_findings_than_it_was_given(self):
         section = classifier(findings=[finding("other")], probabilities={0: (0.9, 0.1)})
         verdict = judge("classifier", session("classifier", section), "c", given=[finding("asked")])
