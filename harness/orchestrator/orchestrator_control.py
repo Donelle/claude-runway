@@ -321,7 +321,7 @@ def _stop_signals() -> list:
 
 
 @contextlib.contextmanager
-def _caught_signals(received: list) -> Iterator[None]:
+def caught_signals(received: list) -> Iterator[None]:
     """While active, each stop signal is only appended to `received`.
 
     The handler does nothing else on purpose: it runs between two instructions of the main thread, which may be inside a
@@ -382,7 +382,7 @@ def run_controlled(work: Callable[[], object], folder: Path, stop: threading.Eve
                 stop.set()
                 tell("a stop was asked for (`stop`): finishing up")
 
-    with _caught_signals(received):
+    with caught_signals(received):
         worker = threading.Thread(target=target, name="orchestrator-run")
         look()  # a request that is already there must be seen before any work starts
         worker.start()

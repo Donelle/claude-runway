@@ -1,0 +1,586 @@
+"""What a harness run came to: scores against the answer key, the comparison with a baselines file, and the report.
+
+`build` makes the report as data and `write` saves it in the run's folder as `report.json` and `report.md`. The folder is
+outside everything a container can see, which it must be: the report says which bugs were found.
+
+THE RULE THAT MATTERS MOST: something that was not measured is NEVER shown as nothing found. A reviewer that failed, a
+stage with no usable reviewer, verifiers that disagreed and a stage that never ran are "not scored", with the reason. A
+stage skipped because nothing was left to check is a real empty result. A score from a stage that lost a reviewer, or in
+which one reported a problem, is marked partial.
+
+SCORES, for each review: BEFORE verification, every finding the usable reasoning reviewers raised, with the lines they
+raised it with (the pipeline's merged findings widen a line range to cover everything folded in, which can turn two
+defects into one), a repeat counted once; for each reasoning reviewer, its own findings; and, only when a verifier stage
+ran, AFTER it, everything not rejected.
+
+A finding's text comes out of a container, so it is kept to one printable line wherever it is printed.
+
+Standard library only, apart from the harness's own modules and libs.
+"""
+
+import json
+import os
+import re
+import sys
+from datetime import date
+from pathlib import Path
+from typing import Mapping, Optional, Sequence
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness", REPO_ROOT / "harness" / "orchestrator", HERE):
+    if str(_directory) not in sys.path:
+        sys.path.insert(0, str(_directory))
+
+import live_scoring_lib as scoring  # noqa: E402
+# The four below are in `harness/orchestrator/`, which is put on sys.path just above.
+import orchestrator_combine as combining  # noqa: E402  # pyright: ignore[reportMissingImports]
+import orchestrator_control as control  # noqa: E402  # pyright: ignore[reportMissingImports]
+import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
+import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMissingImports]
+from orchestrator_config import BASELINES_SUFFIX, LiveTest  # noqa: E402
+from reviewer_files_lib import finding_to_dict, reasoning_findings  # noqa: E402
+from verifier_reviewer_lib import REJECTED  # noqa: E402
+
+REPORT_JSON = "report.json"
+REPORT_MD = "report.md"
+# The bars a live baselines file's `expect` may hold, by the key it is written with: the evidence kind it is about (None
+# for the clean control) and the figure of this run's totals it limits. A `min_` bar is a floor, a `max_` bar a ceiling.
+BARS = {
+    **{f"min_{kind.replace('-', '_')}_found": (kind, "found") for kind in scoring.EVIDENCE_KINDS},
+    **{f"max_{kind.replace('-', '_')}_decoy_alarms": (kind, "alarms") for kind in scoring.EVIDENCE_KINDS},
+    "max_clean_false_positives": (None, "clean_false_positives"),
+}
+_MEASURED_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+_CLAIM_CHARS = 300
+
+
+# ---------------------------------------------------------------------------
+# Scoring
+# ---------------------------------------------------------------------------
+
+
+def _wording(claim: str) -> str:
+    """A claim's text with case, spacing and a closing full stop set aside."""
+    return " ".join(claim.casefold().split()).rstrip(".")
+
+
+def _repeats(finding, other) -> bool:
+    """Whether two findings are one claim reported twice (one reviewer on two chunks, or two reviewers agreeing): the
+    same file, class and wording, over lines that overlap."""
+    return ((finding.file, finding.cls, _wording(finding.claim)) == (other.file, other.cls, _wording(other.claim))
+            and finding.line_start <= other.line_end and other.line_start <= finding.line_end)
+
+
+def without_repeats(findings: Sequence) -> list:
+    """`findings` as they are to be scored: each keeps the lines it was reported with, and a repeat of an earlier one is
+    left out."""
+    kept: list = []
+    for finding in findings:
+        if not any(_repeats(finding, earlier) for earlier in kept):
+            kept.append(finding)
+    return kept
+
+
+def not_scored(why: str) -> dict:
+    return {"scored": False, "why": why}
+
+
+def _score(findings: Sequence, tag, partial: bool) -> dict:
+    claims = without_repeats(findings)
+    result = scoring.score_tag(claims, tag)
+    return {"scored": True, "partial": partial, "claims": len(claims), "found": result.found, "missed": result.missed,
+            "on_decoys": result.on_decoys, "clean_false_positives": result.clean_false_positives,
+            "unscored": result.unscored}
+
+
+def _lost_something(stage: combining.StageResult) -> bool:
+    """Whether a stage lost a reviewer or had a problem reported, so what it passed on may be short."""
+    return bool(stage.problems) or any(verdict.status != combining.USABLE for verdict in stage.reviewers)
+
+
+def _reviewer_score(verdict: Optional[combining.SessionVerdict], tag) -> dict:
+    if verdict is None:
+        return not_scored("it did not run")
+    if verdict.status != combining.USABLE:
+        return not_scored(f"{verdict.status}: {verdict.reason}")
+    partial = bool(verdict.section and verdict.section.get("errors"))
+    return _score(reasoning_findings(verdict.entry or {}), tag, partial)
+
+
+def score_review(review, tag, reasoning_reviewers: Sequence[str]) -> dict:
+    """`{"before": score, "after": score or None, "reviewers": {name: score}}` of one `ReviewResult`. `after` is None
+    when the run has no verifier stage: findings that were only grounded for a classifier are not "after verification"."""
+    reasoning = review.stage("reasoning")
+    verdicts = {verdict.reviewer: verdict for verdict in (reasoning.reviewers if reasoning else ())}
+    per_reviewer = {name: _reviewer_score(verdicts.get(name), tag) for name in reasoning_reviewers}
+    if reasoning is None or reasoning.outcome != combining.COMBINED:
+        before = not_scored(f"the reasoning stage: {reasoning.outcome if reasoning else combining.NOT_RUN}")
+    else:
+        raised: list = []
+        for verdict in reasoning.reviewers:
+            if verdict.status == combining.USABLE:
+                raised.extend(reasoning_findings(verdict.entry or {}))
+        before = _score(raised, tag, _lost_something(reasoning))
+    verifier = review.stage("verifier")
+    if verifier is None:
+        after = None
+    elif not before["scored"]:
+        after = not_scored(before["why"])
+    elif verifier.outcome == combining.COMBINED:
+        standing = [item.finding for item in review.verification or () if item.status != REJECTED]
+        after = _score(standing, tag, before["partial"] or _lost_something(verifier))
+    elif verifier.outcome == combining.NOTHING_TO_CHECK:
+        after = _score([], tag, before["partial"])
+    else:
+        after = not_scored(f"the verifier stage: {verifier.outcome}")
+    return {"before": before, "after": after, "reviewers": per_reviewer}
+
+
+def totals(tags: Sequence, scored_reviews: Sequence, runs: int) -> dict:
+    """The per-kind totals of `scored_reviews`, a `(change, score)` for each review that should have one. Not scored
+    unless every change was scored `runs` times: an average over what happens to be there would pass for a result."""
+    by_change: dict = {tag.tag_id: [] for tag in tags}
+    missing = []
+    partial = False
+    for change, score in scored_reviews:
+        if score is None or not score["scored"]:
+            missing.append(change)
+            continue
+        partial = partial or score["partial"]
+        by_change[change].append(scoring.TagScore(
+            score["found"], score["missed"], score["on_decoys"], score["clean_false_positives"], score["unscored"]))
+    short = sorted(change for change, found in by_change.items() if len(found) != runs)
+    if missing or short:
+        return not_scored(f"not every review was scored (short: {', '.join(short or sorted(set(missing)))})")
+    kinds = {kind: {"bugs": bugs, "found": found, "decoys": decoys, "alarms": alarms}
+             for kind, (bugs, found, decoys, alarms) in scoring.kind_totals(tuple(tags), by_change).items()}
+    every = [score for found in by_change.values() for score in found]
+    return {"scored": True, "partial": partial, "runs": runs, "kinds": kinds,
+            "clean_false_positives": sum(len(score.clean_false_positives) for score in every) / runs,
+            "unscored": sum(len(score.unscored) for score in every) / runs}
+
+
+# ---------------------------------------------------------------------------
+# Baselines
+# ---------------------------------------------------------------------------
+
+
+def _not_compared(why: str) -> dict:
+    return {"compared": False, "why": why}
+
+
+def _measured(value: object) -> bool:
+    found = _MEASURED_DATE.match(str(value))
+    if not found:
+        return False
+    try:
+        date.fromisoformat(found.group(0))
+    except ValueError:
+        return False
+    return True
+
+
+def _bar(name: str, limit: float, got: float) -> dict:
+    return {"bar": name, "limit": limit, "got": got, "passed": got >= limit if name.startswith("min_") else got <= limit}
+
+
+def compare_baselines(config_path: Path, status: str, tags: Sequence, before: dict, after: Optional[dict]) -> dict:
+    """The bars of the config's baselines file against this run's totals, or why they are not compared. Bars apply to
+    what stands after verification when a verifier ran, else to before it. They are compared only for a complete run of
+    exactly the changes, with exactly the bugs and decoys, that the file's bars were counted on. A missed bar is only
+    reported: it does not change how the run ended."""
+    path = config_path.with_name(config_path.stem + BASELINES_SUFFIX)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return _not_compared("the config has no baselines file")
+    except (OSError, ValueError) as exc:
+        return _not_compared(f"{path.name} cannot be read ({type(exc).__name__}: {exc})")
+    if not isinstance(data, dict) or data.get("runType") != "live":
+        return _not_compared(f"{path.name} is not for a live run")
+    if not _measured(data.get("measured")):
+        return _not_compared(f"{path.name} has no measured date (it says {data.get('measured')!r})")
+    expect = data.get("expect")
+    if not isinstance(expect, dict) or not expect:
+        return _not_compared(f"{path.name} has no bars")
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in expect.values()):
+        return _not_compared(f"{path.name} has a bar that is not a number")
+    unknown = sorted(set(expect) - set(BARS))
+    if unknown:
+        # A key no live run reads would never be applied, and the run would pass without anything saying so.
+        return _not_compared(f"{path.name}: 'expect' has {unknown}, which is not a live bar (they are {sorted(BARS)})")
+    try:
+        counted_on = scoring.parse_live_metadata(data.get("metadata"))
+    except scoring.LiveMetadataError as exc:
+        return _not_compared(f"{path.name}: {exc}")
+    theirs, ours = {t.tag_id: t for t in counted_on}, {t.tag_id: t for t in tags}
+    if set(theirs) != set(ours):
+        return _not_compared(f"its bars were counted on {', '.join(sorted(theirs))}, and this run scored "
+                             f"{', '.join(sorted(ours))}")
+    if theirs != ours:
+        return _not_compared("its bugs and decoys differ from the answer key's, so its bars were counted differently")
+    if status != control.COMPLETE:
+        return _not_compared(f"the run is {status}, not complete")
+    on, measured_on = (after, "after verification") if after is not None else (before, "before verification")
+    if not on["scored"]:
+        return _not_compared(f"there is no score {measured_on}: {on['why']}")
+    bars = [_bar(name, expect[name], (on if kind is None else on["kinds"][kind])[figure])
+            for name, (kind, figure) in BARS.items() if name in expect]
+    return {"compared": True, "measured": str(data["measured"]), "model": str(data.get("model", "")), "on": measured_on,
+            "bars": bars, "passed": all(bar["passed"] for bar in bars)}
+
+
+# ---------------------------------------------------------------------------
+# What the sessions saved
+# ---------------------------------------------------------------------------
+
+
+def _entry_counts(result: object, stage: str, reviewer: str) -> dict:
+    """The reviewer's counts in a saved result; {} for any shape that does not hold them (it came out of a container)."""
+    try:
+        for item in result["results"]:  # pyright: ignore[reportIndexIssue]
+            for entry in item.get(stage, {}).get("reviewers", []):
+                if entry.get("name") == reviewer:
+                    return {key: entry[key] for key in ("requests", "replies", "readable")
+                            if isinstance(entry.get(key), int)}
+    except (AttributeError, KeyError, TypeError):
+        pass
+    return {}
+
+
+def read_sessions(folder: Path) -> tuple:
+    """`(sessions, problems)`: what each saved session file under the run's findings says, in file order."""
+    sessions: list = []
+    problems: list = []
+    root = Path(folder) / control.FINDINGS_FOLDER
+    for path in sorted(root.glob("**/sessions/*.json")):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            asked, result = data["request"], data["result"]
+            seconds = result.get("elapsed_seconds") if isinstance(result, dict) else None
+            session = {
+                "review": asked["review"], "stage": asked["stage"], "reviewer": asked["reviewer"],
+                "model": asked["model"], "status": data["verdict"]["status"], "reason": data["verdict"]["reason"],
+                "seconds": seconds if isinstance(seconds, (int, float)) else None, "error": data.get("error"),
+                "file": path.relative_to(folder).as_posix(),
+            }
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            problems.append(f"{path.name} cannot be read ({type(exc).__name__}: {exc})")
+            continue
+        session.update(_entry_counts(result, session["stage"], session["reviewer"]))
+        sessions.append(session)
+    return sessions, problems
+
+
+def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> list:
+    """One row for each reviewer of each stage, over every review: its sessions, what became of them, its requests and
+    replies, and its time. A reviewer that failed with no session (its model could not be had) still counts as failed."""
+    rows: dict = {}
+    for stage in demand.stages:
+        for name, model in stage.reviewers:
+            rows[(stage.role, name)] = {"stage": stage.role, "reviewer": name, "model": model, "sessions": 0,
+                                        "usable": 0, "failed": 0, "stopped": 0, "requests": 0, "replies": 0,
+                                        "readable": 0, "seconds": 0.0}
+    saved = set()
+    for session in sessions:
+        row = rows.get((session["stage"], session["reviewer"]))
+        if row is None:
+            continue
+        saved.add((session["review"], session["stage"], session["reviewer"]))
+        row["sessions"] += 1
+        if session["status"] in ("usable", "failed", "stopped"):
+            row[session["status"]] += 1
+        for key in ("requests", "replies", "readable"):
+            row[key] += session.get(key, 0)
+        row["seconds"] = round(row["seconds"] + (session["seconds"] or 0.0), 1)
+    for review in outcome.reviews if outcome else ():
+        for stage in review.stages:
+            for verdict in stage.reviewers:
+                row = rows.get((stage.stage, verdict.reviewer))
+                if row is not None and verdict.status == combining.FAILED \
+                        and (review.review.key, stage.stage, verdict.reviewer) not in saved:
+                    row["failed"] += 1
+    return list(rows.values())
+
+
+# ---------------------------------------------------------------------------
+# The report
+# ---------------------------------------------------------------------------
+
+
+def _review_data(review, *, verified: bool) -> dict:
+    return {
+        "complete": review.complete,
+        "stages": [{
+            "stage": stage.stage, "outcome": stage.outcome, "error": stage.error, "problems": list(stage.problems),
+            "warnings": list(stage.warnings),
+            "reviewers": [{"reviewer": v.reviewer, "status": v.status, "reason": v.reason} for v in stage.reviewers],
+        } for stage in review.stages],
+        "findings": [finding_to_dict(finding) for finding in review.findings],
+        # With no verifier stage the pipeline only grounds the findings for the classifier: that is not a verification.
+        "verification": None if not verified or review.verification is None else [
+            {"finding": finding_to_dict(item.finding), "status": item.status, "note": item.note,
+             "decisions": [{"reviewer": d.reviewer, "verdict": d.verdict} for d in item.decisions]}
+            for item in review.verification],
+        "ungrounded": [{"finding": finding_to_dict(item.finding), "reason": item.reason} for item in review.ungrounded],
+        "classification": None if review.classification is None else [
+            {"finding": finding_to_dict(item.finding), "status": item.status, "verification": item.verification,
+             "entry": item.entry, "level": item.level, "confidence": item.confidence,
+             "overlapping": list(item.overlapping), "note": item.note}
+            for item in review.classification],
+    }
+
+
+def _counts(reviews: Sequence[dict], sessions: Sequence[dict]) -> dict:
+    found = [item["result"] for item in reviews if item["result"] is not None]
+    verified = [row for result in found for row in result["verification"] or ()]
+    classified = [row for result in found for row in result["classification"] or ()]
+    return {
+        "reviews": len(reviews), "complete_reviews": sum(1 for result in found if result["complete"]),
+        "sessions": len(sessions),
+        **{f"sessions_{status}": sum(1 for s in sessions if s["status"] == status)
+           for status in ("usable", "failed", "stopped")},
+        "findings": sum(len(result["findings"]) for result in found),
+        "ungrounded": sum(len(result["ungrounded"]) for result in found),
+        **{status: sum(1 for row in verified if row["status"] == status)
+           for status in ("confirmed", "disputed", "unchecked", "rejected")},
+        **{f"classification_{status}": sum(1 for row in classified if row["status"] == status)
+           for status in ("classified", "unclassified", "unchecked")},
+    }
+
+
+def _model_data(inventory: memory.Inventory, stage_names: Sequence[str], plan, folder: Path, run) -> dict:
+    try:
+        events = models.read_record(Path(folder) / control.RECORD_FILE)
+    except OSError as exc:
+        events = [{"event": "unreadable", "model": "", "error": str(exc)}]
+    return {
+        "budget": {"bytes": inventory.budget.bytes, "source": inventory.budget.source},
+        "estimates": {model: {"bytes": estimate.bytes, "source": estimate.source, "confidence": estimate.confidence}
+                      for model, estimate in inventory.need_estimates.items()},
+        "planned": {"all_fit": plan.all_fit, "loads": plan.loads, "bytes_loaded": plan.bytes_loaded,
+                    "phases": [{"before": stage_names[phase.stage], "unload": list(phase.unload),
+                                "load": list(phase.load)} for phase in plan.phases]},
+        "actual": events,
+        "loaded_before": list(run.loaded_before),
+        "loaded_after": None if run.loaded_after is None else list(run.loaded_after),
+        "unloaded": list(run.unloaded), "left": dict(run.left),
+    }
+
+
+def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, preview: tuple, tags: Sequence,
+          reviews: Sequence, started: float, ended: float) -> dict:
+    """The report of `run` (an `orchestrator_control.ReviewRun`). `preview` is `orchestrator_models.preview`'s answer,
+    `tags` the answer key's, and `reviews` the reviews the run was to make. A run that gave no outcome (it was refused at
+    the model checks, or ended in an error) is reported from what was saved, and nothing of it is scored."""
+    demand = inventory.demand
+    by_id = {tag.tag_id: tag for tag in tags}
+    chosen = [by_id[change] for change in test.changes]
+    reasoning = [name for stage in demand.stages if stage.role == "reasoning" for name, _model in stage.reviewers]
+    results = {item.review.key: item for item in (run.outcome.reviews if run.outcome else ())}
+    verifying = "verifier" in test.stages
+    listed = []
+    for review in reviews:
+        change, number = review.key.split("/run-")
+        result = results.get(review.key)
+        if result is None:
+            why = f"the run gave no result for it ({run.error or run.status})"
+            scores = {"before": not_scored(why), "after": not_scored(why) if verifying else None,
+                      "reviewers": {name: not_scored(why) for name in reasoning}}
+        else:
+            scores = score_review(result, by_id[change], reasoning)
+        listed.append({
+            "key": review.key, "review_id": review.review_id, "change": change, "run": int(number),
+            "result": None if result is None else _review_data(result, verified=verifying),
+            "scores": scores})
+    before = totals(chosen, [(item["change"], item["scores"]["before"]) for item in listed], test.runs)
+    after = totals(chosen, [(item["change"], item["scores"]["after"]) for item in listed], test.runs) \
+        if verifying else None
+    sessions, unreadable = read_sessions(folder)
+    return {
+        "run": {
+            "folder": Path(folder).name, "config": test.name, "config_path": str(test.path), "status": run.status,
+            "exit_code": run.exit_code, "started": started, "ended": ended, "seconds": round(ended - started, 1),
+            "stages": list(test.stages), "changes": list(test.changes), "runs": test.runs, "caller": test.caller,
+            "max_running": test.max_running,
+        },
+        "error": run.error, "check_failures": list(run.check_failures), "reasons": list(run.reasons),
+        "report_problems": unreadable,
+        "counts": _counts(listed, sessions),
+        "totals": {"before": before, "after": after},
+        "baselines": compare_baselines(test.path, run.status, chosen, before, after),
+        "reviews": listed,
+        "reviewers": reviewer_table(demand, sessions, run.outcome),
+        "sessions": sessions,
+        "models": _model_data(inventory, preview[0], preview[1], folder, run),
+        "database": {
+            "read": run.database.read, "why_not": list(run.database.why_not), "integrity": run.database.integrity,
+            "problems": list(run.database.problems),
+            "records": [{"review": r.review, "stage": r.stage, "reviewer": r.reviewer, "status": r.status,
+                         "run_id": r.run_id} for r in run.database.records],
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# For a person to read
+# ---------------------------------------------------------------------------
+
+
+def one_line(text: object, limit: int = _CLAIM_CHARS) -> str:
+    """`text` as one printable line, cut at `limit`. What a model wrote is data: it must not add lines or headings."""
+    flat = " ".join(str(text).split())
+    flat = "".join(char if char.isprintable() else " " for char in flat)
+    return flat if len(flat) <= limit else flat[:limit] + "..."
+
+
+def _where(finding: Mapping) -> str:
+    start, end = finding.get("line_start") or 0, finding.get("line_end") or 0
+    lines = "" if start <= 0 else f":{start}" + (f"-{end}" if end > start else "")
+    return one_line(f"{finding.get('file') or '(no file)'}{lines}")
+
+
+def score_text(score: Optional[dict]) -> str:
+    """One score in a line, for the report and the command line."""
+    if score is None:
+        return "no verifier stage"
+    if not score["scored"]:
+        return f"not scored ({one_line(score['why'], 200)})"
+    bugs = len(score["found"]) + len(score["missed"])
+    text = (f"found {len(score['found'])} of {bugs} bug(s) [{', '.join(score['found']) or '-'}]; decoy alarms "
+            f"{len(score['on_decoys'])}; clean false positives {len(score['clean_false_positives'])}; unscored "
+            f"{len(score['unscored'])}")
+    return text + (" (PARTIAL)" if score["partial"] else "")
+
+
+def _totals_lines(title: str, found: Optional[dict]) -> list:
+    if found is None:
+        return []
+    if not found["scored"]:
+        return [f"- {title}: not scored ({one_line(found['why'], 200)})"]
+    kinds = "; ".join(f"{kind}: {figures['found']:g} of {figures['bugs']} found, {figures['alarms']:g} of "
+                      f"{figures['decoys']} decoy alarm(s)" for kind, figures in found["kinds"].items())
+    return [f"- {title}{' (PARTIAL)' if found['partial'] else ''}, per run: {kinds}; clean false positives "
+            f"{found['clean_false_positives']:g}; unscored {found['unscored']:g}"]
+
+
+def _count_line(result: dict) -> str:
+    """What became of the findings on the way, so that one that is not in the feedback below is still accounted for."""
+    parts = [f"{len(result['findings'])} combined finding(s) from reasoning",
+             f"{len(result['ungrounded'])} dropped as ungrounded (the quoted code is not in the file)"]
+    if result["verification"] is not None:
+        statuses = [row["status"] for row in result["verification"]]
+        parts.append("claims verified: " + ", ".join(
+            f"{statuses.count(status)} {status}" for status in ("confirmed", "disputed", "unchecked", "rejected")))
+    return "Counts: " + "; ".join(parts) + "."
+
+
+def _feedback_lines(result: dict) -> list:
+    """What the furthest stage that has a result made of the findings."""
+    if result["classification"] is not None:
+        lines = ["Classified:"]
+        for row in result["classification"]:
+            if row["status"] == "classified":
+                outcome = f"{row['entry']} [{row['level']}], average probability {row['confidence']:.2f}"
+            elif row["status"] == "unclassified":
+                outcome = "unclassified (it matched no entry of the rubric)"
+            else:
+                outcome = row["status"] + (f": {row['note']}" if row["note"] else "")
+            said = f" ({row['verification']})" if row["verification"] else ""
+            lines.append(f"- {_where(row['finding'])}{said} {one_line(row['finding']['claim'])} -> {one_line(outcome)}")
+    elif result["verification"] is not None:
+        standing = [row for row in result["verification"] if row["status"] != REJECTED]
+        lines = [f"After verification ({len(result['verification']) - len(standing)} rejected):"]
+        lines += [f"- {_where(row['finding'])} ({row['status']}) {one_line(row['finding']['claim'])}"
+                  for row in standing]
+    else:
+        lines = ["Findings, as the reasoning stage combined them:"]
+        lines += [f"- {_where(finding)} {one_line(finding['claim'])}" for finding in result["findings"]]
+    return lines if len(lines) > 1 else [lines[0], "- none"]
+
+
+def render(report: dict) -> str:
+    run, counts, found = report["run"], report["counts"], report["totals"]
+    lines = [f"# Harness run: {one_line(run['config'])}", "",
+             f"**{run['status']}** (exit {run['exit_code']}) in {run['seconds']:g} s. Stages: {', '.join(run['stages'])}. "
+             f"Calling model: {one_line(run['caller'])}. {counts['reviews']} review(s): "
+             f"{', '.join(run['changes'])}, {run['runs']} run(s) each.", "",
+             # Said before any problem: an error is listed under a reviewer whichever of the two models caused it.
+             f"Every session runs on the calling model ({one_line(run['caller'])}), which calls the review tool. The tool "
+             "then asks the reviewer's own model. So a tool call that was refused is the calling model's, even where the "
+             "error is listed under a reviewer."]
+    wrong =[report["error"], *report["check_failures"], *report["reasons"], *report["report_problems"]]
+    if any(wrong):
+        lines += ["", "## What went wrong", *(f"- {one_line(item, 600)}" for item in wrong if item)]
+    lines += ["", "## Scores", *_totals_lines("Before verification", found["before"]),
+              *_totals_lines("After verification", found["after"])]
+    baselines = report["baselines"]
+    if baselines["compared"]:
+        lines.append(f"- Baselines ({one_line(baselines['measured'])}, {one_line(baselines['model'])}), "
+                     f"{baselines['on']}: {'all met' if baselines['passed'] else 'NOT all met'}")
+        lines += [f"  - {'ok' if bar['passed'] else 'MISSED'} {bar['bar']}: {bar['got']:g} (bar {bar['limit']:g})"
+                  for bar in baselines["bars"]]
+    else:
+        lines.append(f"- Baselines: not compared ({one_line(baselines['why'], 300)})")
+    for item in report["reviews"]:
+        lines += ["", f"## {item['key']} (`{item['review_id']}`)",
+                  f"- Before verification: {score_text(item['scores']['before'])}"]
+        if item["scores"]["after"] is not None:
+            lines.append(f"- After verification: {score_text(item['scores']['after'])}")
+        lines += [f"- Reviewer {one_line(name)}: {score_text(score)}"
+                  for name, score in item["scores"]["reviewers"].items()]
+        result = item["result"]
+        if result is None:
+            continue
+        for stage in result["stages"]:
+            lines.append(f"- {stage['stage']} stage: {stage['outcome']}")
+            lines += [f"  - problem: {one_line(problem, 600)}" for problem in stage["problems"]]
+            lines += [f"  - warning: {one_line(warning, 600)}" for warning in stage["warnings"]]
+            if stage["error"]:
+                lines.append(f"  - error: {one_line(stage['error'], 600)}")
+        lines += ["", _count_line(result), "", *_feedback_lines(result)]
+    lines += ["", "## Reviewers", "| Stage | Reviewer | Reviewer model | Sessions | Usable | Failed | Requests | Replies | Readable | Seconds |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+    for row in report["reviewers"]:
+        cells = [row[key] for key in ("stage", "reviewer", "model", "sessions", "usable", "failed", "requests",
+                                      "replies", "readable", "seconds")]
+        lines.append("| " + " | ".join(one_line(cell).replace("|", "\\|") for cell in cells) + " |")
+    loads = report["models"]
+    budget = loads["budget"]
+    lines += ["", "## Models",
+              f"- Budget: {memory.gib(budget['bytes']) if budget['bytes'] is not None else 'none'} "
+              f"({one_line(budget['source'])})",
+              f"- Planned: {loads['planned']['loads']} load(s), {memory.gib(loads['planned']['bytes_loaded'])}"]
+    lines += [f"  - before {phase['before']}: unload {', '.join(phase['unload']) or 'nothing'}; load "
+              f"{', '.join(phase['load'])}" for phase in loads["planned"]["phases"]]
+    lines.append("- What happened: " + ("; ".join(one_line(f"{e['event']} {e['model']}") for e in loads["actual"])
+                                        or "nothing was loaded"))
+    after = "LM Studio could not be asked" if loads["loaded_after"] is None else ", ".join(loads["loaded_after"]) or "nothing"
+    lines += [f"- Loaded before: {', '.join(loads['loaded_before']) or 'nothing'}; after: {after}"]
+    lines += [f"- MAY BE LEFT LOADED: {one_line(model)}: {one_line(why, 400)}" for model, why in loads["left"].items()]
+    database = report["database"]
+    lines += ["", "## Database"]
+    if database["read"]:
+        tally: dict = {}
+        for record in database["records"]:
+            tally[record["status"]] = tally.get(record["status"], 0) + 1
+        said = ", ".join(f"{number} {status}" for status, number in tally.items()) or "no session to match"
+        lines.append(f"- Integrity: {one_line(database['integrity'], 400)}. Session records: {said}")
+    lines += [f"- {one_line(problem, 600)}" for problem in database["problems"]]
+    return "\n".join(lines) + "\n"
+
+
+def write(folder: Path, report: dict) -> tuple:
+    """Saves the report as `report.json` and `report.md` in the run's folder, each in one step. Returns their paths."""
+    folder = Path(folder)
+    written = []
+    for name, text in ((REPORT_JSON, json.dumps(report, indent=2, default=str) + "\n"), (REPORT_MD, render(report))):
+        path = folder / name
+        temporary = folder / f"{name}.tmp"
+        temporary.write_text(text, encoding="utf-8", errors="replace")
+        os.replace(temporary, path)
+        written.append(path)
+    return tuple(written)

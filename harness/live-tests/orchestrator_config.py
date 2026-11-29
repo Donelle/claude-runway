@@ -14,8 +14,7 @@ The reviewers are read the way the Pi driver reads them, which refuses what a co
 `load` gives a `LiveTest` or raises `NotRunnable` with every reason it can find. What depends on this machine (a model not
 downloaded, or too large) is `model_problems`, so a config can be judged with no LM Studio.
 
-The older runners have a loader of their own (`live_configs.py`), which refuses a `testing` key. Standard library only,
-apart from the harness's own modules and libs.
+Standard library only, apart from the harness's own modules and libs.
 """
 
 import json
