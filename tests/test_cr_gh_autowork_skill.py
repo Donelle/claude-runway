@@ -887,11 +887,11 @@ class AutoworkAgentTypeTests(unittest.TestCase):
         self.assertEqual(self.fields["name"], "autowork-ticket")
         self.assertIn('`subagent_type: "autowork-ticket"`, `isolation: "worktree"`', self.content)
 
-    def test_pins_sonnet_5_5_at_max_effort(self):
+    def test_pins_sonnet_5_5_at_high_effort(self):
         # Without a pinned model the subagent inherits the orchestrating session's model,
         # so a run started from an Opus session worked every ticket on Opus.
         self.assertEqual(self.fields["model"], "claude-sonnet-5-5")
-        self.assertEqual(self.fields["effort"], "max")
+        self.assertEqual(self.fields["effort"], "high")
         self.assertRegex(self.fields["model"], r"^[A-Za-z0-9._-]+$")
 
     def test_metrics_step_records_the_pinned_model_not_the_session_default(self):
@@ -937,7 +937,7 @@ class AutoworkAgentTypeTests(unittest.TestCase):
         section = _normalized(self.content)
         self.assertIn("unknown-agent-type error", section)
         self.assertIn(
-            '`subagent_type: "general-purpose"`, `model: "sonnet"` and `effort: "max"` for this run', section
+            '`subagent_type: "general-purpose"`, `model: "sonnet"` and `effort: "high"` for this run', section
         )
         self.assertIn("Never fall back on any other error", section)
 

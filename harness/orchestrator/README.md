@@ -1,0 +1,178 @@
+# The harness orchestrator
+
+The code that will run every reviewer of a codebase-reviewer config in its own Pi session and combine the results. It is
+being built in three parts. **What exists today is the first: planning and loading the models.** Running review sessions,
+and the commands to run, watch and stop a test, are not here yet.
+
+A development tool, not product code: CI does not lint or type-check `harness/`. The tests for this folder
+(`tests/test_harness_orchestrator_*.py`) need no LM Studio, `lms`, Docker or network.
+
+| File | What it does |
+| :-- | :-- |
+| `orchestrator_planner.py` | Which models to load and unload, and when. Pure: no I/O. |
+| `orchestrator_memory.py` | What a run needs loaded, each model's memory estimate, the memory budget, and the checks made before anything loads. |
+| `orchestrator_models.py` | Carries a plan out in LM Studio, checks each model, and records what it loads. |
+| `plan_check.py` | Previews a plan on this machine, and can try it out with no review sessions. |
+| `shared_db_check.py` | Checks that several containers can record into one reviewer database (see `../pi/README.md`). |
+
+## Why plan the loads
+
+Some machines cannot hold every model a review run needs. The planner works out, before anything is loaded, which models
+to load, when, and which can stay loaded from one stage to the next, so that the least data is loaded. A model used by
+several roles (a reasoning reviewer that is also the classifier, say) is one loaded copy.
+
+- **Stay loaded while the run works, and are counted against the budget:** the calling model (every session needs it),
+  any model that was loaded before the run, and reviewers with `loadOnDemand: false`, which must already be loaded.
+- **Only models the run loaded are ever unloaded.** That includes the calling model, which is unloaded at the end if the
+  run loaded it. The calling model need not be loaded beforehand, even when a reviewer that uses it says
+  `loadOnDemand: false`: the run loads it.
+- **If every other model fits beside those**, each is loaded once, and one review can be finished before the next starts.
+- **If not**, each stage runs for every review before the next stage starts. That loads no more than the best plan for a
+  single review would, but no review is complete until the last stage.
+- **A reviewer's model that cannot fit** beside the models that stay refuses the run before anything is loaded, with the
+  figures and the ways out.
+- **More than 10 models for the plan to load and unload** are refused, because the search is exact and grows quickly with
+  that number. Models that stay loaded do not count towards it.
+
+The driver does not follow a fixed plan: before every step it looks at what LM Studio really has loaded and plans again.
+A skipped stage, a failed load and a model something else loaded all go through that one path.
+
+| What happens during a run | What the driver does |
+| :-- | :-- |
+| Something else loads a model | Counts it against the budget and never unloads it |
+| What the run loaded no longer fits | Unloads its own models until the rest fits |
+| A model the run loaded disappears | Loads it again when it is needed |
+| LM Studio answers a load with an error | Unloads its other models and tries that one alone, once. If that works, it never holds that set together again; if not, that model's reviewers are "could not load" and the run goes on (the run stops if it is the calling model) |
+| A load gets no answer: a timeout or a dropped connection, a gateway's 408, 502 or 504 included | Does not ask again, since LM Studio may still be carrying it out and a second request could load a second copy. That model's reviewers are "could not load" (the run stops if it is the calling model), and at the end it is reported as "may be left loaded" even if it never turned up |
+| A model whose load failed turns out to be loaded, then or later in the run | Reports it as "may be left loaded" and does not unload it, since nothing shows the run loaded it |
+| An unload fails | Counts the model as still loaded, so its memory is never taken as free: beside it, loads only what still fits in the budget, and with no budget no other reviewer model. A calling model that is lost is still loaded again (within the budget, when there is one). The model's own work goes on, and the unload is tried again when the run ends |
+| No room is left for a reviewer | Reports that reviewer unavailable; nothing is loaded over the budget |
+| LM Studio answers a request for its model list with a server error (HTTP 5xx) | Asks for the list again, up to three times in all, half a second apart, before treating the request as failed. Only the list is asked for again this way: a load or an unload is not |
+
+## Preview a plan, or try it out
+
+```
+.venv/bin/python harness/orchestrator/plan_check.py REVIEWERS_FILE --caller <model id>                     # preview
+.venv/bin/python harness/orchestrator/plan_check.py REVIEWERS_FILE --caller <model id> --memory-gb 21
+.venv/bin/python harness/orchestrator/plan_check.py REVIEWERS_FILE --caller <model id> --apply             # carry it out
+```
+
+On Windows use `.venv\Scripts\python.exe`. `REVIEWERS_FILE` is in the codebase-reviewer's own format
+(`libs/codebase_reviewer_config_lib.py`); a `harness/live-tests/configs/*.json` file is not one, because of its `stages`
+key. Model ids are the ones `lms ls` shows. `--reviews N` only changes the session counts printed. `--lmstudio-url`
+defaults to `CLAUDE_RUNWAY_LMSTUDIO_URL`. A URL with a user name or password in it (an `@`) is refused before anything
+is asked of it: nothing here signs in with them, and an error message could repeat the password.
+
+A **preview** asks LM Studio what it has and asks `lms` for estimates. It loads nothing and sends no model a request. It
+shows each load and unload and, under each, the model checks and the number of review sessions that run while that set of
+models is loaded, those of models that stay loaded included.
+
+**`--apply`** runs the real driver through the whole plan, model checks included, with no review sessions. After each
+step it compares what LM Studio has loaded with what the driver believes, and at the end only what was loaded before
+should be. It writes a record of each load and unload (`--record` names the file). Exit code: 0 fine; 1 a failed model
+check or a mismatch; 2 it refused the run or could not run; 3 stopped (Ctrl+C).
+
+The **model checks** need every model loaded once, so they are the plan's first stage. Each model must end its turn when
+asked for one word (40 tokens; 2000 for the calling model and a verifier, which may think first), and a classifier must
+answer yes or no with a probability. Every model is checked, then any failure refuses the run.
+
+## The memory budget
+
+The memory the models may use, in GiB. The first of these applies:
+
+1. `--memory-gb`
+2. `CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB`
+3. A detected default: on Apple Silicon, **two thirds of unified memory**; with NVIDIA, the **largest card's** memory less
+   2 GiB. These are safety margins that were chosen, not measured limits.
+4. If nothing can be detected (an Intel Mac, no NVIDIA card, or LM Studio on another computer): **one reviewer model at a
+   time** beside the models that stay loaded. No memory size is used then, so a model something else loads during the
+   run, of any size or of none that can be estimated, does not stop this.
+
+A budget belongs to the machine, not to a test config. A value that is not a number above 0 is an error, even when
+another source would win.
+
+## What this cannot guarantee
+
+**Choose the budget with care: it is the real protection against over-committing the machine.**
+
+- **Estimates are coarse.** They are LM Studio's own (`lms load --estimate-only`), or the file size times 1.4 when `lms`
+  gives none (and for a remote LM Studio). On the MLX builds tried on a MacBook, LM Studio's estimate was 1.4 times the
+  file size, marked "Confidence: LOW", and did not change with the context length (8,192 or 32,768, three models) or with
+  1 or 4 parallel requests (one model). Estimates for GGUF builds on Windows have not been checked.
+- **Nothing measures what other programs use**, and the estimates do not show what concurrent requests cost.
+- **A failed load is a weak safety net.** The driver reacts to a load LM Studio refuses. An over-committed Mac may swap
+  instead of refusing.
+- **A load that got no answer might still be running** when the run asks for the next one. Its memory is not set aside, so
+  such a load and the next one could pass the budget together until the run's next look finds it and counts it. This was
+  decided after a test: LM Studio on a MacBook cancelled every load whose client gave up and closed the connection (see
+  "Checked for real"). It cannot cancel what it does not see: behind a gateway that holds its own connection open, or
+  after a network break that LM Studio does not notice, expect the load to go on. Neither has been tested.
+- **Another program can load a model** between the driver's look and its load. While that load is running, the model is
+  not counted: LM Studio lists it as `loading`, and the driver counts only `loaded`.
+- If you unload and reload, while a run is going, a model that the run had loaded, the run may still treat it as its own.
+
+## What a killed run leaves behind
+
+The driver writes each model to the run's record **before** it asks for the load, so a run that is killed outright (and
+so cleans up nothing) leaves a trace. `orchestrator_models.left_behind(record, loaded models)` names the models loaded now
+that the run may have left there, those whose load failed included. It only reports; nothing is unloaded for you. After
+Ctrl+C during a load, or a load that got no answer, the run reports that model as "may be left loaded" whether or not it
+is there, because LM Studio may still finish it.
+
+## Checked for real
+
+2026-11-28, MacBook (Apple M5 Max, 48 GiB), LM Studio with MLX builds. Calling model and one reasoning reviewer
+`google/gemma-4-e4b` (4-bit); a second reasoning reviewer and the classifier `meta-llama-3.1-8b-instruct` (8-bit); the
+verifier `deepseek-r1-distill-qwen-7b` (8-bit). `plan_check.py --apply`, with `lms ps` also asked at each checkpoint.
+This tests the mechanism, not review quality. "Loads" leaves out the calling model. "Free memory" is what
+`memory_pressure -Q` reports. The three runs below were made one after another, and the swap one run used was still in
+use when the next began (30, then 30, then 476 MiB at the start of each).
+
+| Budget | Loads | What LM Studio had at each checkpoint | Most swap in use | Least free memory |
+| :-- | :-- | :-- | :-- | :-- |
+| 21 GiB (`--memory-gb`) | 4, as previewed | as planned | 30 MiB | 55% |
+| 32 GiB (detected) | 2, as previewed | as planned | 476 MiB | 30% |
+| 32 GiB, the verifier's model loaded by hand first | 1, as previewed | as planned; the run neither loaded nor unloaded that model | 1,235 MiB | 31% |
+
+- The same three runs made earlier that day, before a change to how failed loads are handled, never had more than
+  30 MiB of swap in use, so how much swapping the 32 GiB budget causes on this machine is not settled.
+- Every model passed its check, the classifier's yes/no question included.
+- LM Studio reported the loaded context length (`loaded_context_length`) that the driver's checks read.
+- **Ctrl+C during a load** (SIGINT, 32 GiB, one model loaded by hand): the run unloaded what it had loaded, kept the hand
+  loaded model, exited 3 and reported the interrupted model as "may be left loaded". That model did not appear in
+  `lms ps` in the 30 seconds afterwards.
+- **Not checked for real** (tested with a fake only): a load that LM Studio refuses, which means over-committing a machine
+  on purpose, so how it answers one has not been seen (the driver takes an HTTP error reply as a refusal); and a load
+  whose answer is lost while LM Studio sees the connection as still open. Anything on **Windows** is not done yet.
+
+### A load the client gives up on
+
+The same day and machine, LM Studio 0.4.29+2. A load request was given a short client timeout, so that the connection
+closed while the load was under way.
+
+| Model | Client gave up after | A load left to finish |
+| :-- | :-- | :-- |
+| `meta-llama-3.1-8b-instruct` | 0.2, 1.0, 2.4 and 2.5 s | about 3 to 5 s (23 s the first time that day) |
+| `google/gemma-4-e4b` | 2.0 and 3.8 s | about 4.4 to 5.2 s |
+| `deepseek-r1-distill-qwen-7b`, through the driver | 1.5 s | about 3 to 3.6 s |
+
+- For all seven, LM Studio's server log said `Model load request cancelled by client disconnect`, and the model was not
+  seen loaded afterwards: watched until 45 s after each of the first six requests, and for the seventh through the run and
+  for 45 s after it.
+- Through the driver (`plan_check.py --apply` with only that one load's timeout shortened): one request for that model
+  and no second, the next model loaded after the cancel, the model reported as "may be left loaded", and nothing loaded at
+  the end.
+- Not tried: giving up in the last half second or so of a load, or deliberately during a slow one like that first load.
+- While a load runs, `lms ps` lists the model from the start, as `idle`, so that does not show it has finished. LM
+  Studio's `/api/v0/models` says `loading` (from about 0.2 s), then `loaded`.
+
+### A model list answered with HTTP 500
+
+In that test, LM Studio answered HTTP 500 to a list asked for just as a load started, during 2 of 4 loads that were
+watched closely. Before the list was asked for again, one such answer would stop the run, and one given to the loader's
+look before a load was taken for a refused load (against the fake: seven loads instead of three, and a wrong lesson that
+two models cannot be held together). With the retry, on the same machine:
+
+- 12 loads with the list asked for over and over: LM Studio gave HTTP 500 seven times, and the list never failed to be
+  read (1,680 reads).
+- `plan_check.py --apply` at 21 GiB: 4 loads, as previewed, every model check passed, and nothing loaded at the end.
