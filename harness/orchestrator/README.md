@@ -1,8 +1,9 @@
 # The harness orchestrator
 
 The code that will run every reviewer of a codebase-reviewer config in its own Pi session and combine the results. It is
-being built in three parts. **What exists today is the first: planning and loading the models.** Running review sessions,
-and the commands to run, watch and stop a test, are not here yet.
+being built in three parts. **Two exist today: planning and loading the models, and running a review's sessions and
+combining their results.** The commands to run, watch and stop a test are not here yet, so nothing here runs a real
+review session.
 
 A development tool, not product code: CI does not lint or type-check `harness/`. The tests for this folder
 (`tests/test_harness_orchestrator_*.py`) need no LM Studio, `lms`, Docker or network.
@@ -13,7 +14,87 @@ A development tool, not product code: CI does not lint or type-check `harness/`.
 | `orchestrator_memory.py` | What a run needs loaded, each model's memory estimate, the memory budget, and the checks made before anything loads. |
 | `orchestrator_models.py` | Carries a plan out in LM Studio, checks each model, and records what it loads. |
 | `plan_check.py` | Previews a plan on this machine, and can try it out with no review sessions. |
+| `orchestrator_combine.py` | Whether a session's result can be used, and one stage's usable results merged into one. Pure. |
+| `orchestrator_pipeline.py` | Runs each review's sessions in order, passes findings between stages, saves what they gave. |
 | `shared_db_check.py` | Checks that several containers can record into one reviewer database (see `../pi/README.md`). |
+
+## Running a review's sessions
+
+`run_pipeline` takes the reviews, the reviewers file, the model driver, and **a function that runs one session** and
+returns the driver's `RunResult`. It is not told which change a review is of or where the answers are: the caller binds
+those. A review's stages run in order (reasoning, then verification and classification, as selected); reviews are
+independent. A selection with no reasoning stage is refused, since starting from fixed findings is not built yet.
+
+The demand it is given (what each stage needs loaded, which the model driver plans from) must be the one made from the
+same reviewers file: one with a reviewer of a stage missing, added or out of order is refused. **A demand that leaves out
+a whole stage is accepted**, because that is how stages are selected, so the caller has to mean it.
+
+- **Each session** gets a reviewers file with that one reviewer as written, but `loadOnDemand: false` (the model driver
+  loads the models, so the review tool in the container only checks), and the rubric. A verifier or classifier session
+  also gets its stage's findings file.
+- **Order.** When every model fits at once, one review is finished before the next; otherwise one stage runs for every
+  review before the next stage.
+- **Several at once** (`max_running`). The model driver is only asked while no session is running, because it may unload
+  a model. With one at a time it is asked before every session. With more, a free slot is filled until a model runs out
+  of work in a stage or a session fails; the running sessions then finish and the driver plans again. More than 4 prints
+  a warning.
+- **Stop.** No session starts after the signal, and running ones get the same signal. A stage with a stopped or unstarted
+  session is not combined.
+
+### Combining
+
+The results are merged with the review tool's own functions, so that for the same replies, **with every reviewer
+usable**, they match its all-in-one review. (The failure rules below are stricter than the tool's: if no verifier is
+usable, for one, the classifier is skipped here.) Two things are needed for the match:
+
+- **Reviewers are combined in the review tool's order, not config order.** The tool groups reviewers by model and runs
+  those that must already be loaded (`loadOnDemand: false`) first. Merging depends on order, so config order could give
+  a merged finding another main claim.
+- **With a classifier and no verifier, the pipeline grounds the findings itself** (the caller gives a function that reads
+  a changed file), because the tool drops a finding whose quoted code is not there even when no verifier is active.
+
+A line number above what a findings file allows (a model can invent one) is lowered to the limit, so that it does not
+fail every verifier. **This is the one exception to the match:** two findings of one file and class whose line ranges are
+apart only above the limit overlap once lowered, so the merged reasoning findings hold one, with the other claim as its
+alternate, where the tool lists two. A verifier gets the lowered numbers either way, and checks each claim.
+
+### When a reviewer fails
+
+**A session can pass while its reviewer failed**, so each result is looked into. A reviewer failed when its session
+could not run or did not pass; saved no results file of its stage, or more than one (nothing says which call was the
+review); saved one for another review; has an `error` in its entry, or no entry when there was something to check; sent
+requests and got no readable reply; or saved data of the wrong shape, two entries for the reviewer included. A
+classifier failed too when its results list other findings than it was given, or an answer does not rate each rubric
+entry once (an entry left out would count as 0, "does not fit"). A failed reviewer's output is saved and not combined.
+No session is retried.
+
+| What happened | Later stages | Run |
+| :-- | :-- | :-- |
+| Every reviewer usable, no problems | run | complete |
+| A reviewer failed, or its model could not be had, and others are usable | run on the usable results | incomplete |
+| A usable reviewer reported a problem (an unread reply, say) | run | incomplete |
+| No usable reviewer, or the verifiers' lists of grounded findings differ | skipped | incomplete |
+| Nothing to pass on: no findings, all ungrounded, or all rejected | skipped as "nothing to check" | unchanged |
+
+Warnings alone do not make a run incomplete. A verifier with nothing grounded has no entry in its results and is not a
+failure.
+
+The run itself ends early, as incomplete with what was done, if the model driver cannot go on or a result cannot be
+saved. If the driver's checks before the first session fail, nothing runs.
+
+### What is saved
+
+Under the findings folder the caller gives, in a folder per review:
+
+- `sessions/<stage>-<position>-<reviewer>.json`: what the session was asked, its whole result and the verdict on it,
+  written as soon as it ends. When an unexpected error ends the run, the sessions still running are stopped, waited for
+  and saved too. A reviewer whose model could not be had ran no session, so it has no file.
+- `verifier-input.json` and `classifier-input.json`: what each of those stages was given.
+
+The combined results are returned to the caller. No report is written yet.
+
+None of this has run with real sessions, Docker or LM Studio: the tests use the review tool itself with only the model
+calls stubbed.
 
 ## Why plan the loads
 
