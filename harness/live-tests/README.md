@@ -177,6 +177,33 @@ Add a `<name>.baselines.json` once you have measured numbers worth holding it to
 config, change the model ids to ones `lms ls` shows, and run it; with no baselines file it is judged on mechanics alone,
 which is the honest comparison until you have measured numbers for that model.
 
+## Configs for the orchestrator (being built)
+
+`orchestrator_config.py` reads the same configs for the harness orchestrator (`../orchestrator/README.md`). **No command
+uses it yet, and no config here has a `testing` block, so it refuses all of them.** The scripts above do not take that
+key: **do not add it to a config in `configs/`**, which would break them.
+
+A config for the orchestrator is a reviewers file with `stages` (left out: every stage an active reviewer has) and
+`testing`:
+
+```json
+"testing": {"changes": ["change-6"], "runs": 1, "callerModel": "<id from lms ls>", "maxRunning": 1}
+```
+
+| Key | Meaning | Default |
+| :--- | :--- | :--- |
+| `callerModel` | The model Pi calls the review tool with | required |
+| `changes` | The changes of the `harness-live-tests` branch to review | every change in `answer_key.json` |
+| `runs` | How many times to review each change | 1 |
+| `maxRunning` | How many sessions run at once | 1 |
+
+The memory budget belongs to the machine, so it is not a config setting. Neither `testing` nor `stages` reaches a
+session's reviewers file. A config is refused with every reason found: an unknown key (at the top or under `testing`); a
+`translator`, `definitionFile` or a `promptFile` the Pi driver will not copy into a container; no `callerModel`; an
+unknown change; a selected stage with no active reviewer; no reasoning stage (starting from fixed findings is not built);
+or anything the review tool's own validator refuses. `model_problems` adds what depends on the machine: a model that is
+not downloaded or does not fit the memory budget, or one already loaded with too little context. It loads nothing.
+
 ## Preflight
 
 Exit-code and message checks for the harness scripts: what they do **before** they touch a model. Each one runs a

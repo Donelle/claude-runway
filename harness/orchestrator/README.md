@@ -2,8 +2,9 @@
 
 The code that will run every reviewer of a codebase-reviewer config in its own Pi session and combine the results. It is
 being built in three parts. **Two are complete: planning and loading the models, and running a review's sessions and
-combining their results.** Of the third, run control is here; config loading, reports and the commands to run, watch and
-stop a test are not, so no command here runs a real review session yet.
+combining their results.** Of the third, run control is here, and config loading is in
+`../live-tests/orchestrator_config.py`; reports and the commands to run, watch and stop a test are not, so no command
+here runs a real review session yet.
 
 A development tool, not product code: CI does not lint or type-check `harness/`. The tests for this folder
 (`tests/test_harness_orchestrator_*.py`) need no LM Studio, `lms`, Docker or network.
