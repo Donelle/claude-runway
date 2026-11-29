@@ -85,7 +85,8 @@ The memory the models may use, in GiB. The first of these applies:
 3. A detected default: on Apple Silicon, **two thirds of unified memory**; with NVIDIA, the **largest card's** memory less
    2 GiB. These are safety margins that were chosen, not measured limits.
 4. If nothing can be detected (an Intel Mac, no NVIDIA card, or LM Studio on another computer): **one reviewer model at a
-   time** beside the models that stay loaded.
+   time** beside the models that stay loaded. No memory size is used then, so a model something else loads during the
+   run, of any size or of none that can be estimated, does not stop this.
 
 A budget belongs to the machine, not to a test config. A value that is not a number above 0 is an error, even when
 another source would win.

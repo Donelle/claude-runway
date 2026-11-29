@@ -273,6 +273,22 @@ class WhatSomeoneElseLoaded(unittest.TestCase):
             loads = len(run.studio.loads())
             run.work(driver, remaining)
         self.assertEqual(len(run.studio.loads()), loads)
+        self.assertIn("the memory mystery takes cannot be estimated: nothing is loaded beside it", run.events)
+
+    def test_with_no_budget_it_does_not_claim_that_nothing_loads_beside_what_it_cannot_size(self):
+        # With no budget no size is used: one reviewer model at a time still loads beside whatever stays loaded.
+        run = Run(self, sizes={**EXAMPLE_SIZES, "mystery": 0}, budget=None)
+        with run.driver() as driver:
+            remaining = run.remaining()
+            driver.prepare(remaining)
+            run.studio.load_by_hand("mystery")
+            loads = len(run.studio.loads())
+            run.work(driver, remaining)
+        self.assertGreater(len(run.studio.loads()), loads)
+        said = [event for event in run.events if "mystery" in event]
+        self.assertEqual(len(said), 2, said)  # that it appeared, and that it cannot be sized
+        self.assertFalse([event for event in said if "nothing is loaded beside" in event or "against the budget" in event])
+        self.assertIn("with no memory budget", said[1])
 
     def test_one_loaded_by_someone_else_between_the_look_and_the_load_is_theirs(self):
         run = Run(self, budget=32)

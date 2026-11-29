@@ -525,8 +525,8 @@ class ModelDriver:
             if model in self._failed:
                 self._note_unclear(model, "a request of this run to load it failed, and it is loaded now")
             else:
-                self._tell(f"{model} was loaded by something else during the run: it counts against the budget, and the "
-                           "run will not unload it")
+                counted = "it counts against the budget, and " if self._budget.bytes is not None else ""
+                self._tell(f"{model} was loaded by something else during the run: {counted}the run will not unload it")
             self._pin(model, info)
 
     def _note_unclear(self, model: str, why: str) -> None:
@@ -542,7 +542,9 @@ class ModelDriver:
             size = self._estimator(model, info.loaded_context, info.size_bytes).bytes
         except memory.EstimateError:
             size = self._budget.bytes or 0  # of unknown size: taken to fill the budget
-            self._tell(f"the memory {model} takes cannot be estimated: nothing is loaded beside it")
+            then = ("nothing is loaded beside it" if self._budget.bytes is not None else
+                    "with no memory budget no size is used, so this does not stop a reviewer model being loaded beside it")
+            self._tell(f"the memory {model} takes cannot be estimated: {then}")
         self._others[model] = info.loaded_context
         self._other_bytes[model] = size
         need = self._demand.needs.get(model)
