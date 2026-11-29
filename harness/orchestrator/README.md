@@ -1,10 +1,10 @@
 # The harness orchestrator
 
-The code that will run every reviewer of a codebase-reviewer config in its own Pi session and combine the results. It is
-being built in three parts. **Two are complete: planning and loading the models, and running a review's sessions and
-combining their results.** Of the third, run control is here, and config loading is in
-`../live-tests/orchestrator_config.py`; reports and the commands to run, watch and stop a test are not, so no command
-here runs a real review session yet.
+The code that runs every reviewer of a codebase-reviewer config in its own Pi session and combines the results. It has
+three parts: planning and loading the models, running a review's sessions and combining their results, and controlling a
+run. **The commands that use it are `../live-tests/orchestrate.py`** (`list`, `precheck`, `run`, `stop`; see
+`../live-tests/README.md`). What knows about tests (configs, the branch's changes, scores and the report) is under
+`../live-tests/`; nothing in this folder does.
 
 A development tool, not product code: CI does not lint or type-check `harness/`. The tests for this folder
 (`tests/test_harness_orchestrator_*.py`) need no LM Studio, `lms`, Docker or network.
@@ -93,14 +93,14 @@ Under the findings folder the caller gives, in a folder per review:
   and saved too. A reviewer whose model could not be had ran no session, so it has no file.
 - `verifier-input.json` and `classifier-input.json`: what each of those stages was given.
 
-The combined results are returned to the caller. No report is written yet.
+The combined results are returned to the caller; the report is the test side's (`../live-tests/orchestrator_report.py`).
 
-The tests use the review tool itself with only the model calls stubbed. With real sessions, the pipeline has only run its
-reasoning stage (see "Run control, checked for real"); **verification and classification have not run for real.**
+The pipeline's tests use the review tool itself with only the model calls stubbed. For its runs with real sessions, see
+"Checked for real through the commands".
 
 ## Controlling a run
 
-`orchestrator_control.py` is what sits around the pipeline. No command uses it yet.
+`orchestrator_control.py` is what sits around the pipeline.
 
 - **One run per machine.** An OS file lock at `~/.claude/claude-runway/harness-orchestrator.lock`, which the OS drops if
   the process dies. A file beside it names the active run's folder.
@@ -136,8 +136,42 @@ reasoning reviewers and the calling model, all `google/gemma-4-e4b` (MLX, 4-bit)
 | Ctrl+C (typed into a pseudo-terminal), a second model loaded by hand first | Both judged stopped, exit 3; only the run's model was unloaded |
 | `kill -9` with two sessions running | The lock was freed; both containers and the model stayed; `dead_runs` named the model; the database check refused to read while the containers were listed |
 
-Not checked for real: several different models in one run, verification and classification, a failed save, an unexpected
-error, a second Ctrl+C during cleanup, `SIGTERM`, a hangup, and anything on Windows.
+### Checked for real through the commands
+
+2026-11-28, the same machine. A temporary three-stage config on `change-6`: calling model `google/gemma-4-e4b`;
+reasoning `meta-llama-3.1-8b-instruct` and `google/gemma-4-e4b`; verifier `deepseek-r1-distill-qwen-7b`; classifier
+`meta-llama-3.1-8b-instruct`; one session at a time. It tests the mechanism, not review quality.
+
+| Command | Result |
+| :-- | :-- |
+| `precheck` | Every check passed |
+| `run --plan-only`, 32 and 21 GiB | 2 loads and 4 loads besides the calling model; nothing loaded or created |
+| `run`, 32 GiB (detected) | Complete, exit 0, in 210 s: all 4 sessions usable, findings passed through all three stages, all 4 records matched in a database that passed its integrity check, nothing left loaded and no container left. 2,272 MiB of swap was in use afterwards; it was not read beforehand |
+| `stop` from a second process during a review, 21 GiB, the calling model loaded by hand first | Exit 3; `stop` returned after 1.2 s with the report written, no container left and only the run's model unloaded. Swap did not change |
+| The same, during a model load | The load finished, no session started, only the run's model was unloaded; exit 3 |
+
+2026-11-29, the same machine. A second config, since saved as
+`../live-tests/configs/pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b.json`: it is
+`pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b.json` with each reviewer's `contextLength` at 16384. Calling model
+`google/gemma-4-12b` (GGUF, Q4_K_M); reasoning and classifier `qwen2.5-coder-7b-instruct-mlx` (MLX, 4-bit); verifier
+`deepseek-r1-distill-qwen-7b` (MLX, 4-bit). The first two rows ran all three stages on `change-6`; so did the Ctrl+C and
+`kill -9` rows. The other three ran reasoning only, on `change-6` and `change-5`, at 32 GiB. One run each.
+
+| Check | Result |
+| :-- | :-- |
+| `run`, 18 GiB (not everything fits) | Complete, exit 0: 3 of 3 sessions usable, 4 loads besides the calling model, 3 of 3 records, integrity ok, nothing left |
+| `run`, 32 GiB (everything fits) | Complete, exit 0: 3 of 3 sessions usable, 2 loads besides the calling model, 3 of 3 records, integrity ok, nothing left |
+| `maxRunning: 2` | Two containers seen at once; both sessions usable and recorded, integrity ok, exit 0 |
+| Unexpected error while one of two sessions was still running (a throwaway script made the progress callback raise) | Exit 1 with the error in the report; both sessions' results saved, one usable and the one still running stopped; neither review scored; no container or model left |
+| Failed save (a directory put where the first session's file goes) | Exit 1 with the error in the report; the second session never started; no container or model left |
+| Ctrl+C (typed into a pseudo-terminal) during a review, `google/gemma-4-e4b` loaded by hand first | Exit 3 within 1.5 s, report written; the session judged stopped; no container left and only the hand-loaded model still loaded |
+| `kill -9` during a review, then `precheck` | `precheck` failed, naming the leftover container and the three models the dead run may have left, and removed and unloaded nothing. The container then ended by itself; after the models were unloaded by hand `precheck` passed, and the database passed its integrity check |
+
+Earlier lower-budget runs with other calling models ended incomplete because Pi refused a `review` call's arguments and
+the session had no successful retry: `google/gemma-4-e4b` put `type` inside `params`, and
+`meta-llama-3.1-8b-instruct` (8-bit MLX) sent `params` as a string.
+
+Not checked for real: a second Ctrl+C during cleanup, `SIGTERM`, a hangup, and anything on Windows.
 
 ## Why plan the loads
 
