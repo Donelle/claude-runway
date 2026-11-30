@@ -749,12 +749,17 @@ class StopReport:
     result: str  # NO_RUN, IN_PRECHECK or ENDED
     folder: Optional[Path] = None
     state: Optional[dict] = None  # the stopped run's last state; not a final one when it ended without saying how
+    another: Optional[Path] = None  # a run that was seen holding the lock afterwards. It was NOT asked to stop
 
 
 def stop_run(lock: MachineLock, tell: Callable[[str], None], *, poll: float = 0.5, remind: float = 30.0,
              sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> StopReport:
     """Asks the active run to stop and waits until it has let the lock go. It waits as long as that takes: a stop during a
     model load takes effect when the load returns.
+
+    Only the run it finds first is ever asked. If another one is then seen holding the lock, it stops waiting and says so
+    in `another`: nothing tells a run that started afterwards from one whose name a killed run left behind, and stopping a
+    run nobody asked to stop is the worse mistake. In the second case `stop` has to be run again.
 
     With the lock held and no run named, a precheck is under way (or a run's own, before it has a folder), and there is
     nothing to ask yet."""
@@ -764,24 +769,20 @@ def stop_run(lock: MachineLock, tell: Callable[[str], None], *, poll: float = 0.
     if target is None:
         return StopReport(IN_PRECHECK)
 
-    def ask(folder: Path) -> None:
-        try:
-            request_stop(folder)
-        except OSError as exc:
-            raise ControlError(f"cannot write the stop request into {folder} ({exc})") from exc
-        tell(f"asked the run in {folder} to stop; waiting for it to finish up")
-
-    ask(target)
+    try:
+        request_stop(target)
+    except OSError as exc:
+        raise ControlError(f"cannot write the stop request into {target} ({exc})") from exc
+    tell(f"asked the run in {target} to stop; waiting for it to finish up")
     reminded = clock()
+    another = None
     while lock.held():
         named = lock.active_run()
         if named is not None and named != target:
-            if is_final(read_state(target)):
-                break  # the run that was asked has ended, and this is a new one: it was not asked to stop
-            target = named  # the first name was left by a killed run, and this is the run that holds the lock
-            ask(target)
+            another = named
+            break
         if clock() - reminded >= remind:
             reminded = clock()
             tell("still waiting for the run to finish up (a model load cannot be interrupted)")
         sleep(poll)
-    return StopReport(ENDED, target, read_state(target))
+    return StopReport(ENDED, target, read_state(target), another)

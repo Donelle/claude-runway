@@ -198,12 +198,13 @@ def load_answer_key(path: Optional[Path] = None) -> tuple:
 # ---------------------------------------------------------------------------
 
 
-def missing_refs(repo: Path, tags: tuple) -> list:
-    """The refs among `base` and `tags` that `repo` does not have as commits."""
+def missing_refs(repo: Path, tags: tuple, **run_arguments) -> list:
+    """The refs among `base` and `tags` that `repo` does not have as commits. `run_arguments` go to `subprocess.run`: a
+    caller says how its `git` is to be started."""
     missing = []
     for ref in (BASE_REF, *(tag.head for tag in tags)):
         found = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-                               capture_output=True, text=True, check=False)
+                               capture_output=True, text=True, check=False, **run_arguments)
         if found.returncode != 0:
             missing.append(ref)
     return missing

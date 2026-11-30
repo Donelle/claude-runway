@@ -15,7 +15,8 @@
   run       the precheck again, then the test, with a line for each event and a report in the run's folder under
             `logs/`. `--plan-only` only shows the model load plan: it needs LM Studio and nothing else, and creates
             nothing. `--timeout` is the limit of one session, in seconds. Ctrl+C stops the run.
-  stop      asks the active run to stop, waits for it, and says what it unloaded and what may be left.
+  stop      asks the active run to stop, waits for it, and says what it unloaded and what may be left. It asks only the
+            run it finds first, and names any other it then sees.
 
 EXIT CODE of `run`: 0 complete; 1 incomplete; 2 could not start (nothing ran); 3 stopped. `list` gives 0 when it could
 list. `precheck` gives 0 when a run could start, else 2. `stop` gives 0 when no run is active or the stopped one ended
@@ -330,14 +331,20 @@ def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
 def _report(setup: Setup, test: configs.LiveTest, result, folder: Path, **about) -> int:
     """Writes the report and says how the run ended. The exit code is the run's, except that a complete run whose
     report could not be made is not clean."""
-    code = result.exit_code
+    code, status = result.exit_code, result.status
     try:
         report = reports.build(test, result, folder, **about)
         _json, markdown = reports.write(folder, report)
     except Exception as exc:  # the run is over: how it ended must still be said
         traceback.print_exc()
-        setup.out(f"the report could not be made ({type(exc).__name__}: {exc}); the findings are in {folder}")
-        code = EXIT_NOT_CLEAN if code == EXIT_OK else code
+        why = f"the report could not be made ({type(exc).__name__}: {exc})"
+        setup.out(f"{why}; the findings are in {folder}")
+        if code == EXIT_OK:
+            code, status = EXIT_NOT_CLEAN, control.INCOMPLETE
+            try:
+                control.write_state(folder, status, error=why)  # or `stop` would still say the run is complete
+            except OSError as failed:
+                setup.out(f"the run's state still says complete: it could not be rewritten ({failed})")
     else:
         for item in report["reviews"]:
             after = item["scores"]["after"]
@@ -353,7 +360,7 @@ def _report(setup: Setup, test: configs.LiveTest, result, folder: Path, **about)
     setup.out(f"unloaded at the end: {', '.join(result.unloaded) or 'nothing'}")
     for model, why in result.left.items():
         setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(why, 600)}")
-    setup.out(f"the run is {result.status} (exit {code})" + (f": {reports.one_line(result.error, 600)}"
+    setup.out(f"the run is {status} (exit {code})" + (f": {reports.one_line(result.error, 600)}"
                                                             if result.error else ""))
     for problem in result.check_failures:
         setup.out(f"  - {reports.one_line(problem, 600)}")
@@ -422,6 +429,11 @@ def command_stop(setup: Setup) -> int:
     for model, why in (state.get("left") or {}).items():
         clean = False
         setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(why, 600)}")
+    if found.another is not None:
+        # No look at the containers: any there may be the other run's.
+        setup.out(f"another run holds the lock now ({found.another}): it was NOT asked to stop, and containers were not "
+                  "checked. Run `stop` again to stop it")
+        return EXIT_NOT_CLEAN
     containers, problem = setup.containers()
     if containers is None:
         clean = False

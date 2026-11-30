@@ -27,6 +27,7 @@ import threading
 import unittest
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1917,6 +1918,20 @@ class ProcessGroupTests(unittest.TestCase):
             d._docker("docker", "kill", "box")
         for name, value in d.own_process_group().items():
             self.assertEqual(ran.call_args.kwargs[name], value)
+
+    def test_every_git_that_sets_a_session_up_runs_outside_the_terminals_group(self):
+        # A Ctrl+C that ends one of these makes the session read as failed instead of stopped.
+        done = subprocess.CompletedProcess([], 0, "", "")
+        tag = SimpleNamespace(head="harness-live-tests/change-6", tag_id="change-6")
+        with tempfile.TemporaryDirectory() as parent, \
+                mock.patch.object(d.subprocess, "run", return_value=done) as ran:
+            d.build_change_repo(Path(parent), Path(parent), tag)
+        commands = [call.args[0] for call in ran.call_args_list]
+        # The checkout's probe, one look for each of the two refs, then init, fetch and checkout.
+        self.assertEqual(len(commands), 6, commands)
+        for call in ran.call_args_list:
+            for name, value in d.own_process_group().items():
+                self.assertEqual(call.kwargs.get(name), value, call.args[0])
 
     def test_an_isolated_spawn_that_cannot_start_is_a_launch_error_too(self):
         with tempfile.TemporaryFile() as stderr_file, self.assertRaises(d.LaunchError):

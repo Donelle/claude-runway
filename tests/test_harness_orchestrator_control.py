@@ -824,24 +824,24 @@ class StopRunTests(Base):
             self.lock.name_run(second)  # a new run, which holds the lock again
 
         report = self.stop_it(during)
-        self.assertEqual((report.result, report.folder), (control.ENDED, first))
+        self.assertEqual((report.result, report.folder, report.another), (control.ENDED, first, second))
         self.assertFalse(control.stop_requested(second))
 
-    def test_a_name_left_by_a_killed_run_gives_way_to_the_run_that_holds_the_lock(self):
-        dead, live = self.folder("dead"), self.folder("live")
+    def test_a_new_run_after_the_asked_one_is_killed_mid_stop_is_not_stopped_either(self):
+        killed, later = self.folder("killed"), self.folder("later")
         self.lock.acquire()
-        self.lock.name_run(dead)
+        self.lock.name_run(killed)
         self.addCleanup(self.lock.release)
 
         def during(number):
-            if number == 1:
-                self.lock.name_run(live)
-            elif number == 2:
-                self.assertTrue(control.stop_requested(live))
-                control.write_state(live, "stopped")
-                self.lock.release()
+            if number == 2:
+                self.lock.name_run(later)  # `killed` never wrote a final state
 
-        self.assertEqual(self.stop_it(during).folder, live)
+        report = self.stop_it(during)
+        self.assertEqual((report.result, report.folder, report.another), (control.ENDED, killed, later))
+        self.assertFalse(control.is_final(report.state))
+        self.assertFalse(control.stop_requested(later))
+        self.assertEqual([line for line in self.said if "asked the run" in line and str(later) in line], [])
 
     def test_it_says_it_is_still_waiting(self):
         folder = self.folder("run")

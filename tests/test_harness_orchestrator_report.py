@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
@@ -264,6 +265,19 @@ class TextTests(unittest.TestCase):
         self.assertEqual(reports.score_text(reports.not_scored("it broke")), "not scored (it broke)")
         self.assertEqual(reports.score_text(None), "no verifier stage")
         self.assertIn("(PARTIAL)", reports.score_text(reports._score([], TAG, True)))
+
+
+class ReviewerTableTests(unittest.TestCase):
+    def test_a_failure_with_no_saved_session_is_counted_apart(self):
+        demand = SimpleNamespace(stages=[SimpleNamespace(role="reasoning", reviewers=[("a", "m"), ("b", "m")])])
+        saved = {"review": "change-1/run-1", "stage": "reasoning", "reviewer": "a", "status": "failed", "seconds": 1.0}
+        verdicts = [SimpleNamespace(reviewer=name, status=combining.FAILED) for name in ("a", "b")]
+        outcome = SimpleNamespace(reviews=[SimpleNamespace(
+            review=SimpleNamespace(key="change-1/run-1"),
+            stages=[SimpleNamespace(stage="reasoning", reviewers=verdicts)])])
+        rows = {row["reviewer"]: row for row in reports.reviewer_table(demand, [saved], outcome)}
+        self.assertEqual({name: (row["sessions"], row["failed"], row["unsaved"]) for name, row in rows.items()},
+                         {"a": (1, 1, 0), "b": (0, 1, 1)})
 
 
 class SessionFileTests(unittest.TestCase):

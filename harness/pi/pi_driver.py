@@ -969,11 +969,14 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
 
     Left out (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`) because this builds a repository meant to hold two commits and nothing
     else, and it is read by a container: a global `core.hooksPath` would run a hook on the checkout, `core.autocrlf` would
-    rewrite the files the reviewer reads, and `init.templateDir` would add files. `GIT_TERMINAL_PROMPT=0`: never ask a person."""
+    rewrite the files the reviewer reads, and `init.templateDir` would add files. `GIT_TERMINAL_PROMPT=0`: never ask a person.
+
+    In its own process group: a terminal's Ctrl+C would otherwise end a `git` that is setting a session up, and the session
+    would read as failed rather than stopped. An interrupt of this process still ends it, since `run` kills its child then."""
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
     try:
         return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              check=False, timeout=GIT_TIMEOUT_SECONDS, env=env)
+                              check=False, timeout=GIT_TIMEOUT_SECONDS, env=env, **own_process_group())
     except (OSError, subprocess.SubprocessError) as exc:
         raise ChangeRepoError(f"could not run git ({type(exc).__name__}: {exc})") from exc
 
@@ -1006,7 +1009,7 @@ def check_checkout(checkout: Path, tag) -> None:
     if probe.returncode != 0:
         raise ChangeRepoError(f"{checkout} cannot be used as the checkout that has the {scoring.PREFIX}* tags (--repo): {_first_line(probe)}")
     try:
-        missing = scoring.missing_refs(checkout, (tag,))
+        missing = scoring.missing_refs(checkout, (tag,), **own_process_group())
     except (OSError, subprocess.SubprocessError) as exc:
         raise ChangeRepoError(f"could not run git ({type(exc).__name__}: {exc})") from exc
     if missing:

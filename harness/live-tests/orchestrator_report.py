@@ -277,13 +277,14 @@ def read_sessions(folder: Path) -> tuple:
 
 def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> list:
     """One row for each reviewer of each stage, over every review: its sessions, what became of them, its requests and
-    replies, and its time. A reviewer that failed with no session (its model could not be had) still counts as failed."""
+    replies, and its time. A reviewer that failed with no saved session (its model could not be had, or its result could
+    not be saved) still counts as failed, and `unsaved` says how many of its failures those are."""
     rows: dict = {}
     for stage in demand.stages:
         for name, model in stage.reviewers:
             rows[(stage.role, name)] = {"stage": stage.role, "reviewer": name, "model": model, "sessions": 0,
-                                        "usable": 0, "failed": 0, "stopped": 0, "requests": 0, "replies": 0,
-                                        "readable": 0, "seconds": 0.0}
+                                        "usable": 0, "failed": 0, "stopped": 0, "unsaved": 0, "requests": 0,
+                                        "replies": 0, "readable": 0, "seconds": 0.0}
     saved = set()
     for session in sessions:
         row = rows.get((session["stage"], session["reviewer"]))
@@ -303,6 +304,7 @@ def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> 
                 if row is not None and verdict.status == combining.FAILED \
                         and (review.review.key, stage.stage, verdict.reviewer) not in saved:
                     row["failed"] += 1
+                    row["unsaved"] += 1
     return list(rows.values())
 
 
@@ -548,6 +550,11 @@ def render(report: dict) -> str:
         cells = [row[key] for key in ("stage", "reviewer", "model", "sessions", "usable", "failed", "requests",
                                       "replies", "readable", "seconds")]
         lines.append("| " + " | ".join(one_line(cell).replace("|", "\\|") for cell in cells) + " |")
+    unsaved = [f"{one_line(row['stage'])} {one_line(row['reviewer'])}: {row['unsaved']}"
+               for row in report["reviewers"] if row["unsaved"]]
+    if unsaved:  # without this a row can show more failures than sessions and nothing says why
+        lines += ["", f"Failures with no saved session ({'; '.join(unsaved)}): the reviewer's model could not be used, or "
+                      "the session's result could not be saved. The problems listed under each review say which."]
     loads = report["models"]
     budget = loads["budget"]
     lines += ["", "## Models",

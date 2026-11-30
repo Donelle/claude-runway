@@ -359,6 +359,11 @@ class NotCleanRunTests(Base):
         self.assertFalse(report["baselines"]["compared"])
         text = self.markdown()
         self.assertIn("not scored", text)
+        # This reviewer failed with a saved session, so nothing is said about unsaved ones; a row that has one says so.
+        self.assertNotIn("Failures with no saved session", text)
+        row = {**report["reviewers"][0], "unsaved": 1}
+        self.assertIn(f"Failures with no saved session ({row['stage']} {row['reviewer']}: 1)",
+                      reports.render({**report, "reviewers": [row]}))
         # The error is listed under a reviewer, so the report has to say first which model calls the tool.
         who = f"Every session runs on the calling model ({report['run']['caller']}), which calls the review tool."
         self.assertIn(who, text)
@@ -390,7 +395,12 @@ class NotCleanRunTests(Base):
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.run_config(), 1)
         self.assertIn("the report could not be made", self.text())
-        self.assertIn("the run is complete (exit 1)", self.text())
+        self.assertIn("the run is incomplete (exit 1)", self.text())
+        # What `stop` reads from another terminal must not still call it complete.
+        state = control.read_state(self.run_folder()) or {}
+        self.assertEqual(state.get("status"), control.INCOMPLETE)
+        self.assertIn("the report could not be made", state.get("error", ""))
+        self.assertEqual(state.get("left"), {})
         self.assert_ran_cleanly()
 
     def test_failed_model_checks_could_not_start_and_still_leave_a_report(self):
@@ -664,6 +674,16 @@ class StopCommandTests(Base):
         with control.MachineLock(self.root / "harness.lock"):
             self.assertEqual(self.run_command("stop"), 1)
         self.assertIn("precheck is under way", self.text())
+
+    def test_another_run_seen_afterwards_is_named_and_its_containers_are_not_blamed_on_the_asked_one(self):
+        asked, another = self.root / "asked", self.root / "another"
+        found = control.StopReport(control.ENDED, asked, {"status": "stopped", "unloaded": ["m"], "left": {}}, another)
+        self.docker.containers = ["claude-runway-pi-of-the-other-run"]
+        with mock.patch.object(control, "stop_run", return_value=found):
+            self.assertEqual(self.run_command("stop"), 1)
+        self.assertIn(f"another run holds the lock now ({another}): it was NOT asked to stop", self.text())
+        self.assertNotIn("claude-runway-pi-of-the-other-run", self.text())
+        self.assertEqual(self.docker.commands, [])
 
 
 class WhatAContainerCanSeeTests(Base):

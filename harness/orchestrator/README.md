@@ -106,7 +106,10 @@ The pipeline's tests use the review tool itself with only the model calls stubbe
   the process dies. A file beside it names the active run's folder.
 - **A run's folder** (`<date-time>-<name>`) holds `state.json`, `models.jsonl` (the model record), `findings/` and a stop
   request when there is one.
-- **Stopping.** `stop_run` writes the request into the active run's folder and waits for the lock to be freed.
+- **Stopping.** `stop_run` writes the request into the active run's folder and waits for the lock to be freed. It
+  asks only the run it finds first: if it then sees another one holding the lock, it stops waiting and names it without
+  asking it to stop. (Nothing tells a run that started afterwards from one whose name a killed run left behind, so in
+  the second case `stop` has to be run again.)
   `run_controlled` runs the work in a worker thread while the main thread watches for the request. Ctrl+C, `SIGTERM` and
   (not on Windows) `SIGHUP` set the same stop signal; a second Ctrl+C does not interrupt the cleanup. A stop during a
   model load takes effect when the load returns.
@@ -172,6 +175,10 @@ the session had no successful retry: `google/gemma-4-e4b` put `type` inside `par
 `meta-llama-3.1-8b-instruct` (8-bit MLX) sent `params` as a string.
 
 Not checked for real: a second Ctrl+C during cleanup, `SIGTERM`, a hangup, and anything on Windows.
+
+**Changed after these live checks, and covered by unit tests only:** `stop` asks only the run it finds first; the `git`
+commands that set a session up run outside the terminal's process group (so a Ctrl+C during setup should leave the
+session stopped, not failed); and a run whose report cannot be made is recorded as incomplete.
 
 ## Why plan the loads
 

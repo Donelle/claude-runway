@@ -226,7 +226,7 @@ def load(path: Path, *, answer_key: Optional[Path] = None) -> LiveTest:
     try:
         doc = pi_driver.reviewers_from_config(path, _first_active_role(data))
         config = validate_reviewers(json.loads(json.dumps(doc)), path=str(path))
-    except (ValueError, OSError) as exc:  # ConfigError is a ValueError
+    except (ValueError, OSError, ConfigError) as exc:  # ConfigError is the config library's own, not a ValueError
         problems.append(f"invalid: {exc}")
     else:
         active = tuple(role for role in ROLES if config.active_reviewers(role))

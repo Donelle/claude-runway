@@ -249,6 +249,12 @@ class NotRunnableTests(Base):
         self.assertIn("answer key", caught.exception.problems[0])
 
 
+class ConfigLibraryErrorTests(Base):
+    def test_the_config_librarys_own_error_is_a_reason_and_not_a_crash(self):
+        with mock.patch.object(configs, "validate_reviewers", side_effect=configs.ConfigError("refused late")):
+            self.assertIn("invalid: refused late", self.problems(a_config()))
+
+
 class FindTests(Base):
     def setUp(self):
         super().setUp()
