@@ -30,7 +30,7 @@ their fixtures without LM Studio; without it they run the stage.
 
 ## Every reviewer in its own session: `orchestrator/`
 
-An orchestrator that runs every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `live-tests/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report with scores. It has been run live on a Mac, not yet on Windows. See [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md#the-orchestrators-commands-and-configs).
+An orchestrator that runs every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `live-tests/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report with scores. It has been run live on a Mac and on Windows. See [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md#the-orchestrators-commands-and-configs).
 
 ## Checks to run: `live-tests/`
 

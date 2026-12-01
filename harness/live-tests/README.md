@@ -236,8 +236,8 @@ Each reviewer's `contextLength` is 16384, and neither config has baselines. **Bo
 whichever build of that model is installed. LM Studio lists it without a suffix such as `@4bit` when only one build is
 there; with a second one, change the id to what `lms ls` shows.
 
-- **The `gguf` config** was made for the Windows checks (`../orchestrator/README.md`). **No session has been run with it.**
-  On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only` showed all three models fitting in the detected
+- **The `gguf` config** was made for the Windows checks (`../orchestrator/README.md`), whose results are recorded on the
+  ticket for that work. They say nothing about how well it reviews. On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only` showed all three models fitting in the detected
   29.84 GiB budget (estimates: 9.74 GiB for the calling model and 5.33 GiB for each of the other two).
 - **The `mlx` config** needs Apple Silicon. It is `pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b` with the
   `testing` block, that `contextLength` and the verifier's id without `@4bit`. On the Mac it has completed once with a
