@@ -34,7 +34,7 @@ An orchestrator that runs every reviewer in its own Pi session. It plans which L
 
 ## Checks to run: `live-tests/`
 
-`live-tests/` runs the scripts for real against LM Studio models with explicit pass/fail checks (mechanics that must always hold, and quality baselines that catch a regression): `.venv/bin/python harness/live-tests/run_live_tests.py`. Each config in `live-tests/configs/` is a test, picked by name (`--list` shows them), and `/cr-gh-run-harness` does the choosing and running from Claude Code. **For now neither can run any config normally:** one config there is for the orchestrator, and the older preflight refuses it (see its README, which also says what `--skip-checks` still allows).
+`live-tests/` runs the scripts for real against LM Studio models with explicit pass/fail checks (mechanics that must always hold, and quality baselines that catch a regression): `.venv/bin/python harness/live-tests/run_live_tests.py`. Each config in `live-tests/configs/` is a test, picked by name (`--list` shows them), and `/cr-gh-run-harness` does the choosing and running from Claude Code. **For now neither can run any config normally:** two configs there are for the orchestrator, and the older preflight refuses them (see its README, which also says what `--skip-checks` still allows).
 
 It starts with `live-tests/preflight/`: checks that need no LM Studio (exit codes and messages: reading a `--config`, choosing stages, refusing a bad combination). They take a few seconds, and if one fails no model is loaded. They can be run alone: `.venv/bin/python harness/live-tests/preflight/run_checks.py`.
 

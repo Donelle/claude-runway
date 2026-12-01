@@ -89,6 +89,12 @@ HOLDER = textwrap.dedent("""
     time.sleep(60)
 """)
 
+# The interpreter that runs HOLDER, and so its child too. In a Windows venv, `sys.executable` is a launcher that runs the
+# real interpreter as a second process. Killing what was started then ends the launcher alone, and it is reaped before the
+# process that holds the lock has gone. So on Windows the holder gets the real interpreter; it needs the standard library
+# only. Elsewhere nothing changes.
+HOLDER_PYTHON = (getattr(sys, "_base_executable", None) or sys.executable) if sys.platform == "win32" else sys.executable
+
 
 class MachineLockTests(Base):
     def setUp(self):
@@ -97,7 +103,7 @@ class MachineLockTests(Base):
 
     def holder(self, folder, child=""):
         process = subprocess.Popen(
-            [sys.executable, "-I", "-c", HOLDER, str(REPO_ROOT / "harness" / "orchestrator"), str(self.path), str(folder), child],
+            [HOLDER_PYTHON, "-I", "-c", HOLDER, str(REPO_ROOT / "harness" / "orchestrator"), str(self.path), str(folder), child],
             stdout=subprocess.PIPE, text=True)
         self.addCleanup(self.end, process)
         assert process.stdout is not None
@@ -114,6 +120,18 @@ class MachineLockTests(Base):
         process.wait(timeout=WAIT_SECONDS)
         if process.stdout:
             process.stdout.close()
+
+    def assert_freed(self, lock):
+        """The lock of a killed holder is free: at once, except that Windows does not promise it the moment the process has
+        gone, so there it may take a little while. That wait is far shorter than the 60 s the holder's child sleeps, so a
+        lock the child kept would still fail."""
+        if sys.platform != "win32":
+            self.assertFalse(lock.held())
+            return
+        deadline = time.monotonic() + 5
+        while lock.held():
+            self.assertLess(time.monotonic(), deadline, "the lock was still held 5 s after its holder was killed")
+            time.sleep(0.05)
 
     def test_a_second_holder_is_refused_until_the_first_lets_go(self):
         first, second = control.MachineLock(self.path), control.MachineLock(self.path)
@@ -150,7 +168,7 @@ class MachineLockTests(Base):
         with self.assertRaises(control.LockBusy):
             lock.acquire()
         self.end(process)
-        self.assertFalse(lock.held())
+        self.assert_freed(lock)
         self.assertEqual(lock.active_run(), self.root / "dead-run")  # left behind by the kill
         with lock:
             self.assertIsNone(lock.active_run(), "a new holder must forget the dead run")
@@ -161,7 +179,7 @@ class MachineLockTests(Base):
         assert child is not None
         self.addCleanup(self.end_child, child)
         self.end(process)
-        self.assertFalse(control.MachineLock(self.path).held())
+        self.assert_freed(control.MachineLock(self.path))
 
 
 # ---------------------------------------------------------------------------

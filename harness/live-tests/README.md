@@ -220,33 +220,38 @@ zero found**, and a score from a stage that lost a reviewer is marked partial. A
 compared only when it is a `live` one with a measured date and bars, was counted on the same changes with the same bugs
 and decoys, and the run is complete; otherwise the report says why not. A missed bar changes no exit code.
 
-**One config in `configs/` has a `testing` block, so it is the one `run` accepts from there:**
-`pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b`. It runs all three stages on `change-6`:
+**Two configs in `configs/` have a `testing` block, so they are the ones `run` accepts from there.** Both run all three
+stages on `change-6` with the calling model `google/gemma-4-12b` (GGUF, Q4_K_M). They differ in the reviewers' builds:
 
-```
-.venv/bin/python harness/live-tests/orchestrate.py run pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b --memory-gb 18
-```
-
-| Role | LM Studio id | Build |
+| Config | Reasoning and classifier | Verifier (`deepseek-r1-distill-qwen-7b`) |
 | :--- | :--- | :--- |
-| Calling model | `google/gemma-4-12b` | GGUF, Q4_K_M |
-| Reasoning and classifier | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` |
-| Verifier | `deepseek-r1-distill-qwen-7b` | `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` |
+| `pipeline-gguf-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b` | `qwen2.5-coder-7b-instruct`: `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF`, Q4_K_M | `lmstudio-community/DeepSeek-R1-Distill-Qwen-7B-GGUF`, Q4_K_M |
+| `pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b` | `qwen2.5-coder-7b-instruct-mlx`: `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` |
 
-It is `pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b` with that `testing` block, each reviewer's `contextLength` at
-16384, and the verifier's id without `@4bit`, which is how LM Studio lists it when that is the only DeepSeek-Qwen build
-installed (with a second one, change the id to what `lms ls` shows). Its reviewers are MLX builds, so it needs Apple
-Silicon. On the Mac it has completed once with a budget that holds every model (32 GiB) and once with one that does not
-(18 GiB): one run each, which says nothing about how reliably it completes or how well it reviews. It has no baselines.
+```
+.venv/bin/python harness/live-tests/orchestrate.py run pipeline-gguf-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b
+```
+
+Each reviewer's `contextLength` is 16384, and neither config has baselines. **Both use the same verifier id**, so it means
+whichever build of that model is installed. LM Studio lists it without a suffix such as `@4bit` when only one build is
+there; with a second one, change the id to what `lms ls` shows.
+
+- **The `gguf` config** was made for the Windows checks (`../orchestrator/README.md`). **No session has been run with it.**
+  On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only` showed all three models fitting in the detected
+  29.84 GiB budget (estimates: 9.74 GiB for the calling model and 5.33 GiB for each of the other two).
+- **The `mlx` config** needs Apple Silicon. It is `pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b` with the
+  `testing` block, that `contextLength` and the verifier's id without `@4bit`. On the Mac it has completed once with a
+  budget that holds every model (32 GiB) and once with one that does not (18 GiB, set with `--memory-gb`): one run each,
+  which says nothing about how reliably it completes or how well it reviews.
 
 **The other configs have no `testing` block, so `run` refuses them:** give it the path of a config of your own.
 
-**While that config is in `configs/`, the older runner (`run_live_tests.py`) and `/cr-gh-run-harness` cannot run any
-config normally.** Before a run, its preflight checks every config in the folder with the old loader, which refuses the
-`testing` key, so one check fails and nothing runs. The skill never skips the preflight. Run by hand with
-`--skip-checks`, the older runner can still run an older config picked by name; asked to run every config, it counts the
-new one as a failure, and `--list` shows it as `INVALID`. This is accepted (owner's decision) because the older runner
-is due to be removed. The test that required every shipped config to be runnable by it is skipped.
+**While either of those two is in `configs/`, the older runner (`run_live_tests.py`) and `/cr-gh-run-harness` cannot run
+any config normally.** Before a run, its preflight checks every config in the folder with the old loader, which refuses
+the `testing` key, so a check fails and nothing runs. The skill never skips the preflight. Run by hand with
+`--skip-checks`, the older runner can still run an older config picked by name; asked to run every config, it counts each
+of the two as a failure, and `--list` shows them as `INVALID`. This is accepted (owner's decision) because the older
+runner is due to be removed. The test that required every shipped config to be runnable by it is skipped.
 
 A config for the orchestrator is a reviewers file with `stages` (left out: every stage an active reviewer has) and
 `testing`:

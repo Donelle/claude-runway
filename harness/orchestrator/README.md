@@ -180,6 +180,166 @@ Not checked for real: a second Ctrl+C during cleanup, `SIGTERM`, a hangup, and a
 commands that set a session up run outside the terminal's process group (so a Ctrl+C during setup should leave the
 session stopped, not failed); and a run whose report cannot be made is recorded as incomplete.
 
+## Windows checklist
+
+The live checks of the commands on Windows: the memory budget and plan preview, `stop` during a review and during a model
+load, and Ctrl+C. **They have not been run yet.** The expected lines below come from the code and, for the preview and the
+hand-loaded model, from trying them on the Windows desktop (RTX 5090, 32 GB VRAM).
+
+**If the mechanism fails a check, stop and take it to the owner. Do not work around it.**
+
+### Set up
+
+Use PowerShell in the repository's root, with the branch under test checked out and nothing uncommitted. In **each**
+terminal you use, run:
+
+```powershell
+$py = ".venv\Scripts\python.exe"
+$orch = "harness\live-tests\orchestrate.py"
+$cfg = "pipeline-gguf-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b"
+```
+
+| Step | Command | What to see |
+| :-- | :-- | :-- |
+| Note the commit | `git rev-parse --short HEAD` and `git status --short` | A commit id, and nothing from the second |
+| Start Docker Desktop and build the image | `docker build -t claude-runway-pi:dev harness/pi` | The build succeeds |
+| Start LM Studio's server | `lms server status` | It is running |
+| Check the models | `lms ls` | `google/gemma-4-12b`, `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `llama-3.2-3b-instruct`. The builds the checks expect are GGUF `Q4_K_M` for the first three (`../live-tests/README.md`) |
+| Start with nothing loaded | `lms ps` | `No models are currently loaded`. If a model is there and you do not need it, unload it: `lms unload <id>` |
+
+**Keep everything else off LM Studio until you are done.** That includes Claude Code sessions with this toolkit's
+compression hook or tools: they send long outputs to the model in `CLAUDE_RUNWAY_LMSTUDIO_MODEL`, and LM Studio loads it
+if it has to. When that model is `google/gemma-4-12b`, it can come up with its full context of 262,144 tokens, which was
+estimated at 47.05 GiB here, and the run is then refused.
+
+Then the precheck:
+
+```powershell
+& $py $orch precheck
+$LASTEXITCODE
+```
+
+**Pass:** every line is `ok` or `note`, `loaded now: nothing`, it ends `a run could start`, and the exit code is 0. It
+fetches the `harness-live-tests` tags if they are missing and creates the harness database if there is none.
+
+### 1. Budget and plan preview
+
+```powershell
+& $py $orch run $cfg --plan-only
+$LASTEXITCODE
+lms ps
+```
+
+**Pass:**
+- `budget: 29.84 GiB (detected: the largest NVIDIA card's 31.84 GiB less 2.00 GiB)`. Check it against your card's memory,
+  and note it if it differs. `--memory-gb` and `CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB` both replace the detected figure,
+  so use neither for this check.
+- Three models, each at context 16384; `2 load(s), 10.66 GiB loaded in all`; `everything fits at once`.
+- It ends `plan only: nothing was loaded`, the exit code is 0, and `lms ps` still shows nothing.
+
+### One normal run first
+
+Not one of the required checks. It shows that the setup works, so that a setup problem is not taken for a fault in
+`stop`.
+
+```powershell
+& $py $orch run $cfg
+$LASTEXITCODE
+lms ps
+```
+
+**Pass:** `the run is complete (exit 0)`, three sessions `usable`, nothing loaded afterwards, and `report.md` (its path is
+printed) shows `Integrity: ok` with 3 sessions recorded. One run says nothing about review quality. If it is incomplete,
+read why in the report before you go on.
+
+### Load a model by hand, for checks 2 to 4
+
+The run must leave this one alone. The config does not use it.
+
+```powershell
+lms load llama-3.2-3b-instruct --context-length 4096 -y
+lms ps
+```
+
+**Pass:** it is the only model listed, with no time in the `TTL` column. (The preview with it loaded counted it at
+2.15 GiB, and everything still fit.)
+
+### What "cleaned up" means, for checks 2 to 4
+
+After the run has ended:
+
+```powershell
+docker ps -a --filter "name=claude-runway-pi-" --filter "name=claude-runway-db-check-"
+lms ps
+```
+
+**All of these:**
+- Docker lists **no** container.
+- LM Studio lists **only** `llama-3.2-3b-instruct`.
+- `report.md` says `Loaded before: llama-3.2-3b-instruct; after: llama-3.2-3b-instruct` and `Integrity: ok`.
+
+### 2. `stop` during a review
+
+1. In terminal B, type `& $py $orch stop` and **do not press Enter yet**.
+2. In terminal A: `& $py $orch run $cfg`
+3. When A shows `reasoning 'general' started`, press Enter in B.
+4. When both have ended, run `$LASTEXITCODE` in each, then check the cleanup.
+
+It counts only if A's `a stop was asked for` line comes **after** a session's `started` line and **before** that session's
+own ending line. If the session ended first, run it again.
+
+**Pass:**
+- A shows ``a stop was asked for (`stop`): finishing up``, then the running session as `stopped`, **not** `failed`, and
+  ends `the run is stopped (exit 3)`. Its exit code is 3.
+- B shows `the run ended: stopped` and `no harness container is left`. Its exit code is 0.
+- Cleaned up, as above.
+
+### 3. `stop` during a model load
+
+The same, but press Enter in B as soon as A shows `loading google/gemma-4-12b`. A load takes only a few seconds, so be
+ready. It counts only if `a stop was asked for` comes **between** a `loading <model>` line and that model's
+`loaded <model>` line. If not, run it again.
+
+**Pass:**
+- The load is left to finish (`loaded <model>`), and **no** session `started` line follows.
+- A ends `the run is stopped (exit 3)`, and that model is among those `unloaded at the end`.
+- B shows `the run ended: stopped` and `no harness container is left`. A's exit code is 3 and B's is 0.
+- Cleaned up, as above.
+
+### 4. Ctrl+C
+
+Press the keys yourself: the real keypress is what is being checked. Do not pipe or redirect the run's output.
+
+1. In terminal A: `& $py $orch run $cfg`
+2. When it shows `reasoning 'general' started`, press **Ctrl+C once** in A.
+3. When it has ended, run `$LASTEXITCODE`, then check the cleanup.
+
+**Pass:**
+- A shows `a stop was asked for (Ctrl+C or a signal): finishing up`, then the session as `stopped`, **not** `failed`, and
+  ends `the run is stopped (exit 3)` with no Python traceback.
+- The exit code is 3. (If PowerShell gives none after Ctrl+C, note that, and take the result from `report.md`.)
+- Cleaned up, as above.
+
+### Afterwards
+
+```powershell
+lms unload llama-3.2-3b-instruct
+lms ps
+```
+
+`lms ps` shows nothing. If a check left something behind, note it before you remove it. `precheck` names harness
+containers and the models a killed run may have left; it removes and unloads nothing.
+
+### Record the results
+
+Post them as comments on the ticket for this work, whether they passed or not:
+- the date, the commit, the machine, and the Docker and LM Studio versions;
+- for each check: pass or fail, the lines named above, the exit codes, and what `docker ps -a` and `lms ps` showed after;
+- each run's `report.md`;
+- every attempt that did not count, and why.
+
+The repository is public: replace your home folder's path, which holds your user name, before posting.
+
 ## Why plan the loads
 
 Some machines cannot hold every model a review run needs. The planner works out, before anything is loaded, which models
