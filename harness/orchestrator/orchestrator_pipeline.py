@@ -101,9 +101,10 @@ SuppliedFactory = Callable[[Review], FindingsInput]
 @dataclass(frozen=True)
 class ReviewResult:
     """What one review came to. `findings` are the reasoning stage's, merged, or the supplied ones in a run with no
-    reasoning stage. `verification` holds the review tool's `Verified` items. With a classifier and no verifier stage they are all unchecked, and there are none when nothing was
-    left to classify. `classification` holds its `Classified` items. Either is None when nothing produced it, which
-    includes a stage skipped as nothing to check: the stage's outcome tells that from a failure."""
+    reasoning stage. `verification` holds the review tool's `Verified` items. With reasoning and classifier stages and no
+    verifier stage they are all unchecked, and there are none when nothing was left to classify. `classification` holds
+    its `Classified` items. Either is None when nothing produced it, which includes a stage skipped as nothing to check
+    (the stage's outcome tells that from a failure) and, for `verification`, a run that starts at the classifier."""
 
     review: Review
     stages: tuple  # a StageResult for every stage of the run, in order

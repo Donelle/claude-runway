@@ -62,7 +62,7 @@ def chosen_cases(args: argparse.Namespace) -> list:
 
 
 def cases_line(args: argparse.Namespace) -> str:
-    """The cases this run uses, by name: what `live-tests/run_live_tests.py` compares with the cases a baseline was counted on."""
+    """The cases this run uses, by name."""
     return "cases: " + ", ".join(case.name for case in chosen_cases(args))
 
 

@@ -607,6 +607,47 @@ class StandaloneRunTests(Base):
         self.assertEqual(self.run_config("classify"), 0, self.text())
 
 
+class TheLastLineOfARunTests(Base):
+    """What a watcher of the output waits for: every `run` ends with it, however it ends."""
+
+    def assert_ends(self, code, got):
+        self.assertEqual(got, code, self.text())
+        self.assertEqual(self.said[-1], f"run ended (exit {code})")
+        self.assertEqual(sum(line.startswith("run ended ") for line in self.said), 1)
+
+    def test_a_run_that_completes_and_one_that_only_plans(self):
+        self.assert_ends(0, self.run_config())
+        self.said.clear()
+        self.assert_ends(0, self.run_command("run", "three", "--plan-only", "--memory-gb", "30"))
+
+    def test_a_run_that_cannot_start(self):
+        self.assert_ends(2, self.run_config("nope"))
+        self.said.clear()
+        self.docker.down = True
+        self.assert_ends(2, self.run_config())
+
+    def test_an_error_before_the_run(self):
+        def down(*request):
+            raise OSError("refused")
+
+        self.assert_ends(2, self.run_command("run", "three", "--plan-only", http=down))
+
+    def test_an_interrupt_before_the_run(self):
+        with mock.patch.object(orchestrate, "precheck", side_effect=KeyboardInterrupt):
+            self.assert_ends(3, self.run_config())
+
+    def test_an_error_nobody_expected_still_ends_with_it(self):
+        with mock.patch.object(orchestrate, "precheck", side_effect=RuntimeError("boom")), self.assertRaises(RuntimeError):
+            self.run_config()
+        self.assertEqual(self.said[-1], "run ended on an unexpected error")
+
+    def test_the_other_commands_do_not_print_it(self):
+        for command in ("list", "precheck", "stop"):
+            with self.subTest(command):
+                self.run_command(command)
+                self.assertFalse(any(line.startswith("run ended ") for line in self.said), self.text())
+
+
 class RunsOverrideTests(Base):
     def test_runs_from_the_command_line_replace_the_configs(self):
         self.assertEqual(self.run_config("three", "--runs", "2"), 0, self.text())

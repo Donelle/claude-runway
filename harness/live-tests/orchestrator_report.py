@@ -290,12 +290,17 @@ def _quote_problems(test: LiveTest, listed: Sequence[dict]) -> list:
     return problems
 
 
+def _nothing_to_classify(item: Mapping) -> bool:
+    """Whether the review's classifier stage was skipped because the verifier stage before it left nothing."""
+    stages = {stage["stage"]: stage["outcome"] for stage in item["result"]["stages"]} if item["result"] else {}
+    return stages.get("classifier") == combining.NOTHING_TO_CHECK
+
+
 def _answer_problems(test: LiveTest, listed: Sequence[dict]) -> list:
     problems: list = []
     for item in listed:
         key, result = item["key"], item["result"]
-        stages = {stage["stage"]: stage["outcome"] for stage in result["stages"]} if result is not None else {}
-        if stages.get("classifier") == combining.NOTHING_TO_CHECK:  # a verifier stage before it rejected everything
+        if _nothing_to_classify(item):
             continue
         if result is None or result["classification"] is None:
             problems.append(f"{key}: there is no classification result")
@@ -335,8 +340,9 @@ def code_checks(test: LiveTest, status: str, listed: Sequence[dict]) -> list:
     names = [NO_STAGE_ERRORS]
     names += [QUOTES] if test.stages[0] == "verifier" else []
     names += [ANSWERS, REPEATS] if "classifier" in test.stages else []
-    if status == control.STOPPED:
-        return [_not_checked(name, "the run was stopped") for name in names]
+    never_ran = {control.STOPPED: "the run was stopped", control.COULD_NOT_START: "the run could not start"}
+    if status in never_ran:
+        return [_not_checked(name, never_ran[status]) for name in names]
     checks = [_check(NO_STAGE_ERRORS, [f"{item['key']}: it did not" for item in listed
                                        if item["result"] is None or not item["result"]["complete"]])]
     if QUOTES in names:
@@ -344,8 +350,12 @@ def code_checks(test: LiveTest, status: str, listed: Sequence[dict]) -> list:
         checks.append(_check(QUOTES, _quote_problems(test, listed),
                              f"{expected} wrong quote(s) expected to be dropped"))
     if ANSWERS in names:
-        checks.append(_check(ANSWERS, _answer_problems(test, listed)))
-        checks.append(_repeat_check(test, listed))
+        if all(_nothing_to_classify(item) for item in listed):  # no classifier was asked anything
+            checks += [_not_checked(name, "nothing reached a classifier") for name in (ANSWERS, REPEATS)]
+        else:
+            answered = sum(len((item["result"] or {}).get("classification") or ()) for item in listed)
+            checks.append(_check(ANSWERS, _answer_problems(test, listed), f"{answered} answer(s) looked at"))
+            checks.append(_repeat_check(test, listed))
     return checks
 
 

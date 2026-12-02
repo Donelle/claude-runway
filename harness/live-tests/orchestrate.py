@@ -17,7 +17,8 @@
   run       the precheck again, then the test, with a line for each event and a report in the run's folder under
             `logs/`. `--runs` replaces the config's `testing.runs`. `--plan-only` only shows the model load plan: it needs
             LM Studio and nothing else, and creates nothing. `--timeout` is the limit of one session, in seconds. Ctrl+C
-            stops the run.
+            stops the run. HOWEVER IT ENDS, its last line starts `run ended`, which is what a watcher of the output waits for
+            (an argument the parser refuses stops it before that).
   stop      asks the active run to stop, waits for it, and says what it unloaded and what may be left. It asks only the
             run it finds first, and names any other it then sees.
 
@@ -63,6 +64,7 @@ from runway_defaults import LMSTUDIO_URL  # noqa: E402
 from verifier_reviewer_lib import git_file_reader  # noqa: E402
 
 EXIT_OK, EXIT_NOT_CLEAN, EXIT_CANNOT_RUN, EXIT_STOPPED = 0, 1, 2, 3
+RUN_ENDED = "run ended"  # how the last line of every `run` starts
 # Only the tags of the live branch, and no other tag that comes with them.
 TAG_REFSPEC = f"refs/tags/{scoring.PREFIX}*:refs/tags/{scoring.PREFIX}*"
 # A fetch of a few small commits; this only ends one that is stuck.
@@ -509,6 +511,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[list] = None, setup: Optional[Setup] = None) -> int:
     args = build_parser().parse_args(argv)
     setup = setup or Setup()
+    code: Optional[int] = None
+    try:
+        code = _command(args, setup)
+        return code
+    finally:
+        if args.command == "run":
+            setup.out(f"{RUN_ENDED} (exit {code})" if code is not None else f"{RUN_ENDED} on an unexpected error")
+
+
+def _command(args: argparse.Namespace, setup: Setup) -> int:
     try:
         if args.command == "list":
             return command_list(setup)

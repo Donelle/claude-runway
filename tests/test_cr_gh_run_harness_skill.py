@@ -115,9 +115,15 @@ class SkillShape(unittest.TestCase):
         self.assertIn("Never kill the run's process or remove containers by hand", self.text)
 
     def test_the_monitor_ends_on_the_line_the_orchestrator_prints_last(self):
-        self.assertIn('grep -q "^the run is " "$F"', self.text)
-        self.assertIn('setup.out(f"the run is {status} (exit {code})"',
-                      (REPO_ROOT / "harness" / "live-tests" / "orchestrate.py").read_text(encoding="utf-8"))
+        self.assertIn(f'grep -c "^{orchestrate.RUN_ENDED} " "$F"', self.text)
+        [loop] = [block for block in bash_blocks(self.text) if "shown=0" in block]
+        # Whether it has ended is asked BEFORE the lines are counted, so that nothing written up to then is missed.
+        self.assertLess(loop.index("ended=$(grep"), loop.index("total=$(wc"))
+        self.assertIn("stop the monitor", self.text)
+        self.assertIn("A line cut short ends in `...`", self.text)
+
+    def test_it_warns_that_one_run_leaves_the_repeat_check_unmade(self):
+        self.assertIn("this check will then not be made", self.text)
 
     def test_it_explains_the_exit_codes_and_that_2_tested_nothing(self):
         for code in ("`0`", "`1`", "`2`", "`3`"):

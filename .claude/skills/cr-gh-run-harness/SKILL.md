@@ -33,7 +33,7 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
    ```
    A `runnable` entry is followed by its stages, changes, run count and calling model. A `not runnable` entry is followed by every reason. Offer only the runnable ones, and say in a line why the others are not (a model that is not downloaded, usually). Never download a model without the person's approval. If the first line says model checks were skipped, LM Studio is not answering: say so.
 
-2. **Choose.** If the person named a config in the arguments, use that one. Otherwise ask with AskUserQuestion which config to run, offering runnable configs only. Do not guess: the choice decides which models get loaded and how long it takes. Pass a run count only when the person gave one; otherwise the config's own applies, so say what it is.
+2. **Choose.** If the person named a config in the arguments, use that one. Otherwise ask with AskUserQuestion which config to run, offering runnable configs only. Do not guess: the choice decides which models get loaded and how long it takes. Pass a run count only when the person gave one; otherwise the config's own applies, so say what it is. A config with a classifier and no reasoning stage compares its averages between runs: if the person gave it 1 run, say before starting that this check will then not be made.
 
 3. **Pre-check the machine,** before any session:
    ```bash
@@ -53,13 +53,14 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
    ```bash
    F="<output-file>"; shown=0
    while true; do
+     ended=$(grep -c "^run ended " "$F")
      total=$(wc -l < "$F")
-     if [ "$total" -gt "$shown" ]; then sed -n "$((shown+1)),${total}p" "$F" | cut -c1-240; shown=$total; fi
-     if grep -q "^the run is " "$F"; then break; fi
+     if [ "$total" -gt "$shown" ]; then sed -n "$((shown+1)),${total}p" "$F" | sed -E 's/^(.{240}).+/\1.../'; shown=$total; fi
+     if [ "$ended" -gt 0 ]; then break; fi
      sleep 5
    done
    ```
-   After each event write ONE short line saying where the run is: which stage and reviewers are running, which have finished, and any error. Do not poll the file yourself; wait for the monitor's events and the run's completion notice. A model load or a long review prints nothing for a while, which is not a hang while the process is alive.
+   The loop ends after the line starting `run ended`, which every run prints last. If the run's completion notice arrives and the monitor is still going, stop the monitor. A line cut short ends in `...`; the report has it whole. After each event write ONE short line saying where the run is: which stage and reviewers are running, which have finished, and any error. Do not poll the file yourself; wait for the monitor's events and the run's completion notice. A model load or a long review prints nothing for a while, which is not a hang while the process is alive.
 
 6. **Stop only when the person asks.** This asks the run to stop and waits for it. The run then removes its containers and unloads the models it loaded; models that were loaded before stay:
    ```bash

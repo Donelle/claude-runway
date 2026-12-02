@@ -107,7 +107,7 @@ it. The verifier and classifier scripts run fixtures built from `cases.py` and h
 A live run of these scripts takes `--config` and reads what it is scored against from a sidecar beside it, `<config>.baselines.json` (none
 ships), whose `runType` is
 `live` and whose `metadata.tags` names each tag and, for each, the bugs and decoys (file, line, class, claim, evidence kind); the format is
-in [live-tests/README.md](live-tests/README.md). The sidecar is on `main`; nothing is written on the branch. **The table below is a
+in [live-tests/README.md](live-tests/README.md). Nothing is written on the branch. **The table below is a
 separate copy for people, and no code reads it.** The same key is also `live-tests/answer_key.json`, one file with the shape of a
 sidecar's `metadata`, which `pi/score_run.py`, the Pi driver and the orchestrator read: change an answer in the table and in the key.
 `--repo PATH` names a checkout that has the tags (default: this one); before any model loads, a missing
@@ -175,8 +175,8 @@ behaviour at all: `except Exception as e` becomes `as exc` in both retry functio
 **Adding to it.** Never move or re-create a tag: that changes what a recorded score was measured on. To add a change, commit it on the
 base in a scratch worktree, tag it `change-N+1`, push the tag, and add its rows and hash here in the same commit on `main`.
 
-**Where the code reads the answers.** Not from this prose but from data files: the `live_*.py` runners from a sidecar's `metadata.tags`, and
-the Pi scorer from `live-tests/answer_key.json`. The Pi driver reviews one change of the branch at a time (`--change`, default `change-6`)
+**Where the code reads the answers.** Not from this prose but from data files: the `live_*.py` scripts from a sidecar's `metadata.tags`, and
+the orchestrator and the Pi scorer from `live-tests/answer_key.json`. The Pi driver reviews one change of the branch at a time (`--change`, default `change-6`)
 and `pi/score_run.py` scores its output against the key, with no flag to say which change; see [pi/README.md](pi/README.md).
 
 ## Parity with Copilot: replay history, never ask for a review

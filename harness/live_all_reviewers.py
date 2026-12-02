@@ -81,8 +81,8 @@ def build_config(args: argparse.Namespace) -> tuple:
 
 
 def classified_summary(run: int, classification) -> str:
-    """The one line a run's classifier stage prints, which `live-tests/run_live_tests.py` reads: counts by level, then what
-    was dropped or left without a rubric level."""
+    """The one line a run's classifier stage prints: counts by level, then what was dropped or left without a rubric
+    level."""
     levels = ", ".join(f"{len(classification.by_level(level))} {level}" for level in ("high", "moderate", "low"))
     return (f"--- run {run} classified: {len(classification.matched)} classified ({levels}), "
             f"{len(classification.unclassified)} unclassified, "

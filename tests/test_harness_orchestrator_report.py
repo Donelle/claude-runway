@@ -112,10 +112,13 @@ class CodeCheckTests(unittest.TestCase):
     def test_a_run_with_a_reasoning_stage_has_none(self):
         self.assertEqual(reports.code_checks(self.a_test(("reasoning", "verifier")), "complete", []), [])
 
-    def test_a_stopped_run_is_not_checked(self):
-        got = reports.code_checks(self.a_test(("verifier",)), "stopped", [])
-        self.assertEqual([check["passed"] for check in got], [None, None])
-        self.assertTrue(all(reports.check_text(check).startswith("not checked: ") for check in got))
+    def test_a_run_that_was_stopped_or_could_not_start_is_not_checked(self):
+        item = {"key": "change-1/run-1", "change": "change-1", "result": None}
+        for status in ("stopped", "could-not-start"):
+            with self.subTest(status):
+                got = reports.code_checks(self.a_test(("verifier",)), status, [item])
+                self.assertEqual([check["passed"] for check in got], [None, None])
+                self.assertTrue(all(reports.check_text(check).startswith("not checked: ") for check in got))
 
     def test_a_finding_that_is_neither_kept_nor_dropped(self):
         got = reports.code_checks(self.a_test(("verifier",)), "complete", [self.item(verification=["one"])])
@@ -139,12 +142,19 @@ class CodeCheckTests(unittest.TestCase):
         got = reports.code_checks(self.a_test(("classifier",), runs=1), "complete", [item])
         self.assertIn("1 answer(s) for 2 finding(s)", got[1]["detail"])
 
-    def test_a_classifier_the_verifier_left_nothing_for_has_nothing_to_answer(self):
-        item = self.item(outcome=combining.NOTHING_TO_CHECK, ungrounded=["one", "two"])
-        test = self.a_test(("verifier", "classifier"), dropped=("one", "two"), runs=1)
-        self.assertEqual(self.passed(test, item),
-                         {reports.NO_STAGE_ERRORS: True, reports.QUOTES: True, reports.ANSWERS: True,
+    def test_a_classifier_that_nothing_reached_is_not_checked_rather_than_passed(self):
+        test = self.a_test(("verifier", "classifier"), dropped=("one", "two"))
+        items = [self.item(run, outcome=combining.NOTHING_TO_CHECK, ungrounded=["one", "two"]) for run in (1, 2)]
+        self.assertEqual(self.passed(test, *items),
+                         {reports.NO_STAGE_ERRORS: True, reports.QUOTES: True, reports.ANSWERS: None,
                           reports.REPEATS: None})
+
+    def test_a_classifier_that_something_reached_in_one_review_is_checked(self):
+        test = self.a_test(("verifier", "classifier"), runs=1)
+        nothing = self.item(1, outcome=combining.NOTHING_TO_CHECK, verification=["one", "two"])
+        answered = self.item(2, verification=["one", "two"], classification=[("one", "classified", 0.9)])
+        got = {check["check"]: check for check in reports.code_checks(test, "complete", [nothing, answered])}
+        self.assertEqual((got[reports.ANSWERS]["passed"], got[reports.ANSWERS]["detail"]), (True, "1 answer(s) looked at"))
 
     def test_averages_are_compared_by_claim_across_the_runs(self):
         first = self.item(1, classification=[("one", "classified", 0.9), ("two", "classified", 0.2)])
