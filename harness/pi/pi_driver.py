@@ -396,6 +396,9 @@ class RunResult:
     review_text: str = ""  # what the reviewer's own tool returned: the result to read
     call_errors: list = field(default_factory=list)  # review calls that ran with arguments other than this session's
     failures: list = field(default_factory=list)  # what else keeps the run from passing (no results, a container maybe left)
+    # True when cleanup could not confirm the container is gone, so it may still be writing the harness database. It is only
+    # known for a result that is RETURNED: after an exception there is none, and a caller must treat that session as unknown.
+    container_unconfirmed: bool = False
     results: list = field(default_factory=list)  # the review tool's results files, as parsed JSON
     stderr_tail: list = field(default_factory=list)
 
@@ -779,6 +782,8 @@ def run_capped(
                 kill_container()
                 problems.append(remove_container())
                 for problem in problems:
+                    if problem:
+                        result.container_unconfirmed = True
                     if problem and problem not in result.failures:
                         print(f"warning: {problem}", file=sys.stderr)
                         result.failures.append(problem)
@@ -870,11 +875,21 @@ def run_capped(
     return result
 
 
+def own_process_group() -> dict:
+    """`subprocess` arguments that keep a child out of the terminal's process group, so that a Ctrl+C there reaches only this
+    process. On Windows a process in a new group has Ctrl+C turned off."""
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
 def _docker(docker: str, *args: str) -> Optional[subprocess.CompletedProcess]:
     """`docker <args>`, or None when it could not run or did not answer in time. A docker daemon that does not answer must
-    not hang the driver on its way out."""
+    not hang the driver on its way out. It runs in its own process group: these are the cleanup commands, and a second Ctrl+C
+    must not end the `docker kill` that is removing a container."""
     try:
-        return subprocess.run([docker, *args], capture_output=True, check=False, timeout=DOCKER_COMMAND_TIMEOUT_SECONDS)
+        return subprocess.run([docker, *args], capture_output=True, check=False, timeout=DOCKER_COMMAND_TIMEOUT_SECONDS,
+                              **own_process_group())
     except (OSError, subprocess.TimeoutExpired):
         return None
 
@@ -917,11 +932,22 @@ class LaunchError(SessionError):
     """`docker` could not be started at all (not installed, not on PATH): nothing ran, so it is a usage error, not a failed run."""
 
 
-def _spawn(command: list, stderr_file) -> subprocess.Popen:
+def _spawn(command: list, stderr_file, **popen_arguments) -> subprocess.Popen:
     try:
-        return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr_file, stdin=subprocess.DEVNULL)
+        return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr_file, stdin=subprocess.DEVNULL,
+                                **popen_arguments)
     except OSError as exc:
         raise LaunchError(f"could not start {command[0]!r}: {exc}") from exc
+
+
+def spawn_isolated(command: list, stderr_file) -> subprocess.Popen:
+    """`run_session`'s `spawn` for a caller that ends sessions with its `stop` signal and handles Ctrl+C itself.
+
+    The `docker` client otherwise shares the terminal's process group, gets the Ctrl+C too and exits at once (code 130),
+    often before the session loop has seen `stop`: the session then ends as an `error` and reads as failed rather than
+    stopped (seen live on macOS in 2 of 5 tries). The command line driver does not use this: its Ctrl+C is an exception
+    in the one thread that is running, and its cleanup kills the client itself."""
+    return _spawn(command, stderr_file, **own_process_group())
 
 
 def _remove_tree(directory: Path) -> None:
@@ -943,11 +969,14 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
 
     Left out (`GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`) because this builds a repository meant to hold two commits and nothing
     else, and it is read by a container: a global `core.hooksPath` would run a hook on the checkout, `core.autocrlf` would
-    rewrite the files the reviewer reads, and `init.templateDir` would add files. `GIT_TERMINAL_PROMPT=0`: never ask a person."""
+    rewrite the files the reviewer reads, and `init.templateDir` would add files. `GIT_TERMINAL_PROMPT=0`: never ask a person.
+
+    In its own process group: a terminal's Ctrl+C would otherwise end a `git` that is setting a session up, and the session
+    would read as failed rather than stopped. An interrupt of this process still ends it, since `run` kills its child then."""
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "GIT_TERMINAL_PROMPT": "0"}
     try:
         return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                              check=False, timeout=GIT_TIMEOUT_SECONDS, env=env)
+                              check=False, timeout=GIT_TIMEOUT_SECONDS, env=env, **own_process_group())
     except (OSError, subprocess.SubprocessError) as exc:
         raise ChangeRepoError(f"could not run git ({type(exc).__name__}: {exc})") from exc
 
@@ -980,7 +1009,7 @@ def check_checkout(checkout: Path, tag) -> None:
     if probe.returncode != 0:
         raise ChangeRepoError(f"{checkout} cannot be used as the checkout that has the {scoring.PREFIX}* tags (--repo): {_first_line(probe)}")
     try:
-        missing = scoring.missing_refs(checkout, (tag,))
+        missing = scoring.missing_refs(checkout, (tag,), **own_process_group())
     except (OSError, subprocess.SubprocessError) as exc:
         raise ChangeRepoError(f"could not run git ({type(exc).__name__}: {exc})") from exc
     if missing:

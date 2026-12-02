@@ -1,0 +1,716 @@
+"""The harness orchestrator's commands (`harness/live-tests/orchestrate.py`) from end to end.
+
+REAL: the config loader, run control, the model driver, the pipeline, the report, the reviewer database, the answer key,
+and `git` against a temporary checkout that holds the live branch's tags. FAKE: LM Studio, `docker`, and the Pi session,
+which reads the findings file it is given as a container would, writes its record into the database and returns results
+in the review tool's shape. No network, Docker or LM Studio.
+"""
+
+import contextlib
+import io
+import json
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
+                   REPO_ROOT / "harness", REPO_ROOT / "harness" / "live-tests"):
+    if str(_directory) not in sys.path:
+        sys.path.insert(0, str(_directory))
+
+import fake_lmstudio_harness as fake  # noqa: E402
+import live_scoring_lib as scoring  # noqa: E402
+import orchestrate  # noqa: E402
+import orchestrator_control as control  # noqa: E402
+import orchestrator_report as reports  # noqa: E402
+import pi_driver  # noqa: E402
+import reviewer_db_lib  # noqa: E402
+from reasoning_reviewer_lib import Finding  # noqa: E402
+from reviewer_files_lib import finding_to_dict, read_findings_file  # noqa: E402
+
+# How long a test waits for another thread before it fails rather than hang.
+WAIT_SECONDS = 20
+TAGS = scoring.load_answer_key()
+CHANGE = next(tag for tag in TAGS if tag.tag_id == "change-6")
+BUG, DECOY = CHANGE.bugs[0], CHANGE.decoys[0]
+FILE_LINES = 600
+
+
+def file_text(changed: str = "") -> str:
+    return "".join(f"line {number}{changed}\n" for number in range(1, FILE_LINES + 1))
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t",
+                    "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                   check=True, capture_output=True, timeout=60)
+
+
+def make_checkout(repo: Path) -> None:
+    """A repository with the live branch's base and six changes as tags. Each change edits every file the answer key
+    names, so a quoted line is in each."""
+    repo.mkdir(parents=True)
+    git(repo, "init", "-q", "-b", "main")
+    files = sorted({item.file for tag in TAGS for item in (*tag.bugs, *tag.decoys)})
+    for name in files:
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(file_text(), encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "base")
+    git(repo, "tag", scoring.BASE_REF)
+    for tag in TAGS:
+        git(repo, "checkout", "-q", "--detach", scoring.BASE_REF)
+        for name in files:
+            (repo / name).write_text(file_text(f" {tag.tag_id}"), encoding="utf-8")
+        git(repo, "commit", "-qam", tag.tag_id)
+        git(repo, "tag", tag.head)
+    git(repo, "checkout", "-q", "main")
+
+
+def raised(anchor, claim: str) -> Finding:
+    """A finding at an answer key entry's place, quoting a line that is in the file."""
+    return Finding(file=anchor.file, line_start=anchor.line, line_end=anchor.line, cls="logic", claim=claim,
+                   failing_input="any", reviewers=("general",), quote=f"line {anchor.line} {CHANGE.tag_id}")
+
+
+HIT = raised(BUG, "the real bug")
+ALARM = raised(DECOY, "the decoy")
+
+
+class Docker:
+    """`docker`, as a `subprocess.run`; `git` is really run."""
+
+    def __init__(self):
+        self.containers: list = []
+        self.down = False
+        self.has_image = True
+        self.commands: list = []
+
+    def __call__(self, command, **kwargs):
+        if command[0] != "docker":
+            return subprocess.run(command, **kwargs)  # noqa: PLW1510  (the caller says whether to check)
+        self.commands.append(command[1:])
+
+        def done(code=0, out="", err=""):
+            return subprocess.CompletedProcess(command, code, out, err)
+
+        if self.down:
+            return done(1, err="Cannot connect to the Docker daemon")
+        if command[1] == "version":
+            return done(out="29.0.0\n")
+        if command[1:3] == ["image", "inspect"]:
+            return done(out="sha256:abc\n") if self.has_image else done(1, err="No such image")
+        if command[1] == "ps":
+            return done(out="".join(f"{name}\n" for name in self.containers))
+        raise AssertionError(f"unexpected docker command: {command}")
+
+
+class Sessions:
+    """`pi_driver.run_session`. `findings` is what each reasoning reviewer raises; the verifier rejects the claims in
+    `rejected`. `during(spec, stop)` runs first and may return a result to use instead."""
+
+    def __init__(self, database: Path):
+        self.database = database
+        self.findings = {"general": [HIT, ALARM], "second": []}
+        self.rejected = {"the decoy"}
+        self.during = None
+        self.specs: list = []
+        self.spawns: list = []
+        self.given: list = []  # the text of each findings file a session was given
+
+    def __call__(self, spec, *, stop=None, spawn=None):
+        self.specs.append(spec)
+        self.spawns.append(spawn)
+        instead = self.during(spec, stop) if self.during else None
+        if instead is not None:
+            return instead
+        name = spec.reviewers["reviewers"][0]["name"]
+        counts = {"name": name, "requests": 1, "replies": 1, "readable": 1}
+        section: dict = {"errors": [], "warnings": []}
+        if spec.review_type == "reasoning":
+            section["chunks"] = 1
+            section["reviewers"] = [{**counts, "chunks": 1,
+                                     "findings": [finding_to_dict(item) for item in self.findings[name]]}]
+        else:
+            self.given.append(Path(spec.findings_file).read_text(encoding="utf-8"))
+            supplied = read_findings_file(str(spec.findings_file), spec.review_type)
+            listed = [finding_to_dict(item) for item in supplied.findings]
+            if spec.review_type == "verifier":
+                section.update(findings=listed, ungrounded=[], reviewers=[{**counts, "gave_up": [], "decisions": [
+                    {"finding": position, "verdict": "rejected" if item.claim in self.rejected else "confirmed",
+                     "failing_input": "x", "wrong_result": "y", "reasoning": "because"}
+                    for position, item in enumerate(supplied.findings)]}])
+            else:
+                section["findings"] = [{**item, "verification": status}
+                                       for item, status in zip(listed, supplied.statuses, strict=True)]
+                rubric = [entry["name"] for entry in spec.reviewers["rubric"]]
+                section["reviewers"] = [{**counts, "answers": [
+                    {"finding": position, "probabilities": [{"entry": entry, "probability": 0.9} for entry in rubric]}
+                    for position in range(len(listed))]}]
+        run_id = f"run-{len(self.specs)}"
+        with contextlib.closing(reviewer_db_lib.connect(self.database)) as connection:
+            connection.execute(
+                "INSERT INTO runs (id, source, review_type, started_at, ended_at, wall_s, outcome, settings) "
+                "VALUES (?, 'mcp', ?, 0, 1, 1, 'finished', ?)",
+                (run_id, spec.review_type, json.dumps({"review_id": spec.review_id})))
+            connection.commit()
+        return pi_driver.RunResult(
+            change=spec.change, review_type=spec.review_type, review_id=spec.review_id, stopped_by="completed",
+            review_calls=1, elapsed_seconds=2.0,
+            results=[{"type": spec.review_type, "run_id": run_id, "review_id": spec.review_id,
+                      spec.review_type: section}])
+
+
+REVIEWERS = [("general", "gemma", "reasoning"), ("second", "llama", "reasoning"), ("verifier", "deepseek", "verifier"),
+             ("classifier", "llama", "classifier")]
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.origin = Path(folder.name).resolve() / "origin"
+        make_checkout(cls.origin)
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.checkout = self.root / "checkout"
+        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.checkout)], check=True, capture_output=True,
+                       timeout=60)
+        self.lm = fake.FakeLMStudio(fake.EXAMPLE_SIZES)
+        self.docker = Docker()
+        self.database = self.root / "logs" / "db" / pi_driver.DB_FILE_NAME
+        self.sessions = Sessions(self.database)
+        self.said: list = []
+        self.checked_models: list = []
+        (self.root / "configs").mkdir()
+        self.config("three")
+
+    def config(self, name, testing=None, stages=("reasoning", "verifier", "classifier"), reviewers=REVIEWERS):
+        data = fake.reviewers_data(reviewers)
+        data["stages"] = list(stages)
+        data["testing"] = {"callerModel": "gemma", "changes": ["change-6"], **(testing or {})}
+        path = self.root / "configs" / f"{name}.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def setup(self, **over):
+        values = dict(
+            configs_dir=self.root / "configs", logs_dir=self.root / "logs", database=self.database,
+            checkout=self.checkout, lock_path=self.root / "harness.lock", lmstudio_url=fake.URL, env={}, http=self.lm,
+            which=lambda name: None, system="Darwin", machine="arm64", process=self.docker, session=self.sessions,
+            checker=lambda model, need: self.checked_models.append(model), out=self.said.append)
+        values.update(over)
+        return orchestrate.Setup(**values)
+
+    def run_command(self, *argv, **over):
+        return orchestrate.main(list(argv), self.setup(**over))
+
+    def run_config(self, *argv, **over):
+        return self.run_command("run", *(argv or ("three",)), "--memory-gb", "64", **over)
+
+    def text(self):
+        return "\n".join(self.said)
+
+    def run_folder(self):
+        found = [path for path in (self.root / "logs").iterdir() if path.name != "db"]
+        self.assertEqual(len(found), 1, found)
+        return found[0]
+
+    def report(self):
+        return json.loads((self.run_folder() / "report.json").read_text(encoding="utf-8"))
+
+    def markdown(self):
+        return (self.run_folder() / "report.md").read_text(encoding="utf-8")
+
+    def assert_ran_cleanly(self, still_loaded=()):
+        self.assertEqual(self.lm.violations, [])
+        self.assertEqual(self.lm.loaded_ids(), set(still_loaded))
+        self.assertFalse(control.MachineLock(self.root / "harness.lock").held())
+
+
+class CompleteRunTests(Base):
+    def test_three_stages_with_several_reviewers_end_to_end(self):
+        self.assertEqual(self.run_config(), 0, self.text())
+        report = self.report()
+        self.assertEqual((report["run"]["status"], report["run"]["exit_code"]), ("complete", 0))
+        self.assertEqual([spec.review_type for spec in self.sessions.specs],
+                         ["reasoning", "reasoning", "verifier", "classifier"])
+        scores = report["reviews"][0]["scores"]
+        self.assertEqual((scores["before"]["found"], scores["before"]["on_decoys"]), ([BUG.id], [DECOY.id]))
+        self.assertEqual((scores["after"]["found"], scores["after"]["on_decoys"]), ([BUG.id], []))
+        self.assertEqual(scores["reviewers"]["general"]["found"], [BUG.id])
+        self.assertEqual(scores["reviewers"]["second"]["found"], [])
+        self.assertTrue(report["totals"]["after"]["scored"])
+        result = report["reviews"][0]["result"]
+        self.assertEqual([row["status"] for row in result["verification"]].count("rejected"), 1)
+        self.assertEqual([row["finding"]["claim"] for row in result["classification"]], ["the real bug"])
+        counts = report["counts"]
+        self.assertEqual((counts["sessions"], counts["sessions_usable"], counts["findings"], counts["rejected"]),
+                         (4, 4, 2, 1))
+        rows = {(row["stage"], row["reviewer"]): row for row in report["reviewers"]}
+        self.assertEqual([rows[key]["usable"] for key in rows], [1, 1, 1, 1])
+        self.assertEqual((rows[("verifier", "verifier")]["requests"], rows[("verifier", "verifier")]["readable"],
+                          rows[("verifier", "verifier")]["seconds"]), (1, 1, 2.0))
+        self.assertTrue(report["database"]["read"])
+        self.assertEqual((report["database"]["integrity"], {r["status"] for r in report["database"]["records"]}),
+                         ("ok", {"recorded"}))
+        self.assertEqual((report["models"]["loaded_before"], report["models"]["loaded_after"]), ([], []))
+        self.assertGreater(report["models"]["planned"]["loads"], 0)
+        self.assertIn("loaded", [event["event"] for event in report["models"]["actual"]])
+        self.assertEqual(report["baselines"], {"compared": False, "why": "the config has no baselines file"})
+        self.assertEqual(sorted(set(self.checked_models)), ["deepseek", "gemma", "llama"])
+        text = self.markdown()
+        for words in ("**complete** (exit 0)", "After verification", "the real bug", "## Reviewers", "## Database",
+                      "Counts: 2 combined finding(s) from reasoning; 0 dropped as ungrounded",
+                      "claims verified: 1 confirmed, 0 disputed, 0 unchecked, 1 rejected"):
+            self.assertIn(words, text)
+        self.assertIn("report: ", self.text())
+        self.assertIn("unloaded at the end: ", self.text())
+        self.assert_ran_cleanly()
+
+    def test_each_session_is_bound_to_its_change_and_review(self):
+        self.assertEqual(self.run_command("run", "three", "--memory-gb", "64", "--timeout", "45"), 0, self.text())
+        folder = self.run_folder()
+        for spec, spawn in zip(self.sessions.specs, self.sessions.spawns, strict=True):
+            self.assertIs(spawn, pi_driver.spawn_isolated)
+            self.assertEqual((spec.model, spec.change, spec.timeout, spec.checkout),
+                             ("gemma", "change-6", 45, self.checkout))
+            self.assertEqual(spec.review_id, f"{folder.name}-change-6-r1")
+            self.assertEqual(spec.lmstudio_url, pi_driver.container_url(fake.URL))
+            self.assertEqual(spec.context_length, 16384)
+            self.assertEqual(len(spec.reviewers["reviewers"]), 1)
+            self.assertFalse(spec.reviewers["reviewers"][0]["loadOnDemand"])
+        self.assertIsNone(self.sessions.specs[0].findings_file)
+        self.assertTrue(Path(self.sessions.specs[2].findings_file).is_relative_to(folder))
+
+    def test_several_changes_and_runs_with_a_budget_that_does_not_hold_every_model(self):
+        self.config("three", {"changes": ["change-6", "change-5"], "runs": 2})
+        self.sessions.findings["general"] = []
+        self.assertEqual(self.run_command("run", "three", "--memory-gb", "30"), 0, self.text())
+        report = self.report()
+        self.assertFalse(report["models"]["planned"]["all_fit"])
+        self.assertEqual([item["key"] for item in report["reviews"]],
+                         ["change-6/run-1", "change-6/run-2", "change-5/run-1", "change-5/run-2"])
+        self.assertEqual(report["totals"]["before"]["runs"], 2)
+        self.assert_ran_cleanly()
+
+    def test_a_model_loaded_by_hand_stays(self):
+        self.lm.load_by_hand("llama", 8192)
+        self.assertEqual(self.run_config(), 0, self.text())
+        self.assertEqual(self.report()["models"]["loaded_after"], ["llama"])
+        self.assert_ran_cleanly(still_loaded=["llama"])
+
+    def test_a_classifier_with_no_verifier_has_no_after_score_and_no_verification(self):
+        self.config("two", stages=("reasoning", "classifier"))
+        self.assertEqual(self.run_config("two"), 0, self.text())
+        item = self.report()["reviews"][0]
+        self.assertIsNone(item["scores"]["after"])
+        self.assertIsNone(item["result"]["verification"])
+        self.assertEqual(len(item["result"]["classification"]), 2)  # grounded against the change's own files
+        self.assertIsNone(self.report()["totals"]["after"])
+        self.assertNotIn("After verification", self.markdown())
+
+    def test_nothing_found_is_a_scored_empty_result(self):
+        self.sessions.findings = {"general": [], "second": []}
+        self.assertEqual(self.run_config(), 0, self.text())
+        scores = self.report()["reviews"][0]["scores"]
+        self.assertEqual((scores["after"]["scored"], scores["after"]["missed"]), (True, [BUG.id]))
+        self.assertEqual(len(self.sessions.specs), 2)
+
+    def test_the_baselines_beside_the_config_are_compared_and_a_missed_bar_changes_no_exit_code(self):
+        metadata = {"tags": [{
+            "tagId": CHANGE.tag_id, "clean": False,
+            "bugs": [{"id": b.id, "file": b.file, "line": b.line, "class": b.cls, "claim": b.claim,
+                      "evidence": b.evidence} for b in CHANGE.bugs],
+            "decoys": [{"id": d.id, "file": d.file, "line": d.line, "claim": d.claim, "evidence": d.evidence}
+                       for d in CHANGE.decoys]}]}
+        kind = BUG.evidence.replace("-", "_")
+        (self.root / "configs" / "three.baselines.json").write_text(json.dumps(
+            {"measured": "2026-11-28", "model": "m", "runType": "live", "metadata": metadata,
+             "expect": {f"min_{kind}_found": 2}}), encoding="utf-8")
+        self.assertEqual(self.run_config(), 0, self.text())
+        self.assertFalse(self.report()["baselines"]["passed"])
+        self.assertIn("baselines: NOT all met", self.text())
+
+
+class NotCleanRunTests(Base):
+    def test_a_failed_reviewer_is_incomplete_and_never_scored_as_nothing_found(self):
+        def during(spec, stop):
+            if spec.reviewers["reviewers"][0]["name"] == "second":
+                return pi_driver.RunResult(stopped_by="timeout")
+
+        self.sessions.during = during
+        self.assertEqual(self.run_config(), 1, self.text())
+        report = self.report()
+        scores = report["reviews"][0]["scores"]
+        self.assertFalse(scores["reviewers"]["second"]["scored"])
+        self.assertTrue(scores["before"]["partial"])
+        self.assertFalse(report["baselines"]["compared"])
+        text = self.markdown()
+        self.assertIn("not scored", text)
+        # This reviewer failed with a saved session, so nothing is said about unsaved ones; a row that has one says so.
+        self.assertNotIn("Failures with no saved session", text)
+        row = {**report["reviewers"][0], "unsaved": 1}
+        self.assertIn(f"Failures with no saved session ({row['stage']} {row['reviewer']}: 1)",
+                      reports.render({**report, "reviewers": [row]}))
+        # The error is listed under a reviewer, so the report has to say first which model calls the tool.
+        who = f"Every session runs on the calling model ({report['run']['caller']}), which calls the review tool."
+        self.assertIn(who, text)
+        self.assertLess(text.index(who), text.index("problem:"))
+        self.assertIn("| Reviewer model |", text)
+        self.assert_ran_cleanly()
+
+    def test_every_reasoning_reviewer_failing_scores_nothing(self):
+        self.sessions.during = lambda spec, stop: pi_driver.RunResult(stopped_by="error")
+        self.assertEqual(self.run_config(), 1, self.text())
+        report = self.report()
+        for score in (report["reviews"][0]["scores"]["before"], report["reviews"][0]["scores"]["after"],
+                      report["totals"]["before"], report["totals"]["after"]):
+            self.assertFalse(score["scored"])
+        self.assertNotIn("found 0 of", self.markdown())
+
+    def test_an_unconfirmed_container_leaves_the_database_unread(self):
+        def during(spec, stop):
+            if spec.review_type == "classifier":
+                return pi_driver.RunResult(stopped_by="error", container_unconfirmed=True)
+
+        self.sessions.during = during
+        self.assertEqual(self.run_config(), 1, self.text())
+        self.assertFalse(self.report()["database"]["read"])
+        self.assertIn("the database was not read", self.markdown())
+
+    def test_a_report_that_cannot_be_written_is_not_a_clean_run(self):
+        with mock.patch.object(reports, "write", side_effect=OSError("disk full")), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.run_config(), 1)
+        self.assertIn("the report could not be made", self.text())
+        self.assertIn("the run is incomplete (exit 1)", self.text())
+        # What `stop` reads from another terminal must not still call it complete.
+        state = control.read_state(self.run_folder()) or {}
+        self.assertEqual(state.get("status"), control.INCOMPLETE)
+        self.assertIn("the report could not be made", state.get("error", ""))
+        self.assertEqual(state.get("left"), {})
+        self.assert_ran_cleanly()
+
+    def test_failed_model_checks_could_not_start_and_still_leave_a_report(self):
+        self.assertEqual(self.run_config(checker=lambda model, need: f"{model} cannot end a turn"), 2, self.text())
+        report = self.report()
+        self.assertEqual((report["run"]["status"], self.sessions.specs), ("could-not-start", []))
+        self.assertEqual(len(report["check_failures"]), 3)
+        self.assertFalse(report["reviews"][0]["scores"]["before"]["scored"])
+        self.assertIn("cannot end a turn", self.markdown())
+        self.assert_ran_cleanly()
+
+    def test_an_unexpected_error_still_leaves_a_report_with_what_was_saved(self):
+        seen = []
+
+        def out(line):
+            self.said.append(line)
+
+        def tell_breaks(self_, message):
+            if message.endswith("usable") and not seen:
+                seen.append(message)
+                raise RuntimeError("the progress broke")
+            return original(self_, message)
+
+        original = control.Progress.__call__
+        with mock.patch.object(control.Progress, "__call__", tell_breaks), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.run_config(out=out), 1, self.text())
+        report = self.report()
+        self.assertIn("the progress broke", report["error"])
+        self.assertEqual(len(report["sessions"]), 1)
+        self.assertFalse(report["totals"]["before"]["scored"])
+        self.assert_ran_cleanly()
+
+
+class StoppedRunTests(Base):
+    def assert_stopped(self, still_loaded=()):
+        report = self.report()
+        self.assertEqual((report["run"]["status"], report["run"]["exit_code"]), ("stopped", 3))
+        self.assertFalse(report["totals"]["before"]["scored"])
+        self.assert_ran_cleanly(still_loaded)
+
+    def test_the_stop_command_from_elsewhere_stops_the_run_and_says_what_it_unloaded(self):
+        self.lm.load_by_hand("llama", 8192)
+        said: list = []
+        codes: list = []
+        stopper = threading.Thread(target=lambda: codes.append(
+            orchestrate.main(["stop"], self.setup(out=said.append))))
+
+        def during(spec, stop):
+            stopper.start()
+            self.assertTrue(stop.wait(WAIT_SECONDS), "the stop never reached the session")
+            return pi_driver.RunResult(stopped_by="stopped")
+
+        self.sessions.during = during
+        self.assertEqual(self.run_config(), 3, self.text())
+        stopper.join(WAIT_SECONDS)
+        self.assertFalse(stopper.is_alive())
+        self.assertEqual(codes, [0], said)
+        heard = "\n".join(said)
+        self.assertIn("the run ended: stopped", heard)
+        self.assertIn("unloaded at the end: ", heard)
+        self.assertIn("gemma", heard)
+        self.assertNotIn("llama", heard.split("unloaded at the end: ")[1].splitlines()[0])
+        self.assertIn("no harness container is left", heard)
+        self.assertEqual(len(self.sessions.specs), 1)
+        self.assert_stopped(still_loaded=["llama"])
+
+    def test_stop_reports_a_container_that_is_still_there(self):
+        said: list = []
+        codes: list = []
+        stopper = threading.Thread(target=lambda: codes.append(
+            orchestrate.main(["stop"], self.setup(out=said.append))))
+
+        def during(spec, stop):
+            self.docker.containers = ["claude-runway-pi-1"]
+            stopper.start()
+            self.assertTrue(stop.wait(WAIT_SECONDS))
+            return pi_driver.RunResult(stopped_by="stopped", container_unconfirmed=True)
+
+        self.sessions.during = during
+        self.run_config()
+        stopper.join(WAIT_SECONDS)
+        self.assertEqual(codes, [1])
+        self.assertIn("claude-runway-pi-1", "\n".join(said))
+
+    def test_ctrl_c_during_a_session(self):
+        def during(spec, stop):
+            signal.raise_signal(signal.SIGINT)
+            self.assertTrue(stop.wait(WAIT_SECONDS))
+            return pi_driver.RunResult(stopped_by="stopped")
+
+        self.sessions.during = during
+        self.assertEqual(self.run_config(), 3, self.text())
+        self.assert_stopped()
+
+    def test_a_ctrl_c_while_the_report_is_written_does_not_lose_it(self):
+        write = reports.write
+
+        def interrupted(folder, report):
+            signal.raise_signal(signal.SIGINT)
+            return write(folder, report)
+
+        with mock.patch.object(reports, "write", interrupted):
+            self.assertEqual(self.run_config(), 0, self.text())
+        self.assertEqual(self.report()["run"]["status"], "complete")
+
+
+class CouldNotStartTests(Base):
+    def assert_nothing_ran(self, code, *words):
+        self.assertEqual(code, 2, self.text())
+        for word in words:
+            self.assertIn(word, self.text())
+        self.assertEqual((self.sessions.specs, self.lm.requested), ([], []))
+        logs = self.root / "logs"
+        self.assertEqual([p for p in logs.iterdir() if p.name != "db"] if logs.exists() else [], [])
+
+    def test_a_config_that_cannot_run(self):
+        self.config("bad", stages=("verifier",))
+        self.assert_nothing_ran(self.run_config("bad"), "no reasoning stage")
+
+    def test_no_such_config(self):
+        self.assert_nothing_ran(self.run_config("nope"), "no config named")
+
+    def test_another_run_holds_the_lock(self):
+        with control.MachineLock(self.root / "harness.lock"):
+            self.assert_nothing_ran(self.run_config(), "another harness run")
+        self.assertEqual(self.docker.commands, [])
+
+    def test_a_leftover_container_refuses_the_run_and_leaves_the_database_alone(self):
+        self.docker.containers = ["claude-runway-pi-9"]
+        self.assert_nothing_ran(self.run_config(), "claude-runway-pi-9", "cannot start")
+        self.assertFalse(self.database.exists())
+        self.assertNotIn("rm", [command[0] for command in self.docker.commands])
+
+    def test_docker_down_and_a_missing_image(self):
+        self.docker.down = True
+        self.assert_nothing_ran(self.run_config(), "Docker is not answering")
+        self.assertFalse(self.database.exists())
+        self.docker.down, self.docker.has_image = False, False
+        self.said.clear()
+        self.assert_nothing_ran(self.run_config(), "docker build -t")
+
+    def test_a_refused_plan(self):
+        self.assert_nothing_ran(self.run_command("run", "three", "--memory-gb", "13"), "refused", "does not fit")
+
+    def test_a_budget_or_timeout_that_is_no_use(self):
+        self.assert_nothing_ran(self.run_command("run", "three", "--memory-gb", "-1"), "--memory-gb")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            self.run_command("run", "three", "--timeout", "0")
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_lm_studio_not_answering(self):
+        def down(*request):
+            raise OSError("refused")
+
+        self.assert_nothing_ran(self.run_config(http=down), "cannot list LM Studio's models")
+
+
+class PlanOnlyTests(Base):
+    def test_it_shows_the_plan_and_touches_nothing(self):
+        with control.MachineLock(self.root / "harness.lock"):  # needs no lock, so a run may be going on
+            code = self.run_command("run", "three", "--plan-only", "--memory-gb", "30")
+        self.assertEqual(code, 0, self.text())
+        for words in ("budget: 30.00 GiB (--memory-gb)", "plan (", "sessions for 1 review(s)", "nothing was loaded"):
+            self.assertIn(words, self.text())
+        self.assertEqual((self.docker.commands, self.lm.requested, self.lm.chats), ([], [], []))
+        self.assertFalse((self.root / "logs").exists())
+
+    def test_the_detected_budget_is_shown_with_its_source(self):
+        def run(command, timeout):
+            return subprocess.CompletedProcess(command, 0, str(48 * fake.GIB) + "\n", "")
+
+        self.assertEqual(self.run_command("run", "three", "--plan-only", run_command=run), 0, self.text())
+        self.assertIn("detected: 2/3 of 48.00 GiB", self.text())
+
+
+class ListTests(Base):
+    def test_each_config_is_runnable_or_says_why(self):
+        self.config("no-reasoning", stages=("verifier",))
+        self.config("missing", reviewers=[("general", "nobody", "reasoning")], stages=("reasoning",))
+        self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB": "64"}), 0)
+        text = self.text()
+        self.assertIn("runnable      three", text)
+        self.assertIn("not runnable  no-reasoning", text)
+        self.assertIn("nobody is not downloaded", text)
+        self.assertIn("1 of 3 config(s) runnable", text)
+        self.assertEqual((self.lm.requested, self.docker.commands), ([], []))
+
+    def test_without_lm_studio_it_says_the_models_were_not_checked(self):
+        def down(*request):
+            raise OSError("refused")
+
+        self.assertEqual(self.run_command("list", http=down), 0)
+        self.assertIn("model checks skipped", self.text())
+        self.assertIn("runnable      three (models not checked)", self.text())
+
+    def test_every_config_in_the_repository_gets_an_answer(self):
+        self.assertEqual(self.run_command("list", configs_dir=REPO_ROOT / "harness" / "live-tests" / "configs"), 0)
+        self.assertIn("config(s) runnable", self.said[-1])
+
+
+class PrecheckTests(Base):
+    def check(self, **over):
+        return self.run_command("precheck", "--memory-gb", "64", **over)
+
+    def test_all_well_and_the_database_is_made(self):
+        self.assertEqual(self.check(), 0, self.text())
+        self.assertIn("a run could start", self.text())
+        self.assertTrue(self.database.is_file())
+        self.assertFalse(control.MachineLock(self.root / "harness.lock").held())
+
+    def test_a_database_that_is_there_is_not_opened(self):
+        self.database.parent.mkdir(parents=True)
+        self.database.write_bytes(b"untouched")
+        self.assertEqual(self.check(), 0, self.text())
+        self.assertEqual(self.database.read_bytes(), b"untouched")
+
+    def test_missing_tags_are_fetched_and_only_the_live_branchs(self):
+        git(self.origin, "tag", "-f", "unrelated", scoring.BASE_REF)
+        self.addCleanup(git, self.origin, "tag", "-d", "unrelated")
+        subprocess.run(["git", "-C", str(self.checkout), "tag", "-d", CHANGE.head, "unrelated"], capture_output=True,
+                       check=False, timeout=60)
+        self.assertEqual(self.check(), 0, self.text())
+        self.assertIn("fetched 1 missing tag(s)", self.text())
+        tags = subprocess.run(["git", "-C", str(self.checkout), "tag"], capture_output=True, text=True, check=True,
+                              timeout=60).stdout.split()
+        self.assertIn(CHANGE.head, tags)
+        self.assertNotIn("unrelated", tags)
+
+    def test_tags_that_cannot_be_fetched(self):
+        subprocess.run(["git", "-C", str(self.checkout), "tag", "-d", CHANGE.head], capture_output=True, check=True,
+                       timeout=60)
+        git(self.checkout, "remote", "set-url", "origin", str(self.root / "gone"))
+        self.assertEqual(self.check(), 2)
+        self.assertIn("missing tag(s)", self.text())
+        self.assertIn("git fetch --no-tags origin", self.text())
+
+    def test_every_failure_is_reported_at_once(self):
+        self.docker.has_image = False
+        self.docker.containers = ["claude-runway-db-check-1"]
+
+        def down(*request):
+            raise OSError("refused")
+
+        self.assertEqual(self.run_command("precheck", http=down, env={"CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB": "x"}), 2)
+        self.assertIn("4 check(s) failed", self.text())
+
+    def test_what_a_killed_run_left_is_named_and_not_unloaded(self):
+        dead = self.root / "logs" / "dead-run"
+        dead.mkdir(parents=True)
+        control.write_state(dead, control.RUNNING)
+        (dead / control.RECORD_FILE).write_text(json.dumps({"event": "loaded", "model": "llama"}) + "\n",
+                                                encoding="utf-8")
+        self.lm.load_by_hand("llama", 8192)
+        self.assertEqual(self.check(), 0, self.text())
+        self.assertIn("dead-run never ended; may have left loaded: llama", self.text())
+        self.assertEqual(self.lm.loaded_ids(), {"llama"})
+
+    def test_it_refuses_while_a_run_is_active_and_looks_at_nothing(self):
+        with control.MachineLock(self.root / "harness.lock"):
+            self.assertEqual(self.check(), 2)
+        self.assertEqual(self.docker.commands, [])
+        self.assertFalse(self.database.exists())
+
+
+class StopCommandTests(Base):
+    def test_no_run(self):
+        self.assertEqual(self.run_command("stop"), 0)
+        self.assertIn("no harness run is active", self.text())
+
+    def test_during_a_precheck(self):
+        with control.MachineLock(self.root / "harness.lock"):
+            self.assertEqual(self.run_command("stop"), 1)
+        self.assertIn("precheck is under way", self.text())
+
+    def test_another_run_seen_afterwards_is_named_and_its_containers_are_not_blamed_on_the_asked_one(self):
+        asked, another = self.root / "asked", self.root / "another"
+        found = control.StopReport(control.ENDED, asked, {"status": "stopped", "unloaded": ["m"], "left": {}}, another)
+        self.docker.containers = ["claude-runway-pi-of-the-other-run"]
+        with mock.patch.object(control, "stop_run", return_value=found):
+            self.assertEqual(self.run_command("stop"), 1)
+        self.assertIn(f"another run holds the lock now ({another}): it was NOT asked to stop", self.text())
+        self.assertNotIn("claude-runway-pi-of-the-other-run", self.text())
+        self.assertEqual(self.docker.commands, [])
+
+
+class WhatAContainerCanSeeTests(Base):
+    """No file a container can see holds the answer key or a report."""
+
+    def test_the_default_run_folders_are_outside_the_one_folder_a_session_can_write(self):
+        setup = orchestrate.Setup()
+        database_folder = pi_driver.harness_db_dir(REPO_ROOT)
+        self.assertEqual(setup.database.parent, database_folder)
+        run_folder = setup.logs_dir / "20261128-000000-x"
+        self.assertFalse(run_folder.is_relative_to(database_folder))
+        self.assertFalse(database_folder.is_relative_to(run_folder))
+
+    def test_nothing_given_to_a_session_holds_an_answer(self):
+        self.assertEqual(self.run_config(), 0, self.text())
+        answers = [text for tag in TAGS for item in (*tag.bugs, *tag.decoys) for text in (item.claim,)]
+        given = [*self.sessions.given, *(json.dumps(spec.reviewers) for spec in self.sessions.specs),
+                 *(str(spec.prompt) for spec in self.sessions.specs)]
+        self.assertTrue(self.sessions.given)
+        for text in given:
+            for answer in answers:
+                self.assertNotIn(answer, text)
+            for word in ('"bugs"', '"decoys"', '"found"', '"missed"'):
+                self.assertNotIn(word, text)
+        # The database folder, which every container can write, holds no report either.
+        self.assertEqual(sorted(p.name for p in self.database.parent.glob("report*")), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

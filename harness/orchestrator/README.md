@@ -1,9 +1,10 @@
 # The harness orchestrator
 
-The code that will run every reviewer of a codebase-reviewer config in its own Pi session and combine the results. It is
-being built in three parts. **Two exist today: planning and loading the models, and running a review's sessions and
-combining their results.** The commands to run, watch and stop a test are not here yet, so nothing here runs a real
-review session.
+The code that runs every reviewer of a codebase-reviewer config in its own Pi session and combines the results. It has
+three parts: planning and loading the models, running a review's sessions and combining their results, and controlling a
+run. **The commands that use it are `../live-tests/orchestrate.py`** (`list`, `precheck`, `run`, `stop`; see
+`../live-tests/README.md`). What knows about tests (configs, the branch's changes, scores and the report) is under
+`../live-tests/`; nothing in this folder does.
 
 A development tool, not product code: CI does not lint or type-check `harness/`. The tests for this folder
 (`tests/test_harness_orchestrator_*.py`) need no LM Studio, `lms`, Docker or network.
@@ -16,6 +17,7 @@ A development tool, not product code: CI does not lint or type-check `harness/`.
 | `plan_check.py` | Previews a plan on this machine, and can try it out with no review sessions. |
 | `orchestrator_combine.py` | Whether a session's result can be used, and one stage's usable results merged into one. Pure. |
 | `orchestrator_pipeline.py` | Runs each review's sessions in order, passes findings between stages, saves what they gave. |
+| `orchestrator_control.py` | One run per machine, its folder and state, stopping it, and when the harness database may be read. |
 | `shared_db_check.py` | Checks that several containers can record into one reviewer database (see `../pi/README.md`). |
 
 ## Running a review's sessions
@@ -91,10 +93,231 @@ Under the findings folder the caller gives, in a folder per review:
   and saved too. A reviewer whose model could not be had ran no session, so it has no file.
 - `verifier-input.json` and `classifier-input.json`: what each of those stages was given.
 
-The combined results are returned to the caller. No report is written yet.
+The combined results are returned to the caller; the report is the test side's (`../live-tests/orchestrator_report.py`).
 
-None of this has run with real sessions, Docker or LM Studio: the tests use the review tool itself with only the model
-calls stubbed.
+The pipeline's tests use the review tool itself with only the model calls stubbed.
+
+## Controlling a run
+
+`orchestrator_control.py` is what sits around the pipeline.
+
+- **One run per machine.** An OS file lock at `~/.claude/claude-runway/harness-orchestrator.lock`, which the OS drops if
+  the process dies. A file beside it names the active run's folder.
+- **A run's folder** (`<date-time>-<name>`) holds `state.json`, `models.jsonl` (the model record), `findings/` and a stop
+  request when there is one.
+- **Stopping.** `stop_run` writes the request into the active run's folder and waits for the lock to be freed. It
+  asks only the run it finds first: if it then sees another one holding the lock, it stops waiting and names it without
+  asking it to stop. (Nothing tells a run that started afterwards from one whose name a killed run left behind, so in
+  the second case `stop` has to be run again.)
+  `run_controlled` runs the work in a worker thread while the main thread watches for the request. Ctrl+C, `SIGTERM` and
+  (not on Windows) `SIGHUP` set the same stop signal; a second Ctrl+C does not interrupt the cleanup. A stop during a
+  model load takes effect when the load returns.
+- **Sessions must be started with `pi_driver.spawn_isolated`.** Otherwise a terminal's Ctrl+C also reaches the `docker`
+  client, which exits at once, often before the session sees the stop: on macOS, 2 of 5 stopped sessions were then judged
+  failed. With it, 5 of 5 were judged stopped.
+- **The harness database is read only when nothing suggests a container may still be writing it:** every session
+  returned a result that confirms its container is gone (a session that raised is a doubt, since no result came back;
+  one that never started is not), and Docker lists no `claude-runway-pi-` or `claude-runway-db-check-` container. Then
+  its integrity is checked and each session's record is matched by run id and review ID. It is never written or created.
+- **"Complete" means clean.** A run whose reviews are complete is incomplete when a model may be left loaded, a record is
+  missing or under another review ID, the integrity check fails or the database could not be read. Exit codes: 0
+  complete, 1 incomplete, 2 could not start, 3 stopped.
+- **A killed run** leaves its state saying `running`. `dead_runs` names the models loaded now that such a run may have
+  left. Its containers stay until their own time limit. Nothing is removed or unloaded for you.
+
+## Windows checklist
+
+The live checks of the commands on Windows: the memory budget and plan preview, `stop` during a review and during a model
+load, and Ctrl+C. The expected lines below come from the code and from running these checks on the Windows desktop
+(RTX 5090, 32 GB VRAM). The results of each time they are run are recorded on the ticket for the work, not here.
+
+**If the mechanism fails a check, stop and take it to the owner. Do not work around it.**
+
+### Set up
+
+Use PowerShell in the repository's root, with the branch under test checked out and nothing uncommitted. In **each**
+terminal you use, run:
+
+```powershell
+$py = ".venv\Scripts\python.exe"
+$orch = "harness\live-tests\orchestrate.py"
+$cfg = "pipeline-gguf-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b"
+```
+
+| Step | Command | What to see |
+| :-- | :-- | :-- |
+| Note the commit | `git rev-parse --short HEAD` and `git status --short` | A commit id, and nothing from the second |
+| Start Docker Desktop and build the image | `docker build -t claude-runway-pi:dev harness/pi` | The build succeeds |
+| Start LM Studio's server | `lms server status` | It is running |
+| Check the models | `lms ls` | `google/gemma-4-12b`, `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `llama-3.2-3b-instruct`. The builds the checks expect are GGUF `Q4_K_M` for the first three (`../live-tests/README.md`) |
+| Start with nothing loaded | `lms ps` | `No models are currently loaded`. If a model is there and you do not need it, unload it: `lms unload <id>` |
+
+**Keep everything else off LM Studio until you are done.** That includes Claude Code sessions with this toolkit's
+compression hook or tools: they send long outputs to the model in `CLAUDE_RUNWAY_LMSTUDIO_MODEL`, and LM Studio loads it
+if it has to. When that model is `google/gemma-4-12b`, it can come up with its full context of 262,144 tokens, which was
+estimated at 47.05 GiB here, and the run is then refused.
+
+Then the precheck:
+
+```powershell
+& $py $orch precheck
+$LASTEXITCODE
+```
+
+**Pass:** every line is `ok` or `note`, `loaded now: nothing`, it ends `a run could start`, and the exit code is 0. It
+fetches the `harness-live-tests` tags if they are missing and creates the harness database if there is none.
+
+### 1. Budget and plan preview
+
+```powershell
+& $py $orch run $cfg --plan-only
+$LASTEXITCODE
+lms ps
+```
+
+**Pass:**
+- `budget: 29.84 GiB (detected: the largest NVIDIA card's 31.84 GiB less 2.00 GiB)`. Check it against your card's memory,
+  and note it if it differs. `--memory-gb` and `CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB` both replace the detected figure,
+  so use neither for this check.
+- Three models, each at context 16384; `2 load(s), 10.66 GiB loaded in all`; `everything fits at once`.
+- It ends `plan only: nothing was loaded`, the exit code is 0, and `lms ps` still shows nothing.
+
+### One normal run first
+
+Not one of the required checks. It shows that the setup works, so that a setup problem is not taken for a fault in
+`stop`.
+
+```powershell
+& $py $orch run $cfg
+$LASTEXITCODE
+lms ps
+```
+
+**Pass:** `the run is complete (exit 0)`, every session that ran `usable`, nothing loaded afterwards, and `report.md` (its
+path is printed) shows `Integrity: ok` with each session that ran recorded. **How many sessions run depends on what the
+models answer:** when a later stage has nothing to check (the verifier rejected every finding, say), it is skipped as
+`nothing to check` and the run is still complete. One run says nothing about review quality. If it is incomplete, read why
+in the report before you go on.
+
+### Load a model by hand, for checks 2 to 4
+
+The run must leave this one alone. The config does not use it.
+
+```powershell
+lms load llama-3.2-3b-instruct --context-length 4096 -y
+lms ps
+```
+
+**Pass:** it is the only model listed, with no time in the `TTL` column. (The preview with it loaded counted it at
+2.15 GiB, and everything still fit.)
+
+### What "cleaned up" means, for checks 2 to 4
+
+After the run has ended:
+
+```powershell
+docker ps -a --filter "name=claude-runway-pi-" --filter "name=claude-runway-db-check-"
+lms ps
+```
+
+**All of these:**
+- Docker lists **no** container.
+- LM Studio lists **only** `llama-3.2-3b-instruct`.
+- `report.md` says `Loaded before: llama-3.2-3b-instruct; after: llama-3.2-3b-instruct` and `Integrity: ok`. A stopped
+  session's record shows as `unconfirmed`, which is expected: it saved no results file.
+
+### When a session is really running, for checks 2 and 4
+
+**A session's `started` line comes before its container does.** A stop that arrives that early runs nothing, and the
+output looks the same as a pass. In one attempt, `stop` took effect 0.6 s after the line, and the session had never run.
+Sessions are short too (under 10 s each on the Windows desktop). So go by the container, not the line. This waits for a
+session's container, then for as long as `Start-Sleep` says:
+
+```powershell
+while (-not (docker ps -q --filter name=claude-runway-pi- --filter status=running)) { Start-Sleep -Milliseconds 200 }; Start-Sleep 1
+```
+
+An attempt counts only if:
+- `a stop was asked for` comes **after** a session's `started` line and **before** that session's own ending line;
+- that session's record, `findings\change-6\run-1\sessions\<stage>-01-<reviewer>.json` in the run's folder, has
+  `result.elapsed_seconds` **above 0**. `0.0` means it never ran; and
+- its container was seen running (by the command above, or `docker ps`) before the stop.
+
+If not, run it again. Any session will do. A stop soon after the container appears can arrive while the calling model is
+still working, before it calls the review tool; the record's `tool_calls` says which.
+
+### 2. `stop` during a review
+
+1. In terminal B, type the line below and **do not press Enter yet**. It waits for a session's container, gives it 2 s,
+   then stops the run:
+
+   ```powershell
+   while (-not (docker ps -q --filter name=claude-runway-pi- --filter status=running)) { Start-Sleep -Milliseconds 200 }; Start-Sleep 2; & $py $orch stop
+   ```
+
+2. In terminal A: `& $py $orch run $cfg`
+3. Press Enter in B once A has started. B waits by itself.
+4. When both have ended, run `$LASTEXITCODE` in each, then check the cleanup.
+
+**Pass:**
+- A shows ``a stop was asked for (`stop`): finishing up``, then the running session as `stopped`, **not** `failed`, and
+  ends `the run is stopped (exit 3)`. Its exit code is 3.
+- B shows `the run ended: stopped` and `no harness container is left`. Its exit code is 0.
+- Cleaned up, as above.
+
+### 3. `stop` during a model load
+
+In terminal B, type `& $py $orch stop` without pressing Enter, start the run in A, and press Enter in B as soon as A
+shows `loading google/gemma-4-12b` (that load took about 10 s on the Windows desktop). It counts only if
+`a stop was asked for` comes **between** a `loading <model>` line and that model's `loaded <model>` line. If not, run it
+again.
+
+**Pass:**
+- The load is left to finish (`loaded <model>`), and **no** session `started` line follows.
+- A ends `the run is stopped (exit 3)`, and that model is among those `unloaded at the end`.
+- B shows `the run ended: stopped` and `no harness container is left`. A's exit code is 3 and B's is 0.
+- Cleaned up, as above.
+
+### 4. Ctrl+C
+
+Press the keys yourself: the real keypress is what is being checked. Do not pipe or redirect the run's output.
+
+1. In terminal B, start this cue. It waits for a session's container, gives it 1 s, then says so:
+
+   ```powershell
+   while (-not (docker ps -q --filter name=claude-runway-pi- --filter status=running)) { Start-Sleep -Milliseconds 200 }; Start-Sleep 1; [console]::Beep(1000,600); Write-Host "PRESS CTRL+C IN THE RUN WINDOW NOW" -ForegroundColor Yellow
+   ```
+
+2. In terminal A: `& $py $orch run $cfg`
+3. At the cue, click into A and press **Ctrl+C once**.
+4. When it has ended, run `$LASTEXITCODE`, then check the cleanup. The attempt counts by the rules above (what you see
+   in the cue stands for the container).
+
+**Pass:**
+- A shows `a stop was asked for (Ctrl+C or a signal): finishing up`, then the session as `stopped`, **not** `failed`, and
+  ends `the run is stopped (exit 3)` with no Python traceback.
+- The exit code is 3. (If PowerShell gives none after Ctrl+C, note that, and take the result from `report.md`.)
+- Cleaned up, as above.
+
+### Afterwards
+
+```powershell
+lms unload llama-3.2-3b-instruct
+lms ps
+```
+
+`lms ps` shows nothing. If a check left something behind, note it before you remove it. `precheck` names harness
+containers and the models a killed run may have left; it removes and unloads nothing.
+
+### Record the results
+
+Post them as comments on the ticket for this work, whether they passed or not:
+- the date, the commit, the machine, and the Docker and LM Studio versions;
+- for each check: pass or fail, the lines named above, the exit codes, and what `docker ps -a` and `lms ps` showed after;
+- each run's `report.md`;
+- every attempt that did not count, and why.
+
+The repository is public: replace your home folder's path, which holds your user name, before posting.
 
 ## Why plan the loads
 
@@ -185,8 +408,8 @@ another source would win.
   instead of refusing.
 - **A load that got no answer might still be running** when the run asks for the next one. Its memory is not set aside, so
   such a load and the next one could pass the budget together until the run's next look finds it and counts it. This was
-  decided after a test: LM Studio on a MacBook cancelled every load whose client gave up and closed the connection (see
-  "Checked for real"). It cannot cancel what it does not see: behind a gateway that holds its own connection open, or
+  decided after a test: LM Studio on a MacBook cancelled every load whose client gave up and closed the connection. It
+  cannot cancel what it does not see: behind a gateway that holds its own connection open, or
   after a network break that LM Studio does not notice, expect the load to go on. Neither has been tested.
 - **Another program can load a model** between the driver's look and its load. While that load is running, the model is
   not counted: LM Studio lists it as `loading`, and the driver counts only `loaded`.
@@ -199,61 +422,3 @@ so cleans up nothing) leaves a trace. `orchestrator_models.left_behind(record, l
 that the run may have left there, those whose load failed included. It only reports; nothing is unloaded for you. After
 Ctrl+C during a load, or a load that got no answer, the run reports that model as "may be left loaded" whether or not it
 is there, because LM Studio may still finish it.
-
-## Checked for real
-
-2026-11-28, MacBook (Apple M5 Max, 48 GiB), LM Studio with MLX builds. Calling model and one reasoning reviewer
-`google/gemma-4-e4b` (4-bit); a second reasoning reviewer and the classifier `meta-llama-3.1-8b-instruct` (8-bit); the
-verifier `deepseek-r1-distill-qwen-7b` (8-bit). `plan_check.py --apply`, with `lms ps` also asked at each checkpoint.
-This tests the mechanism, not review quality. "Loads" leaves out the calling model. "Free memory" is what
-`memory_pressure -Q` reports. The three runs below were made one after another, and the swap one run used was still in
-use when the next began (30, then 30, then 476 MiB at the start of each).
-
-| Budget | Loads | What LM Studio had at each checkpoint | Most swap in use | Least free memory |
-| :-- | :-- | :-- | :-- | :-- |
-| 21 GiB (`--memory-gb`) | 4, as previewed | as planned | 30 MiB | 55% |
-| 32 GiB (detected) | 2, as previewed | as planned | 476 MiB | 30% |
-| 32 GiB, the verifier's model loaded by hand first | 1, as previewed | as planned; the run neither loaded nor unloaded that model | 1,235 MiB | 31% |
-
-- The same three runs made earlier that day, before a change to how failed loads are handled, never had more than
-  30 MiB of swap in use, so how much swapping the 32 GiB budget causes on this machine is not settled.
-- Every model passed its check, the classifier's yes/no question included.
-- LM Studio reported the loaded context length (`loaded_context_length`) that the driver's checks read.
-- **Ctrl+C during a load** (SIGINT, 32 GiB, one model loaded by hand): the run unloaded what it had loaded, kept the hand
-  loaded model, exited 3 and reported the interrupted model as "may be left loaded". That model did not appear in
-  `lms ps` in the 30 seconds afterwards.
-- **Not checked for real** (tested with a fake only): a load that LM Studio refuses, which means over-committing a machine
-  on purpose, so how it answers one has not been seen (the driver takes an HTTP error reply as a refusal); and a load
-  whose answer is lost while LM Studio sees the connection as still open. Anything on **Windows** is not done yet.
-
-### A load the client gives up on
-
-The same day and machine, LM Studio 0.4.29+2. A load request was given a short client timeout, so that the connection
-closed while the load was under way.
-
-| Model | Client gave up after | A load left to finish |
-| :-- | :-- | :-- |
-| `meta-llama-3.1-8b-instruct` | 0.2, 1.0, 2.4 and 2.5 s | about 3 to 5 s (23 s the first time that day) |
-| `google/gemma-4-e4b` | 2.0 and 3.8 s | about 4.4 to 5.2 s |
-| `deepseek-r1-distill-qwen-7b`, through the driver | 1.5 s | about 3 to 3.6 s |
-
-- For all seven, LM Studio's server log said `Model load request cancelled by client disconnect`, and the model was not
-  seen loaded afterwards: watched until 45 s after each of the first six requests, and for the seventh through the run and
-  for 45 s after it.
-- Through the driver (`plan_check.py --apply` with only that one load's timeout shortened): one request for that model
-  and no second, the next model loaded after the cancel, the model reported as "may be left loaded", and nothing loaded at
-  the end.
-- Not tried: giving up in the last half second or so of a load, or deliberately during a slow one like that first load.
-- While a load runs, `lms ps` lists the model from the start, as `idle`, so that does not show it has finished. LM
-  Studio's `/api/v0/models` says `loading` (from about 0.2 s), then `loaded`.
-
-### A model list answered with HTTP 500
-
-In that test, LM Studio answered HTTP 500 to a list asked for just as a load started, during 2 of 4 loads that were
-watched closely. Before the list was asked for again, one such answer would stop the run, and one given to the loader's
-look before a load was taken for a refused load (against the fake: seven loads instead of three, and a wrong lesson that
-two models cannot be held together). With the retry, on the same machine:
-
-- 12 loads with the list asked for over and over: LM Studio gave HTTP 500 seven times, and the list never failed to be
-  read (1,680 reads).
-- `plan_check.py --apply` at 21 GiB: 4 loads, as previewed, every model check passed, and nothing loaded at the end.

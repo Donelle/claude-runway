@@ -27,6 +27,7 @@ import threading
 import unittest
 import urllib.error
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1886,6 +1887,55 @@ class SessionTests(unittest.TestCase):
             result = d.run_session(self.spec(), stop=stop, spawn=container, on_event=lambda e, t: stop.set())
         self.assertEqual(result.stopped_by, "stopped")
         self.assertIn("docker ps -a", result.failures[0])
+        self.assertTrue(result.container_unconfirmed)
+
+
+class ProcessGroupTests(unittest.TestCase):
+    """Who a terminal's Ctrl+C reaches: it signals the foreground process group."""
+
+    @unittest.skipIf(sys.platform == "win32", "POSIX process groups")
+    def test_an_isolated_child_is_in_a_group_of_its_own_and_the_default_one_is_not(self):
+        command = [sys.executable, "-I", "-c", "import os; print(os.getpgrp())"]
+        groups = {}
+        for name, spawn in (("default", d._spawn), ("isolated", d.spawn_isolated)):
+            with tempfile.TemporaryFile() as stderr_file:
+                process = spawn(command, stderr_file)
+                out, _ = process.communicate(timeout=60)
+            groups[name] = int(out)
+        self.assertEqual(groups["default"], os.getpgrp())
+        self.assertNotEqual(groups["isolated"], os.getpgrp())
+
+    def test_each_platform_gets_its_own_way_of_leaving_the_group(self):
+        with mock.patch.object(d.sys, "platform", "linux"):
+            self.assertEqual(d.own_process_group(), {"start_new_session": True})
+        # The constant exists only on Windows, so it is made for the other systems.
+        with mock.patch.object(d.sys, "platform", "win32"), \
+                mock.patch.object(d.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, create=True):
+            self.assertEqual(d.own_process_group(), {"creationflags": 0x200})
+
+    def test_the_cleanup_commands_run_outside_the_terminals_group(self):
+        with mock.patch.object(d.subprocess, "run") as ran:
+            d._docker("docker", "kill", "box")
+        for name, value in d.own_process_group().items():
+            self.assertEqual(ran.call_args.kwargs[name], value)
+
+    def test_every_git_that_sets_a_session_up_runs_outside_the_terminals_group(self):
+        # A Ctrl+C that ends one of these makes the session read as failed instead of stopped.
+        done = subprocess.CompletedProcess([], 0, "", "")
+        tag = SimpleNamespace(head="harness-live-tests/change-6", tag_id="change-6")
+        with tempfile.TemporaryDirectory() as parent, \
+                mock.patch.object(d.subprocess, "run", return_value=done) as ran:
+            d.build_change_repo(Path(parent), Path(parent), tag)
+        commands = [call.args[0] for call in ran.call_args_list]
+        # The checkout's probe, one look for each of the two refs, then init, fetch and checkout.
+        self.assertEqual(len(commands), 6, commands)
+        for call in ran.call_args_list:
+            for name, value in d.own_process_group().items():
+                self.assertEqual(call.kwargs.get(name), value, call.args[0])
+
+    def test_an_isolated_spawn_that_cannot_start_is_a_launch_error_too(self):
+        with tempfile.TemporaryFile() as stderr_file, self.assertRaises(d.LaunchError):
+            d.spawn_isolated([str(Path("no") / "such" / "docker")], stderr_file)
 
 
 class CleanUpTests(unittest.TestCase):
@@ -1912,7 +1962,7 @@ class CleanUpTests(unittest.TestCase):
 
         result = self.stopped_run(Process([turn()], hang=True), order)
         self.assertEqual(order[:4], ["client killed", "client exited", "kill", "remove"])
-        self.assertEqual((result.stopped_by, result.failures), ("stopped", []))
+        self.assertEqual((result.stopped_by, result.failures, result.container_unconfirmed), ("stopped", [], False))
 
     def test_a_client_that_does_not_exit_is_a_failure_and_its_container_is_still_removed(self):
         order = []
@@ -1927,6 +1977,7 @@ class CleanUpTests(unittest.TestCase):
         (failure,) = result.failures
         self.assertIn("did not exit", failure)
         self.assertIn("docker ps -a", said.getvalue())
+        self.assertTrue(result.container_unconfirmed)  # although the removal itself reported nothing
 
     def test_a_second_ctrl_c_while_waiting_for_the_client_still_kills_and_removes_the_container(self):
         order = []

@@ -66,6 +66,10 @@ The configs that ship:
 | `pipeline-mlx-qwen-7b-8bit-deepseek-llama-8b.json` | both | `qwen2.5-coder-7b-instruct` (reasoning), `deepseek-r1-distill-llama-8b` (verifier) | mechanics only | Apple Silicon only (the reasoning model is MLX) |
 | `pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b.json` | all three: reasoning, verification, then classification | `qwen2.5-coder-7b-instruct-mlx` (reasoning and classifier, the classifier asked 3 times per finding), `deepseek-r1-distill-qwen-7b@4bit` (verifier) | mechanics only | Apple Silicon only (the reasoning model is MLX) |
 
+One more config is for the orchestrator only: it carries a `testing` block, which the scripts of this section reject.
+**While it is in `configs/`, they cannot run any config normally** (see
+[its commands and configs](#the-orchestrators-commands-and-configs)).
+
 **Runs on.** MLX builds run on Apple Silicon only; GGUF builds run on any platform LM Studio runs on, Apple Silicon included. On a machine without Apple Silicon only the `-gguf-` configs (two reasoning, one verifier) can be reproduced as measured. A `pipeline-mlx-` config needs Apple Silicon because its reasoning model is an MLX build, even when its verifier is the GGUF `deepseek-r1-distill-llama-8b`. The DeepSeek-Qwen verifiers were measured on MLX builds and the DeepSeek-Llama one on a GGUF build (see `prompts/README.md`). Even a config marked MLX can name an id that another machine resolves to a different build (for example `meta-llama-3.1-8b-instruct`, which a Windows machine can serve as a Q4_K_M GGUF build); a baseline was counted on the build in `prompts/README.md`, not on the id.
 
 LM Studio's id for a build can change when a second build of the same model is installed, so name the quant in a config's file name and say which build a model id is; `prompts/README.md` maps each config to its id, source and quant. The reasoning configs set `replyFormat` to `lines`. The ones that measure a model's reply route each have a `.baselines.json` that records what `live_routes.py` measured for that model (see [the harness README](../README.md#reply-routes-which-way-a-models-reply-reaches-the-server)); the two `-promptfile` configs have none, since they check that a prompt file is read by a real model, not how well it finds bugs. A synthetic `live_reasoning.py` run reads no key from `expect`, so those numbers are a record, not a bar: nothing fails when a model scores lower. (A live sidecar is the exception: its per-kind bars are applied, see below.)
@@ -176,6 +180,99 @@ Two kinds of check apply to each:
 Add a `<name>.baselines.json` once you have measured numbers worth holding it to. **To try other models**, copy a
 config, change the model ids to ones `lms ls` shows, and run it; with no baselines file it is judged on mechanics alone,
 which is the honest comparison until you have measured numbers for that model.
+
+## The orchestrator's commands and configs
+
+`orchestrate.py` runs a config with every reviewer in a Pi session of its own, through the harness orchestrator
+(`../orchestrator/README.md`):
+
+```
+.venv/bin/python harness/live-tests/orchestrate.py list
+.venv/bin/python harness/live-tests/orchestrate.py precheck
+.venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--plan-only] [--memory-gb N] [--timeout S]
+.venv/bin/python harness/live-tests/orchestrate.py stop
+```
+
+On Windows use `.venv\Scripts\python.exe`. It needs Docker, the harness image
+(`docker build -t claude-runway-pi:dev harness/pi`) and LM Studio.
+
+| Command | What it does |
+| :--- | :--- |
+| `list` | Every config in `configs/`: runnable, or every reason it is not. With LM Studio not answering, it says the models were not checked. Loads nothing |
+| `precheck` | Takes the machine's lock, then checks that no harness container is left, Docker, the image, LM Studio, the memory budget and the branch's tags. Creates the database when it is missing, without opening one that is there. Fetches missing tags (`git fetch --no-tags`, those of the live branch only). Names models a killed run may have left. Removes and unloads nothing |
+| `run` | The precheck, then the test, one line for each event, and a report. A config anywhere can be run by its path. `--timeout` is one session's limit in seconds (default 600). **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
+| `stop` | Run it from another terminal. Asks the active run to stop, waits for it, and says what it unloaded, what may be left and whether any harness container remains. While a run is still in its precheck there is nothing to ask yet: run it again. **It asks only the run it finds first.** If it then sees another one holding the lock, it says so, leaves it running and does not check containers, which may be that run's: run `stop` again to stop it |
+
+Ctrl+C in the run's own terminal stops it too. Exit codes of `run`: **0** complete and clean; **1** incomplete (a
+reviewer failed or reported a problem, a model may be left loaded, or the database could not be read or does not hold
+every record), or its report could not be made; **2** could not start; **3** stopped. `precheck`: 0 or 2. `stop`: 0 when
+no run is active or the stopped one left nothing; 2 when it could not do its job (it could not open the lock or write
+the stop request); else 1.
+
+**The report** is `report.json` and `report.md` in `logs/<date-time>-<config>/`, beside the findings of every session.
+That folder is outside everything a container can see. It is written for every run that got as far as having a folder.
+Every session runs on the **calling model**, which calls the review tool; the tool then asks the reviewer's own model. A
+session can therefore fail on the calling model's tool call before its reviewer is asked anything: the error is listed
+under the reviewer, and that reviewer shows 0 requests.
+Each review is scored before verification (every usable reasoning reviewer's own findings, a repeat counted once), per
+reasoning reviewer, and after verification when a verifier stage ran. **What was not measured is "not scored", never
+zero found**, and a score from a stage that lost a reviewer is marked partial. A config's `<name>.baselines.json` is
+compared only when it is a `live` one with a measured date and bars, was counted on the same changes with the same bugs
+and decoys, and the run is complete; otherwise the report says why not. A missed bar changes no exit code.
+
+**Two configs in `configs/` have a `testing` block, so they are the ones `run` accepts from there.** Both run all three
+stages on `change-6` with the calling model `google/gemma-4-12b` (GGUF, Q4_K_M). They differ in the reviewers' builds:
+
+| Config | Reasoning and classifier | Verifier (`deepseek-r1-distill-qwen-7b`) |
+| :--- | :--- | :--- |
+| `pipeline-gguf-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b` | `qwen2.5-coder-7b-instruct`: `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF`, Q4_K_M | `lmstudio-community/DeepSeek-R1-Distill-Qwen-7B-GGUF`, Q4_K_M |
+| `pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b` | `qwen2.5-coder-7b-instruct-mlx`: `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` |
+
+```
+.venv/bin/python harness/live-tests/orchestrate.py run pipeline-gguf-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b
+```
+
+Each reviewer's `contextLength` is 16384, and neither config has baselines. **Both use the same verifier id**, so it means
+whichever build of that model is installed. LM Studio lists it without a suffix such as `@4bit` when only one build is
+there; with a second one, change the id to what `lms ls` shows.
+
+- **The `gguf` config** was made for the Windows checks (`../orchestrator/README.md`), whose results are recorded on the
+  ticket for that work. They say nothing about how well it reviews. On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only` showed all three models fitting in the detected
+  29.84 GiB budget (estimates: 9.74 GiB for the calling model and 5.33 GiB for each of the other two).
+- **The `mlx` config** needs Apple Silicon. It is `pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b` with the
+  `testing` block, that `contextLength` and the verifier's id without `@4bit`. On the Mac it has completed once with a
+  budget that holds every model (32 GiB) and once with one that does not (18 GiB, set with `--memory-gb`): one run each,
+  which says nothing about how reliably it completes or how well it reviews.
+
+**The other configs have no `testing` block, so `run` refuses them:** give it the path of a config of your own.
+
+**While either of those two is in `configs/`, the older runner (`run_live_tests.py`) and `/cr-gh-run-harness` cannot run
+any config normally.** Before a run, its preflight checks every config in the folder with the old loader, which refuses
+the `testing` key, so a check fails and nothing runs. The skill never skips the preflight. Run by hand with
+`--skip-checks`, the older runner can still run an older config picked by name; asked to run every config, it counts each
+of the two as a failure, and `--list` shows them as `INVALID`. This is accepted (owner's decision) because the older
+runner is due to be removed. The test that required every shipped config to be runnable by it is skipped.
+
+A config for the orchestrator is a reviewers file with `stages` (left out: every stage an active reviewer has) and
+`testing`:
+
+```json
+"testing": {"changes": ["change-6"], "runs": 1, "callerModel": "<id from lms ls>", "maxRunning": 1}
+```
+
+| Key | Meaning | Default |
+| :--- | :--- | :--- |
+| `callerModel` | The model Pi calls the review tool with | required |
+| `changes` | The changes of the `harness-live-tests` branch to review | every change in `answer_key.json` |
+| `runs` | How many times to review each change | 1 |
+| `maxRunning` | How many sessions run at once | 1 |
+
+The memory budget belongs to the machine, so it is not a config setting. Neither `testing` nor `stages` reaches a
+session's reviewers file. A config is refused with every reason found: an unknown key (at the top or under `testing`); a
+`translator`, `definitionFile` or a `promptFile` the Pi driver will not copy into a container; no `callerModel`; an
+unknown change; a selected stage with no active reviewer; no reasoning stage (starting from fixed findings is not built);
+or anything the review tool's own validator refuses. `model_problems` adds what depends on the machine: a model that is
+not downloaded or does not fit the memory budget, or one already loaded with too little context. It loads nothing.
 
 ## Preflight
 

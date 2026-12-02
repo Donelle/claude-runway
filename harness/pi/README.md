@@ -57,6 +57,10 @@ The Pi model chooses what it sends, so the driver checks every `review` call tha
 
 `run_session(SessionSpec(...), stop=None, on_event=...)` is the same session, returning the same fields. `SessionSpec` takes the reviewers file's content as a dict (`reviewers_from_config` builds one from a config, with each `promptFile` made an absolute path) and LM Studio's address as the container sees it (`container_url`). `stop` is a `threading.Event`: setting it is noticed within about half a second, and the session then removes its container and returns `stopped_by: stopped` (in under a second in all, in the live runs). It raises `SessionError` when the session cannot be set up, with nothing run. The model preflight is the command line's; a Python caller checks its own models.
 
+A caller that ends sessions with `stop` and handles Ctrl+C itself must pass `spawn=spawn_isolated`. Otherwise the terminal's Ctrl+C also reaches the `docker` client, which exits with 130 at once; on macOS (2026-11-28), 2 of 5 sessions stopped that way ended as `error` instead of `stopped`, and with `spawn_isolated` 5 of 5 ended as `stopped`. Not tried on Windows. The command line does not use it. The driver's own `docker kill`, `rm` and `ps` run outside the terminal's group too, so that a second Ctrl+C should not end a cleanup (not tried live).
+
+`container_unconfirmed` in the result is true when cleanup could not confirm the container is gone. It is only there when a result is returned: after an exception from `run_session` there is none, so a caller that is about to read the harness database must treat that session as unknown.
+
 ## The harness database and results
 
 Every session records its run in one database, `harness/live-tests/logs/db/codebase-reviewer.db` (ignored by Git, one per machine, kept between runs, separate from the real one under `~/.claude`), with the reviewer's text logs beside it. The `db/` **folder** is mounted writable, never the single file and never `logs/` above it. The driver creates the database when it is missing, before a container starts, and otherwise never opens it, and it does not read the record back. These rules come from a test of sharing one database between containers: containers that created it together lost records, and writes from the host while containers wrote lost records and damaged it. Reading it from the host while a container writes has not been tested, so read it when no session is running.
@@ -72,7 +76,7 @@ Every session records its run in one database, `harness/live-tests/logs/db/codeb
 | Machine | Result |
 | :-- | :-- |
 | Windows desktop, Docker Desktop | 5 of 5 trials passed, 150 of 150 records each (2026-11-27) |
-| MacBook, Docker Desktop | **not yet run**: run it there before relying on a shared database |
+| MacBook (Apple M5 Max), Docker 29.9.3 | 5 of 5 trials passed, 150 of 150 records each (2026-11-28) |
 
 ## What keeps it contained
 

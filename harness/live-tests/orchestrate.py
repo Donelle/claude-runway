@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""Run a live test of the codebase-reviewer with every reviewer in a Pi session of its own, watch it and stop it.
+
+    .venv/bin/python harness/live-tests/orchestrate.py list
+    .venv/bin/python harness/live-tests/orchestrate.py precheck
+    .venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--plan-only] [--memory-gb N] [--timeout S]
+    .venv/bin/python harness/live-tests/orchestrate.py stop                  # from another terminal
+
+(.venv/Scripts/python.exe on Windows.)
+
+  list      every config in `configs/`: runnable, or every reason it is not. Loads nothing.
+  precheck  what a run needs: no other run and no leftover harness container, Docker, the image, the database (created
+            when missing), LM Studio, the memory budget and the branch's tags (fetched when missing). It names models a
+            killed run may have left. It removes and unloads nothing.
+  run       the precheck again, then the test, with a line for each event and a report in the run's folder under
+            `logs/`. `--plan-only` only shows the model load plan: it needs LM Studio and nothing else, and creates
+            nothing. `--timeout` is the limit of one session, in seconds. Ctrl+C stops the run.
+  stop      asks the active run to stop, waits for it, and says what it unloaded and what may be left. It asks only the
+            run it finds first, and names any other it then sees.
+
+EXIT CODE of `run`: 0 complete; 1 incomplete; 2 could not start (nothing ran); 3 stopped. `list` gives 0 when it could
+list. `precheck` gives 0 when a run could start, else 2. `stop` gives 0 when no run is active or the stopped one ended
+with nothing left, else 1; 2 means it could not do its job.
+
+A development tool, not product code; `tests/test_harness_orchestrator_cli.py` covers it with fakes. See
+`harness/orchestrator/README.md`.
+"""
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Mapping, Optional
+
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parents[1]
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness", REPO_ROOT / "harness" / "pi",
+                   REPO_ROOT / "harness" / "orchestrator", HERE):
+    if str(_directory) not in sys.path:
+        sys.path.insert(0, str(_directory))
+
+import live_scoring_lib as scoring  # noqa: E402
+import orchestrator_config as configs  # noqa: E402
+import orchestrator_report as reports  # noqa: E402
+# These five are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
+import orchestrator_control as control  # noqa: E402  # pyright: ignore[reportMissingImports]
+import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
+import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMissingImports]
+import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
+import plan_check  # noqa: E402  # pyright: ignore[reportMissingImports]
+from reasoning_reviewer_lib import split_diff  # noqa: E402
+from runway_defaults import LMSTUDIO_URL  # noqa: E402
+from verifier_reviewer_lib import git_file_reader  # noqa: E402
+
+EXIT_OK, EXIT_NOT_CLEAN, EXIT_CANNOT_RUN, EXIT_STOPPED = 0, 1, 2, 3
+# Only the tags of the live branch, and no other tag that comes with them.
+TAG_REFSPEC = f"refs/tags/{scoring.PREFIX}*:refs/tags/{scoring.PREFIX}*"
+# A fetch of a few small commits; this only ends one that is stuck.
+FETCH_TIMEOUT_SECONDS = 180
+
+
+def _print(line: str) -> None:
+    print(line, flush=True)
+
+
+@dataclass
+class Setup:
+    """Everything the commands reach outside themselves for. The defaults are the real ones; a test gives fakes."""
+
+    configs_dir: Path = configs.CONFIGS
+    answer_key: Optional[Path] = None  # None: `harness/live-tests/answer_key.json`
+    logs_dir: Path = HERE / "logs"
+    database: Path = field(default_factory=lambda: pi_driver.harness_db_dir(REPO_ROOT) / pi_driver.DB_FILE_NAME)
+    checkout: Path = REPO_ROOT
+    lock_path: Optional[Path] = None  # None: the machine's one lock
+    lmstudio_url: str = LMSTUDIO_URL
+    env: Mapping[str, str] = field(default_factory=lambda: os.environ)
+    http: Callable = memory.urllib_http
+    which: Callable = shutil.which
+    run_command: Callable = memory.run_command  # `lms` and `nvidia-smi`
+    process: Callable = subprocess.run  # `docker` and `git`
+    session: Callable = pi_driver.run_session
+    checker: Optional[Callable] = None  # None: the model driver's own checks
+    system: Optional[str] = None
+    machine: Optional[str] = None
+    docker: str = "docker"
+    image: str = pi_driver.DEFAULT_IMAGE
+    out: Callable[[str], None] = _print
+
+    def estimator(self) -> Callable:
+        return memory.make_estimator(self.lmstudio_url, which=self.which, run=self.run_command)
+
+    def listed(self) -> dict:
+        return memory.list_models(self.lmstudio_url, self.http)
+
+    def budget(self, memory_gb: Optional[float]) -> memory.Budget:
+        return memory.resolve_budget(memory_gb, self.env, self.lmstudio_url, system=self.system,
+                                     machine=self.machine, which=self.which, run=self.run_command)
+
+    def containers(self) -> tuple:
+        return control.list_harness_containers(self.docker, run=self.process)
+
+
+class CannotRun(Exception):
+    """A command cannot do its job; `lines` says why."""
+
+    def __init__(self, *lines: str):
+        super().__init__("\n".join(lines))
+        self.lines = list(lines)
+
+
+# ---------------------------------------------------------------------------
+# list
+# ---------------------------------------------------------------------------
+
+
+def command_list(setup: Setup) -> int:
+    budget = setup.budget(None)
+    try:
+        listed: Optional[dict] = setup.listed()
+        setup.out(f"memory budget: {memory.gib(budget.bytes) if budget.bytes is not None else 'none'} ({budget.source})")
+    except memory.InventoryError as exc:
+        listed = None
+        setup.out(f"model checks skipped, so a config shown as runnable may still lack a model: {exc}")
+    estimator = configs.remembering(setup.estimator())
+    found = configs.discover(setup.configs_dir)
+    runnable = 0
+    for path in found:
+        try:
+            test = configs.load(path, answer_key=setup.answer_key)
+            problems = [] if listed is None else configs.model_problems(test, listed, budget, estimator)
+        except configs.NotRunnable as exc:
+            problems = exc.problems
+        if problems:
+            setup.out(f"not runnable  {path.stem}")
+            for problem in problems:
+                setup.out(f"    - {reports.one_line(problem, 600)}")
+        else:
+            runnable += 1
+            setup.out(f"runnable      {path.stem}" + (" (models not checked)" if listed is None else ""))
+    setup.out(f"{runnable} of {len(found)} config(s) runnable")
+    return EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# precheck
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Precheck:
+    failures: list = field(default_factory=list)
+    listed: Optional[dict] = None
+    budget: Optional[memory.Budget] = None
+
+
+def _asked(setup: Setup, command: list, *, timeout: float = pi_driver.DOCKER_COMMAND_TIMEOUT_SECONDS, **more) -> tuple:
+    """`(whether it succeeded, the first line it said)` of a `docker` or `git` command."""
+    try:
+        done = setup.process(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+                             timeout=timeout, stdin=subprocess.DEVNULL, **more)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, f"{type(exc).__name__}: {exc}"
+    said = ((done.stdout if done.returncode == 0 else done.stderr or done.stdout) or "").strip().splitlines()
+    return done.returncode == 0, said[0] if said else ""
+
+
+def _check_tags(setup: Setup, ok: Callable, failed: Callable) -> None:
+    tags = scoring.load_answer_key(setup.answer_key)
+    try:
+        missing = scoring.missing_refs(setup.checkout, tags)
+        if not missing:
+            ok(f"the {len(tags) + 1} tags of the live branch are there")
+            return
+        fetched, said = _asked(setup, ["git", "-C", str(setup.checkout), "fetch", "--no-tags", "origin", TAG_REFSPEC],
+                               timeout=FETCH_TIMEOUT_SECONDS, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        still = scoring.missing_refs(setup.checkout, tags)
+    except (OSError, subprocess.SubprocessError) as exc:
+        failed(f"the branch's tags cannot be checked ({type(exc).__name__}: {exc})")
+        return
+    if still:
+        why = "" if fetched else f" The fetch failed: {said}."
+        failed(f"missing tag(s): {', '.join(still)}.{why} Run in {setup.checkout}: git fetch --no-tags origin '{TAG_REFSPEC}'")
+    else:
+        ok(f"fetched {len(missing)} missing tag(s) of the live branch")
+
+
+def precheck(setup: Setup, memory_gb: Optional[float]) -> Precheck:
+    """Every check, each said as it is made. THE CALLER HOLDS THE MACHINE'S LOCK, so no run is alive and none can start:
+    that is what lets it touch the database and call a run that never ended dead."""
+    result = Precheck()
+
+    def ok(text: str) -> None:
+        setup.out(f"  ok    {text}")
+
+    def failed(text: str) -> None:
+        result.failures.append(text)
+        setup.out(f"  FAIL  {reports.one_line(text, 800)}")
+
+    ok("no other harness run is active")
+    running, said = _asked(setup, [setup.docker, "version", "--format", "{{.Server.Version}}"])
+    if running:
+        ok(f"Docker {said}")
+    else:
+        failed(f"Docker is not answering: {said}")
+    containers, problem = setup.containers()
+    if containers is None:
+        failed(problem)
+    elif containers:
+        # One may be writing the shared database, and this run could then not read its records.
+        failed(f"harness container(s) are already there: {', '.join(containers)}. Wait for them to end, or check "
+               "`docker ps -a` and remove them yourself")
+    else:
+        ok("no harness container is there")
+    present, said = _asked(setup, [setup.docker, "image", "inspect", setup.image, "--format", "{{.Id}}"])
+    if present:
+        ok(f"the image {setup.image}")
+    elif running:
+        failed(f"there is no image {setup.image}: build it with `docker build -t {setup.image} harness/pi`")
+    if containers == []:  # with a container there, or none that can be listed, the database is left alone
+        try:
+            ok(f"the database {pi_driver.ensure_harness_db(setup.database.parent)}")
+        except (pi_driver.SessionError, OSError) as exc:
+            failed(str(exc))
+    try:
+        result.listed = setup.listed()
+        ok(f"LM Studio lists {len(result.listed)} model(s)")
+    except memory.InventoryError as exc:
+        failed(str(exc))
+    try:
+        budget = result.budget = setup.budget(memory_gb)
+        size = memory.gib(budget.bytes) if budget.bytes is not None else "none"
+        ok(f"memory budget: {size} ({budget.source})")
+    except memory.BudgetError as exc:
+        failed(str(exc))
+    if result.listed is not None:
+        loaded = sorted(model for model, info in result.listed.items() if info.loaded)
+        setup.out(f"  note  loaded now: {', '.join(loaded) or 'nothing'}")
+        for dead in control.dead_runs(setup.logs_dir, loaded):
+            what = dead.problem or f"may have left loaded: {', '.join(dead.models)}"
+            setup.out(f"  note  the run in {dead.folder.name} never ended; {what}. Nothing was unloaded")
+    try:
+        _check_tags(setup, ok, failed)
+    except scoring.LiveMetadataError as exc:
+        failed(str(exc))
+    return result
+
+
+def command_precheck(setup: Setup, memory_gb: Optional[float]) -> int:
+    setup.out("precheck:")
+    with control.MachineLock(setup.lock_path):
+        result = precheck(setup, memory_gb)
+    setup.out("a run could start" if not result.failures else f"{len(result.failures)} check(s) failed")
+    return EXIT_OK if not result.failures else EXIT_CANNOT_RUN
+
+
+# ---------------------------------------------------------------------------
+# run
+# ---------------------------------------------------------------------------
+
+
+def _load_test(setup: Setup, wanted: str) -> configs.LiveTest:
+    try:
+        return configs.load(configs.find(wanted, setup.configs_dir), answer_key=setup.answer_key)
+    except configs.NotRunnable as exc:
+        raise CannotRun(f"{wanted} cannot be run:", *(f"  - {line}" for line in exc.problems)) from exc
+
+
+def _survey(setup: Setup, test: configs.LiveTest, listed: Mapping, budget: memory.Budget, estimator: Callable) -> tuple:
+    """`(inventory, (stage names, plan))`, before anything is loaded."""
+    try:
+        inventory = memory.survey(test.demand(), budget, listed, estimator)
+    except memory.PlanRefused as exc:
+        raise CannotRun("the run is refused; nothing was loaded:", *(f"  - {line}" for line in exc.problems)) from exc
+    return inventory, models.preview(inventory)
+
+
+def plan_only(setup: Setup, test: configs.LiveTest, memory_gb: Optional[float]) -> int:
+    """The load plan, from what LM Studio has. No lock, Docker, database or fetch, and nothing is created or loaded."""
+    inventory, (stage_names, plan) = _survey(setup, test, setup.listed(), setup.budget(memory_gb), setup.estimator())
+    setup.out(plan_check.describe_preview(inventory, stage_names, plan, len(test.changes) * test.runs))
+    setup.out("plan only: nothing was loaded")
+    return EXIT_OK
+
+
+def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, timeout: int) -> Callable:
+    """The pipeline's `run_session`: one request as one Pi session on the change its review is of."""
+    url = pi_driver.container_url(setup.lmstudio_url)
+
+    def run_session(request, stop: threading.Event) -> object:
+        spec = pi_driver.SessionSpec(
+            model=test.caller, reviewers=request.reviewers, lmstudio_url=url, review_type=request.stage,
+            change=request.review.key.split("/")[0], checkout=setup.checkout, findings_file=request.findings_file,
+            review_id=request.review.review_id, context_length=demand.needs[test.caller].context, timeout=timeout,
+            image=setup.image, docker=setup.docker)
+        # Isolated: a Ctrl+C here must reach only this process, or the `docker` client ends before the stop is seen.
+        return setup.session(spec, stop=stop, spawn=pi_driver.spawn_isolated)
+
+    return run_session
+
+
+def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
+    """The pipeline's `reader_for`, needed only with a classifier and no verifier stage: a changed file's text as that
+    review sees it, read as the review tool reads it. Every change's file list is read now, so that a git that fails
+    stops the run before it starts."""
+    if "classifier" not in test.stages or "verifier" in test.stages:
+        return None
+    made = {}
+    for change in test.changes:
+        base, head = f"refs/tags/{scoring.BASE_REF}", f"refs/tags/{scoring.PREFIX}{change}"
+        try:
+            done = setup.process(
+                ["git", "-C", str(setup.checkout), "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+                 "--src-prefix=a/", "--dst-prefix=b/", f"{base}...{head}", "--"],
+                capture_output=True, timeout=pi_driver.GIT_TIMEOUT_SECONDS, check=False)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise CannotRun(f"git diff of {change} could not run ({type(exc).__name__}: {exc})") from exc
+        if done.returncode != 0:
+            raise CannotRun(f"git diff of {change} failed: {done.stderr.decode('utf-8', 'replace').strip()}")
+        paths = [section.path for section in split_diff(done.stdout.decode("utf-8", "replace"))]
+        made[change] = git_file_reader(setup.checkout, head, paths)
+    return lambda review: made[review.key.split("/")[0]]
+
+
+def _report(setup: Setup, test: configs.LiveTest, result, folder: Path, **about) -> int:
+    """Writes the report and says how the run ended. The exit code is the run's, except that a complete run whose
+    report could not be made is not clean."""
+    code, status = result.exit_code, result.status
+    try:
+        report = reports.build(test, result, folder, **about)
+        _json, markdown = reports.write(folder, report)
+    except Exception as exc:  # the run is over: how it ended must still be said
+        traceback.print_exc()
+        why = f"the report could not be made ({type(exc).__name__}: {exc})"
+        setup.out(f"{why}; the findings are in {folder}")
+        if code == EXIT_OK:
+            code, status = EXIT_NOT_CLEAN, control.INCOMPLETE
+            try:
+                control.write_state(folder, status, error=why)  # or `stop` would still say the run is complete
+            except OSError as failed:
+                setup.out(f"the run's state still says complete: it could not be rewritten ({failed})")
+    else:
+        for item in report["reviews"]:
+            after = item["scores"]["after"]
+            said = reports.score_text(after if after is not None else item["scores"]["before"])
+            setup.out(f"{item['key']}, {'after' if after is not None else 'before'} verification: {said}")
+        baselines = report["baselines"]
+        if baselines["compared"]:
+            setup.out(f"baselines: {'all met' if baselines['passed'] else 'NOT all met'}")
+        else:
+            setup.out(f"baselines: not compared ({reports.one_line(baselines['why'], 300)})")
+        setup.out(f"report: {markdown}")
+    # Only what was still loaded when the run ended: the lines above say what it unloaded along the way.
+    setup.out(f"unloaded at the end: {', '.join(result.unloaded) or 'nothing'}")
+    for model, why in result.left.items():
+        setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(why, 600)}")
+    setup.out(f"the run is {status} (exit {code})" + (f": {reports.one_line(result.error, 600)}"
+                                                            if result.error else ""))
+    for problem in result.check_failures:
+        setup.out(f"  - {reports.one_line(problem, 600)}")
+    return code
+
+
+def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Optional[float], timeout: int) -> int:
+    test = _load_test(setup, wanted)
+    if only_plan:
+        return plan_only(setup, test, memory_gb)
+    with control.MachineLock(setup.lock_path) as lock:
+        setup.out("precheck:")
+        checked = precheck(setup, memory_gb)
+        if checked.failures or checked.listed is None or checked.budget is None:
+            raise CannotRun("the run cannot start; nothing was loaded")
+        estimator = setup.estimator()
+        inventory, preview = _survey(setup, test, checked.listed, checked.budget, estimator)
+        reader_for = readers(setup, test)
+        run_session = session_runner(setup, test, inventory.demand, timeout)
+        tags = scoring.load_answer_key(setup.answer_key)
+        folder = control.make_run_folder(setup.logs_dir, test.name)
+        reviews = test.reviews(folder.name)
+        control.write_state(folder, control.RUNNING, config=str(test.path))
+        lock.name_run(folder)
+        setup.out(f"run folder: {folder}")
+        setup.out(f"{len(reviews)} review(s) of {', '.join(test.changes)}; stages: {', '.join(test.stages)}; "
+                  f"{preview[1].loads} planned load(s). `stop` or Ctrl+C ends it")
+        stop = threading.Event()
+        tell = control.Progress(setup.out)
+        started = time.time()
+        result = control.run_controlled(
+            lambda: control.run_review(
+                folder, reviews=reviews, reviewers_doc=test.reviewers_doc, inventory=inventory,
+                base_url=setup.lmstudio_url, estimator=estimator, run_session=run_session, database=setup.database,
+                containers=setup.containers, stop=stop, tell=tell, max_running=test.max_running,
+                reader_for=reader_for, checker=setup.checker, http=setup.http),
+            folder, stop, tell)
+        assert isinstance(result, control.ReviewRun)
+        # Still holding the lock, so `stop` returns only once the report is there; and a late Ctrl+C must not lose it.
+        with control.caught_signals([]):
+            return _report(setup, test, result, folder, inventory=inventory, preview=preview, tags=tags,
+                           reviews=reviews, started=started, ended=time.time())
+
+
+# ---------------------------------------------------------------------------
+# stop
+# ---------------------------------------------------------------------------
+
+
+def command_stop(setup: Setup) -> int:
+    found = control.stop_run(control.MachineLock(setup.lock_path), setup.out)
+    if found.result == control.NO_RUN:
+        setup.out("no harness run is active")
+        return EXIT_OK
+    if found.result == control.IN_PRECHECK:
+        setup.out("a precheck is under way (or a run that is still in its own): nothing was asked to stop. "
+                  "Run `stop` again once the run has started")
+        return EXIT_NOT_CLEAN
+    state = found.state or {}
+    clean = control.is_final(found.state)
+    if clean:
+        setup.out(f"the run ended: {state.get('status')}")
+        setup.out(f"unloaded at the end: {', '.join(state.get('unloaded') or []) or 'nothing'}")
+    else:
+        setup.out(f"the run in {found.folder} is gone without saying how it ended: run `precheck` to see what it left")
+    for model, why in (state.get("left") or {}).items():
+        clean = False
+        setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(why, 600)}")
+    if found.another is not None:
+        # No look at the containers: any there may be the other run's.
+        setup.out(f"another run holds the lock now ({found.another}): it was NOT asked to stop, and containers were not "
+                  "checked. Run `stop` again to stop it")
+        return EXIT_NOT_CLEAN
+    containers, problem = setup.containers()
+    if containers is None:
+        clean = False
+        setup.out(problem)
+    elif containers:
+        clean = False
+        setup.out(f"harness container(s) still there: {', '.join(containers)} (check `docker ps -a`)")
+    else:
+        setup.out("no harness container is left")
+    return EXIT_OK if clean else EXIT_NOT_CLEAN
+
+
+# ---------------------------------------------------------------------------
+# the command line
+# ---------------------------------------------------------------------------
+
+
+def _from_one(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return value
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Run, watch and stop a live test of the codebase-reviewer.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("list", help="every config, runnable or why not")
+    budget_help = (f"the memory the models may use, in GiB (default: {memory.BUDGET_ENV_VAR}, else a cautious figure "
+                   "detected on this machine)")
+    check = commands.add_parser("precheck", help="check what a run needs")
+    check.add_argument("--memory-gb", type=float, help=budget_help)
+    run = commands.add_parser("run", help="run a config")
+    run.add_argument("config", help="a config's name in configs/, or the path of one anywhere")
+    run.add_argument("--plan-only", action="store_true", help="only show the model load plan; load and create nothing")
+    run.add_argument("--memory-gb", type=float, help=budget_help)
+    run.add_argument("--timeout", type=_from_one, default=pi_driver.DEFAULT_TIMEOUT_SECONDS,
+                     help=f"seconds one session may take (default {pi_driver.DEFAULT_TIMEOUT_SECONDS})")
+    commands.add_parser("stop", help="stop the active run and wait for it")
+    return parser
+
+
+def main(argv: Optional[list] = None, setup: Optional[Setup] = None) -> int:
+    args = build_parser().parse_args(argv)
+    setup = setup or Setup()
+    try:
+        if args.command == "list":
+            return command_list(setup)
+        if args.command == "precheck":
+            return command_precheck(setup, args.memory_gb)
+        if args.command == "stop":
+            return command_stop(setup)
+        return command_run(setup, args.config, only_plan=args.plan_only, memory_gb=args.memory_gb, timeout=args.timeout)
+    except CannotRun as exc:
+        for line in exc.lines:
+            setup.out(line)
+    except (control.ControlError, memory.InventoryError, scoring.LiveMetadataError, ValueError) as exc:
+        # ValueError: a budget that is not a number, an LM Studio URL with no usable port, a review ID that is refused.
+        setup.out(f"error: {exc}")
+    except KeyboardInterrupt:  # before or after the run itself, which handles Ctrl+C on its own
+        setup.out("interrupted")
+        return EXIT_STOPPED
+    return EXIT_CANNOT_RUN
+
+
+if __name__ == "__main__":
+    sys.exit(main())

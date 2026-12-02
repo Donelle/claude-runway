@@ -30,11 +30,11 @@ their fixtures without LM Studio; without it they run the stage.
 
 ## Every reviewer in its own session: `orchestrator/`
 
-Two of the three parts of an orchestrator that will run every reviewer in its own Pi session. The first plans which LM Studio models to load, when, and which can stay loaded, within a memory budget; `orchestrator/plan_check.py` previews that plan on this machine or tries it out with no review sessions. The second runs each review's sessions in order, combines each stage's results and applies the failure rules, given a function that runs one session. No command runs a review with it yet. See [orchestrator/README.md](orchestrator/README.md).
+An orchestrator that runs every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `live-tests/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report with scores. It has been run live on a Mac and on Windows. See [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md#the-orchestrators-commands-and-configs).
 
 ## Checks to run: `live-tests/`
 
-`live-tests/` runs the scripts for real against LM Studio models with explicit pass/fail checks (mechanics that must always hold, and quality baselines that catch a regression): `.venv/bin/python harness/live-tests/run_live_tests.py`. Each config in `live-tests/configs/` is a test, picked by name (`--list` shows them), and `/cr-gh-run-harness` does the choosing and running from Claude Code. See its README.
+`live-tests/` runs the scripts for real against LM Studio models with explicit pass/fail checks (mechanics that must always hold, and quality baselines that catch a regression): `.venv/bin/python harness/live-tests/run_live_tests.py`. Each config in `live-tests/configs/` is a test, picked by name (`--list` shows them), and `/cr-gh-run-harness` does the choosing and running from Claude Code. **For now neither can run any config normally:** two configs there are for the orchestrator, and the older preflight refuses them (see its README, which also says what `--skip-checks` still allows).
 
 It starts with `live-tests/preflight/`: checks that need no LM Studio (exit codes and messages: reading a `--config`, choosing stages, refusing a bad combination). They take a few seconds, and if one fails no model is loaded. They can be run alone: `.venv/bin/python harness/live-tests/preflight/run_checks.py`.
 

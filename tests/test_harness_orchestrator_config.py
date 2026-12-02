@@ -1,0 +1,376 @@
+"""Tests of the harness orchestrator's config loader (`harness/live-tests/orchestrator_config.py`).
+
+Configs are written to a temporary folder, and every config in the repository is read as well. No network, Docker or LM
+Studio: what LM Studio has is given as data, and estimates come from the fake.
+"""
+
+import copy
+import json
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
+                   REPO_ROOT / "harness", REPO_ROOT / "harness" / "live-tests"):
+    if str(_directory) not in sys.path:
+        sys.path.insert(0, str(_directory))
+
+import fake_lmstudio_harness as fake  # noqa: E402
+import orchestrator_config as configs  # noqa: E402
+import orchestrator_control as control  # noqa: E402
+import orchestrator_memory as memory  # noqa: E402
+import orchestrator_pipeline as pipeline  # noqa: E402
+
+EVERY_CHANGE = ("change-1", "change-2", "change-3", "change-4", "change-5", "change-6")
+STAGES = ("reasoning", "verifier", "classifier")
+NO_CALLER = "no testing.callerModel"
+NO_REASONING = "no reasoning stage"
+
+
+def a_config(testing=None, **over):
+    """A three-stage config that runs, with `testing` replacing its block."""
+    data = fake.reviewers_data(fake.EXAMPLE_REVIEWERS)
+    data["stages"] = list(STAGES)
+    data["testing"] = {"callerModel": fake.CALLER} if testing is None else testing
+    data.update(over)
+    return data
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+
+    def write(self, data, name="mine.json"):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
+        return path
+
+    def load(self, data, name="mine.json"):
+        return configs.load(self.write(data, name))
+
+    def problems(self, data):
+        with self.assertRaises(configs.NotRunnable) as caught:
+            self.load(data)
+        return caught.exception.problems
+
+    def assert_one_problem(self, data, *words):
+        found = self.problems(data)
+        self.assertEqual(len(found), 1, found)
+        for word in words:
+            self.assertIn(word, found[0])
+
+
+class LoadTests(Base):
+    def test_the_defaults_are_every_change_once_one_session_at_a_time(self):
+        test = self.load(a_config())
+        self.assertEqual((test.name, test.changes, test.runs, test.max_running, test.caller),
+                         ("mine", EVERY_CHANGE, 1, 1, fake.CALLER))
+        self.assertEqual(test.stages, STAGES)
+
+    def test_what_is_written_is_taken_and_the_callers_name_is_trimmed(self):
+        test = self.load(a_config({"changes": ["change-6", "change-1"], "runs": 3, "maxRunning": 2,
+                                   "callerModel": "  gemma "}))
+        self.assertEqual((test.changes, test.runs, test.max_running, test.caller),
+                         (("change-6", "change-1"), 3, 2, "gemma"))
+
+    def test_neither_testing_nor_stages_reaches_a_sessions_reviewers_file(self):
+        self.assertEqual(sorted(self.load(a_config()).reviewers_doc), ["reviewers", "rubric"])
+
+    def test_stages_left_out_are_every_stage_an_active_reviewer_has(self):
+        data = a_config()
+        del data["stages"]
+        self.assertEqual(self.load(data).stages, STAGES)
+        data["reviewers"][2]["active"] = False  # the verifier
+        self.assertEqual(self.load(data).stages, ("reasoning", "classifier"))
+
+    def test_stages_run_in_the_reviews_order_however_they_are_written(self):
+        self.assertEqual(self.load(a_config(stages=["classifier", "reasoning"])).stages, ("reasoning", "classifier"))
+
+    def test_the_demand_covers_the_selected_stages_only_and_suits_the_pipeline(self):
+        test = self.load(a_config(stages=["reasoning"]))
+        demand = test.demand()
+        self.assertEqual([stage.role for stage in demand.stages], ["reasoning"])
+        self.assertEqual(sorted(demand.needs), ["gemma", "llama"])  # the verifier's model is not needed
+        pipeline._Pipeline(test.reviews("run"), test.reviewers_doc, demand, None, None, self.root, 1, None, None, None)
+
+    def test_a_prompt_file_is_made_absolute_from_the_configs_folder(self):
+        self.write("You verify.", "prompts/v.md")
+        data = a_config()
+        del data["reviewers"][2]["prompt"]
+        data["reviewers"][2]["promptFile"] = "../prompts/v.md"
+        test = self.load(data, "configs/mine.json")
+        self.assertEqual(test.reviewers_doc["reviewers"][2]["promptFile"], str(self.root / "prompts" / "v.md"))
+        self.assertEqual(len(test.demand().stages), 3)
+
+
+class ReviewTests(Base):
+    def test_one_review_for_each_change_and_run_with_its_own_id(self):
+        test = self.load(a_config({"changes": ["change-6", "change-1"], "runs": 2, "callerModel": "gemma"}))
+        self.assertEqual(
+            [(review.key, review.review_id) for review in test.reviews("20261128-1-mine")],
+            [("change-6/run-1", "20261128-1-mine-change-6-r1"), ("change-6/run-2", "20261128-1-mine-change-6-r2"),
+             ("change-1/run-1", "20261128-1-mine-change-1-r1"), ("change-1/run-2", "20261128-1-mine-change-1-r2")])
+
+    def test_the_longest_run_folder_there_is_gives_ids_that_are_taken(self):
+        test = self.load(a_config({"runs": 999, "callerModel": "gemma"}))
+        folder = control.make_run_folder(self.root, "n" * 300)
+        self.assertLessEqual(len(folder.name) + 4, configs.LONGEST_RUN_FOLDER_NAME)
+        self.assertEqual(len(test.reviews(folder.name)), 999 * len(EVERY_CHANGE))
+
+    def test_an_id_the_review_tool_would_refuse_is_refused_here(self):
+        test = self.load(a_config())
+        for name in ("a\x07b", "x" * 300, " padded"):
+            with self.subTest(name=name[:10]), self.assertRaises(ValueError):
+                test.reviews(name)
+
+    def test_a_run_count_that_would_make_ids_too_long_is_refused_when_the_config_is_loaded(self):
+        self.assert_one_problem(a_config({"runs": 10 ** 90, "callerModel": "gemma"}), "review IDs")
+
+
+class NotRunnableTests(Base):
+    """The ticket's reasons, each on its own."""
+
+    def test_a_file_that_is_not_json_or_not_an_object(self):
+        for text in ("{", "[1]", b"\xff".decode("latin-1")):
+            with self.subTest(text=text):
+                path = self.root / "bad.json"
+                path.write_bytes(text.encode("latin-1"))
+                with self.assertRaises(configs.NotRunnable) as caught:
+                    configs.load(path)
+                self.assertIn("invalid", caught.exception.problems[0])
+
+    def test_a_folder_or_a_missing_file(self):
+        for path in (self.root, self.root / "none.json"):
+            with self.assertRaises(configs.NotRunnable):
+                configs.load(path)
+
+    @unittest.skipIf(sys.platform == "win32", "no named pipes")
+    def test_a_named_pipe_is_refused_without_waiting_for_a_writer(self):
+        path = self.root / "pipe.json"
+        os.mkfifo(path)
+        with self.assertRaises(configs.NotRunnable) as caught:
+            configs.load(path)
+        self.assertIn("not a regular file", caught.exception.problems[0])
+
+    def test_a_file_that_may_not_be_looked_at_says_it_cannot_be_read(self):
+        path = self.write(a_config())
+        with mock.patch.object(configs.Path, "stat", side_effect=PermissionError("denied")), \
+                mock.patch.object(configs.Path, "resolve", lambda self, *a, **k: self):
+            with self.assertRaises(configs.NotRunnable) as caught:
+                configs.load(path)
+        self.assertIn("cannot read", caught.exception.problems[0])
+        self.assertIn("denied", caught.exception.problems[0])
+
+    def test_an_unknown_key_is_not_dropped_quietly(self):
+        self.assert_one_problem(a_config(stagez=["reasoning"]), "invalid", "'stagez'")
+
+    def test_what_the_servers_own_validator_refuses(self):
+        data = a_config()
+        data["reviewers"][0]["contextLength"] = "big"
+        self.assert_one_problem(data, "invalid", "contextLength")
+
+    def test_translator_and_definition_file(self):
+        for place, key in ((("reviewers", 0), "translator"), (("rubric", 0), "definitionFile")):
+            with self.subTest(key=key):
+                data = a_config()
+                data[place[0]][place[1]][key] = "x.py"
+                self.assert_one_problem(data, key)
+
+    def test_a_prompt_file_that_must_not_reach_a_container(self):
+        data = a_config()
+        data["reviewers"][0]["promptFile"] = str(REPO_ROOT / "harness" / "live-tests" / "answer_key.json")
+        self.assert_one_problem(data, "promptFile", "not a .md file")
+
+    def test_no_caller_model(self):
+        for testing in ({}, {"callerModel": "  "}, {"callerModel": 3}):
+            with self.subTest(testing=testing):
+                self.assert_one_problem(a_config(testing), NO_CALLER)
+        data = a_config()
+        del data["testing"]
+        self.assert_one_problem(data, NO_CALLER)
+
+    def test_an_unknown_change(self):
+        self.assert_one_problem(a_config({"callerModel": "gemma", "changes": ["change-9"]}), "unknown change", "change-9")
+
+    def test_testing_values_of_the_wrong_kind(self):
+        for key, value in (("runs", 0), ("runs", True), ("runs", "2"), ("maxRunning", 0), ("maxRunning", 1.5),
+                           ("changes", []), ("changes", "change-6"), ("changes", [1]),
+                           ("changes", ["change-6", "change-6"])):
+            with self.subTest(key=key, value=value):
+                self.assert_one_problem(a_config({"callerModel": "gemma", key: value}), f"testing.{key}")
+
+    def test_an_unknown_testing_key_and_a_testing_that_is_no_object(self):
+        self.assert_one_problem(a_config({"callerModel": "gemma", "memoryGb": 8}), "unknown key", "memoryGb")
+        found = self.problems(a_config(["gemma"]))
+        self.assertTrue(any("must be an object" in line for line in found), found)
+
+    def test_stages_that_are_not_a_usable_list(self):
+        for value in ([], "reasoning", ["reasoning", "summary"], ["reasoning", "reasoning"]):
+            with self.subTest(value=value):
+                self.assert_one_problem(a_config(stages=value), "invalid", "stages")
+
+    def test_a_selected_stage_with_no_active_reviewer(self):
+        data = a_config()
+        data["reviewers"][2]["active"] = False
+        self.assert_one_problem(data, "'verifier'", "no active reviewer")
+
+    def test_no_reasoning_stage(self):
+        self.assert_one_problem(a_config(stages=["verifier"]), NO_REASONING)
+
+    def test_a_verifier_only_config_is_told_about_the_stage_and_nothing_odder(self):
+        data = {**fake.reviewers_data([("v", "deepseek", "verifier")]), "testing": {"callerModel": "gemma"}}
+        self.assert_one_problem(data, NO_REASONING)
+
+    def test_a_config_with_no_active_reviewer_says_so(self):
+        data = a_config()
+        for entry in data["reviewers"]:
+            entry["active"] = False
+        self.assertTrue(any("invalid" in line for line in self.problems(data)))
+
+    def test_every_reason_found_is_listed_at_once(self):
+        data = a_config({"changes": ["nope"], "runs": 0}, stages=["verifier"], extra=1)
+        data["reviewers"][0]["translator"] = "t.py"
+        text = "\n".join(self.problems(data))
+        for words in ("'extra'", NO_CALLER, "unknown change", "testing.runs", "translator", NO_REASONING):
+            self.assertIn(words, text)
+
+    def test_an_answer_key_that_cannot_be_read(self):
+        with self.assertRaises(configs.NotRunnable) as caught:
+            configs.load(self.write(a_config()), answer_key=self.root / "no-key.json")
+        self.assertIn("answer key", caught.exception.problems[0])
+
+
+class ConfigLibraryErrorTests(Base):
+    def test_the_config_librarys_own_error_is_a_reason_and_not_a_crash(self):
+        with mock.patch.object(configs, "validate_reviewers", side_effect=configs.ConfigError("refused late")):
+            self.assertIn("invalid: refused late", self.problems(a_config()))
+
+
+class FindTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.folder = self.root / "configs"
+        self.write(a_config(), "configs/one.json")
+        self.write({}, "configs/one.baselines.json")
+        self.elsewhere = self.write(a_config(), "elsewhere/temp.json")
+
+    def find(self, wanted):
+        return configs.find(wanted, self.folder)
+
+    def test_the_folder_lists_its_configs_and_not_the_baselines(self):
+        self.assertEqual([path.name for path in configs.discover(self.folder)], ["one.json"])
+
+    def test_a_name_with_or_without_json(self):
+        for wanted in ("one", "one.json"):
+            self.assertEqual(self.find(wanted), self.folder / "one.json")
+
+    def test_a_path_anywhere(self):
+        self.assertEqual(self.find(str(self.elsewhere)), self.elsewhere)
+
+    def test_a_json_file_in_the_current_folder_comes_before_a_name(self):
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.root / "elsewhere")
+        self.assertEqual(self.find("temp.json"), self.elsewhere)
+
+    def test_a_bare_name_is_not_taken_from_the_current_folder(self):
+        self.write("{}", "elsewhere/one")
+        before = os.getcwd()
+        self.addCleanup(os.chdir, before)
+        os.chdir(self.root / "elsewhere")
+        self.assertEqual(self.find("one"), self.folder / "one.json")
+
+    def test_nothing_of_that_name_or_a_baselines_file(self):
+        for wanted in ("two", "one.baselines", "one.baselines.json", str(self.root / "no" / "where.json")):
+            with self.subTest(wanted=wanted), self.assertRaises(configs.NotRunnable):
+                self.find(wanted)
+
+
+class ModelProblemTests(Base):
+    def problems_here(self, budget=32, sizes=None, loaded=(), data=None, estimator=fake.estimator):
+        lm = fake.FakeLMStudio(sizes or fake.EXAMPLE_SIZES)
+        for model, context in loaded:
+            lm.load_by_hand(model, context)
+        found = configs.model_problems(self.load(data or a_config()), memory.list_models(fake.URL, lm),
+                                       memory.Budget(fake.gib(budget), "test"), estimator)
+        self.assertEqual((lm.requested, lm.chats), ([], []), "listing must load nothing and ask no model anything")
+        return found
+
+    def test_a_machine_that_can_run_it(self):
+        self.assertEqual(self.problems_here(), [])
+
+    def test_a_model_that_is_not_downloaded(self):
+        sizes = {key: value for key, value in fake.EXAMPLE_SIZES.items() if key != "deepseek"}
+        self.assertIn("not downloaded", self.problems_here(sizes=sizes)[0])
+
+    def test_a_model_that_does_not_fit(self):
+        self.assertTrue(any("does not fit" in line for line in self.problems_here(budget=15)))
+
+    def test_a_loaded_model_with_too_little_context(self):
+        self.assertIn("context", self.problems_here(loaded=[("gemma", 2048)])[0])
+
+    def test_estimates_are_asked_for_once_for_each_model_and_context(self):
+        asked = []
+
+        def counting(model, context, size):
+            asked.append((model, context))
+            return fake.estimator(model, context, size)
+
+        remembered = configs.remembering(counting)
+        for _ in range(3):
+            self.problems_here(estimator=remembered)
+        self.assertEqual(len(asked), len(set(asked)))
+        self.assertEqual(len(asked), 3)
+
+
+class RepositoryConfigTests(Base):
+    """Every config in the repository gives an answer: a test, or reasons a person can act on."""
+
+    def test_each_is_runnable_or_says_why_not(self):
+        found = configs.discover()
+        self.assertTrue(found)
+        for path in found:
+            with self.subTest(config=path.name):
+                data = json.loads(path.read_text(encoding="utf-8"))
+                try:
+                    configs.load(path)
+                except configs.NotRunnable as exc:
+                    self.assertTrue(all(line.strip() for line in exc.problems) and exc.problems)
+                    if "testing" not in data:
+                        self.assertTrue(any(NO_CALLER in line for line in exc.problems), exc.problems)
+                else:
+                    self.assertIn("testing", data)
+
+    def test_given_a_caller_only_the_ones_without_reasoning_are_still_refused(self):
+        # Checks that the loader takes the real configs, prompt files included, ahead of their `testing` blocks. They are
+        # copied, with both prompt folders where the configs expect them, so that the repository's files are not touched.
+        harness = Path("harness")
+        for folder in (harness / "prompts", harness / "live-tests" / "prompts"):
+            shutil.copytree(REPO_ROOT / folder, self.root / folder)
+        for path in configs.discover():
+            with self.subTest(config=path.name):
+                data = copy.deepcopy(json.loads(path.read_text(encoding="utf-8")))
+                data["testing"] = {"callerModel": "a-caller", **data.get("testing", {})}
+                stages = data.get("stages")
+                try:
+                    test = self.load(data, f"harness/live-tests/configs/{path.name}")
+                except configs.NotRunnable as exc:
+                    self.assertEqual(len(exc.problems), 1, exc.problems)
+                    self.assertIn(NO_REASONING, exc.problems[0])
+                    self.assertNotIn("reasoning", stages or [])
+                else:
+                    self.assertIn("reasoning", test.stages)
+                    self.assertTrue(test.demand().stages)
+
+
+if __name__ == "__main__":
+    unittest.main()
