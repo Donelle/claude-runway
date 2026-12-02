@@ -1,0 +1,34 @@
+{
+  "findings": [
+    {
+      "file": "libs/qdrant_batch_store.py",
+      "line_start": 99,
+      "line_end": 99,
+      "class": "uncategorized",
+      "claim": "make_point is called with its first two arguments swapped (it takes vector_name, embedding, entry), so a non-empty entries list raises TypeError.",
+      "failing_input": "store_batch with one entry",
+      "quote": "make_point(embedding, vector_name, entry)",
+      "reviewers": ["fixture"]
+    },
+    {
+      "file": "libs/qdrant_batch_store.py",
+      "line_start": 91,
+      "line_end": 91,
+      "class": "uncategorized",
+      "claim": "Two processes can both find the collection missing and both create it, so one store_batch fails.",
+      "failing_input": "two processes calling store_batch at once on a collection that does not exist yet",
+      "quote": "await connector.ensure_collection_exists(collection_name)",
+      "reviewers": ["fixture"]
+    },
+    {
+      "file": "libs/qdrant_batch_store.py",
+      "line_start": 48,
+      "line_end": 48,
+      "class": "uncategorized",
+      "claim": "The payload index is on file_path, but points store the path nested as metadata.file_path, so the index is on a field no point has.",
+      "failing_input": "a delete filtered on metadata.file_path in a collection indexed with FIELD_INDEXES",
+      "quote": "FILE_PATH_INDEX_FIELD = \"file_path\"",
+      "reviewers": ["fixture"]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "findings": [
+    {
+      "file": "libs/sync_manifest_lib.py",
+      "line_start": 476,
+      "line_end": 478,
+      "class": "uncategorized",
+      "claim": "missed files are always in baseline, so with the test inverted none is ever marked UNVERIFIED_HASH.",
+      "failing_input": "a missed file that is also in current_hashes",
+      "quote": "for rel in missed:\n        if rel not in baseline:\n            baseline[rel] = UNVERIFIED_HASH",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    },
+    {
+      "file": "libs/sync_manifest_lib.py",
+      "line_start": 471,
+      "line_end": 475,
+      "class": "uncategorized",
+      "claim": "The function walks the file lists several times, so it may be slow for a very large repository.",
+      "failing_input": "a repository with a million files",
+      "quote": "skipped_paths = {rel for rel, _ in chunk_skipped}",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    }
+  ]
+}

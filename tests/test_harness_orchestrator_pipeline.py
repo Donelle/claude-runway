@@ -35,6 +35,7 @@ from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
 from pi_driver import RunResult  # noqa: E402
+from reasoning_reviewer_lib import Finding  # noqa: E402
 
 CALLER = "caller"
 HEAD = "0" * 40
@@ -68,6 +69,13 @@ def doc(*reviewers):
         entry.update(extra[0] if extra else {})
         entries.append(entry)
     return {"rubric": copy.deepcopy(RUBRIC), "reviewers": entries}
+
+
+def supplied_findings(*quotes, statuses=()):
+    """The findings a run with no reasoning stage starts from: one for each quote, claimed as "about <quote>"."""
+    return files.FindingsInput(
+        tuple(Finding("a.py", 1, 1, "output", f"about {quote}", "any", ("fixture",), quote=quote) for quote in quotes),
+        statuses)
 
 
 def demand_of(reviewers_doc, caller=CALLER):
@@ -911,8 +919,19 @@ class ArgumentsThatCannotWork(Base):
     def test_the_maximum(self):
         self.refused("max_running", max_running=0)
 
-    def test_a_selection_without_reasoning(self):
-        self.refused("needs a reasoning stage", doc(("v1", "verifier")))
+    def test_a_selection_without_reasoning_needs_supplied_findings(self):
+        self.refused("needs supplied", doc(("v1", "verifier")))
+
+    def test_a_selection_with_reasoning_takes_no_supplied_findings(self):
+        self.refused("takes no supplied findings", supplied=lambda review: supplied_findings("x = 1"))
+
+    def test_a_review_supplied_nothing(self):
+        self.refused("supplied no findings", doc(("v1", "verifier")),
+                     supplied=lambda review: files.FindingsInput(()))
+
+    def test_a_classifier_needs_a_status_for_each_finding(self):
+        self.refused("needs one for each", doc(("c1", "classifier")),
+                     supplied=lambda review: supplied_findings("x = 1", "y = 2", statuses=("confirmed",)))
 
     def test_a_classifier_with_no_verifier_needs_a_reader(self):
         self.refused("needs reader_for", doc(("r1", "reasoning"), ("c1", "classifier")))
@@ -959,6 +978,59 @@ class ArgumentsThatCannotWork(Base):
                                         self.sessions, self.findings_dir)
         self.assertEqual(self.outcomes(outcome.reviews[0]), ["combined"])
         self.assertEqual(self.sessions.stages_run(), ["reasoning"])
+
+
+# ---------------------------------------------------------------------------
+# Starting from supplied findings
+# ---------------------------------------------------------------------------
+
+
+class SuppliedFindings(Base):
+    def saved(self, name):
+        return json.loads((self.findings_dir / "change-6/run-1" / name).read_text(encoding="utf-8"))
+
+    def test_a_verifier_run_is_given_them_in_its_findings_file(self):
+        wrong = "this is not in the file"
+        given = supplied_findings("x = 1", wrong)
+        outcome = self.run_it(doc(("v1", "verifier"), ("v2", "verifier")), supplied=lambda review: given)
+        self.safe()
+        self.assertEqual((outcome.status, self.sessions.stages_run()), ("complete", ["verifier", "verifier"]))
+        review = outcome.reviews[0]
+        self.assertEqual(self.outcomes(review), ["combined"])
+        self.assertEqual(review.findings, given.findings)
+        self.assertEqual([item.finding.claim for item in review.verification], ["about x = 1"])
+        self.assertEqual([item.finding.claim for item in review.ungrounded], [f"about {wrong}"])
+        self.assertEqual([item["claim"] for item in self.saved("verifier-input.json")["findings"]],
+                         ["about x = 1", f"about {wrong}"])
+
+    def test_a_classifier_follows_the_verifier_as_in_a_whole_review(self):
+        reviewers = doc(("v1", "verifier"), ("c1", "classifier"))
+        outcome = self.run_it(reviewers, supplied=lambda review: supplied_findings("x = 1", "y = 2"),
+                              world=World(verdicts={("m-v1", "about y = 2"): "rejected"}))
+        self.assertEqual((outcome.status, self.sessions.stages_run()), ("complete", ["verifier", "classifier"]))
+        self.assertEqual([item.finding.claim for item in outcome.reviews[0].classification], ["about x = 1"])
+
+    def test_a_classifier_run_keeps_the_statuses_it_was_given(self):
+        given = supplied_findings("x = 1", "y = 2", statuses=("confirmed", "unchecked"))
+        outcome = self.run_it(doc(("c1", "classifier")), supplied=lambda review: given)
+        self.safe()
+        self.assertEqual((outcome.status, self.sessions.stages_run()), ("complete", ["classifier"]))
+        review = outcome.reviews[0]
+        self.assertEqual([item.verification for item in review.classification], ["confirmed", "unchecked"])
+        self.assertIsNone(review.verification)
+        self.assertEqual([item["verification"] for item in self.saved("classifier-input.json")["findings"]],
+                         ["confirmed", "unchecked"])
+
+    def test_each_review_gets_its_own_and_is_asked_once(self):
+        asked: list = []
+
+        def supplied(review):
+            asked.append(review.key)
+            return supplied_findings("x = 1" if review.key == "one" else "y = 2")
+
+        outcome = self.run_it(doc(("v1", "verifier")), reviews=("one", "two"), supplied=supplied)
+        self.assertEqual(asked, ["one", "two"])
+        self.assertEqual([review.findings[0].claim for review in outcome.reviews], ["about x = 1", "about y = 2"])
 
 
 # ---------------------------------------------------------------------------

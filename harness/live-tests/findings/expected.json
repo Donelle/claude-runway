@@ -1,0 +1,7 @@
+{
+  "verifier": {
+    "change-6": [
+      "The directory is put into a shell command line, so a directory name with shell characters runs as a command."
+    ]
+  }
+}

@@ -4,7 +4,6 @@ Configs are written to a temporary folder, and every config in the repository is
 Studio: what LM Studio has is given as data, and estimates come from the fake.
 """
 
-import copy
 import json
 import os
 import shutil
@@ -22,15 +21,17 @@ for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orche
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
+import live_scoring_lib as scoring  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
 import orchestrator_control as control  # noqa: E402
 import orchestrator_memory as memory  # noqa: E402
 import orchestrator_pipeline as pipeline  # noqa: E402
+import reviewer_files_lib as reviewer_files  # noqa: E402
+from verifier_reviewer_lib import git_file_reader, ground_findings  # noqa: E402
 
 EVERY_CHANGE = ("change-1", "change-2", "change-3", "change-4", "change-5", "change-6")
 STAGES = ("reasoning", "verifier", "classifier")
 NO_CALLER = "no testing.callerModel"
-NO_REASONING = "no reasoning stage"
 
 
 def a_config(testing=None, **over):
@@ -223,13 +224,6 @@ class NotRunnableTests(Base):
         data["reviewers"][2]["active"] = False
         self.assert_one_problem(data, "'verifier'", "no active reviewer")
 
-    def test_no_reasoning_stage(self):
-        self.assert_one_problem(a_config(stages=["verifier"]), NO_REASONING)
-
-    def test_a_verifier_only_config_is_told_about_the_stage_and_nothing_odder(self):
-        data = {**fake.reviewers_data([("v", "deepseek", "verifier")]), "testing": {"callerModel": "gemma"}}
-        self.assert_one_problem(data, NO_REASONING)
-
     def test_a_config_with_no_active_reviewer_says_so(self):
         data = a_config()
         for entry in data["reviewers"]:
@@ -240,7 +234,7 @@ class NotRunnableTests(Base):
         data = a_config({"changes": ["nope"], "runs": 0}, stages=["verifier"], extra=1)
         data["reviewers"][0]["translator"] = "t.py"
         text = "\n".join(self.problems(data))
-        for words in ("'extra'", NO_CALLER, "unknown change", "testing.runs", "translator", NO_REASONING):
+        for words in ("'extra'", NO_CALLER, "unknown change", "testing.runs", "translator"):
             self.assertIn(words, text)
 
     def test_an_answer_key_that_cannot_be_read(self):
@@ -332,44 +326,167 @@ class ModelProblemTests(Base):
         self.assertEqual(len(asked), 3)
 
 
-class RepositoryConfigTests(Base):
-    """Every config in the repository gives an answer: a test, or reasons a person can act on."""
+class FixedFindingsTests(Base):
+    """A config with no reasoning stage starts from `findings/<stage>/<change>.json`."""
 
-    def test_each_is_runnable_or_says_why_not(self):
+    def setUp(self):
+        super().setUp()
+        self.findings = self.root / "fixed"
+        for change in ("change-1", "change-6"):
+            self.give("verifier", change, ["one", "two"])
+            self.give("classifier", change, ["one"])
+        self.expect({"change-6": ["two"]})
+
+    def give(self, stage, change, claims, raw=None):
+        items = [{"file": "a.py", "line_start": 1, "line_end": 1, "class": "uncategorized", "claim": claim,
+                  "failing_input": "", "quote": "x = 1", "reviewers": ["fixture"],
+                  **({"verification": "unchecked"} if stage == "classifier" else {})} for claim in claims]
+        self.write(raw if raw is not None else {"findings": items}, f"fixed/{stage}/{change}.json")
+
+    def expect(self, by_change):
+        self.write({"verifier": by_change}, "fixed/expected.json")
+
+    def load_fixed(self, stages=("verifier",), testing=None, **over):
+        data = a_config({"callerModel": "gemma", **(testing or {})}, stages=list(stages))
+        return configs.load(self.write(data), findings_dir=self.findings, **over)
+
+    def refused(self, *words, **how):
+        with self.assertRaises(configs.NotRunnable) as caught:
+            self.load_fixed(**how)
+        self.assertEqual(len(caught.exception.problems), 1, caught.exception.problems)
+        for word in words:
+            self.assertIn(word, caught.exception.problems[0])
+
+    def test_the_changes_default_to_those_that_have_findings(self):
+        test = self.load_fixed()
+        self.assertEqual((test.stages, test.changes), (("verifier",), ("change-1", "change-6")))
+        self.assertEqual([finding.claim for finding in test.supplied["change-1"].findings], ["one", "two"])
+        self.assertEqual(test.must_drop, {"change-1": (), "change-6": ("two",)})
+
+    def test_only_the_changes_asked_for_are_read(self):
+        self.give("verifier", "change-1", [], raw="not read")
+        test = self.load_fixed(testing={"changes": ["change-6"]})
+        self.assertEqual((test.changes, sorted(test.supplied)), (("change-6",), ["change-6"]))
+
+    def test_a_classifier_run_reads_its_own_files_with_their_statuses(self):
+        test = self.load_fixed(stages=("classifier",))
+        self.assertEqual(test.supplied["change-6"].statuses, ("unchecked",))
+        self.assertEqual(test.must_drop, {})
+
+    def test_a_classifier_after_a_verifier_starts_from_the_verifiers_files(self):
+        test = self.load_fixed(stages=("classifier", "verifier"))
+        self.assertEqual(test.stages, ("verifier", "classifier"))
+        self.assertEqual(len(test.supplied["change-1"].findings), 2)
+
+    def test_a_run_with_a_reasoning_stage_reads_none(self):
+        test = self.load_fixed(stages=("reasoning", "verifier"))
+        self.assertEqual((test.supplied, test.must_drop), ({}, {}))
+
+    def test_a_change_with_no_file(self):
+        self.refused("fixed findings for change-2", "is not a file", testing={"changes": ["change-2"]})
+
+    def test_a_file_the_review_tool_would_refuse(self):
+        self.give("verifier", "change-6", [], raw={"findings": [{"claim": "no file or quote"}]})
+        self.refused("fixed findings for change-6", testing={"changes": ["change-6"]})
+
+    def test_a_file_that_holds_no_findings(self):
+        self.give("verifier", "change-6", [])
+        self.refused("holds no findings", testing={"changes": ["change-6"]})
+
+    def test_no_files_at_all(self):
+        shutil.rmtree(self.findings / "classifier")
+        self.refused("no fixed findings for a classifier run", stages=("classifier",))
+
+    def test_expectations_that_cannot_be_read(self):
+        for raw in ("{", {"other": {}}, {"verifier": {"change-6": "two"}}):
+            with self.subTest(raw=raw):
+                self.write(raw, "fixed/expected.json")
+                self.refused("cannot read", "expected.json")
+
+    def test_an_expectation_for_a_claim_the_findings_do_not_hold(self):
+        self.expect({"change-6": ["three"]})
+        self.refused("hold no claim 'three'")
+
+    def test_runs_given_to_the_loader_replace_the_configs(self):
+        self.assertEqual(self.load_fixed(testing={"runs": 2}).runs, 2)
+        self.assertEqual(self.load_fixed(testing={"runs": 2}, runs=5).runs, 5)
+        self.assertEqual(self.load_fixed(testing={"runs": 2}, runs=5).reviews("r")[-1].key, "change-6/run-5")
+
+
+class RepositoryConfigTests(unittest.TestCase):
+    """The configs and fixed findings in the repository."""
+
+    def test_every_config_loads_and_names_its_changes_and_caller(self):
         found = configs.discover()
         self.assertTrue(found)
         for path in found:
             with self.subTest(config=path.name):
-                data = json.loads(path.read_text(encoding="utf-8"))
-                try:
-                    configs.load(path)
-                except configs.NotRunnable as exc:
-                    self.assertTrue(all(line.strip() for line in exc.problems) and exc.problems)
-                    if "testing" not in data:
-                        self.assertTrue(any(NO_CALLER in line for line in exc.problems), exc.problems)
-                else:
-                    self.assertIn("testing", data)
+                testing = json.loads(path.read_text(encoding="utf-8"))["testing"]
+                self.assertTrue(testing["changes"])
+                self.assertTrue(testing["callerModel"])
+                test = configs.load(path)
+                self.assertEqual(test.changes, tuple(testing["changes"]))
+                self.assertTrue(test.demand().stages)
+                self.assertEqual(bool(test.supplied), "reasoning" not in test.stages)
 
-    def test_given_a_caller_only_the_ones_without_reasoning_are_still_refused(self):
-        # Checks that the loader takes the real configs, prompt files included, ahead of their `testing` blocks. They are
-        # copied, with both prompt folders where the configs expect them, so that the repository's files are not touched.
-        harness = Path("harness")
-        for folder in (harness / "prompts", harness / "live-tests" / "prompts"):
-            shutil.copytree(REPO_ROOT / folder, self.root / folder)
+    def test_there_is_a_gguf_config_for_every_kind_of_run(self):
+        stages = {configs.load(path).stages for path in configs.discover() if "-gguf-" in path.name}
+        self.assertEqual(stages, {("reasoning",), ("verifier",), ("classifier",), STAGES})
+
+    def test_a_classifier_config_runs_twice_so_that_its_averages_can_be_compared(self):
         for path in configs.discover():
-            with self.subTest(config=path.name):
-                data = copy.deepcopy(json.loads(path.read_text(encoding="utf-8")))
-                data["testing"] = {"callerModel": "a-caller", **data.get("testing", {})}
-                stages = data.get("stages")
-                try:
-                    test = self.load(data, f"harness/live-tests/configs/{path.name}")
-                except configs.NotRunnable as exc:
-                    self.assertEqual(len(exc.problems), 1, exc.problems)
-                    self.assertIn(NO_REASONING, exc.problems[0])
-                    self.assertNotIn("reasoning", stages or [])
-                else:
-                    self.assertIn("reasoning", test.stages)
-                    self.assertTrue(test.demand().stages)
+            test = configs.load(path)
+            if test.stages == ("classifier",):
+                with self.subTest(config=path.name):
+                    self.assertEqual(test.runs, 2)
+
+
+class RepositoryFindingsTests(unittest.TestCase):
+    """`harness/live-tests/findings/`: what a session is given, which must not say which finding is right."""
+
+    TAGS = scoring.load_answer_key()
+
+    def files(self, stage):
+        found = sorted((configs.FINDINGS / stage).glob("*.json"))
+        self.assertTrue(found)
+        return {path.stem: reviewer_files.read_findings_file(str(path), stage) for path in found}
+
+    def test_nothing_in_a_file_labels_a_finding(self):
+        for stage in ("verifier", "classifier"):
+            for change, given in self.files(stage).items():
+                with self.subTest(stage=stage, change=change):
+                    self.assertEqual({finding.cls for finding in given.findings}, {"uncategorized"})
+                    self.assertEqual({finding.reviewers for finding in given.findings}, {("fixture",)})
+                    claims = [finding.claim for finding in given.findings]
+                    self.assertEqual(len(claims), len(set(claims)))
+                    if stage == "classifier":
+                        self.assertEqual(set(given.statuses), {"unchecked"})
+
+    def test_the_verifier_findings_hold_every_bug_and_decoy_of_their_change(self):
+        given = self.files("verifier")
+        self.assertEqual(sorted(given), [tag.tag_id for tag in self.TAGS if not tag.clean])
+        for tag in self.TAGS:
+            if tag.clean:
+                continue
+            score = scoring.score_tag(list(given[tag.tag_id].findings), tag)
+            with self.subTest(change=tag.tag_id):
+                self.assertEqual((score.missed, score.on_decoys), ([], [decoy.id for decoy in tag.decoys]))
+
+    def test_one_verifier_finding_is_expected_to_be_dropped(self):
+        listed = json.loads((configs.FINDINGS / configs.EXPECTED_FILE).read_text(encoding="utf-8"))["verifier"]
+        self.assertEqual({change: len(claims) for change, claims in listed.items()}, {"change-6": 1})
+
+    def test_grounding_drops_exactly_the_findings_expected_to_be_dropped(self):
+        # The review tool's own grounding, on the files as they are at each change.
+        if scoring.missing_refs(REPO_ROOT, self.TAGS):
+            self.skipTest("this checkout does not have the tags of the live branch")
+        listed = json.loads((configs.FINDINGS / configs.EXPECTED_FILE).read_text(encoding="utf-8"))["verifier"]
+        for change, given in self.files("verifier").items():
+            head = f"refs/tags/{scoring.PREFIX}{change}"
+            paths = sorted({finding.file for finding in given.findings})
+            _grounded, ungrounded = ground_findings(given.findings, git_file_reader(REPO_ROOT, head, paths))
+            with self.subTest(change=change):
+                self.assertEqual([item.finding.claim for item in ungrounded], listed.get(change, []))
 
 
 if __name__ == "__main__":

@@ -25,7 +25,11 @@ A development tool, not product code: CI does not lint or type-check `harness/`.
 `run_pipeline` takes the reviews, the reviewers file, the model driver, and **a function that runs one session** and
 returns the driver's `RunResult`. It is not told which change a review is of or where the answers are: the caller binds
 those. A review's stages run in order (reasoning, then verification and classification, as selected); reviews are
-independent. A selection with no reasoning stage is refused, since starting from fixed findings is not built yet.
+independent.
+
+**A run with no reasoning stage starts from findings the caller supplies** (`supplied`, asked once for each review before
+anything runs): findings for a verifier, or findings with what verification made of each for a classifier. The pipeline
+writes them to the first stage's findings file, as an earlier stage would have, and goes on as usual.
 
 The demand it is given (what each stage needs loaded, which the model driver plans from) must be the one made from the
 same reviewers file: one with a reviewer of a stage missing, added or out of order is refused. **A demand that leaves out

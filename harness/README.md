@@ -30,13 +30,13 @@ their fixtures without LM Studio; without it they run the stage.
 
 ## Every reviewer in its own session: `orchestrator/`
 
-An orchestrator that runs every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `live-tests/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report with scores. It has been run live on a Mac and on Windows. See [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md#the-orchestrators-commands-and-configs).
+An orchestrator that runs every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `live-tests/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report with scores. It has been run live on a Mac and on Windows. See [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md).
 
-## Checks to run: `live-tests/`
+## The live tests: `live-tests/`
 
-`live-tests/` runs the scripts for real against LM Studio models with explicit pass/fail checks (mechanics that must always hold, and quality baselines that catch a regression): `.venv/bin/python harness/live-tests/run_live_tests.py`. Each config in `live-tests/configs/` is a test, picked by name (`--list` shows them), and `/cr-gh-run-harness` does the choosing and running from Claude Code. **For now neither can run any config normally:** two configs there are for the orchestrator, and the older preflight refuses them (see its README, which also says what `--skip-checks` still allows).
+Each config in `live-tests/configs/` is a test, run by the orchestrator above through `live-tests/orchestrate.py`; `/cr-gh-run-harness` does the choosing and running from Claude Code. See [live-tests/README.md](live-tests/README.md).
 
-It starts with `live-tests/preflight/`: checks that need no LM Studio (exit codes and messages: reading a `--config`, choosing stages, refusing a bad combination). They take a few seconds, and if one fails no model is loaded. They can be run alone: `.venv/bin/python harness/live-tests/preflight/run_checks.py`.
+**The older scripts described below (`live_reasoning.py`, `live_verifier.py`, `live_classifier.py`, `live_all_reviewers.py`, `live_routes.py`) are due to be removed.** They still run with `--model`, or with a config of your own such as `config.example.json`, but their loader refuses the `testing` key, so they do not take the configs in `live-tests/configs/`.
 
 ## Answers live in `cases.py`
 
@@ -78,8 +78,6 @@ Runs and cases do different jobs, and the harness sends `temperature: 0`, so a r
 
 Runs matter for one thing: the 95% readable gate of `live_routes.py`. The replies it counts are runs times cases, and one unreadable reply out of 10 is 90%, which fails, while one out of 20 is 95%, which passes. Send **at least 20 replies per route**, so a single bad reply cannot decide the verdict: runs = 20 divided by the number of cases, rounded up (2 cases: 10 runs, the default; 5 cases: 4 runs; all 14 cases: 2 runs). Use 3 runs when you want to see run-to-run spread for a model or setup that is not at `temperature: 0`.
 
-A bar in a `*.baselines.json` (for example `min_real_confirmed: 4`) is a count over the case set it was measured on, and today that is `orders` (6 real fixtures), which is why `live_verifier.py` and the live tests default to it. Do not compare it with a run on another case set.
-
 ## A real repository with seeded bugs: the `harness-live-tests` branch
 
 The cases in `cases.py` are tiny and self-contained: everything a reviewer needs to judge a finding is in the diff or the
@@ -106,12 +104,12 @@ real size, with bugs seeded into real modules. Most of them can only be judged b
 **Run types.** The two halves are the harness's two *run types*: `synthetic` (the seeded cases in `cases.py`) and `live` (this branch).
 `live_reasoning.py` and `live_all_reviewers.py` take `--run-type synthetic|live`; the default is `synthetic`, so nothing changes without
 it. The verifier and classifier scripts run fixtures built from `cases.py` and have no live mode: asked for `live` they say so and exit 2.
-A live run takes `--config` and reads what it is scored against from the sidecar beside it, `<config>.baselines.json`, whose `runType` is
+A live run of these scripts takes `--config` and reads what it is scored against from a sidecar beside it, `<config>.baselines.json` (none
+ships), whose `runType` is
 `live` and whose `metadata.tags` names each tag and, for each, the bugs and decoys (file, line, class, claim, evidence kind); the format is
 in [live-tests/README.md](live-tests/README.md). The sidecar is on `main`; nothing is written on the branch. **The table below is a
 separate copy for people, and no code reads it.** The same key is also `live-tests/answer_key.json`, one file with the shape of a
-sidecar's `metadata`, which `pi/score_run.py` and the Pi driver read: change an answer in the table, in the key and in each live sidecar
-(`tests/test_harness_live_scoring.py` fails when the key and a sidecar differ; the sidecars go with the runners that read them).
+sidecar's `metadata`, which `pi/score_run.py`, the Pi driver and the orchestrator read: change an answer in the table and in the key.
 `--repo PATH` names a checkout that has the tags (default: this one); before any model loads, a missing
 tag stops the run with the `git fetch` command above. The run reviews `base...<tag>` for
 each tag in the sidecar and prints one block per tag, then one line per evidence kind (bugs found, decoy alarms) and one for the clean
@@ -257,7 +255,7 @@ The verifier takes a finding and the code it cites, and confirms it with a concr
 .venv/bin/python harness/live_verifier.py --config my-config.json --runs 3
 ```
 
-`live_verifier.py` gives the verifier each fixture of the cases chosen with `--case` (every seeded bug as a true finding, every decoy as a false one; `--case` can be repeated, and `--case all` takes every case that has answers, 51 fixtures; the default is `orders`, 9 fixtures, the set the verifier baselines were measured on) and reports the two numbers that matter: **real findings wrongly rejected** (a verifier that loses real bugs) and **false findings wrongly confirmed** (a verifier that lets decoys through). Anything disputed, unchecked or ungrounded is listed apart. Every fixture is shown with the same class, and a decoy carries a plausible failing input as a real finding does, so neither gives the answer away. A wrong verdict is printed with what each verifier said, so you can read why. It prints a `cases:` line naming the cases it ran, which `live-tests/run_live_tests.py` compares with the cases a baseline was counted on (a baselines file's `runType` and `metadata.cases`, see [live-tests/README.md](live-tests/README.md)), so a bar counted on `orders` is never applied to a run over every case.
+`live_verifier.py` gives the verifier each fixture of the cases chosen with `--case` (every seeded bug as a true finding, every decoy as a false one; `--case` can be repeated, and `--case all` takes every case that has answers, 51 fixtures; the default is `orders`, 9 fixtures) and reports the two numbers that matter: **real findings wrongly rejected** (a verifier that loses real bugs) and **false findings wrongly confirmed** (a verifier that lets decoys through). Anything disputed, unchecked or ungrounded is listed apart. Every fixture is shown with the same class, and a decoy carries a plausible failing input as a real finding does, so neither gives the answer away. A wrong verdict is printed with what each verifier said, so you can read why. It prints a `cases:` line naming the cases it ran.
 
 A config whose `stages` leave out `verifier` makes it exit 0 without loading a model, and one that selects `verifier` with no active reviewer of that type is refused with a message naming the problem. Only the verifier models are checked up front. That check gives a verifier 2000 tokens to end its turn instead of 40, because a reasoning-distilled model thinks before it answers.
 
@@ -319,7 +317,7 @@ another model. A model that returns no token probabilities is refused the same w
 
 Every harness run is recorded in the reviewer's SQLite database (`libs/reviewer_db_lib.py`), because that is how models are compared. By default that is a **throwaway** one: when `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB` is not set, each script creates a new private folder `<system temp folder>/claude-runway-harness-<time>-<random>/` (`tempfile.mkdtemp`), uses `codebase-reviewer.db` in it and says so before it starts the run, once its preflight has passed (`reviewer database: ...`, with the folder of the reviewer's logs, one file per session, beside it). A closed run also writes a summary event to the shared metrics database and, with `CLAUDE_RUNWAY_TRACK_SAVINGS` on, a record to the savings ledger, so the same folder holds a throwaway `metrics.db` and `savings.db` (each used unless you set `CLAUDE_RUNWAY_METRICS_DB` or `CLAUDE_RUNWAY_SAVINGS_DB` yourself). A test run therefore writes nothing under `~/.claude/claude-runway/` and mixes no test rows with real review history. The folder is not deleted, so the printed path is how you find the logs; delete it when you are done (the operating system does not always clear its temp folder).
 
-To record into a database you keep (a model comparison you want in the real history), set `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB` to its path before the run. A path you set is used, and then nothing else is redirected: the metrics and savings databases stay wherever your environment puts them (the real ones, unless you set those too), because recording into a real database on purpose includes its summary event. A relative path is anchored at the home folder, as the reviewer reads it, and the printed line shows the result. A run that does not start (`--show-config`, `--check`, a failed preflight such as LM Studio not reachable) chooses and creates nothing. `live-tests/run_live_tests.py` chooses once, after its checks, and every config in that invocation shares it. The logic is `isolate_reviewer_db` in `harness_lib.py`.
+To record into a database you keep (a model comparison you want in the real history), set `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB` to its path before the run. A path you set is used, and then nothing else is redirected: the metrics and savings databases stay wherever your environment puts them (the real ones, unless you set those too), because recording into a real database on purpose includes its summary event. A relative path is anchored at the home folder, as the reviewer reads it, and the printed line shows the result. A run that does not start (`--show-config`, `--check`, a failed preflight such as LM Studio not reachable) chooses and creates nothing. The logic is `isolate_reviewer_db` in `harness_lib.py`.
 
 ## Useful options
 

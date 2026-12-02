@@ -33,7 +33,7 @@ import orchestrator_report as reports  # noqa: E402
 import pi_driver  # noqa: E402
 import reviewer_db_lib  # noqa: E402
 from reasoning_reviewer_lib import Finding  # noqa: E402
-from reviewer_files_lib import finding_to_dict, read_findings_file  # noqa: E402
+from reviewer_files_lib import finding_to_dict, findings_document, read_findings_file  # noqa: E402
 
 # How long a test waits for another thread before it fails rather than hang.
 WAIT_SECONDS = 20
@@ -82,6 +82,9 @@ def raised(anchor, claim: str) -> Finding:
 
 HIT = raised(BUG, "the real bug")
 ALARM = raised(DECOY, "the decoy")
+# A fixed finding whose quoted code is in no file, which grounding has to drop.
+WRONG = Finding(file=BUG.file, line_start=BUG.line, line_end=BUG.line, cls="logic", claim="the wrong quote",
+                failing_input="any", reviewers=("general",), quote="no such line anywhere")
 
 
 class Docker:
@@ -120,6 +123,8 @@ class Sessions:
         self.database = database
         self.findings = {"general": [HIT, ALARM], "second": []}
         self.rejected = {"the decoy"}
+        self.ungrounded: set = set()  # the claims a verifier session drops as ungrounded
+        self.probability = lambda spec: 0.9  # what a classifier session answers for every finding and entry
         self.during = None
         self.specs: list = []
         self.spawns: list = []
@@ -143,16 +148,22 @@ class Sessions:
             supplied = read_findings_file(str(spec.findings_file), spec.review_type)
             listed = [finding_to_dict(item) for item in supplied.findings]
             if spec.review_type == "verifier":
-                section.update(findings=listed, ungrounded=[], reviewers=[{**counts, "gave_up": [], "decisions": [
-                    {"finding": position, "verdict": "rejected" if item.claim in self.rejected else "confirmed",
-                     "failing_input": "x", "wrong_result": "y", "reasoning": "because"}
-                    for position, item in enumerate(supplied.findings)]}])
+                grounded = [item for item in supplied.findings if item.claim not in self.ungrounded]
+                section.update(
+                    findings=[finding_to_dict(item) for item in grounded],
+                    ungrounded=[{"finding": finding_to_dict(item), "reason": "its quote is not there"}
+                                for item in supplied.findings if item.claim in self.ungrounded],
+                    reviewers=[{**counts, "gave_up": [], "decisions": [
+                        {"finding": position, "verdict": "rejected" if item.claim in self.rejected else "confirmed",
+                         "failing_input": "x", "wrong_result": "y", "reasoning": "because"}
+                        for position, item in enumerate(grounded)]}])
             else:
                 section["findings"] = [{**item, "verification": status}
                                        for item, status in zip(listed, supplied.statuses, strict=True)]
                 rubric = [entry["name"] for entry in spec.reviewers["rubric"]]
                 section["reviewers"] = [{**counts, "answers": [
-                    {"finding": position, "probabilities": [{"entry": entry, "probability": 0.9} for entry in rubric]}
+                    {"finding": position, "probabilities": [{"entry": entry, "probability": self.probability(spec)}
+                                                          for entry in rubric]}
                     for position in range(len(listed))]}]
         run_id = f"run-{len(self.specs)}"
         with contextlib.closing(reviewer_db_lib.connect(self.database)) as connection:
@@ -208,6 +219,7 @@ class Base(unittest.TestCase):
         values = dict(
             configs_dir=self.root / "configs", logs_dir=self.root / "logs", database=self.database,
             checkout=self.checkout, lock_path=self.root / "harness.lock", lmstudio_url=fake.URL, env={}, http=self.lm,
+            findings_dir=self.root / "findings",
             which=lambda name: None, system="Darwin", machine="arm64", process=self.docker, session=self.sessions,
             checker=lambda model, need: self.checked_models.append(model), out=self.said.append)
         values.update(over)
@@ -507,6 +519,108 @@ class StoppedRunTests(Base):
         self.assertEqual(self.report()["run"]["status"], "complete")
 
 
+class StandaloneRunTests(Base):
+    """Runs with no reasoning stage: fixed findings in, checks of the code out."""
+
+    def setUp(self):
+        super().setUp()
+        self.findings_file("verifier", findings_document([HIT, ALARM, WRONG]))
+        self.findings_file("classifier", findings_document([HIT, ALARM], ["confirmed", "unchecked"]))
+        (self.root / "findings" / "expected.json").write_text(
+            json.dumps({"verifier": {"change-6": [WRONG.claim]}}), encoding="utf-8")
+        self.config("verify", stages=("verifier",), reviewers=[("verifier", "deepseek", "verifier")])
+        self.config("classify", testing={"runs": 2}, stages=("classifier",),
+                    reviewers=[("classifier", "llama", "classifier")])
+
+    def findings_file(self, stage, data):
+        path = self.root / "findings" / stage / "change-6.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def checks(self):
+        return {check["check"]: check["passed"] for check in self.report()["checks"]}
+
+    def assert_failed(self, code, check, *words):
+        self.assertEqual(code, 1, self.text())
+        report = self.report()
+        self.assertEqual((report["run"]["status"], report["run"]["exit_code"]), ("incomplete", 1))
+        self.assertEqual(control.read_state(self.run_folder())["status"], "incomplete")
+        self.assertIs(self.checks()[check], False)
+        self.assertIn(f"check FAILED: {check}", self.text())
+        self.assertIn("the run is incomplete (exit 1)", self.text())
+        for word in words:
+            self.assertIn(word, self.markdown())
+
+    def test_a_verifier_run_that_drops_what_it_should(self):
+        self.sessions.ungrounded = {WRONG.claim}
+        self.assertEqual(self.run_config("verify"), 0, self.text())
+        self.assertEqual([spec.review_type for spec in self.sessions.specs], ["verifier"])
+        self.assertEqual(self.checks(), {reports.NO_STAGE_ERRORS: True, reports.QUOTES: True})
+        report = self.report()
+        scores = report["reviews"][0]["scores"]
+        self.assertIsNone(scores["before"])
+        self.assertEqual((scores["after"]["found"], scores["after"]["on_decoys"]), ([BUG.id], []))
+        self.assertIsNone(report["totals"]["before"])
+        self.assertTrue(report["totals"]["after"]["scored"])
+        markdown = self.markdown()
+        self.assertIn("## Checks", markdown)
+        self.assertIn("3 fixed finding(s) given", markdown)
+        self.assertNotIn("Before verification", markdown)
+        self.assert_ran_cleanly()
+
+    def test_a_wrong_quote_that_is_not_dropped_fails_the_run(self):
+        self.assert_failed(self.run_config("verify"), reports.QUOTES, "not dropped, although its quote is wrong")
+
+    def test_a_valid_quote_that_is_dropped_fails_the_run(self):
+        self.sessions.ungrounded = {WRONG.claim, HIT.claim}
+        self.assert_failed(self.run_config("verify"), reports.QUOTES, "dropped (its quote is not there): the real bug")
+
+    def test_a_session_that_fails_fails_the_checks(self):
+        self.sessions.during = lambda spec, stop: pi_driver.RunResult(review_type=spec.review_type, stopped_by="error")
+        self.assert_failed(self.run_config("verify"), reports.NO_STAGE_ERRORS, "there is no verification result")
+
+    def test_a_classifier_run_twice(self):
+        self.assertEqual(self.run_config("classify"), 0, self.text())
+        self.assertEqual([spec.review_type for spec in self.sessions.specs], ["classifier", "classifier"])
+        self.assertEqual(self.checks(), {reports.NO_STAGE_ERRORS: True, reports.ANSWERS: True, reports.REPEATS: True})
+        report = self.report()
+        self.assertEqual([(item["scores"]["before"], item["scores"]["after"]) for item in report["reviews"]],
+                         [(None, None), (None, None)])
+        self.assertEqual((report["totals"]["before"], report["totals"]["after"]), (None, None))
+        self.assertFalse(report["baselines"]["compared"])
+        self.assertNotIn("verification: ", self.text())  # there is no score line to print
+        self.assertIn("Classified:", self.markdown())
+        self.assert_ran_cleanly()
+
+    def test_one_run_says_the_repeat_was_not_checked(self):
+        self.assertEqual(self.run_config("classify", "--runs", "1"), 0, self.text())
+        self.assertEqual(len(self.sessions.specs), 1)
+        self.assertIsNone(self.checks()[reports.REPEATS])
+        self.assertIn(f"not checked: {reports.REPEATS}", self.markdown())
+
+    def test_averages_that_move_between_runs_fail_the_run(self):
+        self.sessions.probability = lambda spec: 0.9 if len(self.sessions.specs) == 1 else 0.7
+        self.assert_failed(self.run_config("classify"), reports.REPEATS, "0.9000, 0.7000")
+
+    def test_averages_within_the_tolerance_pass(self):
+        self.sessions.probability = lambda spec: 0.9 if len(self.sessions.specs) == 1 else 0.85
+        self.assertEqual(self.run_config("classify"), 0, self.text())
+
+
+class RunsOverrideTests(Base):
+    def test_runs_from_the_command_line_replace_the_configs(self):
+        self.assertEqual(self.run_config("three", "--runs", "2"), 0, self.text())
+        report = self.report()
+        self.assertEqual((report["run"]["runs"], [item["key"] for item in report["reviews"]]),
+                         (2, ["change-6/run-1", "change-6/run-2"]))
+        self.assertEqual(report["checks"], [])  # a run with a reasoning stage has none
+
+    def test_runs_must_be_1_or_more(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            self.run_config("three", "--runs", "0")
+        self.assertEqual(caught.exception.code, 2)
+
+
 class CouldNotStartTests(Base):
     def assert_nothing_ran(self, code, *words):
         self.assertEqual(code, 2, self.text())
@@ -517,8 +631,8 @@ class CouldNotStartTests(Base):
         self.assertEqual([p for p in logs.iterdir() if p.name != "db"] if logs.exists() else [], [])
 
     def test_a_config_that_cannot_run(self):
-        self.config("bad", stages=("verifier",))
-        self.assert_nothing_ran(self.run_config("bad"), "no reasoning stage")
+        self.config("bad", stages=("verifier",))  # no fixed findings are there for it
+        self.assert_nothing_ran(self.run_config("bad"), "fixed findings for change-6")
 
     def test_no_such_config(self):
         self.assert_nothing_ran(self.run_config("nope"), "no config named")
@@ -583,6 +697,7 @@ class ListTests(Base):
         self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB": "64"}), 0)
         text = self.text()
         self.assertIn("runnable      three", text)
+        self.assertIn("    stages: reasoning, verifier, classifier; changes: change-6; runs: 1; caller: gemma", text)
         self.assertIn("not runnable  no-reasoning", text)
         self.assertIn("nobody is not downloaded", text)
         self.assertIn("1 of 3 config(s) runnable", text)
@@ -597,7 +712,8 @@ class ListTests(Base):
         self.assertIn("runnable      three (models not checked)", self.text())
 
     def test_every_config_in_the_repository_gets_an_answer(self):
-        self.assertEqual(self.run_command("list", configs_dir=REPO_ROOT / "harness" / "live-tests" / "configs"), 0)
+        self.assertEqual(self.run_command("list", configs_dir=REPO_ROOT / "harness" / "live-tests" / "configs",
+                                          findings_dir=None), 0)
         self.assertIn("config(s) runnable", self.said[-1])
 
 

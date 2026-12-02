@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "file": "libs/reviewer_tools_lib.py",
+      "line_start": 100,
+      "line_end": 100,
+      "class": "uncategorized",
+      "claim": "has_line_cut matches only the old marker, so a clipped line no longer sets truncated.",
+      "failing_input": "a tool result that holds a line longer than MAX_LINE_CHARS",
+      "quote": "return f\"{line[:MAX_LINE_CHARS]} ...[cut {len(line) - MAX_LINE_CHARS} chars]\"",
+      "reviewers": ["fixture"]
+    },
+    {
+      "file": "libs/reviewer_tools_lib.py",
+      "line_start": 125,
+      "line_end": 128,
+      "class": "uncategorized",
+      "claim": "When there is no newline before the limit the text is cut mid-line with no notice.",
+      "failing_input": "a text longer than the limit that has no newline in its first limit characters",
+      "quote": "if newline > 0:\n        cut = cut[:newline]\n    return cut, True",
+      "reviewers": ["fixture"]
+    }
+  ]
+}

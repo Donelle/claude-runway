@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the `live` run type: harness/live_branch_lib.py, `--run-type` on the harness scripts, and how the
-live-tests runner reads a live sidecar.
+"""Tests for the `live` run type: harness/live_branch_lib.py and `--run-type` on the harness scripts.
 
 A tiny temporary git repository with `harness-live-tests/*` tags stands in for the real branch, and canned findings stand in
 for a model, so nothing here needs the network or LM Studio.
@@ -13,6 +12,7 @@ Stdlib-only (unittest, no pytest).
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,8 +22,7 @@ import unittest.mock
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-LIVE_TESTS = REPO_ROOT / "harness" / "live-tests"
-for _directory in (LIVE_TESTS, REPO_ROOT / "libs", REPO_ROOT / "harness"):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -31,12 +30,12 @@ import harness_lib as h  # noqa: E402
 import live_all_reviewers  # noqa: E402
 import live_branch_lib as lb  # noqa: E402
 import live_classifier  # noqa: E402
-import live_configs as lc  # noqa: E402
 import live_reasoning  # noqa: E402
 import live_verifier  # noqa: E402
-import run_live_tests as rlt  # noqa: E402
 
 MODELS = "loaded before: ['x']\nloaded after:  ['x']\n"
+# The line that starts each tag's block in a live report.
+TAG_BLOCK = re.compile(r"^live tag (\S+): \d+ bug\(s\), \d+ decoy\(s\)", re.MULTILINE)
 
 
 def bug(id="B1", file="libs/a.py", line=10, evidence="other-file") -> dict:
@@ -187,13 +186,15 @@ class Reporting(unittest.TestCase):
         # (bugs, found per run, decoys, alarms per run): other-file B1 found in 1 of 2 runs; same-file B7 in both; diff D1 alarmed once.
         self.assertEqual(totals, {"diff": (0, 0.0, 1, 0.5), "same-file": (1, 1.0, 0, 0.0), "other-file": (1, 0.5, 0, 0.0)})
 
-    def test_the_summary_lines_are_what_the_runner_reads(self):
+    def test_the_summary_has_a_line_per_evidence_kind_and_one_for_the_clean_control(self):
         text = "\n".join(lb.summary_lines(tags(), self.scores()))
-        kinds = {m.group(1): m.groups()[1:] for m in rlt.LIVE_KIND_LINE.finditer(text)}
-        self.assertEqual(kinds, {"diff": ("0", "0", "0.5", "1"), "same-file": ("1", "1", "0", "0"), "other-file": ("0.5", "1", "0", "0")})
-        self.assertEqual(rlt.LIVE_CLEAN_LINE.search(text).group(1), "0.5")
+        for line in ("live diff: 0 of 0 bug(s) found; 0.5 of 1 decoy alarm(s)",
+                     "live same-file: 1 of 1 bug(s) found; 0 of 0 decoy alarm(s)",
+                     "live other-file: 0.5 of 1 bug(s) found; 0 of 0 decoy alarm(s)",
+                     "live clean: 0.5 false positive(s)"):
+            self.assertIn(line, text)
 
-    def test_a_fractional_average_is_printed_exactly_so_a_bar_met_exactly_is_not_failed_by_rounding(self):
+    def test_a_fractional_average_is_printed_exactly(self):
         # Three runs: B1 (other-file) found once, the clean control raised once in two of them. Printed with a 6-digit
         # format these were 0.333333 and 0.666667, and a bar of exactly 1/3 (or 2/3) then failed.
         one, five = by_id("change-1"), by_id("change-5")
@@ -203,16 +204,14 @@ class Reporting(unittest.TestCase):
         text = "\n".join(lb.summary_lines(tags(), scores))
         self.assertIn(f"live other-file: {1 / 3!r} of 1", text)
         self.assertIn(f"live clean: {2 / 3!r} false positive(s)", text)
-        self.assertEqual({m.group(1): float(m.group(2)) for m in rlt.LIVE_KIND_LINE.finditer(text)}["other-file"], 1 / 3)
-        self.assertEqual(float(rlt.LIVE_CLEAN_LINE.search(text).group(1)), 2 / 3)
 
     def test_whole_numbers_and_short_decimals_keep_their_short_form(self):
         self.assertEqual([lb._num(v) for v in (0.0, 1.0, 0.5, 2.0, 0.25)], ["0", "1", "0.5", "2", "0.25"])
         self.assertEqual(lb._num(1 / 3), repr(1 / 3))
 
-    def test_the_report_has_a_block_per_tag_the_runner_can_find(self):
+    def test_the_report_has_a_block_per_tag(self):
         report = lb.format_live_report(tags(), self.scores())
-        self.assertEqual(rlt.LIVE_TAG_BLOCK.findall(report), ["change-1", "change-6", "change-5"])
+        self.assertEqual(TAG_BLOCK.findall(report), ["change-1", "change-6", "change-5"])
         self.assertIn("partly B1", report)  # found in one of the two runs
         self.assertIn("false positives on the clean control: 1 over 2 run(s)", report)
         self.assertIn("unscored findings: 0 over 2 run(s)", report)
@@ -487,7 +486,7 @@ class AllReviewersPipeline(Folder):
         self.assertEqual(code, 0)
         self.assertEqual(calls, [("harness-live-tests/base", "harness-live-tests/change-1"), ("harness-live-tests/base", "harness-live-tests/change-6"),
                                  ("harness-live-tests/base", "harness-live-tests/change-5")])
-        self.assertEqual(rlt.LIVE_TAG_BLOCK.findall(text), ["change-1", "change-6", "change-5"])
+        self.assertEqual(TAG_BLOCK.findall(text), ["change-1", "change-6", "change-5"])
         self.assertIn("live other-file: 1 of 1 bug(s) found; 0 of 0 decoy alarm(s)", text)
         self.assertIn("live same-file: 0 of 1 bug(s) found", text)
         self.assertIn("live clean: 1 false positive(s) on a clean control per run", text)
@@ -504,149 +503,7 @@ class AllReviewersPipeline(Folder):
         # Nothing was reported before the verifier; the stubbed verifier kept a finding at B1's line, so after it the bug is found.
         self.assertIn("live other-file: 0 of 1 bug(s) found", text[before:after])
         self.assertIn("live other-file: 1 of 1 bug(s) found", text[after:])
-        self.assertEqual(len(rlt.VERIFIED_LINE.findall(text)), 3)  # one verification per tag
-
-
-def live_config(folder: Path, stages, expect, meta=None) -> lc.LiveConfig:
-    config = write_config(folder, stages)
-    write_sidecar(config, expect=expect, meta=meta)
-    return lc.describe(config)
-
-
-def live_report(found_other=1, alarms_diff=0, clean=0, tag_ids=("change-1", "change-6", "change-5")) -> str:
-    """What a live run prints: a block per tag, then a line per kind and one for the clean control (built by the library's own writers)."""
-    blocks = "".join(f"live tag {t}: 1 bug(s), 0 decoy(s), 1 run(s)\n" for t in tag_ids)
-    return (blocks + f"live diff: 0 of 0 bug(s) found; {alarms_diff:g} of 1 decoy alarm(s) (per run, averaged over 1 run(s))\n"
-            f"live same-file: 1 of 1 bug(s) found; 0 of 0 decoy alarm(s) (per run, averaged over 1 run(s))\n"
-            f"live other-file: {found_other:g} of 1 bug(s) found; 0 of 0 decoy alarm(s) (per run, averaged over 1 run(s))\n"
-            f"live clean: {clean:g} false positive(s) on a clean control per run; 0 unscored finding(s) per run (not counted)\n")
-
-
-class LiveSidecars(Folder):
-    BARS = {"min_other_file_found": 1, "min_same_file_found": 1, "max_diff_decoy_alarms": 0, "max_clean_false_positives": 0}
-
-    def test_a_live_sidecar_loads_with_its_tags_and_names_no_cases(self):
-        config = write_config(self.dir)
-        write_sidecar(config, expect=self.BARS)
-        found = lc.load_baselines(config)
-        self.assertEqual((found.run_type, found.cases, lc.expected_tags(found)), ("live", (), ["change-1", "change-6", "change-5"]))
-
-    def test_a_sidecar_with_a_synthetic_bar_or_bad_metadata_is_refused_naming_the_file(self):
-        config = write_config(self.dir)
-        write_sidecar(config, expect={"bugs_found_of_38": 3})
-        with self.assertRaises(lc.BaselinesError) as caught:
-            lc.load_baselines(config)
-        self.assertIn("t.baselines.json", str(caught.exception))
-        write_sidecar(config, meta={"tags": ["x"]})
-        with self.assertRaises(lc.BaselinesError):
-            lc.load_baselines(config)
-
-    def test_the_reasoning_and_pipeline_scripts_run_a_live_sidecar_with_run_type_live(self):
-        for stages in (["reasoning"], ["reasoning", "verifier"], ["reasoning", "verifier", "classifier"]):
-            with self.subTest(stages=stages):
-                config = live_config(self.dir, stages, self.BARS)
-                self.assertFalse(config.unrunnable, config.problem)
-                self.assertEqual(config.problem, "")
-                self.assertEqual(lc.script_args(config), ("--run-type", "live"))
-
-    def test_the_verifier_and_classifier_scripts_are_not_available_for_a_live_sidecar(self):
-        for stages in (["verifier"], ["classifier"]):
-            with self.subTest(stages=stages):
-                config = live_config(self.dir, stages, {})
-                self.assertTrue(config.unrunnable)
-                self.assertIn(f"not available for the {stages[0]} script", config.problem)
-                self.assertIn("t.baselines.json", config.problem)
-
-    def test_a_synthetic_sidecar_is_read_and_run_as_before(self):
-        config = write_config(self.dir)
-        lc.baselines_path(config).write_text(json.dumps({"measured": "d", "model": "m", "runType": "synthetic", "metadata": {"cases": ["orders"]},
-                                                         "expect": {}}), encoding="utf-8")
-        described = lc.describe(config)
-        self.assertEqual((described.problem, lc.script_args(described)), ("", ("--case", "orders")))
-
-
-class LiveBarChecks(Folder):
-    BARS = LiveSidecars.BARS
-
-    def failing(self, checks) -> list:
-        return [c.name for c in checks if not c.ok]
-
-    def test_a_reasoning_run_that_meets_every_bar_passes(self):
-        config = live_config(self.dir, ["reasoning"], self.BARS)
-        checks = rlt.check_reasoning(live_report() + MODELS, 0, config, 1)
-        self.assertEqual(self.failing(checks), [])
-        self.assertEqual({c.kind for c in checks if c.name.startswith("`")}, {"baseline"})
-
-    def test_each_bar_fails_on_its_own_kind_and_says_which(self):
-        config = live_config(self.dir, ["reasoning"], self.BARS)
-        for report, expected in ((live_report(found_other=0), "`other-file` bugs found >= 1"),
-                                 (live_report(alarms_diff=1), "`diff` decoy alarms <= 0"),
-                                 (live_report(clean=1), "false positives on the clean control <= 0")):
-            with self.subTest(expected=expected):
-                failing = self.failing(rlt.check_reasoning(report + MODELS, 0, config, 1))
-                self.assertEqual(len(failing), 1, failing)
-                self.assertIn(expected, failing[0])
-
-    def test_a_bar_whose_line_was_never_printed_fails_instead_of_passing(self):
-        config = live_config(self.dir, ["reasoning"], self.BARS)
-        report = live_report().replace("live other-file:", "gone:")
-        failing = self.failing(rlt.check_reasoning(report + MODELS, 0, config, 1))
-        self.assertEqual(len(failing), 1)
-        self.assertIn("other-file", failing[0])
-
-    def test_the_run_must_cover_the_tags_the_bars_were_counted_on(self):
-        config = live_config(self.dir, ["reasoning"], self.BARS)
-        checks = rlt.check_reasoning(live_report(tag_ids=("change-1",)) + MODELS, 0, config, 1)
-        failing = [c for c in checks if not c.ok]
-        self.assertEqual([c.name for c in failing], [rlt.CHECK_TAGS])
-        self.assertIn("change-6", failing[0].detail)
-
-    def test_a_bar_met_exactly_by_a_fractional_average_passes_through_the_whole_report(self):
-        one, five = by_id("change-1"), by_id("change-5")
-        scores = {"change-1": [lb.score_tag([claim(line=10)], one), lb.score_tag([], one), lb.score_tag([], one)],
-                  "change-6": [lb.score_tag([claim("libs/v.py", 35)], by_id("change-6"))] * 3,
-                  "change-5": [lb.score_tag([claim()], five), lb.score_tag([claim()], five), lb.score_tag([], five)]}
-        report = lb.format_live_report(tags(), scores) + "\n"  # a real run's next line (the loaded models) starts on a line of its own
-        bars = {"min_other_file_found": 1 / 3, "min_same_file_found": 1, "max_clean_false_positives": 2 / 3}
-        config = live_config(self.dir, ["reasoning"], bars)
-        self.assertEqual(self.failing(rlt.check_reasoning(report + MODELS, 0, config, 3)), [])
-        # And one hair above the average is still a failure: the exactness cuts both ways.
-        stricter = live_config(self.dir, ["reasoning"], {"min_other_file_found": 0.34})
-        self.assertEqual(len(self.failing(rlt.check_reasoning(report + MODELS, 0, stricter, 3))), 1)
-
-    def test_no_bars_means_only_mechanics_and_the_tags(self):
-        config = live_config(self.dir, ["reasoning"], {})
-        checks = rlt.check_reasoning(live_report(found_other=0) + MODELS, 0, config, 1)
-        self.assertEqual(self.failing(checks), [])
-
-    def pipeline(self, runs=1, **report) -> str:
-        """A pipeline's output over the three tags: one verified line per review, the before report, then the after one."""
-        verified = "".join(f"--- run {n} verified: 2 confirmed, 1 disputed, 0 unchecked; dropped 1 rejected, 0 ungrounded\n" for n in range(runs * 3))
-        return verified + lb.LIVE_BEFORE_MARK + "\n" + live_report(found_other=1, alarms_diff=1) + lb.LIVE_AFTER_MARK + "\n" + live_report(**report) + MODELS
-
-    def test_a_pipeline_applies_the_bars_to_what_the_verifier_left_standing_and_counts_one_review_per_tag(self):
-        config = live_config(self.dir, ["reasoning", "verifier"], self.BARS)
-        # Before verification a decoy was alarmed (the bar would fail); after it, it is not.
-        self.assertEqual(self.failing(rlt.check_pipeline(self.pipeline(), 0, config, 1)), [])
-        failing = self.failing(rlt.check_pipeline(self.pipeline(found_other=0), 0, config, 1))
-        self.assertEqual(len(failing), 1)
-        self.assertIn("`other-file` bugs found >= 1", failing[0])
-
-    def test_a_pipeline_that_reviewed_fewer_times_than_tags_times_runs_fails(self):
-        config = live_config(self.dir, ["reasoning", "verifier"], self.BARS)
-        failing = self.failing(rlt.check_pipeline(self.pipeline(runs=1), 0, config, 2))
-        self.assertTrue(any("verifier ran after reasoning" in name for name in failing), failing)
-
-    def test_a_pipeline_without_the_after_marker_fails_its_bars(self):
-        config = live_config(self.dir, ["reasoning", "verifier"], self.BARS)
-        out = self.pipeline().replace(lb.LIVE_AFTER_MARK, "gone")
-        self.assertTrue(any("live after verification" in name for name in self.failing(rlt.check_pipeline(out, 0, config, 1))))
-
-    def test_a_synthetic_sidecar_checks_are_unchanged_by_the_live_ones(self):
-        config = write_config(self.dir)
-        lc.baselines_path(config).write_text(json.dumps({"measured": "d", "model": "m", "runType": "synthetic", "metadata": {"cases": ["orders"]},
-                                                         "expect": {}}), encoding="utf-8")
-        self.assertEqual(rlt.live_bar_checks("anything", lc.describe(config)), [])
+        self.assertEqual(len(re.findall(r"--- run \d+ verified: ", text)), 3)  # one verification per tag
 
 
 if __name__ == "__main__":

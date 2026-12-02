@@ -1,0 +1,37 @@
+{
+  "findings": [
+    {
+      "file": "libs/qdrant_batch_store.py",
+      "line_start": 99,
+      "line_end": 99,
+      "class": "uncategorized",
+      "claim": "make_point is called with its first two arguments swapped (it takes vector_name, embedding, entry), so a non-empty entries list raises TypeError.",
+      "failing_input": "store_batch with one entry",
+      "quote": "make_point(embedding, vector_name, entry)",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    },
+    {
+      "file": "libs/qdrant_batch_store.py",
+      "line_start": 94,
+      "line_end": 94,
+      "class": "uncategorized",
+      "claim": "The loop variable name i is too short to say that it is the offset of a batch.",
+      "failing_input": "",
+      "quote": "for i in range(0, len(entries), batch_size):",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    },
+    {
+      "file": "libs/qdrant_batch_store.py",
+      "line_start": 48,
+      "line_end": 48,
+      "class": "uncategorized",
+      "claim": "The payload index is on file_path, but points store the path nested as metadata.file_path, so the index is on a field no point has.",
+      "failing_input": "a delete filtered on metadata.file_path in a collection indexed with FIELD_INDEXES",
+      "quote": "FILE_PATH_INDEX_FIELD = \"file_path\"",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    }
+  ]
+}

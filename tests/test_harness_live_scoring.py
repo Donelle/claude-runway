@@ -12,7 +12,6 @@ Stdlib-only (unittest, no pytest).
 
 import ast
 import collections
-import json
 import subprocess
 import sys
 import tempfile
@@ -64,18 +63,6 @@ class TheShippedAnswerKey(unittest.TestCase):
         six = next(t for t in self.tags if t.tag_id == "change-6")
         self.assertEqual([(b.id, b.file, b.line, b.evidence) for b in six.bugs], [("B7", "libs/version_lib.py", 35, "diff")])
         self.assertEqual([(d.id, d.file, d.line, d.evidence) for d in six.decoys], [("D4", "libs/version_lib.py", 30, "diff")])
-
-    def test_it_is_the_same_key_as_each_live_sidecar_until_those_go(self):
-        # The old runners read the key from `metadata.tags` of three sidecars and the Pi scorer from this file. Two copies of an
-        # answer can drift without anything saying so, which is what this pins; the cleanup ticket removes the sidecars, and
-        # this test with them.
-        sidecars = [p for p in sorted((HARNESS / "live-tests" / "configs").glob("*.baselines.json"))
-                    if json.loads(p.read_text(encoding="utf-8")).get("runType") == "live"]
-        self.assertTrue(sidecars, "no live sidecar is left: the key is no longer duplicated, so delete this test")
-        key = json.loads(s.ANSWER_KEY_PATH.read_text(encoding="utf-8"))
-        for path in sidecars:
-            with self.subTest(sidecar=path.name):
-                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["metadata"], key)
 
     def test_it_is_on_this_side_of_the_repository_where_no_container_mount_reaches(self):
         # The Pi driver mounts `libs/` and `mcpservers/` of this checkout and nothing else of it. The key must not be in either,

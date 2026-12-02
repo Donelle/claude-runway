@@ -654,7 +654,7 @@ def run_review(folder: Path, *, reviews: Sequence, reviewers_doc: dict, inventor
                estimator: Callable, run_session: Callable, database: Path, containers: Callable[[], tuple],
                stop: threading.Event, tell: Callable[[str], None], max_running: int = 1,
                reader_for: Optional[Callable] = None, checker: Optional[Callable] = None,
-               http: Optional[memory.Http] = None) -> ReviewRun:
+               http: Optional[memory.Http] = None, supplied: Optional[Callable] = None) -> ReviewRun:
     """One whole run in `folder`: the pipeline with its model driver, which is closed however the run ends, then the
     database check. The state file says `running` until it ends. Everything it calls the model driver from is the
     calling thread, as the driver requires.
@@ -675,7 +675,7 @@ def run_review(folder: Path, *, reviews: Sequence, reviewers_doc: dict, inventor
         try:
             outcome = pipeline.run_pipeline(reviews, reviewers_doc, inventory.demand, driver, ledger,
                                             folder / FINDINGS_FOLDER, max_running=max_running, stop=stop, on_event=tell,
-                                            reader_for=reader_for)
+                                            reader_for=reader_for, supplied=supplied)
         finally:
             closed = _close(driver, tell)
     except models.CheckFailed as exc:

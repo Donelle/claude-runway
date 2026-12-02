@@ -1,5 +1,7 @@
 {
-  "stages": ["reasoning", "verifier", "classifier"],
+  "stages": [
+    "classifier"
+  ],
   "rubric": [
     {
       "name": "injection-or-traversal",
@@ -28,33 +30,26 @@
   ],
   "reviewers": [
     {
-      "name": "general",
-      "model": "qwen2.5-coder-7b-instruct-mlx",
-      "promptFile": "../prompts/qwen2.5-coder-7b-instruct-mlx-reviewer-loop.md",
-      "active": true,
-      "type": ["reasoning"],
-      "loadOnDemand": true,
-      "contextLength": 32768,
-      "tools": ["read_file", "grep"]
-    },
-    {
-      "name": "verifier",
-      "model": "qwen2.5-coder-7b-instruct-mlx",
-      "promptFile": "../prompts/qwen2.5-coder-7b-instruct-mlx-verifier-loop.md",
-      "active": true,
-      "type": ["verifier"],
-      "loadOnDemand": true,
-      "contextLength": 32768,
-      "tools": ["read_file", "grep"]
-    },
-    {
       "name": "classifier",
-      "model": "qwen2.5-coder-7b-instruct-mlx",
+      "model": "qwen2.5-coder-7b-instruct",
       "prompt": "You check whether a reported defect falls under a category's definition.",
       "active": true,
-      "type": ["classifier"],
+      "type": [
+        "classifier"
+      ],
       "loadOnDemand": true,
-      "contextLength": 32768
+      "contextLength": 8192
     }
-  ]
+  ],
+  "testing": {
+    "changes": [
+      "change-1",
+      "change-2",
+      "change-3",
+      "change-4",
+      "change-6"
+    ],
+    "runs": 2,
+    "callerModel": "google/gemma-4-12b"
+  }
 }
