@@ -255,8 +255,8 @@ def read_sessions(folder: Path) -> tuple:
     problems: list = []
     root = Path(folder) / control.FINDINGS_FOLDER
     for path in sorted(root.glob("**/sessions/*.json")):
-        if not path.is_file():
-            continue
+        # No `is_file` filter first: on Python 3.14 it is False for a file that may not be looked at, which would drop
+        # that session without a word. Whatever cannot be read is said.
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             asked, result = data["request"], data["result"]

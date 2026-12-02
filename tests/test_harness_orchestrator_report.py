@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
@@ -312,6 +313,15 @@ class SessionFileTests(unittest.TestCase):
         got, problems = reports.read_sessions(self.folder)
         self.assertEqual(got, [])
         self.assertIn("broken.json", problems[0])
+
+    def test_a_file_that_may_not_be_looked_at_is_said_not_dropped(self):
+        self.save("denied.json", None)
+        # What Python 3.14 answers when the file's stat is refused, and then what reading it does.
+        with mock.patch.object(Path, "is_file", return_value=False), \
+                mock.patch.object(Path, "read_text", side_effect=PermissionError("denied")):
+            got, problems = reports.read_sessions(self.folder)
+        self.assertEqual((got, len(problems)), ([], 1))
+        self.assertIn("denied.json", problems[0])
 
 
 if __name__ == "__main__":
