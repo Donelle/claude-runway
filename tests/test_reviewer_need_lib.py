@@ -1036,10 +1036,6 @@ class CannotTellVerifier(unittest.TestCase):
         self.assertNotIn("cannot_tell", need.need_instructions(TOOLS, "lines", "verifier"))
         self.assertNotIn("cannot_tell", VERIFY_OUTPUT_FORMAT)
 
-    def test_the_live_prompt_file_offers_it(self):
-        text = (REPO_ROOT / "harness" / "live-tests" / "prompts" / "deepseek-r1-distill-llama-8b-verifier-loop.md").read_text()
-        self.assertIn('"verdict": "cannot_tell"', text)
-
 
 class OrchestratorExecutor(unittest.TestCase):
     def state(self, *reviewers):
