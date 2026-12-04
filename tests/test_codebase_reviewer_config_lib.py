@@ -366,6 +366,36 @@ class LoadFile(unittest.TestCase):
         self.assertIn(str(path), str(ctx.exception))
         self.assertIn("cannot be read", str(ctx.exception))
 
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions and a non-root user")
+    def test_a_file_in_a_folder_that_may_not_be_entered_is_unreadable_not_missing(self):
+        locked = self.dir / "locked"
+        locked.mkdir()
+        path = locked / "reviewers.json"
+        path.write_text(json.dumps(_valid()), encoding="utf-8")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        with self.assertRaises(ConfigError) as ctx:
+            load_reviewers_file(str(path))
+        self.assertIn(repr(str(path)), str(ctx.exception))
+        self.assertIn("cannot be read (Permission denied)", str(ctx.exception))
+        self.assertNotIn("does not exist", str(ctx.exception))
+
+    def test_a_path_that_cannot_name_a_file_does_not_exist(self):
+        plain = self._write("x", name="plain")
+        for path in (str(plain / "reviewers.json"), str(self.dir / "nul\0byte.json")):
+            with self.subTest(path=path):
+                with self.assertRaises(ConfigError) as ctx:
+                    load_reviewers_file(path)
+                self.assertIn("does not exist", str(ctx.exception))
+
+    @unittest.skipIf(os.name == "nt", "needs symlinks without extra privileges")
+    def test_a_symlink_loop_does_not_exist(self):
+        loop = self.dir / "loop"
+        loop.symlink_to(loop)
+        with self.assertRaises(ConfigError) as ctx:
+            load_reviewers_file(str(loop))
+        self.assertIn("does not exist", str(ctx.exception))
+
     def test_a_file_that_is_not_utf8_text_is_unreadable(self):
         path = self.dir / "binary.json"
         path.write_bytes(b"\xff\xfe\x00\x80")
@@ -627,6 +657,18 @@ class ReplyFormatAndTranslator(unittest.TestCase):
         for value in ("", "  ", 5, None):
             with self.subTest(value=value):
                 self.assertTrue(any("'translator' must be a non-empty path" in p for p in self._problems_for(translator=value)))
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions and a non-root user")
+    def test_a_translator_that_may_not_be_looked_at_is_a_problem_not_a_crash(self):
+        locked = self.dir / "locked"
+        locked.mkdir()
+        (locked / "tr.py").write_text("", encoding="utf-8")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        for value, reason in (("locked/tr.py", "Permission denied"), ("x" * 300, "File name too long")):
+            with self.subTest(reason=reason):
+                problems = self._problems_for(translator=value)
+                self.assertTrue(any("'translator'" in p and f"cannot be read ({reason})" in p for p in problems), problems)
 
     @unittest.skipIf(os.name == "nt", "the executable bit means nothing on Windows")
     def test_a_script_that_is_not_python_has_to_be_executable(self):
