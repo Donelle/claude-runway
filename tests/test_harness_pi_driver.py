@@ -1519,8 +1519,8 @@ class ChangeInTheSummaryTests(unittest.TestCase):
 
 
 class NeitherCasesNorHarnessLibTests(unittest.TestCase):
-    def test_running_the_driver_and_the_scorer_imports_neither_cases_nor_harness_lib(self):
-        # In a new interpreter: this process has long since imported both for the other harness tests. A dry run goes through every
+    def test_the_driver_and_the_scorer_run_in_a_new_interpreter(self):
+        # In a new interpreter: nothing the other harness tests imported can hide a missing import. A dry run goes through every
         # step before docker, including building the repository from the tags; scoring goes through the key.
         program = (
             "import sys\n"
@@ -1528,18 +1528,11 @@ class NeitherCasesNorHarnessLibTests(unittest.TestCase):
             "import pi_driver, score_run\n"
             f"code = pi_driver.main(['--dry-run', '--model', 'm', '--no-preflight', '--repo', {str(checkout())!r}])\n"
             "score_run.score_summary({'change': 'change-6', 'review_text': 'Reasoning review: 0 finding(s)\\n'})\n"
-            "print('RESULT', code, sorted(m for m in ('cases', 'harness_lib', 'live_branch_lib') if m in sys.modules))\n"
+            "print('RESULT', code)\n"
         )
         completed = subprocess.run([sys.executable, "-I", "-c", program], capture_output=True, text=True, timeout=120)
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(completed.stdout.strip().splitlines()[-1], "RESULT 0 []")
-
-    def test_neither_source_names_either_module_in_an_import(self):
-        for name in ("pi_driver.py", "score_run.py"):
-            source = (PI_DIR / name).read_text(encoding="utf-8")
-            with self.subTest(file=name):
-                self.assertNotRegex(source, r"(?m)^\s*(import|from)\s+(cases|harness_lib|live_branch_lib)\b")
-
+        self.assertEqual(completed.stdout.strip().splitlines()[-1], "RESULT 0")
 
 class PromptTests(unittest.TestCase):
     def test_the_reasoning_prompt_is_the_one_earlier_runs_used(self):
@@ -2025,7 +2018,7 @@ class PromptFileTests(unittest.TestCase):
         self.folder = Path(self._tmp.name).resolve()
         self.home = self.folder / "home"
         self.root = self.folder / "checkout"
-        for sub in ("harness/prompts", "harness/live-tests/prompts", "harness/live-tests/logs"):
+        for sub in ("harness/prompts", "harness/live-tests/logs"):
             (self.root / sub).mkdir(parents=True)
 
     def file(self, relative: str, text: str = "You verify.", under=None) -> Path:
@@ -2038,7 +2031,7 @@ class PromptFileTests(unittest.TestCase):
         return d.prompt_file_problem(path, self.home, (self.root,))
 
     def test_a_markdown_file_in_a_prompt_folder_or_outside_the_checkout_is_allowed(self):
-        for path in (self.file("harness/prompts/a.md"), self.file("harness/live-tests/prompts/b.md"),
+        for path in (self.file("harness/prompts/a.md"),
                      self.file("mine/c.md", under=self.folder)):
             self.assertIsNone(self.problem(path), path)
 
@@ -2069,9 +2062,9 @@ class PromptFileTests(unittest.TestCase):
         return self.file(where, json.dumps({"reviewers": [reviewer(promptFile=prompt_file)]}))
 
     def test_a_relative_path_is_the_configs_folders_not_the_working_directorys(self):
-        source = self.file("harness/live-tests/prompts/p.md")
+        source = self.file("harness/prompts/p.md")
         with mock.patch.object(d, "REPO_ROOT", self.root):
-            converted = d.reviewers_from_config(self.config("../prompts/p.md"))
+            converted = d.reviewers_from_config(self.config("../../prompts/p.md"))
         self.assertEqual(converted["reviewers"][0]["promptFile"], str(source))
 
     def test_a_config_naming_a_refused_prompt_file_is_refused(self):

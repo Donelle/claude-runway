@@ -1,9 +1,8 @@
 """The answer key of the `harness-live-tests` branch, and how a review is scored against it.
 
 This is the part of the live harness that every consumer needs and that needs nothing else from it: the Pi scorer
-(`harness/pi/score_run.py`), the Pi driver, the older runners through `live_branch_lib.py`, and the orchestrator that comes
-later. It imports no other harness module. That is the point: `cases.py` (the made-up cases) and `harness_lib.py` (which
-imports it) are on their way out, and a tool that only scores a review must not need either of them.
+(`harness/pi/score_run.py`), the Pi driver and the orchestrator's commands and report. It imports no other harness module, so
+a tool that only scores a review needs nothing else.
 
 The branch is a frozen copy of this repository (`harness-live-tests/base`) with six one-commit changes on top of it, tagged
 `harness-live-tests/change-1` to `change-6`; see `harness/README.md`, "A real repository with seeded bugs". The answer key is

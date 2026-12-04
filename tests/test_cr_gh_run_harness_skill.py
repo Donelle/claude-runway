@@ -143,7 +143,7 @@ class SkillShape(unittest.TestCase):
 
     def test_it_uses_no_agent_and_names_nothing_of_the_old_runner(self):
         self.assertIn("No agent is involved", self.text)
-        for gone in ("harness-runner", "run_live_tests", "score_run", "skip-checks"):
+        for gone in ("score_run", "skip-checks"):
             self.assertNotIn(gone, self.text)
 
     def test_it_cites_no_ticket_or_pr_number(self):
@@ -155,11 +155,9 @@ class ReferencedFiles(unittest.TestCase):
         self.assertTrue(os.path.isfile(REPO_ROOT / "harness" / "live-tests" / "orchestrate.py"))
         self.assertTrue(os.path.isdir(REPO_ROOT / "harness" / "live-tests" / "configs"))
 
-    def test_the_runner_agent_is_gone_and_the_workflow_doc_lists_the_skill_without_it(self):
-        self.assertFalse((REPO_ROOT / ".claude" / "agents" / "harness-runner.md").exists())
+    def test_the_workflow_doc_lists_the_skill(self):
         text = WORKFLOW_DOC.read_text(encoding="utf-8")
         self.assertIn("| `cr-gh-run-harness` |", text)
-        self.assertNotIn("harness-runner", text)
 
 
 if __name__ == "__main__":

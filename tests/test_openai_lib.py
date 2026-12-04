@@ -19,7 +19,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIBS = os.path.join(ROOT, "libs")
 sys.path.insert(0, LIBS)
-sys.path.insert(0, os.path.join(ROOT, "harness"))
+sys.path.insert(0, os.path.join(ROOT, "harness", "orchestrator"))
 
 import local_compress_lib  # noqa: E402
 import openai_lib  # noqa: E402
@@ -236,14 +236,11 @@ class TheServersTextIsKeptAsSentAndRedactedWhereItIsShown(unittest.TestCase):
             self._assert_safe(text)
         self.assertNotIn(self.SECRET, log)
 
-    def test_the_harness_probe_redacts_it(self):
-        import harness_lib
+    def test_the_harness_classifier_check_redacts_it(self):
+        import orchestrator_models
         error = HttpError(400, {"error": f"too long; the prompt held api_key={self.SECRET}"})
-        loader = mock.Mock()
-        with mock.patch.object(harness_lib, "load_server", return_value=mock.Mock(lmstudio_base_url=lambda: "http://x/v1")), \
-                mock.patch("lmstudio_model_loader_lib.ModelLoader", return_value=loader), \
-                mock.patch("lmstudio_client.build_client", return_value=RecordingClient(error)):
-            problem = harness_lib.probe_answers_yes_no("m", on_demand=False, context=1000)
+        with mock.patch("lmstudio_client.build_client", return_value=RecordingClient(error)):
+            problem = orchestrator_models.check_yes_no("http://x/v1", "m")
         assert problem is not None
         self.assertNotIn(self.SECRET, problem)
         self.assertNotIn(self.SECRET[:20], problem)
@@ -262,8 +259,8 @@ REVIEWER_SIDE = (
 
 def _reviewer_side_files():
     files = [os.path.join(ROOT, rel) for rel in REVIEWER_SIDE]
-    harness = os.path.join(ROOT, "harness")
-    files += [os.path.join(harness, n) for n in sorted(os.listdir(harness)) if n.endswith(".py")]
+    for folder, _dirs, names in os.walk(os.path.join(ROOT, "harness")):
+        files += [os.path.join(folder, n) for n in sorted(names) if n.endswith(".py")]
     return files
 
 
@@ -282,7 +279,7 @@ def _imported_modules(path):
 class ReviewersDoNotImportCompression(unittest.TestCase):
     def test_no_reviewer_side_file_imports_local_compress_lib(self):
         files = _reviewer_side_files()
-        self.assertGreater(len(files), len(REVIEWER_SIDE), "the harness/*.py files were not found")
+        self.assertGreater(len(files), len(REVIEWER_SIDE), "the harness's .py files were not found")
         for path in files:
             with self.subTest(file=os.path.relpath(path, ROOT)):
                 self.assertNotIn("local_compress_lib", _imported_modules(path))
@@ -290,12 +287,13 @@ class ReviewersDoNotImportCompression(unittest.TestCase):
     def test_importing_the_reviewers_does_not_load_it_transitively_either(self):
         """A direct import is not the only way in: a reviewer module could reach compression through something it
         imports. Import each in a fresh interpreter and check what got loaded."""
-        for rel in REVIEWER_SIDE + ("harness/harness_lib.py",):
+        # orchestrate.py is the harness's command line: importing it imports the rest of the harness it runs.
+        for rel in REVIEWER_SIDE + ("harness/live-tests/orchestrate.py",):
             name = os.path.splitext(os.path.basename(rel))[0]
             with self.subTest(module=rel):
                 code = (
                     "import sys\n"
-                    f"sys.path[:0] = [{LIBS!r}, {os.path.join(ROOT, 'harness')!r}, {os.path.join(ROOT, 'mcpservers')!r}]\n"
+                    f"sys.path[:0] = [{LIBS!r}, {os.path.join(ROOT, 'harness', 'live-tests')!r}, {os.path.join(ROOT, 'mcpservers')!r}]\n"
                     f"import {name}\n"
                     "assert 'local_compress_lib' not in sys.modules, 'local_compress_lib was loaded'\n"
                 )

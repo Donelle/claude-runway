@@ -27,9 +27,7 @@ REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(REPO_ROOT / "libs"))
 sys.path.insert(0, str(REPO_ROOT / "mcpservers"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
-sys.path.insert(0, str(REPO_ROOT / "harness"))
 
-import harness_lib as h  # noqa: E402
 import openai_lib  # noqa: E402
 import metrics_lib  # noqa: E402
 import reviewer_db_lib as db  # noqa: E402
@@ -461,71 +459,6 @@ class ReasoningAndVerifierRecording(IsolatedEnv):
         config = ReviewersConfig(rubric=(), reviewers=(reviewer(),))
         run_reasoning_review(config, ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])), FakeClient([FINDING_JSON]), DIFF, self.dir, 1)
         self.assertFalse(self.db_path.exists())
-
-
-class HarnessRecordsOneRunPerReview(IsolatedEnv):
-    """The harness runs reasoning and the verifier as two calls; a pipeline review is ONE run in the database, with
-    the model combination of both stages, when the caller hands both calls the same recorder."""
-
-    def setUp(self):
-        super().setUp()
-        verdict = json.dumps({"verdict": "confirm", "failing_input": "any", "wrong_result": "1", "reasoning": "yes"})
-        self.fake_lmstudio = FakeLmStudio(loaded=["model-a", "model-v"])
-        self.client = FakeClient([FINDING_JSON, verdict, FINDING_JSON, verdict])
-        server = SimpleNamespace(lmstudio_base_url=lambda: BASE, _git_diff=lambda *args: DIFF)
-        for patcher in (
-            mock.patch.object(h, "load_server", return_value=server),
-            mock.patch("lmstudio_client.build_client", return_value=self.client),
-            mock.patch("lmstudio_model_loader_lib._urllib_http", self.fake_lmstudio),
-            mock.patch("verifier_reviewer_lib.git_file_reader", return_value=lambda path: "x = 1\n"),
-        ):
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        self.args = SimpleNamespace(context_lines=3, chunk_chars=None)
-        self.entry = h.reviewer_entry("general", "model-a", prompt="look", prompt_file=None, on_demand=False, reply_format="json")
-        self.verifier = h.reviewer_entry("v", "model-v", prompt="check", prompt_file=None, roles=("verifier",), on_demand=False)
-
-    def test_each_call_records_its_own_run_when_given_no_recorder(self):
-        recorder = h.Recorder()
-        findings, review = h.run_reasoning(self.dir, "main", "HEAD", [self.entry], self.args, recorder)
-        h.run_verifier(self.dir, "HEAD", [f for g in review.groups for f in g.findings], [self.verifier], self.args, recorder)
-        runs = self.rows("SELECT source, review_type, outcome, combination FROM runs ORDER BY started_at")
-        self.assertEqual([tuple(r) for r in runs],
-                         [("harness", "reasoning", "finished", "reasoning:model-a"), ("harness", "verifier", "finished", "verifier:model-v")])
-
-    def test_one_recorder_given_to_both_calls_makes_one_run_with_both_stages(self):
-        recorder = h.Recorder()
-        with db.new_run_recorder(source="harness", review_type="verifier", repo_path=str(self.dir), base_ref="main", head_ref="HEAD") as run:
-            findings, review = h.run_reasoning(self.dir, "main", "HEAD", [self.entry], self.args, recorder, run_recorder=run)
-            h.run_verifier(self.dir, "HEAD", [f for g in review.groups for f in g.findings], [self.verifier], self.args, recorder,
-                           run_recorder=run)
-            self.assertFalse(self.db_path.exists())  # neither call closed (so wrote) the run it was handed
-        runs = self.rows("SELECT review_type, outcome, combination, findings, confirmed FROM runs")
-        self.assertEqual([tuple(r) for r in runs], [("verifier", "finished", "reasoning:model-a|verifier:model-v", 1, 1)])
-        self.assertEqual(sorted(r["role"] for r in self.rows("SELECT role FROM requests")), ["reasoning", "verifier"])
-        self.assertEqual(len(self.rows("SELECT * FROM stages")), 2)
-
-    def test_a_bad_ref_in_the_harness_is_recorded_as_refused_like_the_server_does(self):
-        from reasoning_reviewer_lib import ReviewError
-
-        def bad_diff(*args):
-            raise ReviewError("git diff main...nope failed: unknown revision")
-
-        server = SimpleNamespace(lmstudio_base_url=lambda: BASE, _git_diff=bad_diff)
-        with mock.patch.object(h, "load_server", return_value=server), self.assertRaises(ReviewError):
-            h.run_reasoning(self.dir, "main", "nope", [self.entry], self.args, h.Recorder())
-        run = self.rows("SELECT source, outcome, error FROM runs")[0]
-        self.assertEqual((run["source"], run["outcome"]), ("harness", "refused"))
-        self.assertIn("unknown revision", run["error"])
-
-    def test_a_run_handed_in_is_not_closed_by_a_failing_call(self):
-        run = db.new_run_recorder(source="harness", review_type="verifier", repo_path=str(self.dir), base_ref="main", head_ref="HEAD")
-        with mock.patch("reasoning_reviewer_lib.run_reasoning_review", side_effect=RuntimeError("boom")):
-            with self.assertRaises(RuntimeError):
-                h.run_reasoning(self.dir, "main", "HEAD", [self.entry], self.args, h.Recorder(), run_recorder=run)
-        self.assertFalse(self.db_path.exists())  # the call that failed did not close the run it was handed
-        run.close("errored", error="boom")
-        self.assertEqual(self.rows("SELECT outcome FROM runs")[0]["outcome"], "errored")
 
 
 def _load_server():

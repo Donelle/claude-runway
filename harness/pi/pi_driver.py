@@ -63,8 +63,7 @@ PI_DIR = Path(__file__).resolve().parent
 
 # `libs/` (the reviewer's config validator, `runway_defaults`, the LM Studio helpers) and `harness/` (the live scoring module) are
 # imported by bare name, as everywhere in this repository. The only harness module used is `live_scoring_lib`, which depends on
-# nothing else there: neither `cases.py` nor `harness_lib.py` is imported, here or through it, since the branch is the only test
-# code and `cases.py` is on its way out.
+# nothing else there.
 for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
@@ -117,7 +116,7 @@ TIMEOUT_EXIT_CODE = 124  # `timeout`'s own exit code for a command it had to end
 HARNESS_DB_SUBDIR = ("harness", "live-tests", "logs", "db")
 DB_FILE_NAME = "codebase-reviewer.db"
 # The only folders of a checkout a reviewer's `promptFile` may be copied from.
-PROMPT_SUBDIRS = (("harness", "prompts"), ("harness", "live-tests", "prompts"))
+PROMPT_SUBDIRS = (("harness", "prompts"),)
 
 # How long one `docker kill`, `rm` or `ps` may take before the driver gives up on it.
 DOCKER_COMMAND_TIMEOUT_SECONDS = 30
@@ -479,8 +478,8 @@ def prompt_file_problem(source: Path, home: Path, checkouts: tuple) -> Optional[
     """Why a reviewer's `promptFile` must not be copied into the container; None when it may be.
 
     The copy can be read inside the container, so this guards as much as `unsafe_mounts` does. A prompt is a `.md` file (which
-    the answer key, a JSON file, is not). It may not come from `~/.claude` or `~/.pi`, and inside a checkout only from the two
-    prompt folders: elsewhere there are old logs and notes on the seeded bugs. Symlinks and `..` are resolved first."""
+    the answer key, a JSON file, is not). It may not come from `~/.claude` or `~/.pi`, and inside a checkout only from the
+    prompt folder: elsewhere there are old logs and notes on the seeded bugs. Symlinks and `..` are resolved first."""
     resolved = source.resolve()
     if resolved.suffix.lower() != ".md":
         return "is not a .md file"
