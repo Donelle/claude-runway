@@ -116,7 +116,7 @@ TIMEOUT_EXIT_CODE = 124  # `timeout`'s own exit code for a command it had to end
 HARNESS_DB_SUBDIR = ("harness", "live-tests", "logs", "db")
 DB_FILE_NAME = "codebase-reviewer.db"
 # The only folders of a checkout a reviewer's `promptFile` may be copied from.
-PROMPT_SUBDIRS = (("harness", "prompts"),)
+PROMPT_SUBDIRS = (("harness", "live-tests", "prompts"),)
 
 # How long one `docker kill`, `rm` or `ps` may take before the driver gives up on it.
 DOCKER_COMMAND_TIMEOUT_SECONDS = 30

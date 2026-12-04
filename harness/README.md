@@ -17,7 +17,7 @@ docker build -t claude-runway-pi:dev harness/pi                         # once
 | [`live-tests/`](live-tests/README.md) | the tests (one config each), the answer key and the command line, `orchestrate.py` |
 | [`orchestrator/`](orchestrator/README.md) | model loading, running each review's sessions, combining results, run control |
 | [`pi/`](pi/README.md) | one review session in a container, driven by Pi |
-| [`prompts/`](prompts/README.md) | ready-made reviewer prompt files and what was measured with them |
+| [`live-tests/prompts/`](live-tests/prompts/README.md) | ready-made reviewer prompt files and what was measured with them |
 | `live_scoring_lib.py` | reads the answer key and scores a review against it |
 
 ## Through Pi, in a container: `pi/`
@@ -141,7 +141,7 @@ A model ships in more than one file format, and the format decides which machine
 | **MLX** | Apple Silicon (M-series Macs) only | Reviewer: Qwen2.5-Coder-7B 4-bit and 8-bit, Llama-3.1-8B 4-bit, Llama-3.2-3B 4-bit and 8-bit. Classifier: Qwen2.5-Coder-7B 4-bit, Granite-3.3-8B 4-bit, Qwen3-4B-Instruct-2507 4-bit |
 | **GGUF** | Any platform LM Studio runs on (Windows, Linux, macOS), Apple Silicon included | Reviewer: Seed-Coder-8B Q4_K_S, Llama-3.2-3B Q4_K_S. Classifier: Qwen2.5-Coder-14B Q4_K_M |
 
-- **On a machine without Apple Silicon only the GGUF builds run.** The MLX numbers below do not carry over to a GGUF build of the same model: Llama-3.2-3B at 4 bits found 19 of 38 bugs with 21 false alarms per run as MLX, and 15 of 38 with 11 as Q4_K_S GGUF (`prompts/README.md` has both rows).
+- **On a machine without Apple Silicon only the GGUF builds run.** The MLX numbers below do not carry over to a GGUF build of the same model: Llama-3.2-3B at 4 bits found 19 of 38 bugs with 21 false alarms per run as MLX, and 15 of 38 with 11 as Q4_K_S GGUF (`live-tests/prompts/README.md` has both rows).
 - **A model id does not say its format.** `meta-llama-3.1-8b-instruct` was the 4-bit MLX build when `live-tests/configs/reasoning-mlx-llama-3.1-8b-4bit.json` was measured, and the same id on a Windows machine can be a Q4_K_M GGUF build, which was never measured. Check what an id loads with `lms ls --json` (`path` and `quantization`) before trusting a number.
 - **The GGUF alternatives named under each model in sections 1 to 3 were not run.** Only a build marked "measured" has numbers; on Windows or Linux read the rest as a pointer to try, not as a result. The GGUF builds that were measured are listed in "Measured GGUF builds" below.
 
@@ -149,27 +149,27 @@ A model ships in more than one file format, and the format decides which machine
 
 The models behind the `codebase-reviewer` need to hold large contexts (e.g., git diffs, pull request comments, project style guides) and communicate structured, actionable suggestions in idiomatic English.
 
-When you report or compare a result, name the build (format and quant, for example "Llama-3.1-8B 4-bit MLX"), not just the family: LM Studio ids do not carry the quant reliably, and an id can change when a second build of the same model is installed. `prompts/README.md` has a table mapping each config to its LM Studio id, source repository and quant.
+When you report or compare a result, name the build (format and quant, for example "Llama-3.1-8B 4-bit MLX"), not just the family: LM Studio ids do not carry the quant reliably, and an id can change when a second build of the same model is installed. `live-tests/prompts/README.md` has a table mapping each config to its LM Studio id, source repository and quant.
 
 - **Qwen2.5-Coder-7B-Instruct**
   - **MLX Repo (the build measured):** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB); `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` is a different conversion and was not measured
   - **Higher-Precision MLX:** `mlx-community/Qwen2.5-Coder-7B-Instruct-8bit` (\~7.9 GB)
   - **GGUF Alternative:** `bartowski/Qwen2.5-Coder-7B-Instruct-GGUF` (`Q4_K_M` \~4.7 GB / `Q5_K_M` \~5.3 GB)
   - **Embedded Template:** Native ChatML (`<|im_start|>`, `<|im_end|>`)
-  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`, no `translator` (configs `reasoning-mlx-qwen-7b-4bit` and `reasoning-mlx-qwen-7b-8bit`). Measured on 38 seeded bugs over 14 cases, 2 runs: all replies readable. `json` also read (95% or so) and found more bugs with more false alarms; see `prompts/README.md`.
-  - **Prompt files:** config `reasoning-mlx-qwen-7b-4bit-promptfile` runs the 4-bit build with `prompts/reasoning-lines.md` as the whole prompt (a `promptFile` replaces the built-in reply instructions), so a real model is checked reading the lines format through a prompt file. No baselines. No live test uses a `translator`: no measured model needs one.
+  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`, no `translator` (configs `reasoning-mlx-qwen-7b-4bit` and `reasoning-mlx-qwen-7b-8bit`). Measured on 38 seeded bugs over 14 cases, 2 runs: all replies readable. `json` also read (95% or so) and found more bugs with more false alarms; see `live-tests/prompts/README.md`.
+  - **Prompt files:** config `reasoning-mlx-qwen-7b-4bit-promptfile` runs the 4-bit build with `live-tests/prompts/reasoning-lines.md` as the whole prompt (a `promptFile` replaces the built-in reply instructions), so a real model is checked reading the lines format through a prompt file. No baselines. No live test uses a `translator`: no measured model needs one.
   - **Why it works out of the box:** Unlike the Base variant, the `-Instruct` checkpoint contains pre-configured stop criteria in its tokenizer config. It handles multi-file diffs and refactoring without hallucinating follow-up text.
 
 - **Llama-3.1-8B-Instruct**
   - **MLX Repo (the build measured):** `mlx-community/Meta-Llama-3.1-8B-Instruct-4bit` (\~4.5 GB); `mlx-community/Llama-3.1-8B-Instruct-4bit` is a different 4-bit conversion that skipped findings and failed the live test, so it is not recommended
   - **GGUF Alternative:** `bartowski/Meta-Llama-3.1-8B-Instruct-GGUF` (`Q4_K_M` \~4.9 GB)
   - **Embedded Template:** Llama-3 (`<|start_header_id|>`, `<|eot_id|>`)
-  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`, no `translator` (config `reasoning-mlx-llama-3.1-8b-4bit`). Measured on 38 seeded bugs over 14 cases, 2 runs: 42 of 44 requests answered and every reply that came back readable, and it passed the earlier live test's mechanics checks. It raised 26 false alarms per run on `lines`, against 5 for either Qwen build (the fewest), 11 to 21 for the Llama-3.2-3B builds and 32 for Seed-Coder-8B (the most, with the most bugs found, 24 of 38), so prefer the Qwen builds when fewer false alarms matter. The 8-bit MLX build and the other 4-bit conversion did worse and were dropped; see `prompts/README.md` for each build's source and numbers.
+  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`, no `translator` (config `reasoning-mlx-llama-3.1-8b-4bit`). Measured on 38 seeded bugs over 14 cases, 2 runs: 42 of 44 requests answered and every reply that came back readable, and it passed the earlier live test's mechanics checks. It raised 26 false alarms per run on `lines`, against 5 for either Qwen build (the fewest), 11 to 21 for the Llama-3.2-3B builds and 32 for Seed-Coder-8B (the most, with the most bugs found, 24 of 38), so prefer the Qwen builds when fewer false alarms matter. The 8-bit MLX build and the other 4-bit conversion did worse and were dropped; see `live-tests/prompts/README.md` for each build's source and numbers.
   - **Why it works out of the box:** Highly aligned for stylistic critique and conversational feedback. It adheres strictly to custom review rules (e.g., "only highlight severity P0/P1 bugs and do not touch formatting").
 
 ### Measured GGUF builds (any platform)
 
-The reviewer builds above are MLX, so they need Apple Silicon. These two GGUF builds were measured on the same 14 cases (38 seeded bugs, 13 decoys, 5 clean), 2 runs, `lines` route, at `temperature: 0`; the full table, with the `json` route and the unanswered requests, is in `prompts/README.md`.
+The reviewer builds above are MLX, so they need Apple Silicon. These two GGUF builds were measured on the same 14 cases (38 seeded bugs, 13 decoys, 5 clean), 2 runs, `lines` route, at `temperature: 0`; the full table, with the `json` route and the unanswered requests, is in `live-tests/prompts/README.md`.
 
 | Build | LM Studio id | Source | Size | `lines` readable | Bugs found of 38 | False alarms per run | Config |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |

@@ -108,7 +108,7 @@ What this does and does not show:
 - Under `json` the Qwen builds found more of the seeded bugs than under `lines` (21 and 23 against 13) with more false alarms. Readability decides the route here, not recall, so `json` stays an option for a reviewer whose model is known to read it.
 - A larger set would be needed to say more: at `temperature: 0` a repeat of a case returns almost the same reply, so the 2 runs add little, and one bug is about 3 points of recall.
 
-To compare the two reply formats for a model today, run a reasoning config once with each `replyFormat` (see "Reply formats" in [the live tests](../live-tests/README.md#reply-formats-lines-and-json)). The report's `Readable` column says how many replies could be read; a row here should say how many replies that was.
+To compare the two reply formats for a model today, run a reasoning config once with each `replyFormat` (see "Reply formats" in [the live tests](../README.md#reply-formats-lines-and-json)). The report's `Readable` column says how many replies could be read; a row here should say how many replies that was.
 
 In the first experiment (one seeded case, 3 bugs) recall did not change with the format: every readable model found the shell injection and almost
 nothing else. On the larger case set (table above) it does change for some models, so read the first rows as a smoke test and the 2026-10-31 table as the measurement.
