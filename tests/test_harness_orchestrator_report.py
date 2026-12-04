@@ -96,13 +96,15 @@ class CodeCheckTests(unittest.TestCase):
                                must_drop={"change-1": tuple(dropped)})
 
     @staticmethod
-    def item(run=1, complete=True, outcome=combining.COMBINED, verification=(), ungrounded=(), classification=None):
+    def item(run=1, complete=True, outcome=combining.COMBINED, verification=(), ungrounded=(), classification=None,
+             rejected=()):
         rows = None if classification is None else [
             {"finding": {"claim": claim}, "status": status, "scores": {"wrong": score}}
             for claim, status, score in classification]
         return {"key": f"change-1/run-{run}", "change": "change-1", "result": {
             "complete": complete, "stages": [{"stage": "classifier", "outcome": outcome}],
-            "verification": [{"finding": {"claim": claim}} for claim in verification],
+            "verification": [{"finding": {"claim": claim}, "status": CONFIRMED} for claim in verification]
+            + [{"finding": {"claim": claim}, "status": REJECTED} for claim in rejected],
             "ungrounded": [{"finding": {"claim": claim}, "reason": "why"} for claim in ungrounded],
             "classification": rows}}
 
@@ -124,6 +126,40 @@ class CodeCheckTests(unittest.TestCase):
         got = reports.code_checks(self.a_test(("verifier",)), "complete", [self.item(verification=["one"])])
         self.assertIs(got[1]["passed"], False)
         self.assertIn("not in the results at all: two", got[1]["detail"])
+
+    def test_a_finding_in_the_results_that_was_not_given_or_more_often_than_given(self):
+        for label, results, said in (
+                ("invented", {"verification": ["one", "two", "three"]}, "1 time(s) in the results, given 0: three"),
+                ("kept twice", {"verification": ["one", "two", "one"]}, "2 time(s) in the results, given 1: one"),
+                ("kept and dropped", {"verification": ["one", "two"], "ungrounded": ["two"]},
+                 "2 time(s) in the results, given 1: two")):
+            with self.subTest(label):
+                got = reports.code_checks(self.a_test(("verifier",), dropped=("two",) if "ungrounded" in results else ()),
+                                          "complete", [self.item(**results)])
+                self.assertIs(got[1]["passed"], False)
+                self.assertIn(said, got[1]["detail"])
+
+    def test_a_claim_given_twice_has_to_come_back_twice(self):
+        test = self.a_test(("verifier",), claims=("one", "one"))
+        self.assertIs(self.passed(test, self.item(verification=["one", "one"]))[reports.QUOTES], True)
+        self.assertIs(self.passed(test, self.item(verification=["one"]))[reports.QUOTES], False)
+
+    def test_a_classifier_after_a_verifier_answers_for_every_finding_not_rejected(self):
+        test = self.a_test(("verifier", "classifier"), runs=1)
+        one, two = ("one", "classified", 0.9), ("two", "classified", 0.2)
+        for label, item, expected, said in (
+                ("both answered", self.item(verification=["one", "two"], classification=[one, two]), True, ""),
+                ("one rejected", self.item(verification=["one"], rejected=["two"], classification=[one]), True, ""),
+                ("one missing", self.item(verification=["one", "two"], classification=[one]), False,
+                 "1 answer(s) for 2 finding(s)"),
+                ("a rejected one answered", self.item(verification=["one"], rejected=["two"], classification=[one, two]),
+                 False, "2 answer(s) for 1 finding(s)"),
+                ("one twice, one missing", self.item(verification=["one", "two"], classification=[one, one]), False,
+                 "not for the findings given")):
+            with self.subTest(label):
+                check = {c["check"]: c for c in reports.code_checks(test, "complete", [item])}[reports.ANSWERS]
+                self.assertIs(check["passed"], expected, check["detail"])
+                self.assertIn(said, check["detail"])
 
     def test_a_review_with_no_result(self):
         item = {"key": "change-1/run-1", "change": "change-1", "result": None}
@@ -152,7 +188,7 @@ class CodeCheckTests(unittest.TestCase):
     def test_a_classifier_that_something_reached_in_one_review_is_checked(self):
         test = self.a_test(("verifier", "classifier"), runs=1)
         nothing = self.item(1, outcome=combining.NOTHING_TO_CHECK, verification=["one", "two"])
-        answered = self.item(2, verification=["one", "two"], classification=[("one", "classified", 0.9)])
+        answered = self.item(2, verification=["one"], rejected=["two"], classification=[("one", "classified", 0.9)])
         got = {check["check"]: check for check in reports.code_checks(test, "complete", [nothing, answered])}
         self.assertEqual((got[reports.ANSWERS]["passed"], got[reports.ANSWERS]["detail"]), (True, "1 answer(s) looked at"))
 

@@ -136,8 +136,8 @@ the run incomplete (exit 1).
 | Check | Applies to | Fails when |
 | :--- | :--- | :--- |
 | every review ran with no stage errors | every such run | a reviewer failed or reported a problem, or a stage has no result |
-| grounding kept every valid quote and dropped each wrong one | a verifier run | a finding was dropped that should not be, one in `expected.json` was kept, or one is missing |
-| every finding given to the classifiers got a usable answer | a run with a classifier | one came back unchecked, or an answer is missing |
+| grounding kept every valid quote and dropped each wrong one | a verifier run | a finding was dropped that should not be, one in `expected.json` was kept, one is missing, or the results hold one that was not given or hold one more often than it was given |
+| every finding given to the classifiers got a usable answer | a run with a classifier | one came back unchecked, an answer is missing, or an answer is for a finding the classifiers were not given. After a verifier they are given what it did not reject |
 | each average repeats from run to run (within 0.1) | a run with a classifier | an entry's average for one finding moved more than that between runs. With one run it is "not checked", so classifier configs set `runs: 2` |
 
 A verifier run also scores what stands after verification against the answer key. A classifier run has no score.

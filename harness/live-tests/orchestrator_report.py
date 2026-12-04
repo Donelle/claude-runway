@@ -28,6 +28,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 from datetime import date
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
@@ -278,15 +279,19 @@ def _quote_problems(test: LiveTest, listed: Sequence[dict]) -> list:
             continue
         wanted = set(test.must_drop.get(change, ()))
         given = [unit.claim for unit in _units(test, change)]
+        expected = Counter(given)
         dropped = {row["finding"]["claim"]: row["reason"] for row in result["ungrounded"]}
-        kept = {row["finding"]["claim"] for row in result["verification"]}
+        found = Counter(row["finding"]["claim"] for row in (*result["ungrounded"], *result["verification"]))
         for claim in given:
             if claim in wanted and claim not in dropped:
                 problems.append(f"{key}: not dropped, although its quote is wrong: {one_line(claim, 80)}")
             elif claim not in wanted and claim in dropped:
                 problems.append(f"{key}: dropped ({one_line(dropped[claim], 80)}): {one_line(claim, 80)}")
-            elif claim not in dropped and claim not in kept:
+            elif claim not in found:
                 problems.append(f"{key}: not in the results at all: {one_line(claim, 80)}")
+        # Nothing else is in the results either: each claim as often as it was given, kept and dropped together.
+        problems += [f"{key}: {found[claim]} time(s) in the results, given {expected[claim]}: {one_line(claim, 80)}"
+                     for claim in found if found[claim] != expected[claim]]
     return problems
 
 
@@ -306,9 +311,15 @@ def _answer_problems(test: LiveTest, listed: Sequence[dict]) -> list:
             problems.append(f"{key}: there is no classification result")
             continue
         rows = result["classification"]
-        # Only when the classifier is first is the number known from what was given.
-        if test.stages[0] == "classifier" and len(rows) != len(test.supplied[item["change"]].findings):
-            problems.append(f"{key}: {len(rows)} answer(s) for {len(test.supplied[item['change']].findings)} finding(s)")
+        # What the classifiers were given: the file's findings when they are first, else what the verifier did not reject.
+        if test.stages[0] == "classifier":
+            given = [unit.claim for unit in _units(test, item["change"])]
+        else:
+            given = [row["finding"]["claim"] for row in result["verification"] or () if row["status"] != REJECTED]
+        if len(rows) != len(given):
+            problems.append(f"{key}: {len(rows)} answer(s) for {len(given)} finding(s)")
+        elif Counter(row["finding"]["claim"] for row in rows) != Counter(given):
+            problems.append(f"{key}: the answers are not for the findings given to the classifiers")
         problems += [f"{key}: no usable answer for: {one_line(row['finding']['claim'], 80)}"
                      for row in rows if row["status"] not in ("classified", "unclassified")]
     return problems
