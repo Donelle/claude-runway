@@ -82,7 +82,7 @@ other MLX config has been run since the change.
 | `reasoning-gguf-llama-3.2-3b` | reasoning | `bartowski/llama-3.2-3b-instruct` (Q4_K_S GGUF) | 6 | any platform |
 | `reasoning-gguf-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (Q4_K_S GGUF) | 6 | any platform |
 | `reasoning-mlx-qwen-7b-4bit` | reasoning | `qwen2.5-coder-7b-instruct-mlx` | 6 | Apple Silicon |
-| `reasoning-mlx-qwen-7b-4bit-promptfile` | reasoning | the same, with `../prompts/reasoning-lines.md` as the whole prompt | 6 | Apple Silicon |
+| `reasoning-mlx-qwen-7b-4bit-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | 6 | Apple Silicon |
 | `reasoning-mlx-qwen-7b-8bit` | reasoning | `qwen2.5-coder-7b-instruct` (8-bit MLX) | 6 | Apple Silicon |
 | `reasoning-mlx-llama-3.1-8b-4bit` | reasoning | `meta-llama-3.1-8b-instruct` (4-bit MLX) | 6 | Apple Silicon |
 | `reasoning-mlx-llama-3.2-3b-4bit` | reasoning | `llama-3.2-3b-instruct@4bit` | 6 | Apple Silicon |
@@ -104,7 +104,7 @@ other MLX config has been run since the change.
 **Runs on.** MLX builds run on Apple Silicon only; GGUF builds run on any platform LM Studio runs on. An id can resolve
 to a different build on another machine: `qwen2.5-coder-7b-instruct` is an 8-bit MLX build on the Mac and a Q4_K_M GGUF
 build on the Windows desktop, and `meta-llama-3.1-8b-instruct` can be served as a GGUF build there too. So the same
-config can test different builds on the two machines. `../prompts/README.md` maps the models that were measured to their
+config can test different builds on the two machines. `prompts/README.md` maps the models that were measured to their
 source and quant, and has the numbers of two other Llama-3.1-8B builds that have no config here. The classifier models
 that were tried and have no config are in `../README.md` ("Code Classifier Models").
 
@@ -200,5 +200,6 @@ Each session writes its own record into one database, `logs/db/codebase-reviewer
 separate from the real one under `~/.claude`). The report says whether every session's record is there. See
 [../pi/README.md](../pi/README.md).
 
-The unit tests of all this are in `tests/test_harness_orchestrator_*.py` (`.venv/bin/python -m unittest discover -s tests`);
+The unit tests of all this are in `tests/test_harness_orchestrator_*.py` and, for the scoring, `tests/test_harness_live_scoring.py`
+(`.venv/bin/python -m unittest discover -s tests`);
 they need no LM Studio, Docker or network.

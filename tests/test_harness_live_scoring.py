@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Tests for harness/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the rules a review is scored by.
+"""Tests for harness/live-tests/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the rules a review is scored by.
 
 No Docker, no LM Studio, no network, and no clone of the branch: the real key file is read as it is shipped, and findings are
-canned. The module is also the one the old runners (`live_branch_lib.py`) and the Pi scorer share, so a few tests pin that they
-use this implementation and not a copy.
+canned. The checks that a checkout has the branch's refs use a tiny temporary git repository with `harness-live-tests/*` tags.
 
 Stdlib-only (unittest, no pytest).
 
@@ -20,12 +19,10 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS = REPO_ROOT / "harness"
-for _directory in (REPO_ROOT / "libs", HARNESS):
+for _directory in (REPO_ROOT / "libs", HARNESS / "live-tests"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-import harness_lib  # noqa: E402
-import live_branch_lib  # noqa: E402
 import live_scoring_lib as s  # noqa: E402
 
 Finding = collections.namedtuple("Finding", "file line_start line_end cls claim")
@@ -145,6 +142,26 @@ class ParsingIsStrict(unittest.TestCase):
             with self.subTest(line=bad):
                 self.assertIn("'line'", self.refused(data))
 
+    def test_a_tag_listed_twice_is_refused(self):
+        data = self.good()
+        data["tags"].append(dict(data["tags"][1]))
+        self.assertIn("listed twice", self.refused(data))
+
+    def test_an_evidence_kind_it_does_not_know_is_refused_naming_the_key(self):
+        data = self.good()
+        data["tags"][0]["bugs"][0]["evidence"] = "elsewhere"
+        self.assertIn("'evidence'", self.refused(data))
+
+    def test_an_unknown_top_level_key_is_refused(self):
+        data = self.good()
+        data["case"] = ["orders"]
+        self.assertIn("unknown key(s)", self.refused(data))
+
+    def test_no_tags_is_refused(self):
+        for data in ({}, {"tags": []}, {"tags": "change-1"}, None):
+            with self.subTest(data=data):
+                self.assertIn("needs 'tags'", self.refused(data))
+
 
 class ScoringRules(unittest.TestCase):
     def test_a_finding_at_a_bugs_line_or_within_the_tolerance_is_a_hit(self):
@@ -204,36 +221,51 @@ class ScoringRules(unittest.TestCase):
         self.assertEqual(s.kind_totals(tags, scores), {"diff": (0, 0.0, 1, 0.5), "same-file": (0, 0.0, 0, 0.0), "other-file": (1, 0.5, 0, 0.0)})
 
 
-class OneImplementationForEveryConsumer(unittest.TestCase):
-    def test_the_old_runners_module_reaches_this_one_not_a_copy(self):
-        for name in ("score_tag", "kind_totals", "parse_live_metadata", "missing_refs", "LiveTag", "LiveBug", "LiveDecoy", "TagScore",
-                     "LiveMetadataError", "BASE_REF", "PREFIX", "FETCH_COMMAND"):
-            with self.subTest(name=name):
-                self.assertIs(getattr(live_branch_lib, name), getattr(s, name))
-
-    def test_the_synthetic_cases_use_the_same_matching_rule(self):
-        self.assertIs(harness_lib.LINE_TOLERANCE, s.LINE_TOLERANCE)
-        self.assertIs(harness_lib.nearest_anchor, s.nearest_anchor)
-
+class StandsAlone(unittest.TestCase):
     def test_the_module_imports_nothing_but_the_standard_library(self):
-        tree = ast.parse((HARNESS / "live_scoring_lib.py").read_text(encoding="utf-8"))
+        tree = ast.parse((HARNESS / "live-tests" / "live_scoring_lib.py").read_text(encoding="utf-8"))
         imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
         self.assertEqual(sorted(imported - set(sys.stdlib_module_names)), [])
 
-    def test_reading_the_key_and_scoring_loads_neither_cases_nor_harness_lib(self):
-        # In a new interpreter: this process has long since imported both for other tests.
-        program = (
-            "import sys\n"
-            f"sys.path.insert(0, {str(HARNESS)!r})\n"
-            "import live_scoring_lib as s\n"
-            "tags = s.load_answer_key()\n"
-            "s.score_tag([], tags[0])\n"
-            "print(sorted(m for m in ('cases', 'harness_lib', 'live_branch_lib') if m in sys.modules))\n"
-        )
-        completed = subprocess.run([sys.executable, "-I", "-c", program], capture_output=True, text=True, timeout=60)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(completed.stdout.strip(), "[]")
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args], check=True, capture_output=True)
+
+
+def make_repo(folder: Path, tag_ids=("change-1", "change-5")) -> Path:
+    """A throwaway repository with `harness-live-tests/base` and one commit per tag on top of it."""
+    repo = folder / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "f.txt").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "f.txt")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "tag", s.BASE_REF)
+    for tag_id in tag_ids:
+        (repo / "f.txt").write_text(f"{tag_id}\n", encoding="utf-8")
+        git(repo, "commit", "-q", "-am", tag_id)
+        git(repo, "tag", s.PREFIX + tag_id)
+    return repo
+
+
+class FindingTheBranch(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def test_nothing_is_missing_when_every_ref_is_present(self):
+        self.assertEqual(s.missing_refs(make_repo(self.dir), (TAG, CLEAN)), [])
+
+    def test_a_missing_tag_is_named_and_the_present_ones_are_not(self):
+        self.assertEqual(s.missing_refs(make_repo(self.dir, tag_ids=("change-1",)), (TAG, CLEAN)), ["harness-live-tests/change-5"])
+
+    def test_a_checkout_with_no_base_is_missing_it_too(self):
+        repo = self.dir / "empty"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        self.assertEqual(s.missing_refs(repo, (TAG, CLEAN))[0], s.BASE_REF)
 
 
 class FindingTheBranchMessage(unittest.TestCase):

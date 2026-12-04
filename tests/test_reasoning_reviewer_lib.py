@@ -1280,7 +1280,7 @@ class LinesReplyFormat(unittest.TestCase):
         self.assertEqual(len(_parse_findings(reply(finding()), "q", "", "json")[0]), 1)
 
     def test_the_worked_example_in_the_prompt_file_is_a_reply_the_reader_takes(self):
-        text = (REPO_ROOT / "harness" / "prompts" / "reasoning-lines-example.md").read_text(encoding="utf-8")
+        text = (REPO_ROOT / "harness" / "live-tests" / "prompts" / "reasoning-lines-example.md").read_text(encoding="utf-8")
         example = text[text.index("FINDING", text.index("Example of a complete reply")):]
         found, problems = lines_of(example)
         self.assertEqual(problems, [])
@@ -1321,7 +1321,7 @@ class ReplyInstructionsInThePrompt(unittest.TestCase):
                     self.assertIn("NEW version", prompt)
 
     def test_the_shipped_prompt_files_load_and_the_lines_one_matches_the_built_in_text(self):
-        folder = REPO_ROOT / "harness" / "prompts"
+        folder = REPO_ROOT / "harness" / "live-tests" / "prompts"
         files = sorted(p for p in folder.glob("*.md") if p.name != "README.md")
         self.assertTrue(files)
         for path in files:
