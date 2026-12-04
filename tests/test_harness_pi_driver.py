@@ -32,7 +32,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PI_DIR = REPO_ROOT / "harness" / "pi"
-for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness"):
+for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 

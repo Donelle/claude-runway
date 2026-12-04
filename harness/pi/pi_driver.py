@@ -61,10 +61,10 @@ from typing import Callable, Optional
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PI_DIR = Path(__file__).resolve().parent
 
-# `libs/` (the reviewer's config validator, `runway_defaults`, the LM Studio helpers) and `harness/` (the live scoring module) are
+# `libs/` (the reviewer's config validator, `runway_defaults`, the LM Studio helpers) and `harness/live-tests/` (the live scoring module) are
 # imported by bare name, as everywhere in this repository. The only harness module used is `live_scoring_lib`, which depends on
 # nothing else there.
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness"):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 

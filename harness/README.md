@@ -14,11 +14,10 @@ docker build -t claude-runway-pi:dev harness/pi                         # once
 
 | Where | What it holds |
 | :--- | :--- |
-| [`live-tests/`](live-tests/README.md) | the tests (one config each), the answer key and the command line, `orchestrate.py` |
+| [`live-tests/`](live-tests/README.md) | the tests (one config each), the answer key, the scoring rules (`live_scoring_lib.py`) and the command line, `orchestrate.py` |
 | [`orchestrator/`](orchestrator/README.md) | model loading, running each review's sessions, combining results, run control |
 | [`pi/`](pi/README.md) | one review session in a container, driven by Pi |
 | [`live-tests/prompts/`](live-tests/prompts/README.md) | ready-made reviewer prompt files and what was measured with them |
-| `live_scoring_lib.py` | reads the answer key and scores a review against it |
 
 ## Through Pi, in a container: `pi/`
 

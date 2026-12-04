@@ -34,7 +34,7 @@ EVIDENCE_KINDS = ("diff", "same-file", "other-file")
 # What to run when a tag is missing: the README's own command, so a person can paste it.
 FETCH_COMMAND = "git fetch origin harness-live-tests 'refs/tags/harness-live-tests/*:refs/tags/harness-live-tests/*'"
 # Where the key lives, on this side of the repository only (see the module docstring).
-ANSWER_KEY_PATH = Path(__file__).resolve().parent / "live-tests" / "answer_key.json"
+ANSWER_KEY_PATH = Path(__file__).resolve().parent / "answer_key.json"
 # Reported lines are the model's reading of a diff, and drift by a few lines.
 LINE_TOLERANCE = 3
 

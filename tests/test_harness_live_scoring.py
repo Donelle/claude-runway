@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for harness/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the rules a review is scored by.
+"""Tests for harness/live-tests/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the rules a review is scored by.
 
 No Docker, no LM Studio, no network, and no clone of the branch: the real key file is read as it is shipped, and findings are
 canned. The checks that a checkout has the branch's refs use a tiny temporary git repository with `harness-live-tests/*` tags.
@@ -19,7 +19,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS = REPO_ROOT / "harness"
-for _directory in (REPO_ROOT / "libs", HARNESS):
+for _directory in (REPO_ROOT / "libs", HARNESS / "live-tests"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -223,7 +223,7 @@ class ScoringRules(unittest.TestCase):
 
 class StandsAlone(unittest.TestCase):
     def test_the_module_imports_nothing_but_the_standard_library(self):
-        tree = ast.parse((HARNESS / "live_scoring_lib.py").read_text(encoding="utf-8"))
+        tree = ast.parse((HARNESS / "live-tests" / "live_scoring_lib.py").read_text(encoding="utf-8"))
         imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
         self.assertEqual(sorted(imported - set(sys.stdlib_module_names)), [])
