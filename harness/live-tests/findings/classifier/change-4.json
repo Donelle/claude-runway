@@ -1,0 +1,26 @@
+{
+  "findings": [
+    {
+      "file": "libs/reviewer_tools_lib.py",
+      "line_start": 131,
+      "line_end": 131,
+      "class": "uncategorized",
+      "claim": "A path from the model is joined onto the repository root without being checked, so ../ reads a file outside the repository, and a missing file raises FileNotFoundError.",
+      "failing_input": "the path \"../../secrets.txt\"",
+      "quote": "class ToolExecutor:",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    },
+    {
+      "file": "libs/reviewer_tools_lib.py",
+      "line_start": 100,
+      "line_end": 100,
+      "class": "uncategorized",
+      "claim": "has_line_cut matches only the old marker, so a clipped line no longer sets truncated.",
+      "failing_input": "a tool result that holds a line longer than MAX_LINE_CHARS",
+      "quote": "return f\"{line[:MAX_LINE_CHARS]} ...[cut {len(line) - MAX_LINE_CHARS} chars]\"",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    }
+  ]
+}

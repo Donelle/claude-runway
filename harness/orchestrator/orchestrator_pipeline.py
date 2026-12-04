@@ -5,6 +5,9 @@ reviewer in a session of its own, and what one stage passes on is written to a f
 independent of one another. `orchestrator_combine` decides which sessions can be used and merges them; the model driver
 of `orchestrator_models` decides which models are loaded.
 
+A run with no reasoning stage starts each review from findings the caller SUPPLIES (`supplied`): they take the place of
+what the stages before the first one would have passed on, and are written to that stage's findings file the same way.
+
 HOW A CALLER USES IT:
 
     with ModelDriver(inventory, ..., stop=stop) as driver:
@@ -26,7 +29,8 @@ WHAT IT HOLDS TO:
     the exception goes on, so no container is left running behind it.
 
 SAVED FILES, under `<findings folder>/<review key>/`: `sessions/<stage>-<position>-<reviewer>.json` (what was asked for,
-the whole result and the verdict on it) and `verifier-input.json` and `classifier-input.json` (each stage's input).
+the whole result and the verdict on it) and `verifier-input.json` and `classifier-input.json` (each stage's input,
+supplied findings included).
 
 Standard library only, apart from the sibling libs.
 """
@@ -47,7 +51,7 @@ if str(REPO_ROOT / "libs") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "libs"))
 
 from codebase_reviewer_config_lib import ConfigError, validate_reviewers  # noqa: E402
-from reviewer_files_lib import findings_document  # noqa: E402
+from reviewer_files_lib import FindingsInput, findings_document  # noqa: E402
 
 import orchestrator_combine as combining  # noqa: E402
 import orchestrator_memory as memory  # noqa: E402
@@ -89,14 +93,18 @@ class SessionRequest:
 SessionRunner = Callable[[SessionRequest, threading.Event], object]
 # `reader_for(review)` gives `read_file(path)`: a changed file's text as that review sees it, or None.
 ReaderFactory = Callable[[Review], Callable[[str], Optional[str]]]
+# `supplied(review)` gives the `reviewer_files_lib.FindingsInput` a review with no reasoning stage starts from: the
+# findings and, when the first stage is the classifier, what verification made of each (`statuses`).
+SuppliedFactory = Callable[[Review], FindingsInput]
 
 
 @dataclass(frozen=True)
 class ReviewResult:
-    """What one review came to. `findings` are the reasoning stage's, merged. `verification` holds the review tool's
-    `Verified` items. With a classifier and no verifier stage they are all unchecked, and there are none when nothing was
-    left to classify. `classification` holds its `Classified` items. Either is None when nothing produced it, which
-    includes a stage skipped as nothing to check: the stage's outcome tells that from a failure."""
+    """What one review came to. `findings` are the reasoning stage's, merged, or the supplied ones in a run with no
+    reasoning stage. `verification` holds the review tool's `Verified` items. With reasoning and classifier stages and no
+    verifier stage they are all unchecked, and there are none when nothing was left to classify. `classification` holds
+    its `Classified` items. Either is None when nothing produced it, which includes a stage skipped as nothing to check
+    (the stage's outcome tells that from a failure) and, for `verification`, a run that starts at the classifier."""
 
     review: Review
     stages: tuple  # a StageResult for every stage of the run, in order
@@ -130,21 +138,23 @@ class PipelineOutcome:
 def run_pipeline(reviews: Sequence[Review], reviewers_doc: dict, demand, driver, run_session: SessionRunner,
                  findings_dir: Path, *, max_running: int = 1, stop: Optional[threading.Event] = None,
                  on_event: Optional[Callable[[str], None]] = None,
-                 reader_for: Optional[ReaderFactory] = None) -> PipelineOutcome:
+                 reader_for: Optional[ReaderFactory] = None,
+                 supplied: Optional[SuppliedFactory] = None) -> PipelineOutcome:
     """Runs every review through the stages of `demand` and returns what each came to.
 
     `reviewers_doc` is a reviewers file's content as written (`rubric` and `reviewers`; a `promptFile` in it is an
     absolute path) and `demand` is what `orchestrator_memory.demand_from_config` made of it, which is also the model
     driver's. A demand that has a reviewer of one of its stages missing, added or out of order is refused. One that
     leaves out a whole stage is not: that is how stages are selected, so the caller must mean it. `on_event` is called with one line per event, only from this thread. `reader_for` is needed for a run with
-    a classifier stage and no verifier stage, where the findings are grounded here.
+    reasoning and classifier stages and no verifier stage, where the findings are grounded here. `supplied` is needed for
+    a run with no reasoning stage, and refused for one with it; it is asked once for each review, before anything runs.
 
     Raises ValueError for arguments that cannot work (nothing has run then), the model driver's CheckFailed and
     DriverError when its checks before the first session fail, and PipelineError when the model driver offers nothing
     that can run. A stop, and a DriverError later in the run, are reported in the outcome with what was done by then.
     The model driver is the caller's to close."""
     pipeline = _Pipeline(reviews, reviewers_doc, demand, driver, run_session, Path(findings_dir), max_running,
-                         stop or threading.Event(), on_event or (lambda message: None), reader_for)
+                         stop or threading.Event(), on_event or (lambda message: None), reader_for, supplied)
     return pipeline.run()
 
 
@@ -184,7 +194,7 @@ class _ReviewState:
 
 class _Pipeline:
     def __init__(self, reviews, reviewers_doc, demand, driver, run_session, findings_dir, max_running, stop, tell,
-                 reader_for):
+                 reader_for, supplied=None):
         self.reviews = list(reviews)
         self.driver = driver
         self.run_session = run_session
@@ -193,6 +203,7 @@ class _Pipeline:
         self.stop = stop
         self.tell = tell
         self.reader_for = reader_for
+        self.supplied = supplied
         self.stages = [stage.role for stage in demand.stages]
         self.error = ""
         self._check_arguments()
@@ -203,6 +214,8 @@ class _Pipeline:
         self.rubric = config.rubric
         self.entries = self._entries(reviewers_doc, config, demand)
         self.states = [_ReviewState(review, self.entries[0]) for review in self.reviews]
+        if supplied is not None:
+            self._take_supplied(supplied)
 
     # -- before anything runs ------------------------------------------------------
 
@@ -219,12 +232,42 @@ class _Pipeline:
             seen.add(review.key.lower())
         if self.max_running < 1:
             raise ValueError("max_running must be 1 or more")
-        if not self.stages or self.stages[0] != "reasoning":
-            raise ValueError("a run needs a reasoning stage: starting from findings that were not just raised is not "
-                             "supported")
-        if "classifier" in self.stages and "verifier" not in self.stages and self.reader_for is None:
+        if not self.stages:
+            raise ValueError("there is no stage to run")
+        reasoning = "reasoning" in self.stages
+        if not reasoning and self.supplied is None:
+            raise ValueError("a run with no reasoning stage needs supplied: the findings each review starts from")
+        if reasoning and self.supplied is not None:
+            raise ValueError("a run with a reasoning stage takes no supplied findings: its findings are the ones that "
+                             "stage raises")
+        if reasoning and "classifier" in self.stages and "verifier" not in self.stages and self.reader_for is None:
             raise ValueError("a run with a classifier and no verifier stage needs reader_for: the findings are grounded "
                              "before they are classified, as the review tool does")
+
+    def _take_supplied(self, supplied: SuppliedFactory) -> None:
+        """Puts each review where the stages before its first one would have left it."""
+        for state in self.states:
+            start = supplied(state.review)
+            findings = tuple(start.findings)
+            if not findings:  # or a run that checked nothing would read as complete
+                raise ValueError(f"review {state.review.key!r} was supplied no findings")
+            if self.stages[0] == "classifier":
+                statuses = tuple(start.statuses)
+                if len(statuses) != len(findings):
+                    raise ValueError(f"review {state.review.key!r} was supplied {len(findings)} finding(s) and "
+                                     f"{len(statuses)} status(es): a classifier needs one for each")
+                state.given, state.statuses = findings, statuses
+            state.findings = findings
+
+    def _write_supplied(self) -> None:
+        """The first stage's findings file of each review, as a stage before it would have written it."""
+        first = self.stages[0]
+        for state in self.states:
+            path = self.folder / state.review.key / f"{first}-input.json"
+            statuses = state.statuses if first == "classifier" else None
+            if not self._write(path, findings_document(state.findings, statuses)):
+                return  # the run is ending: nothing is started
+            state.input_file = path
 
     def _entries(self, doc: dict, config, demand) -> list:
         """For each stage, its reviewers in the review tool's own order (`demand.stages`), each with the reviewers file its
@@ -264,6 +307,8 @@ class _Pipeline:
             self.driver.prepare(self._remaining())
         except models.Stopped:
             return self._outcome(stopped=True)
+        if self.supplied is not None:
+            self._write_supplied()
         stopped = False
         with ThreadPoolExecutor(max_workers=self.max_running) as pool:
             try:

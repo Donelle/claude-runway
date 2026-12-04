@@ -3,24 +3,29 @@
 
     .venv/bin/python harness/live-tests/orchestrate.py list
     .venv/bin/python harness/live-tests/orchestrate.py precheck
-    .venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--plan-only] [--memory-gb N] [--timeout S]
+    .venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N]
+                                                       [--timeout S]
     .venv/bin/python harness/live-tests/orchestrate.py stop                  # from another terminal
 
 (.venv/Scripts/python.exe on Windows.)
 
-  list      every config in `configs/`: runnable, or every reason it is not. Loads nothing.
+  list      every config in `configs/`: runnable (with its stages, changes and runs), or every reason it is not. Loads
+            nothing.
   precheck  what a run needs: no other run and no leftover harness container, Docker, the image, the database (created
             when missing), LM Studio, the memory budget and the branch's tags (fetched when missing). It names models a
             killed run may have left. It removes and unloads nothing.
   run       the precheck again, then the test, with a line for each event and a report in the run's folder under
-            `logs/`. `--plan-only` only shows the model load plan: it needs LM Studio and nothing else, and creates
-            nothing. `--timeout` is the limit of one session, in seconds. Ctrl+C stops the run.
+            `logs/`. `--runs` replaces the config's `testing.runs`. `--plan-only` only shows the model load plan: it needs
+            LM Studio and nothing else, and creates nothing. `--timeout` is the limit of one session, in seconds. Ctrl+C
+            stops the run. HOWEVER IT ENDS, its last line starts `run ended`, which is what a watcher of the output waits for
+            (an argument the parser refuses stops it before that).
   stop      asks the active run to stop, waits for it, and says what it unloaded and what may be left. It asks only the
             run it finds first, and names any other it then sees.
 
-EXIT CODE of `run`: 0 complete; 1 incomplete; 2 could not start (nothing ran); 3 stopped. `list` gives 0 when it could
-list. `precheck` gives 0 when a run could start, else 2. `stop` gives 0 when no run is active or the stopped one ended
-with nothing left, else 1; 2 means it could not do its job.
+EXIT CODE of `run`: 0 complete; 1 incomplete (a failed check of a run with no reasoning stage included); 2 could not
+start (nothing ran); 3 stopped. `list` gives 0 when it could list. `precheck` gives 0 when a run could start, else 2.
+`stop` gives 0 when no run is active or the stopped one ended with nothing left, else 1; 2 means it could not do its
+job.
 
 A development tool, not product code; `tests/test_harness_orchestrator_cli.py` covers it with fakes. See
 `harness/orchestrator/README.md`.
@@ -59,6 +64,7 @@ from runway_defaults import LMSTUDIO_URL  # noqa: E402
 from verifier_reviewer_lib import git_file_reader  # noqa: E402
 
 EXIT_OK, EXIT_NOT_CLEAN, EXIT_CANNOT_RUN, EXIT_STOPPED = 0, 1, 2, 3
+RUN_ENDED = "run ended"  # how the last line of every `run` starts
 # Only the tags of the live branch, and no other tag that comes with them.
 TAG_REFSPEC = f"refs/tags/{scoring.PREFIX}*:refs/tags/{scoring.PREFIX}*"
 # A fetch of a few small commits; this only ends one that is stuck.
@@ -75,6 +81,7 @@ class Setup:
 
     configs_dir: Path = configs.CONFIGS
     answer_key: Optional[Path] = None  # None: `harness/live-tests/answer_key.json`
+    findings_dir: Optional[Path] = None  # None: `harness/live-tests/findings/`
     logs_dir: Path = HERE / "logs"
     database: Path = field(default_factory=lambda: pi_driver.harness_db_dir(REPO_ROOT) / pi_driver.DB_FILE_NAME)
     checkout: Path = REPO_ROOT
@@ -132,8 +139,9 @@ def command_list(setup: Setup) -> int:
     found = configs.discover(setup.configs_dir)
     runnable = 0
     for path in found:
+        test = None
         try:
-            test = configs.load(path, answer_key=setup.answer_key)
+            test = configs.load(path, answer_key=setup.answer_key, findings_dir=setup.findings_dir)
             problems = [] if listed is None else configs.model_problems(test, listed, budget, estimator)
         except configs.NotRunnable as exc:
             problems = exc.problems
@@ -142,8 +150,11 @@ def command_list(setup: Setup) -> int:
             for problem in problems:
                 setup.out(f"    - {reports.one_line(problem, 600)}")
         else:
+            assert test is not None  # no problems means it loaded
             runnable += 1
             setup.out(f"runnable      {path.stem}" + (" (models not checked)" if listed is None else ""))
+            setup.out(f"    stages: {', '.join(test.stages)}; changes: {', '.join(test.changes)}; runs: {test.runs}; "
+                      f"caller: {test.caller}")
     setup.out(f"{runnable} of {len(found)} config(s) runnable")
     return EXIT_OK
 
@@ -265,9 +276,10 @@ def command_precheck(setup: Setup, memory_gb: Optional[float]) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _load_test(setup: Setup, wanted: str) -> configs.LiveTest:
+def _load_test(setup: Setup, wanted: str, runs: Optional[int] = None) -> configs.LiveTest:
     try:
-        return configs.load(configs.find(wanted, setup.configs_dir), answer_key=setup.answer_key)
+        return configs.load(configs.find(wanted, setup.configs_dir), answer_key=setup.answer_key,
+                            findings_dir=setup.findings_dir, runs=runs)
     except configs.NotRunnable as exc:
         raise CannotRun(f"{wanted} cannot be run:", *(f"  - {line}" for line in exc.problems)) from exc
 
@@ -306,10 +318,10 @@ def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, 
 
 
 def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
-    """The pipeline's `reader_for`, needed only with a classifier and no verifier stage: a changed file's text as that
-    review sees it, read as the review tool reads it. Every change's file list is read now, so that a git that fails
-    stops the run before it starts."""
-    if "classifier" not in test.stages or "verifier" in test.stages:
+    """The pipeline's `reader_for`, needed only with reasoning and classifier stages and no verifier stage: a changed
+    file's text as that review sees it, read as the review tool reads it. Every change's file list is read now, so that a
+    git that fails stops the run before it starts."""
+    if "reasoning" not in test.stages or "classifier" not in test.stages or "verifier" in test.stages:
         return None
     made = {}
     for change in test.changes:
@@ -326,6 +338,13 @@ def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
         paths = [section.path for section in split_diff(done.stdout.decode("utf-8", "replace"))]
         made[change] = git_file_reader(setup.checkout, head, paths)
     return lambda review: made[review.key.split("/")[0]]
+
+
+def supplier(test: configs.LiveTest) -> Optional[Callable]:
+    """The pipeline's `supplied`, for a run with no reasoning stage: the fixed findings of the change a review is of."""
+    if "reasoning" in test.stages:
+        return None
+    return lambda review: test.supplied[review.key.split("/")[0]]
 
 
 def _report(setup: Setup, test: configs.LiveTest, result, folder: Path, **about) -> int:
@@ -348,14 +367,24 @@ def _report(setup: Setup, test: configs.LiveTest, result, folder: Path, **about)
     else:
         for item in report["reviews"]:
             after = item["scores"]["after"]
-            said = reports.score_text(after if after is not None else item["scores"]["before"])
-            setup.out(f"{item['key']}, {'after' if after is not None else 'before'} verification: {said}")
+            shown = after if after is not None else item["scores"]["before"]
+            if shown is not None:  # a classifier-only run has nothing to score
+                setup.out(f"{item['key']}, {'after' if after is not None else 'before'} verification: "
+                          f"{reports.score_text(shown)}")
+        for check in report["checks"]:
+            setup.out(f"check {reports.check_text(check)}")
         baselines = report["baselines"]
         if baselines["compared"]:
             setup.out(f"baselines: {'all met' if baselines['passed'] else 'NOT all met'}")
         else:
             setup.out(f"baselines: not compared ({reports.one_line(baselines['why'], 300)})")
         setup.out(f"report: {markdown}")
+        if report["run"]["status"] != status:  # a failed check: the run is not clean after all
+            status, code = report["run"]["status"], report["run"]["exit_code"]
+            try:
+                control.write_state(folder, status, error="a check of the run failed (see its report)")
+            except OSError as failed:
+                setup.out(f"the run's state still says complete: it could not be rewritten ({failed})")
     # Only what was still loaded when the run ended: the lines above say what it unloaded along the way.
     setup.out(f"unloaded at the end: {', '.join(result.unloaded) or 'nothing'}")
     for model, why in result.left.items():
@@ -367,8 +396,9 @@ def _report(setup: Setup, test: configs.LiveTest, result, folder: Path, **about)
     return code
 
 
-def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Optional[float], timeout: int) -> int:
-    test = _load_test(setup, wanted)
+def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Optional[float], timeout: int,
+                runs: Optional[int] = None) -> int:
+    test = _load_test(setup, wanted, runs)
     if only_plan:
         return plan_only(setup, test, memory_gb)
     with control.MachineLock(setup.lock_path) as lock:
@@ -396,7 +426,7 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
                 folder, reviews=reviews, reviewers_doc=test.reviewers_doc, inventory=inventory,
                 base_url=setup.lmstudio_url, estimator=estimator, run_session=run_session, database=setup.database,
                 containers=setup.containers, stop=stop, tell=tell, max_running=test.max_running,
-                reader_for=reader_for, checker=setup.checker, http=setup.http),
+                reader_for=reader_for, checker=setup.checker, http=setup.http, supplied=supplier(test)),
             folder, stop, tell)
         assert isinstance(result, control.ReviewRun)
         # Still holding the lock, so `stop` returns only once the report is there; and a late Ctrl+C must not lose it.
@@ -468,6 +498,8 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--memory-gb", type=float, help=budget_help)
     run = commands.add_parser("run", help="run a config")
     run.add_argument("config", help="a config's name in configs/, or the path of one anywhere")
+    run.add_argument("--runs", type=_from_one,
+                     help="how many times to review each change (default: the config's testing.runs)")
     run.add_argument("--plan-only", action="store_true", help="only show the model load plan; load and create nothing")
     run.add_argument("--memory-gb", type=float, help=budget_help)
     run.add_argument("--timeout", type=_from_one, default=pi_driver.DEFAULT_TIMEOUT_SECONDS,
@@ -479,6 +511,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[list] = None, setup: Optional[Setup] = None) -> int:
     args = build_parser().parse_args(argv)
     setup = setup or Setup()
+    code: Optional[int] = None
+    try:
+        code = _command(args, setup)
+        return code
+    finally:
+        if args.command == "run":
+            setup.out(f"{RUN_ENDED} (exit {code})" if code is not None else f"{RUN_ENDED} on an unexpected error")
+
+
+def _command(args: argparse.Namespace, setup: Setup) -> int:
     try:
         if args.command == "list":
             return command_list(setup)
@@ -486,7 +528,8 @@ def main(argv: Optional[list] = None, setup: Optional[Setup] = None) -> int:
             return command_precheck(setup, args.memory_gb)
         if args.command == "stop":
             return command_stop(setup)
-        return command_run(setup, args.config, only_plan=args.plan_only, memory_gb=args.memory_gb, timeout=args.timeout)
+        return command_run(setup, args.config, only_plan=args.plan_only, memory_gb=args.memory_gb, timeout=args.timeout,
+                           runs=args.runs)
     except CannotRun as exc:
         for line in exc.lines:
             setup.out(line)

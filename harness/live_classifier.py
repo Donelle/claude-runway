@@ -194,7 +194,7 @@ def score_choices(choices: dict, averages: dict, rubric: list) -> str:
 
 
 def unanswered_lines(review) -> list:
-    """One line per finding no classifier gave a usable answer for, which `live-tests/run_live_tests.py` reads."""
+    """One line per finding no classifier gave a usable answer for."""
     return [f"  not answered: {item.finding.claim[:70]} ({item.note})" for item in review.unchecked]
 
 

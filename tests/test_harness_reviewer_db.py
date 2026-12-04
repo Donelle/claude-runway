@@ -9,8 +9,6 @@ database" is a path in a sandbox that the test can assert was never created; the
     .venv/bin/python -m unittest discover -s tests
 """
 
-import contextlib
-import io
 import os
 import shutil
 import subprocess
@@ -21,15 +19,12 @@ from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-LIVE_TESTS = REPO_ROOT / "harness" / "live-tests"
-for _directory in (LIVE_TESTS, REPO_ROOT / "harness", REPO_ROOT / "libs", REPO_ROOT / "tests"):
+for _directory in (REPO_ROOT / "harness", REPO_ROOT / "libs", REPO_ROOT / "tests"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import harness_lib as h  # noqa: E402
-import run_live_tests as rlt  # noqa: E402
 import test_harness_classifier as tc  # noqa: E402
-import test_harness_live_tests as tl  # noqa: E402
 from harness_lib import REVIEWER_DB_ENV, SIDE_STORE_ENVS, isolate_reviewer_db  # noqa: E402
 
 METRICS_ENV, SAVINGS_ENV = (variable for variable, _ in SIDE_STORE_ENVS)
@@ -233,59 +228,6 @@ class AFailedPreflightChoosesNothing(unittest.TestCase):
                     self.assertIn("not reachable", output)
                     self.assertNotIn("reviewer database", output)
                     self.assertEqual(sorted(temp.iterdir()), [], "a failed preflight left a folder in the temp folder")
-
-
-class TheRunnerSetsItForEveryScriptItStarts(tl.Folder):
-    """`run_live_tests.main` with the scripts stubbed out: what matters is the environment each would be started with."""
-
-    def setUp(self):
-        super().setUp()
-        patcher = mock.patch.dict(os.environ)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        for variable in ALL_ENVS:
-            os.environ.pop(variable, None)
-
-    def run_runner(self) -> tuple:
-        tl.write_config(self.dir, "one", ["verifier"])
-        tl.write_config(self.dir, "two", ["verifier"])
-        seen: list = []
-
-        def run_script(config, runs, timeout, log, env):
-            seen.append(tuple(env.get(variable) for variable in ALL_ENVS))
-            return 0, "loaded before: ['x']\nloaded after:  ['x']\n"
-
-        out = io.StringIO()
-        with (mock.patch.object(rlt, "CONFIGS", self.dir), mock.patch.object(rlt, "lmstudio_models", lambda url: {"some-model"}),
-              mock.patch.object(rlt, "run_script", run_script), contextlib.redirect_stdout(out)):
-            rlt.main(["--skip-checks"])
-        return seen, out.getvalue()
-
-    def test_every_config_gets_the_same_throwaway_databases_under_the_temp_folder(self):
-        seen, out = self.run_runner()
-        self.assertEqual(len(seen), 2)
-        self.assertEqual(seen[0], seen[1])
-        reviewer, metrics, savings = (Path(p) for p in seen[0])
-        self.addCleanup(shutil.rmtree, reviewer.parent, True)
-        self.assertEqual(reviewer.parent.parent, Path(tempfile.gettempdir()))
-        self.assertEqual((metrics.parent, savings.parent), (reviewer.parent, reviewer.parent))
-        self.assertIn(f"reviewer database: {reviewer}", out)
-
-    def test_a_callers_path_reaches_every_script_unchanged(self):
-        mine = str(self.dir / "mine.db")
-        os.environ[REVIEWER_DB_ENV] = mine
-        seen, _ = self.run_runner()
-        self.assertEqual(seen, [(mine, None, None)] * 2)
-
-    def test_a_run_that_cannot_start_chooses_no_database(self):
-        tl.write_config(self.dir, "one", ["verifier"])
-        with (mock.patch.object(rlt, "CONFIGS", self.dir), mock.patch.object(rlt, "lmstudio_models", lambda url: None),
-              contextlib.redirect_stdout(io.StringIO()) as out):
-            code = rlt.main(["--skip-checks"])
-        self.assertEqual(code, rlt.EXIT_NOT_RUN)
-        self.assertNotIn("reviewer database", out.getvalue())
-        for variable in ALL_ENVS:
-            self.assertNotIn(variable, os.environ)
 
 
 if __name__ == "__main__":

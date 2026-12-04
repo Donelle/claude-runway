@@ -1,2 +1,28 @@
-{"stages": ["verifier"], "reviewers": [
- {"name": "verifier", "model": "deepseek-r1-distill-qwen-7b@4bit", "prompt": "You confirm a reported defect with a concrete failing input, or reject it.", "active": true, "type": ["verifier"], "loadOnDemand": true, "contextLength": 8192}]}
+{
+  "stages": [
+    "verifier"
+  ],
+  "reviewers": [
+    {
+      "name": "verifier",
+      "model": "deepseek-r1-distill-qwen-7b@4bit",
+      "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 8192
+    }
+  ],
+  "testing": {
+    "changes": [
+      "change-1",
+      "change-2",
+      "change-3",
+      "change-4",
+      "change-6"
+    ],
+    "callerModel": "google/gemma-4-12b"
+  }
+}

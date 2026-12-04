@@ -8,6 +8,11 @@ stages to run (left out: every stage an active reviewer has), and `testing`:
 `callerModel`, the model Pi calls the review tool with, is required. The rest default to every change in the answer key,
 1 run and 1 session at a time. The memory budget belongs to the machine, so it is not a setting here.
 
+A config with NO REASONING STAGE runs its first stage on fixed findings: `findings/<stage>/<change>.json`, in the review
+tool's findings-file format and with nothing in it that says which finding is right. Its changes default to the ones
+that have such a file. For a verifier run, `findings/expected.json` says which findings grounding has to drop (a wrong
+quote); it is read here, on the host, and a session is given only a copy of the one findings file.
+
 The reviewers are read the way the Pi driver reads them, which refuses what a container would not have (`translator`,
 `definitionFile`, a `promptFile` that must not be copied into it). `testing` and `stages` never reach a session.
 
@@ -21,7 +26,7 @@ import json
 import os
 import stat
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional
 
@@ -39,7 +44,12 @@ import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMiss
 import orchestrator_pipeline as pipeline  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
 from codebase_reviewer_config_lib import ROLES, ConfigError, read_settings, validate_reviewers  # noqa: E402
+from reasoning_reviewer_lib import ReviewError  # noqa: E402
+from reviewer_files_lib import read_findings_file  # noqa: E402
+from verifier_reviewer_lib import flatten  # noqa: E402
 
+FINDINGS = HERE / "findings"
+EXPECTED_FILE = "expected.json"
 BASELINES_SUFFIX = ".baselines.json"
 REVIEWER_KEYS = ("reviewers", "rubric")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
@@ -69,6 +79,10 @@ class LiveTest:
     runs: int
     caller: str
     max_running: int
+    # Only for a run with no reasoning stage: for each change, the `FindingsInput` its reviews start from, and (verifier
+    # first) the claims grounding has to drop.
+    supplied: Mapping = field(default_factory=dict)
+    must_drop: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -205,8 +219,50 @@ def _first_active_role(data: dict) -> str:
     return ROLES[0]
 
 
-def load(path: Path, *, answer_key: Optional[Path] = None) -> LiveTest:
-    """The live test of the config at `path`. Raises NotRunnable with every reason that can be found."""
+def _fixed_findings(folder: Path, stage: str, changes: tuple, problems: list) -> dict:
+    """`{change: FindingsInput}` read from `folder/<stage>/<change>.json` with the review tool's own reader."""
+    found = {}
+    for change in changes:
+        path = folder / stage / f"{change}.json"
+        try:
+            given = read_findings_file(str(path), stage)
+        except ReviewError as exc:
+            problems.append(f"fixed findings for {change}: {exc}")
+            continue
+        if not given.findings:
+            problems.append(f"fixed findings for {change}: {path} holds no findings")
+            continue
+        found[change] = given
+    return found
+
+
+def _must_drop(folder: Path, supplied: Mapping, problems: list) -> dict:
+    """`{change: claims}` from the expectations file, for the changes of a verifier run. A claim it names that the
+    change's findings do not hold is a problem: the check on it could never pass."""
+    path = folder / EXPECTED_FILE
+    try:
+        listed = json.loads(path.read_text(encoding="utf-8"))["verifier"]
+        if not isinstance(listed, dict) or not all(
+                isinstance(claims, list) and all(isinstance(claim, str) for claim in claims) for claims in listed.values()):
+            raise ValueError("'verifier' must map each change to a list of claims")
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        problems.append(f"cannot read {path} ({type(exc).__name__}: {exc})")
+        return {}
+    wanted = {}
+    for change, given in supplied.items():
+        claims = tuple(listed.get(change, ()))
+        held = {unit.claim for finding in given.findings for unit in flatten(finding)}
+        for claim in claims:
+            if claim not in held:
+                problems.append(f"{path}: the findings of {change} hold no claim {claim!r}")
+        wanted[change] = claims
+    return wanted
+
+
+def load(path: Path, *, answer_key: Optional[Path] = None, findings_dir: Optional[Path] = None,
+         runs: Optional[int] = None) -> LiveTest:
+    """The live test of the config at `path`. Raises NotRunnable with every reason that can be found. `runs`, when
+    given, replaces the config's `testing.runs`."""
     path = Path(path).resolve()
     data = _read(path)
     problems: list = []
@@ -218,7 +274,8 @@ def load(path: Path, *, answer_key: Optional[Path] = None) -> LiveTest:
         known = tuple(tag.tag_id for tag in scoring.load_answer_key(answer_key))
     except scoring.LiveMetadataError as exc:
         raise NotRunnable([*problems, str(exc)]) from exc
-    changes, runs, caller, max_running = _testing(data, known, problems)
+    changes, config_runs, caller, max_running = _testing(data, known, problems)
+    runs = config_runs if runs is None else runs
     written = _written_stages(data, problems)
 
     doc: Optional[dict] = None
@@ -234,16 +291,28 @@ def load(path: Path, *, answer_key: Optional[Path] = None) -> LiveTest:
         for role in stages:
             if role not in active:
                 problems.append(f"stage {role!r} is selected, but no active reviewer has that type")
-    # Said whatever else is wrong, as long as the stages are known.
+    supplied: dict = {}
+    must_drop: dict = {}
+    # Read whatever else is wrong, as long as the stages are known.
     if stages and "reasoning" not in stages:
-        problems.append("no reasoning stage: starting from fixed findings is not built yet")
+        folder = Path(findings_dir) if findings_dir is not None else FINDINGS
+        testing = data.get("testing")
+        if not isinstance(testing, dict) or "changes" not in testing:
+            # `isfile` and not a listing: only changes of the answer key can be reviewed.
+            changes = tuple(change for change in known if os.path.isfile(folder / stages[0] / f"{change}.json"))
+            if not changes:
+                problems.append(f"no reasoning stage, and there are no fixed findings for a {stages[0]} run in "
+                                f"{folder / stages[0]}")
+        supplied = _fixed_findings(folder, stages[0], tuple(c for c in changes if c in known), problems)
+        if stages[0] == "verifier" and supplied:
+            must_drop = _must_drop(folder, supplied, problems)
     longest = f"{'x' * LONGEST_RUN_FOLDER_NAME}-{max(changes, key=len, default='')}-r{runs}"
     too_long = _review_id_problem(longest)
     if too_long:
         problems.append(f"its review IDs could be refused: {too_long}")
     if problems or doc is None:
         raise NotRunnable(problems)
-    return LiveTest(path.stem, path, stages, doc, changes, runs, caller, max_running)
+    return LiveTest(path.stem, path, stages, doc, changes, runs, caller, max_running, supplied, must_drop)
 
 
 def remembering(estimator: Callable) -> Callable:

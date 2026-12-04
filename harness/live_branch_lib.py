@@ -5,7 +5,7 @@ changes on the `harness-live-tests` branch (tags `harness-live-tests/change-N` o
 The answer key is deliberately not on that branch (a model must not be able to grep it), so for these runners it lives in the
 config's `<config>.baselines.json`, in `metadata.tags`: for each tag, the bugs and decoys a run is scored against. See
 `harness/README.md`, "A real repository with seeded bugs", for the same key in a table for people. The same key, once, is
-`harness/live-tests/answer_key.json`, which the Pi scorer reads; the sidecar copies go when these runners do.
+`harness/live-tests/answer_key.json`, which the Pi scorer and the orchestrator read.
 
 The answer key's data model and parser, the scoring rules (a finding near a bug's line is a hit, at a decoy's line a false
 positive, on a clean tag a false positive, anything else UNSCORED and never counted against a model), the per-evidence-kind
@@ -41,7 +41,7 @@ from live_scoring_lib import (  # noqa: F401
 )
 
 BASELINES_SUFFIX = ".baselines.json"
-# Printed by live_all_reviewers.py around its two reports when a verifier runs; `run_live_tests.py` reads the bars from after the second.
+# Printed by live_all_reviewers.py around its two reports when a verifier runs.
 # Not `===== before verification`: that is the synthetic marker, and a substring search for it must not find these.
 LIVE_BEFORE_MARK = "===== live before verification"
 LIVE_AFTER_MARK = "===== live after verification (everything not rejected)"
@@ -139,14 +139,14 @@ def format_tag(tag: LiveTag, scores: list) -> str:
 def _num(value: float) -> str:
     """`value` as text that reads back as the same float: `1`, `0.5`, but `0.3333333333333333` and not `0.333333`.
 
-    These numbers are printed and then read back by `run_live_tests.py` to be compared with a bar, so a display rounding
-    (`:g` keeps 6 digits) would make a run that exactly meets a bar of one third fail it."""
+    These numbers are compared with bars, so a display rounding (`:g` keeps 6 digits) would make a run that exactly
+    meets a bar of one third read as failing it."""
     short = f"{value:g}"
     return short if float(short) == value else repr(value)
 
 
 def summary_lines(tags: tuple, scores_by_tag: dict) -> list:
-    """The lines `run_live_tests.py` reads (`LIVE_KIND_LINE`, `LIVE_CLEAN_LINE`): per evidence kind, then the clean control and unscored."""
+    """A line per evidence kind, then one for the clean control and the unscored findings."""
     runs = len(next(iter(scores_by_tag.values()))) if scores_by_tag else 0
     lines = []
     for kind, (bugs, found, decoys, alarms) in kind_totals(tags, scores_by_tag).items():

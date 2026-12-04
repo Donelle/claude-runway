@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "file": "libs/credential_redaction_lib.py",
+      "line_start": 175,
+      "line_end": 177,
+      "class": "uncategorized",
+      "claim": "Redaction now runs after the text is cut to max_chars, so a secret that straddles the cut survives as a fragment.",
+      "failing_input": "a text whose token starts just before max_chars and ends after it",
+      "quote": "text = text[:max_chars].rstrip() + \"...\"\n    text, _ = redact_credentials(text)",
+      "reviewers": ["fixture"]
+    },
+    {
+      "file": "libs/local_compress_lib.py",
+      "line_start": 1023,
+      "line_end": 1023,
+      "class": "uncategorized",
+      "claim": "credential_spans returns (start, end) tuples, not match objects, so .group raises AttributeError.",
+      "failing_input": "credential_token_count on a text that holds a credential",
+      "quote": "return len({m.group(0) for m in credential_spans(text)})",
+      "reviewers": ["fixture"]
+    }
+  ]
+}
