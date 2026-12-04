@@ -200,5 +200,6 @@ Each session writes its own record into one database, `logs/db/codebase-reviewer
 separate from the real one under `~/.claude`). The report says whether every session's record is there. See
 [../pi/README.md](../pi/README.md).
 
-The unit tests of all this are in `tests/test_harness_orchestrator_*.py` (`.venv/bin/python -m unittest discover -s tests`);
+The unit tests of all this are in `tests/test_harness_orchestrator_*.py` and, for the scoring, `tests/test_harness_live_scoring.py`
+(`.venv/bin/python -m unittest discover -s tests`);
 they need no LM Studio, Docker or network.

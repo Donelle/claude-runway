@@ -236,7 +236,7 @@ def nearest_anchor(finding, anchors: dict, taken: frozenset = frozenset()) -> Op
     not be credited to whichever happens to come first, or an exact hit on the second reads as a miss.
 
     When several anchors are equally near, the first listed wins, EXCEPT among anchors at the very same file and
-    line as that first one (two Copilot comments on one line): there, one not yet credited in `taken` is preferred,
+    line as that first one (two bugs or decoys on one line): there, one not yet credited in `taken` is preferred,
     so two claims at that line are matched one to one. Anchors merely at the same distance from a wide range are
     different places, and a claim there must not be credited with one it did not report."""
     gaps = {anchor_id: finding_distance(finding, file, line) for anchor_id, (file, line) in anchors.items()}

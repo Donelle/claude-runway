@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Run Pi (the coding agent) in a throwaway Docker container against the codebase-reviewer's MCP server, with caps.
 
-Why this exists: the harness scripts call the reviewer's libraries directly, so they never exercise the path an agent
-takes: finding the `review` tool over MCP and calling it. This does, with Pi as the agent, and it keeps the whole run in a
+Why this exists: calling the reviewer's libraries directly never exercises the path an agent takes: finding the `review`
+tool over MCP and calling it. This does, with Pi as the agent, and it keeps the whole run in a
 container: it never sees `~/.claude` or `~/.pi`, and the only thing of the host checkout it can write is the harness database
 folder (`harness/live-tests/logs/db/`, ignored by Git). On the host the driver itself writes a temporary scratch folder that
 it deletes, that database when it is missing, and the `--log` file, which is refused under `~/.claude` and `~/.pi` and never

@@ -1518,7 +1518,7 @@ class ChangeInTheSummaryTests(unittest.TestCase):
         self.assertEqual((score.change, len(score.clean_false_alarms), score.found, score.missed), ("change-5", 1, [], []))
 
 
-class NeitherCasesNorHarnessLibTests(unittest.TestCase):
+class FreshInterpreterTests(unittest.TestCase):
     def test_the_driver_and_the_scorer_run_in_a_new_interpreter(self):
         # In a new interpreter: nothing the other harness tests imported can hide a missing import. A dry run goes through every
         # step before docker, including building the repository from the tags; scoring goes through the key.
@@ -2029,6 +2029,10 @@ class PromptFileTests(unittest.TestCase):
 
     def problem(self, path: Path):
         return d.prompt_file_problem(path, self.home, (self.root,))
+
+    def test_the_live_tests_prompts_folder_is_the_only_one_of_a_checkout(self):
+        # Pinned: each folder added here is one more place a container can be given a file from.
+        self.assertEqual(d.PROMPT_SUBDIRS, (("harness", "live-tests", "prompts"),))
 
     def test_a_markdown_file_in_a_prompt_folder_or_outside_the_checkout_is_allowed(self):
         for path in (self.file("harness/live-tests/prompts/a.md"),
