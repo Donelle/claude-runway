@@ -50,6 +50,6 @@
       "change-6"
     ],
     "runs": 2,
-    "callerModel": "google/gemma-4-e4b"
+    "callerModel": "google/gemma-4-12b"
   }
 }

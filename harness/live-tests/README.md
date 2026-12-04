@@ -67,11 +67,15 @@ is installed, so name the build in the config's file name.
 
 ## The configs that ship
 
-Every one names its changes and its calling model. The calling model is `google/gemma-4-e4b` for the MLX configs and
-`google/gemma-4-12b` for the GGUF ones and for the two named `-caller-gemma-12b`. **Never load a model of 14B or larger
-on the MacBook;** the limit does not apply to the Windows desktop. In the recorded runs `gemma-4-e4b` failed Pi's argument
-check on its first call and succeeded on the retry in most of them (`../pi/README.md`), so a Mac run may occasionally end
-incomplete.
+Every one names its changes and its calling model, which is `google/gemma-4-12b` for all of them. **Never load a model
+of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop. One id covers both builds of that
+model: LM Studio serves the build that is installed and, with both installed, the selected variant (`lms ls
+google/gemma-4-12b` lists them). The Mac runs below used the 4-bit MLX build.
+
+The MLX configs called `google/gemma-4-e4b` before. With it, one `classifier-mlx-qwen-7b-4bit` run on the Mac had 5 of
+10 reviews usable: in the other 5 no `review` call succeeded. With `google/gemma-4-12b` one run of the same config had 9
+of 10, and the tenth was refused for invalid parameters, so a run may still end incomplete. That is one run each, and no
+other MLX config has been run since the change.
 
 | Config | Stages | Reviewer models | Changes | Runs on |
 | :--- | :--- | :--- | :--- | :--- |
