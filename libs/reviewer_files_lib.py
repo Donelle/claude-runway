@@ -31,13 +31,14 @@ Standard library only, apart from the sibling libs.
 
 import json
 import os
+import stat
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Sequence
 
 from classifier_reviewer_lib import Classification, ClassificationReview, Rating
-from codebase_reviewer_config_lib import ConfigError
+from codebase_reviewer_config_lib import ConfigError, stat_if_present
 from reasoning_reviewer_lib import Alternate, Finding, FindingGroup, ReasoningReview, ReplyCount, ReviewError
 from verifier_reviewer_lib import CONFIRMED, DISPUTED, REJECTED, UNCHECKED, Decision, VerificationReview
 
@@ -258,12 +259,12 @@ def _read_json(path: Path) -> object:
     (not a pipe or a device, which could never end) and at most `MAX_FINDINGS_FILE_BYTES` of it."""
     shown = str(path)
     try:
-        regular = path.is_file()
+        found = stat_if_present(path)
     except OSError as exc:
-        # `is_file` answers False only for a path that is not there. A folder the server may not enter, or a name too long to exist,
-        # raises, and a path a model named can be either: that is an `Error:` for the model, not a crash.
+        # A folder the server may not enter, or a name too long to exist. A path a model named can be either: that is an `Error:`
+        # for the model that says why, not a crash and not "not a file".
         raise ReviewError(f"findings_file {shown!r} cannot be read ({exc.strerror or type(exc).__name__})") from exc
-    if not regular:
+    if found is None or not stat.S_ISREG(found.st_mode):
         raise ReviewError(f"findings_file {shown!r} is not a file")
     try:
         with open(path, "rb") as handle:

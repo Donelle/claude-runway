@@ -257,12 +257,30 @@ class ReadFindingsFile(InTempDir):
                 self.assertIn(repr(path), str(caught.exception))
 
     def test_a_name_too_long_to_exist_is_an_error_not_a_crash(self):
-        # `Path.is_file` raises for this (it answers False only for "not there"), and a model can name any string.
+        # `stat` raises for this, and a model can name any string.
         for path in (str(self.dir / ("x" * 300)), "/" + "/".join(["d" * 200] * 40)):
             with self.subTest(length=len(path)):
                 with self.assertRaises(ReviewError) as caught:
                     files.read_findings_file(path, "verifier")
                 self.assertIn(repr(path), str(caught.exception))
+                if os.name != "nt":  # Windows reports such a name as invalid, which counts as not there
+                    self.assertIn("cannot be read", str(caught.exception))
+
+    def test_a_path_that_cannot_name_a_file_is_not_a_file(self):
+        (self.dir / "plain").write_text("x", encoding="utf-8")
+        for path in (str(self.dir / "plain" / "findings.json"), str(self.dir / "nul\0byte.json")):
+            with self.subTest(path=path):
+                with self.assertRaises(ReviewError) as caught:
+                    files.read_findings_file(path, "verifier")
+                self.assertIn("is not a file", str(caught.exception))
+
+    @unittest.skipIf(os.name == "nt", "needs symlinks without extra privileges")
+    def test_a_symlink_loop_is_not_a_file(self):
+        loop = self.dir / "loop"
+        loop.symlink_to(loop)
+        with self.assertRaises(ReviewError) as caught:
+            files.read_findings_file(str(loop), "verifier")
+        self.assertIn("is not a file", str(caught.exception))
 
     @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions and a non-root user")
     def test_a_file_in_a_folder_the_server_may_not_enter_is_an_error_not_a_crash(self):

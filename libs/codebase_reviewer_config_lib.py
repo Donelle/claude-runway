@@ -66,8 +66,10 @@ requests are exactly what they were. `contextShare` (optional, above 0 and at mo
 reviewer's room that the looked-up text may fill across all the loop's rounds; it is ignored without `tools`.
 """
 
+import errno
 import json
 import os
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional, Union
@@ -597,6 +599,27 @@ def _describe(exc: BaseException) -> str:
     return getattr(exc, "strerror", None) or str(exc) or type(exc).__name__
 
 
+# What `stat` raises for a path that no file can be at: not there, a file in the middle of it, a symlink loop, and macOS's EBADF;
+# then Windows' "drive not ready", "invalid name" and "cannot resolve". Python 3.12's `Path.is_file` answers False for these.
+_NOT_THERE_ERRNOS = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
+_NOT_THERE_WINERRORS = (21, 123, 1921)
+
+
+def stat_if_present(path: Path) -> Optional[os.stat_result]:
+    """`path.stat()`, or None when no file can be at `path`. Any other `OSError` (a folder that may not be entered, a name too long
+    to exist) is raised, so the caller can say why the file cannot be read.
+
+    `Path.exists` and `Path.is_file` cannot be used for that: from Python 3.14 they answer False for every `OSError`."""
+    try:
+        return path.stat()
+    except ValueError:  # a null byte in the name
+        return None
+    except OSError as exc:
+        if exc.errno in _NOT_THERE_ERRNOS or getattr(exc, "winerror", None) in _NOT_THERE_WINERRORS:
+            return None
+        raise
+
+
 def _resolve_path(raw: str, base_dir: Path) -> Path:
     expanded = Path(os.path.expanduser(raw.strip()))
     return expanded if expanded.is_absolute() else base_dir / expanded
@@ -659,9 +682,10 @@ def load_reviewers_file(path: Optional[str], *, base_dir: Union[str, Path, None]
     resolved = _resolve_path(path, base)
     shown = str(resolved)
     try:
-        if not resolved.exists():
+        found = stat_if_present(resolved)
+        if found is None:
             raise ConfigError(_format_problems(shown, "does not exist", ["no file at that path"]), ["no file at that path"])
-        if not resolved.is_file():
+        if not stat.S_ISREG(found.st_mode):
             raise ConfigError(_format_problems(shown, "is not a file", ["that path is not a regular file"]), ["that path is not a regular file"])
         text = resolved.read_text(encoding="utf-8")
     except ConfigError:
