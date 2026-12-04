@@ -658,6 +658,18 @@ class ReplyFormatAndTranslator(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertTrue(any("'translator' must be a non-empty path" in p for p in self._problems_for(translator=value)))
 
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions and a non-root user")
+    def test_a_translator_that_may_not_be_looked_at_is_a_problem_not_a_crash(self):
+        locked = self.dir / "locked"
+        locked.mkdir()
+        (locked / "tr.py").write_text("", encoding="utf-8")
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o700)
+        for value, reason in (("locked/tr.py", "Permission denied"), ("x" * 300, "File name too long")):
+            with self.subTest(reason=reason):
+                problems = self._problems_for(translator=value)
+                self.assertTrue(any("'translator'" in p and f"cannot be read ({reason})" in p for p in problems), problems)
+
     @unittest.skipIf(os.name == "nt", "the executable bit means nothing on Windows")
     def test_a_script_that_is_not_python_has_to_be_executable(self):
         script = self.dir / "convert"

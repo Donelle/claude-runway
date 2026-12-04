@@ -481,7 +481,12 @@ def _validate_translator(raw: dict, base_dir: Path, where: str, problems: list) 
         problems.append(f"{where}: 'translator' must be a non-empty path string (got {value!r})")
         return None
     resolved = _resolve_path(value, base_dir)
-    if not resolved.is_file():
+    try:
+        found = stat_if_present(resolved)
+    except OSError as exc:
+        problems.append(f"{where}: 'translator' {str(resolved)!r} cannot be read ({_describe(exc)})")
+        return None
+    if found is None or not stat.S_ISREG(found.st_mode):
         problems.append(f"{where}: 'translator' {str(resolved)!r} is not a file")
         return None
     needs_exec = resolved.suffix.lower() != ".py" and os.name != "nt"
@@ -869,6 +874,7 @@ __all__ = [
     "load_reviewers_file",
     "load_prompt",
     "load_definition",
+    "stat_if_present",
     "describe_config",
     "advisories",
 ]
