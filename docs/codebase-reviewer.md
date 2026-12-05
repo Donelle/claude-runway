@@ -87,7 +87,7 @@ Stages run in order: every reasoning reviewer, then every verifier, then every c
 
 ## Running a review
 
-`review` is one tool for every kind of review: `type` picks it and `params` is a dict of that type's arguments. Call it with an empty `params` to see a type's keys, defaults and an example. A bad type, an unknown or missing key and a wrong value come back as one `Error:` listing every problem.
+`review` is one tool for every kind of review: `type` picks it and `params` is a dict of that type's arguments. Call it with an empty `params` to see a type's keys, defaults and an example. A bad type, an unknown or missing key and a wrong value come back as one `Error:` listing every problem. One exception: a `type` repeated inside `params` is ignored when it matches the outer `type`, because some calling models add it; one that differs is refused as an unknown key.
 
 `review(type="reasoning", params={"repo_path": "/path/to/repo", "base_ref": "origin/main"})` runs every active `reasoning` reviewer over the diff `base_ref...head_ref` and returns all of their findings. The diff and files are read on the server; only the findings come back to the caller.
 

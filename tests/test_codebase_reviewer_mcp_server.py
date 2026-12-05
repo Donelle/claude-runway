@@ -348,6 +348,27 @@ class ReviewTool(unittest.TestCase):
         self.assertIn("'head_ref' must not be blank", out)
         self.assertIn("6 problems", out)
 
+    def test_a_type_repeated_inside_params_is_ignored_when_it_matches(self):
+        for review_type in ("reasoning", "verifier", "classifier"):
+            with self.subTest(review_type=review_type), self._env():
+                params = {"type": review_type, "repo_path": str(self.dir), "base_ref": "main"}
+                out = self.mod.review(review_type, params)
+                # Past params validation: the next thing checked is the reviewers file.
+                self.assertIn("REVIEWERS_FILE is not set", out)
+                self.assertNotIn("unknown key", out)
+                self.assertEqual(params["type"], review_type)  # the caller's dict is left alone
+
+    def test_a_type_inside_params_that_differs_is_still_refused(self):
+        for repeated in ("verifier", "Reasoning", "", None):
+            with self.subTest(repeated=repeated):
+                out = self.mod.review("reasoning", {"type": repeated, "repo_path": "r", "base_ref": "main"})
+                self.assertIn("unknown key 'type'", out)
+
+    def test_params_holding_only_a_matching_type_returns_the_help(self):
+        out = self.mod.review("reasoning", {"type": "reasoning"})
+        self.assertFalse(out.startswith("Error:"))
+        self.assertIn("review type 'reasoning'", out)
+
     def test_params_that_is_not_an_object_is_an_error(self):
         self.assertIn("params must be an object", self.mod.review("reasoning", ["repo_path"]))  # type: ignore[arg-type]
 

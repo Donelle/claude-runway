@@ -493,6 +493,10 @@ def review(type: str, params: Optional[dict] = None) -> str:
     raw = params if params is not None else {}
     if not isinstance(raw, dict):
         return f"Error: params must be an object (got {raw.__class__.__name__}); review(type={type!r}, params={{}}) shows its keys"
+    # Some calling models repeat `type` inside params and do not recover from the refusal. A repeat that says
+    # the same thing is dropped; one that says anything else stays, and is refused as an unknown key.
+    if raw.get("type") == type:
+        raw = {key: value for key, value in raw.items() if key != "type"}
     if not raw and any(p.required for p in review_type.params):
         return review_help(type, review_type)
     values, problems = validate_params(review_type, raw)
