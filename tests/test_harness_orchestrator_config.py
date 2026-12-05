@@ -128,6 +128,10 @@ class CallerPromptTests(Base):
         test = self.load(self.with_prompt("../prompts/c.md"), "configs/mine.json")
         self.assertEqual((test.caller_prompt_file, test.caller_prompt), ("../prompts/c.md", self.TEXT))
 
+    def test_crlf_line_ends_are_read_as_lf(self):
+        (self.root / "c.md").write_bytes(b"type {type}\r\nparams {params}\r\n")
+        self.assertEqual(self.load(self.with_prompt("c.md")).caller_prompt, "type {type}\nparams {params}\n")
+
     def test_both_placeholders_are_required(self):
         for text, missing in (("type {type}", "{params}"), ("params {params}", "{type}")):
             with self.subTest(missing=missing):

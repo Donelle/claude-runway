@@ -218,7 +218,9 @@ def _caller_prompt(data: dict, folder: Path, problems: list) -> tuple:
             return "", ""
         with open(source, "rb") as handle:
             raw = handle.read(MAX_CALLER_PROMPT_BYTES + 1)
-        text = raw.decode("utf-8")
+        # A Windows checkout can hold the file with CRLF line ends. The model must be told the same bytes on every machine,
+        # and the report's hash of the text must name the wording, not the checkout.
+        text = raw.decode("utf-8").replace("\r\n", "\n")
     except (OSError, ValueError, RuntimeError) as exc:  # RuntimeError: a symlink that loops, before Python 3.13
         problems.append(f"{label} cannot be read ({type(exc).__name__}: {exc})")
         return "", ""
