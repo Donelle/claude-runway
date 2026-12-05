@@ -92,6 +92,8 @@ other MLX config has been run since the change.
 
 | Config | Stages | Reviewer models | Changes | Runs on |
 | :--- | :--- | :--- | :--- | :--- |
+| `reasoning-gguf-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | all | any platform |
+| `reasoning-gguf-qwen-7b-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | all | any platform |
 | `reasoning-gguf-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (Q4_K_S GGUF) | all | any platform |
 | `reasoning-mlx-qwen-7b-4bit` | reasoning | `qwen2.5-coder-7b-instruct-mlx` | 6 | Apple Silicon |
 | `reasoning-mlx-qwen-7b-4bit-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | 6 | Apple Silicon |

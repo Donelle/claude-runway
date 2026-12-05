@@ -1,0 +1,31 @@
+{
+  "stages": [
+    "reasoning"
+  ],
+  "reviewers": [
+    {
+      "name": "general",
+      "model": "qwen2.5-coder-7b-instruct",
+      "promptFile": "../prompts/reasoning-lines.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 8192,
+      "replyFormat": "lines"
+    }
+  ],
+  "testing": {
+    "changes": [
+      "change-1",
+      "change-2",
+      "change-3",
+      "change-4",
+      "change-5",
+      "change-6"
+    ],
+    "runs": 3,
+    "callerModel": "google/gemma-4-12b"
+  }
+}
