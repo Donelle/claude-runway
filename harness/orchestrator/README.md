@@ -145,8 +145,10 @@ terminal you use, run:
 ```powershell
 $py = ".venv\Scripts\python.exe"
 $orch = "harness\live-tests\orchestrate.py"
-$cfg = "pipeline-gguf-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b"
+$cfg = "pipeline-gguf-all-01"
 ```
+
+The config reviews six changes 3 times each, so the `run` commands below give `--runs 1` to keep the checks short.
 
 | Step | Command | What to see |
 | :-- | :-- | :-- |
@@ -174,7 +176,7 @@ fetches the `harness-live-tests` tags if they are missing and creates the harnes
 ### 1. Budget and plan preview
 
 ```powershell
-& $py $orch run $cfg --plan-only
+& $py $orch run $cfg --runs 1 --plan-only
 $LASTEXITCODE
 lms ps
 ```
@@ -192,7 +194,7 @@ Not one of the required checks. It shows that the setup works, so that a setup p
 `stop`.
 
 ```powershell
-& $py $orch run $cfg
+& $py $orch run $cfg --runs 1
 $LASTEXITCODE
 lms ps
 ```
@@ -243,7 +245,7 @@ while (-not (docker ps -q --filter name=claude-runway-pi- --filter status=runnin
 
 An attempt counts only if:
 - `a stop was asked for` comes **after** a session's `started` line and **before** that session's own ending line;
-- that session's record, `findings\change-6\run-1\sessions\<stage>-01-<reviewer>.json` in the run's folder, has
+- that session's record, `findings\<change>\run-1\sessions\<stage>-01-<reviewer>.json` in the run's folder, has
   `result.elapsed_seconds` **above 0**. `0.0` means it never ran; and
 - its container was seen running (by the command above, or `docker ps`) before the stop.
 
@@ -259,7 +261,7 @@ still working, before it calls the review tool; the record's `tool_calls` says w
    while (-not (docker ps -q --filter name=claude-runway-pi- --filter status=running)) { Start-Sleep -Milliseconds 200 }; Start-Sleep 2; & $py $orch stop
    ```
 
-2. In terminal A: `& $py $orch run $cfg`
+2. In terminal A: `& $py $orch run $cfg --runs 1`
 3. Press Enter in B once A has started. B waits by itself.
 4. When both have ended, run `$LASTEXITCODE` in each, then check the cleanup.
 
@@ -292,7 +294,7 @@ Press the keys yourself: the real keypress is what is being checked. Do not pipe
    while (-not (docker ps -q --filter name=claude-runway-pi- --filter status=running)) { Start-Sleep -Milliseconds 200 }; Start-Sleep 1; [console]::Beep(1000,600); Write-Host "PRESS CTRL+C IN THE RUN WINDOW NOW" -ForegroundColor Yellow
    ```
 
-2. In terminal A: `& $py $orch run $cfg`
+2. In terminal A: `& $py $orch run $cfg --runs 1`
 3. At the cue, click into A and press **Ctrl+C once**.
 4. When it has ended, run `$LASTEXITCODE`, then check the cleanup. The attempt counts by the rules above (what you see
    in the cue stands for the container).

@@ -173,7 +173,7 @@ The reviewer builds above are MLX, so they need Apple Silicon. These two GGUF bu
 | Build | LM Studio id | Source | Size | `lines` readable | Bugs found of 38 | False alarms per run | Config |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
 | Seed-Coder-8B-Instruct Q4_K_S | `seed-coder-8b-instruct` | `unsloth/Seed-Coder-8B-Instruct-GGUF` | 4.84 GB | 44 of 44 | 24 | 32 | `reasoning-gguf-seed-coder-8b` |
-| Llama-3.2-3B-Instruct Q4_K_S | `bartowski/llama-3.2-3b-instruct` | `bartowski/Llama-3.2-3B-Instruct-GGUF` | 1.93 GB | 44 of 44 | 15 | 11 | `reasoning-gguf-llama-3.2-3b` |
+| Llama-3.2-3B-Instruct Q4_K_S | `bartowski/llama-3.2-3b-instruct` | `bartowski/Llama-3.2-3B-Instruct-GGUF` | 1.93 GB | 44 of 44 | 15 | 11 | none |
 
 On `lines`, Seed-Coder-8B found the most bugs of any build measured and raised the most false alarms (the Qwen2.5-Coder-7B MLX builds found 13 with 5). The Llama-3.2-3B GGUF's `json` route was not reliable (62% readable), so use `lines`. The Qwen2.5-Coder-14B Q4_K_M GGUF is measured as a classifier, in the next section.
 

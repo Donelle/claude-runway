@@ -431,14 +431,16 @@ class RepositoryConfigTests(unittest.TestCase):
 
     def test_there_is_a_gguf_config_for_every_kind_of_run(self):
         stages = {configs.load(path).stages for path in configs.discover() if "-gguf-" in path.name}
-        self.assertEqual(stages, {("reasoning",), ("verifier",), ("classifier",), STAGES})
+        self.assertEqual(stages, {("reasoning",), ("verifier",), ("classifier",), ("reasoning", "verifier"),
+                                  ("verifier", "classifier"), STAGES})
 
-    def test_a_classifier_config_runs_twice_so_that_its_averages_can_be_compared(self):
+    def test_a_classifier_config_runs_more_than_once_so_that_its_averages_can_be_compared(self):
+        # With no reasoning stage the classifiers start from fixed findings, so their averages are compared between runs.
         for path in configs.discover():
             test = configs.load(path)
-            if test.stages == ("classifier",):
+            if "classifier" in test.stages and "reasoning" not in test.stages:
                 with self.subTest(config=path.name):
-                    self.assertEqual(test.runs, 2)
+                    self.assertGreaterEqual(test.runs, 2)
 
 
 class RepositoryFindingsTests(unittest.TestCase):

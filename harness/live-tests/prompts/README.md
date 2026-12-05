@@ -72,7 +72,7 @@ The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF r
 | Config | LM Studio id | Source (`path`) | Format | Quant | Size |
 |---|---|---|---|---|---|
 | `reasoning-gguf-seed-coder-8b` | `seed-coder-8b-instruct` | `unsloth/Seed-Coder-8B-Instruct-GGUF` (`Seed-Coder-8B-Instruct-Q4_K_S.gguf`) | GGUF | Q4_K_S | 4.84 GB |
-| `reasoning-gguf-llama-3.2-3b` | `bartowski/llama-3.2-3b-instruct` | `bartowski/Llama-3.2-3B-Instruct-GGUF` (`Llama-3.2-3B-Instruct-Q4_K_S.gguf`) | GGUF | Q4_K_S | 1.93 GB |
+| none | `bartowski/llama-3.2-3b-instruct` | `bartowski/Llama-3.2-3B-Instruct-GGUF` (`Llama-3.2-3B-Instruct-Q4_K_S.gguf`) | GGUF | Q4_K_S | 1.93 GB |
 
 **Verifier builds.** The two DeepSeek-Qwen verifier configs were measured on MLX builds (Apple Silicon only) and the DeepSeek-Llama one on a GGUF build (any platform), as confirmed on 2026-11-22. `lms ls --json` paths and the GGUF quant were not recorded for them, so the table gives only the id and the format.
 

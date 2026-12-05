@@ -13,24 +13,30 @@
         "reasoning"
       ],
       "loadOnDemand": true,
-      "contextLength": 8192
+      "contextLength": 16384
     },
     {
       "name": "verifier",
-      "model": "deepseek-r1-distill-qwen-7b@4bit",
+      "model": "deepseek-r1-distill-qwen-7b",
       "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
       "active": true,
       "type": [
         "verifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 8192
+      "contextLength": 16384
     }
   ],
   "testing": {
     "changes": [
+      "change-1",
+      "change-2",
+      "change-3",
+      "change-4",
+      "change-5",
       "change-6"
     ],
+    "runs": 3,
     "callerModel": "google/gemma-4-12b"
   }
 }
