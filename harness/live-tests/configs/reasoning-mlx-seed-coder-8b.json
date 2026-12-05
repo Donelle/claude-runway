@@ -26,6 +26,7 @@
       "change-6"
     ],
     "runs": 3,
-    "callerModel": "qwen2.5-coder-7b-instruct-mlx"
+    "callerModel": "qwen2.5-coder-7b-instruct-mlx",
+    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md"
   }
 }

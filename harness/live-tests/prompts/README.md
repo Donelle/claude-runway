@@ -1,4 +1,22 @@
-# Reviewer prompt files
+# Prompt files
+
+The prompts the live tests can be given, and what has been measured with them. Two kinds of file live here, for the two
+models in a session:
+
+- **Reviewer prompts** tell the model being tested how to review and how to reply. A reviewer names one with
+  `promptFile`.
+- **Caller prompts** (`caller-*.md`) tell the calling model how to call the `review` tool. A config names one with
+  `testing.callerPromptFile`.
+
+## Contents
+
+- [Reviewer prompt files](#reviewer-prompt-files)
+  - [What a `promptFile` does](#what-a-promptfile-does)
+  - [The files](#the-files)
+  - [What we have learned about models and prompts](#what-we-have-learned-about-models-and-prompts)
+- [Caller model prompt files](#caller-model-prompt-files)
+
+## Reviewer prompt files
 
 Markdown prompts for the reasoning stage of the `codebase-reviewer` server, used through a reviewer's `promptFile`
 (in a reviewers file, or in a live test's config under `harness/live-tests/configs/`). They exist so that what a
@@ -112,3 +130,42 @@ To compare the two reply formats for a model today, run a reasoning config once 
 
 In the first experiment (one seeded case, 3 bugs) recall did not change with the format: every readable model found the shell injection and almost
 nothing else. On the larger case set (table above) it does change for some models, so read the first rows as a smoke test and the 2026-10-31 table as the measurement.
+
+## Caller model prompt files
+
+By default every calling model is told the same few sentences (`DEFAULT_PROMPT` and `FINDINGS_PROMPT` in [pi_driver.py](../../pi/pi_driver.py)). A model that needs it put differently gets a file of its own through `testing.callerPromptFile`. The file must hold `{type}` and `{params}`: the harness fills in the review type and that session's arguments, so one file serves every stage. Inside the checkout it must be under `prompts/`. The report names the file and a hash of its text, so results from different wordings can be told apart.
+
+The config setting is described in [the live tests](../README.md#a-config).
+
+| File | What it is |
+|---|---|
+| [`caller-model-example.md`](caller-model-example.md) | A starting point for any model, with no model's own call format in it. Copy it to `caller-<model>.md`. It loads and fills in for every stage, but **no model has been run with it yet**. |
+| [`caller-qwen2.5-coder-7b.md`](caller-qwen2.5-coder-7b.md) | What the configs with `qwen2.5-coder-7b-instruct-mlx` as their caller use. It ends with the exact line Qwen has to reply with. |
+
+### What the example does, and why
+
+- **One action, asked for early:** call `review` once, in the first reply.
+- **The other tools are named on line 3,** `review_report` and `list_reviewers`, so they are not called instead. Keep the sentence there: with it moved to the end of the Qwen prompt, fewer sessions passed (table below).
+- **No made-up notation.** A model may copy an example word for word. An example that only described a call (`reply type: toolCall ...`) was typed back as text, and no session made a call.
+- **The result is the tool's to give.** Qwen sometimes wrote a `[TOOL_RESULT]` block of its own instead of calling. The line against that has not been measured.
+- **`{type}` and `{params}` stay,** or the config is refused.
+
+### Adapting it to a model
+
+1. Run it unchanged first, and add only what an observed failure calls for. A session that made no call has its reply in `final_text`, in the session file under the run's `findings/` folder.
+2. If the model writes the call as text, add the exact format it has to use, taken from the documentation of the model or of LM Studio. For a model without tool use of its own, LM Studio [asks for the call as text](https://lmstudio.ai/docs/developer/openai-compat/tools) between `[TOOL_REQUEST]` and `[END_TOOL_REQUEST]`, which is what the Qwen prompt ends with.
+3. Do not carry that line over to another model without checking: a model with tool use of its own has a format of its own.
+4. Make sure no two lines contradict each other. In the Qwen prompt, "writing the call as text is a failure" and a line asking for a typed call cannot both stand.
+5. Judge a change on 30 or more sessions. When one session in 18 fails on average, a clean run of 18 still happens about a third of the time.
+
+### What was measured
+
+On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs `reasoning-mlx-qwen-7b` and `classifier-mlx-granite-3.3-8b`. A pass is a session whose `review` call ran. Verifier and pipeline configs were not run with these prompts, and the samples are small.
+
+| Wording | Sessions passed |
+|---|---|
+| The Qwen prompt as it is: `[TOOL_REQUEST]` line, other tools named on line 3 | 51 of 51 |
+| The same, with the sentence naming the other tools moved to the end | 28 of 33 |
+| No example of a call | 37 of 39 |
+| A line asking for reply type `toolCall`, against line 3 | 8 of 18 |
+| An example that described the call instead of showing its format | 0 of 18 |

@@ -154,7 +154,8 @@ def command_list(setup: Setup) -> int:
             runnable += 1
             setup.out(f"runnable      {path.stem}" + (" (models not checked)" if listed is None else ""))
             setup.out(f"    stages: {', '.join(test.stages)}; changes: {', '.join(test.changes)}; runs: {test.runs}; "
-                      f"caller: {test.caller}")
+                      f"caller: {test.caller}"
+                      + (f"; caller prompt: {test.caller_prompt_file}" if test.caller_prompt_file else ""))
     setup.out(f"{runnable} of {len(found)} config(s) runnable")
     return EXIT_OK
 
@@ -310,7 +311,8 @@ def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, 
             model=test.caller, reviewers=request.reviewers, lmstudio_url=url, review_type=request.stage,
             change=request.review.key.split("/")[0], checkout=setup.checkout, findings_file=request.findings_file,
             review_id=request.review.review_id, context_length=demand.needs[test.caller].context, timeout=timeout,
-            image=setup.image, docker=setup.docker)
+            image=setup.image, docker=setup.docker,
+            prompt=pi_driver.caller_prompt(test.caller_prompt, request.stage) if test.caller_prompt else None)
         # Isolated: a Ctrl+C here must reach only this process, or the `docker` client ends before the stop is seen.
         return setup.session(spec, stop=stop, spawn=pi_driver.spawn_isolated)
 

@@ -49,6 +49,7 @@ A config is a reviewers file (`reviewers`, `rubric`) with `stages` (left out: ev
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
 | `callerModel` | The model Pi calls the review tool with | required |
+| `callerPromptFile` | A `.md` file, relative to the config's folder, with what the calling model is told ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)) | the driver's own prompt |
 | `changes` | The changes of the `harness-live-tests` branch to review | every change in `answer_key.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
@@ -98,7 +99,7 @@ sessions, and none of them made a tool call.
 | `reasoning-gguf-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (Q4_K_S GGUF) | all | any platform |
 | `reasoning-mlx-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct-mlx` | all | Apple Silicon |
 | `reasoning-mlx-qwen-7b-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | all | Apple Silicon |
-| `reasoning-mlx-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (MLX) | all | Apple Silicon |
+| `reasoning-mlx-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (6-bit MLX) | all | Apple Silicon |
 | `pipeline-gguf-all-01` | all three | `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` (all Q4_K_M GGUF), `contextLength` 16384 | all | any platform |
 | `pipeline-gguf-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct` and `deepseek-r1-distill-qwen-7b` | all | any platform |
 | `pipeline-gguf-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` | 1, 2, 3, 4, 6 | any platform |
@@ -108,13 +109,17 @@ sessions, and none of them made a tool call.
 | `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | 1, 2, 3, 4, 6 | Apple Silicon |
 | `verifier-gguf-deepseek-llama-8b` | verifier | `deepseek-r1-distill-llama-8b` (Q4_K_S GGUF) | 1, 2, 3, 4, 6 | any platform |
 | `classifier-mlx-qwen-7b-4bit` | classifier | `qwen2.5-coder-7b-instruct-mlx` | 1, 2, 3, 4, 6 | Apple Silicon |
+| `classifier-mlx-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (4-bit MLX) | 1, 2, 3, 4, 6 | Apple Silicon |
 | `classifier-gguf-qwen-7b` | classifier | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | 1, 2, 3, 4, 6 | any platform |
 | `classifier-gguf-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (Q4_K_M GGUF) | 1, 2, 3, 4, 6 | any platform |
 
 **Runs on.** MLX builds run on Apple Silicon only; GGUF builds run on any platform LM Studio runs on. An id can resolve
 to a different build on another machine: `qwen2.5-coder-7b-instruct` has been an 8-bit MLX build on the Mac and is a
 Q4_K_M GGUF build on the Windows desktop. So the same
-config can test different builds on the two machines. `prompts/README.md` maps the models that were measured to their
+config can test different builds on the two machines. The same goes for two configs on one machine:
+`reasoning-gguf-seed-coder-8b` and `reasoning-mlx-seed-coder-8b` name one id, `seed-coder-8b-instruct`, so on a Mac
+that has only the 6-bit MLX build, the GGUF config runs that build too, and its result is not a GGUF result. Check
+with `lms ls --json` before recording one. `prompts/README.md` maps the models that were measured to their
 source and quant, and has the numbers of the Llama-3.1-8B builds, none of which has a config here. The classifier
 models that were measured are in `../README.md` ("Code Classifier Models").
 

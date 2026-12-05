@@ -1550,6 +1550,18 @@ class PromptTests(unittest.TestCase):
                 self.assertEqual(expected.mismatches({"type": role, "params": params}), [])
                 self.assertNotRegex(prompt, r"\{(type|repo|base|head|findings)\}")
 
+    def test_a_caller_prompt_of_ones_own_asks_for_exactly_the_call_the_session_accepts(self):
+        for role in ("reasoning", "verifier", "classifier"):
+            with self.subTest(role=role):
+                findings = None if role == "reasoning" else d.C_FINDINGS_FILE
+                made = d.caller_prompt("Use type {type} with params:\n{params}", role)
+                prompt = d.fill_prompt(made, "harness-live-tests/change-6", findings)
+                self.assertIn(f"Use type {role} with", prompt)
+                params = json.loads(prompt.split("params:\n", 1)[1])
+                expected = d.ExpectedCall(role, "harness-live-tests/change-6", findings)
+                self.assertEqual(expected.mismatches({"type": role, "params": params}), [])
+                self.assertNotRegex(prompt, r"\{(type|params|repo|base|head|findings)\}")
+
     def test_a_custom_prompt_may_name_the_findings_file(self):
         self.assertEqual(d.fill_prompt("read {findings}", "h", d.C_FINDINGS_FILE), f"read {d.C_FINDINGS_FILE}")
 
