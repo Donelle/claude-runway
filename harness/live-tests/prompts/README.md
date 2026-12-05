@@ -62,10 +62,10 @@ The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF r
 |---|---|---|---|---|---|
 | `reasoning-mlx-qwen-7b-4bit` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
 | `reasoning-mlx-qwen-7b-4bit-promptfile` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
-| `reasoning-mlx-qwen-7b-8bit` | `qwen2.5-coder-7b-instruct` | `mlx-community/Qwen2.5-Coder-7B-Instruct-8bit` | MLX | 8-bit | 8.10 GB |
-| `reasoning-mlx-llama-3.1-8b-4bit` | `meta-llama-3.1-8b-instruct` | `mlx-community/Meta-Llama-3.1-8B-Instruct-4bit` | MLX | 4-bit | 4.53 GB |
-| `reasoning-mlx-llama-3.2-3b-4bit` | `llama-3.2-3b-instruct@4bit` | `mlx-community/Llama-3.2-3B-Instruct-4bit` | MLX | 4-bit | 1.82 GB |
-| `reasoning-mlx-llama-3.2-3b-8bit` | `llama-3.2-3b-instruct@8bit` | `mlx-community/Llama-3.2-3B-Instruct-8bit` | MLX | 8-bit | 3.42 GB |
+| none | `qwen2.5-coder-7b-instruct` | `mlx-community/Qwen2.5-Coder-7B-Instruct-8bit` | MLX | 8-bit | 8.10 GB |
+| none | `meta-llama-3.1-8b-instruct` | `mlx-community/Meta-Llama-3.1-8B-Instruct-4bit` | MLX | 4-bit | 4.53 GB |
+| none | `llama-3.2-3b-instruct@4bit` | `mlx-community/Llama-3.2-3B-Instruct-4bit` | MLX | 4-bit | 1.82 GB |
+| none | `llama-3.2-3b-instruct@8bit` | `mlx-community/Llama-3.2-3B-Instruct-8bit` | MLX | 8-bit | 3.42 GB |
 
 **Any platform (GGUF)**
 
@@ -74,15 +74,15 @@ The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF r
 | `reasoning-gguf-seed-coder-8b` | `seed-coder-8b-instruct` | `unsloth/Seed-Coder-8B-Instruct-GGUF` (`Seed-Coder-8B-Instruct-Q4_K_S.gguf`) | GGUF | Q4_K_S | 4.84 GB |
 | none | `bartowski/llama-3.2-3b-instruct` | `bartowski/Llama-3.2-3B-Instruct-GGUF` (`Llama-3.2-3B-Instruct-Q4_K_S.gguf`) | GGUF | Q4_K_S | 1.93 GB |
 
-**Verifier builds.** The two DeepSeek-Qwen verifier configs were measured on MLX builds (Apple Silicon only) and the DeepSeek-Llama one on a GGUF build (any platform), as confirmed on 2026-11-22. `lms ls --json` paths and the GGUF quant were not recorded for them, so the table gives only the id and the format.
+**Verifier builds.** The two DeepSeek-Qwen verifier builds were measured on MLX builds (Apple Silicon only) and the DeepSeek-Llama one on a GGUF build (any platform), as confirmed on 2026-11-22. `lms ls --json` paths and the GGUF quant were not recorded for them, so the table gives only the id and the format.
 
 | Config | LM Studio id | Format |
 |---|---|---|
-| `verifier-mlx-deepseek-7b` | `deepseek-r1-distill-qwen-7b@4bit` | MLX |
-| `verifier-mlx-deepseek-7b-8bit` | `deepseek-r1-distill-qwen-7b@8bit` | MLX |
+| `verifier-mlx-deepseek-7b` | `deepseek-r1-distill-qwen-7b` (the 4-bit build was `@4bit` with two builds installed) | MLX |
+| none | `deepseek-r1-distill-qwen-7b@8bit` | MLX |
 | `verifier-gguf-deepseek-llama-8b` | `deepseek-r1-distill-llama-8b` | GGUF |
 
-**Llama-3.1-8B builds measured and not kept.** Three builds of Llama-3.1-8B-Instruct were measured on the same cases, and only the one in the table above is kept, because the other two did not serve the reasoning stage: `mlx-community/Llama-3.1-8B-Instruct-4bit` (id `llama-3.1-8b-instruct`, 4-bit MLX, a different conversion from the kept one) answered 42 of 44 `lines` requests but skipped 4 findings for having no `claim`, found 17 of 38 bugs, and its live test failed the mechanics check (0 of 3 seeded bugs on `seeded-three`); `json` was 90.9% readable, under the 95% gate. `mlx-community/Meta-Llama-3.1-8B-Instruct-8bit` (id `meta-llama-3.1-8b-instruct@8bit`, 8-bit MLX, 8.54 GB) did not answer 10 of 44 `lines` requests (the model did not end its turn), took 1775 seconds against 1119, and failed the mechanics check on the timeouts. Their configs were removed; the numbers stay here so nobody re-measures them to find out. The first experiment's rows (2026-10-29) are labeled only as far as the row says: the Llama-3.1-8B row names no quant, and the Llama-3.2-3B GGUF row names no GGUF quant, so those two were not recorded and should be read as unlabeled.
+**Llama-3.1-8B builds measured and not kept.** Three builds of Llama-3.1-8B-Instruct were measured on the same cases, and only the one in the table above served the reasoning stage; the other two did not: `mlx-community/Llama-3.1-8B-Instruct-4bit` (id `llama-3.1-8b-instruct`, 4-bit MLX, a different conversion from the kept one) answered 42 of 44 `lines` requests but skipped 4 findings for having no `claim`, found 17 of 38 bugs, and its live test failed the mechanics check (0 of 3 seeded bugs on `seeded-three`); `json` was 90.9% readable, under the 95% gate. `mlx-community/Meta-Llama-3.1-8B-Instruct-8bit` (id `meta-llama-3.1-8b-instruct@8bit`, 8-bit MLX, 8.54 GB) did not answer 10 of 44 `lines` requests (the model did not end its turn), took 1775 seconds against 1119, and failed the mechanics check on the timeouts. None has a live-test config; the numbers stay here so nobody re-measures them to find out. The first experiment's rows (2026-10-29) are labeled only as far as the row says: the Llama-3.1-8B row names no quant, and the Llama-3.2-3B GGUF row names no GGUF quant, so those two were not recorded and should be read as unlabeled.
 
 **Apple Silicon only (MLX)**
 
@@ -104,7 +104,7 @@ The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF r
 What this does and does not show:
 
 - Every model has a reliable `lines` route, so none needs `json` to be readable. `json` was not reliable for Seed-Coder-8B (73% readable), either of the 8-bit and GGUF Llama-3.2-3B builds (65% and 62%) and only just so for the Qwen builds, the kept Llama-3.1-8B build and Llama-3.2-3B 4-bit (95.2% to 95.5%, two unreadable replies each).
-- **The Llama-3.1-8B result belongs to the build.** Of the three builds measured, only the Meta 4-bit conversion passes its live test: 42 of 44 `lines` requests answered (2 got no reply) and every reply that came back readable. The 100% is over the replies that came back, so by requests sent `lines` succeeded 95% of the time. On `lines` it raised 26 false alarms per run: fewer than Seed-Coder-8B (32) and more than the Llama-3.2-3B builds (11 to 21) and both Qwen builds (5, the fewest); on `json` it raised 37, the most of any model on that route. It is kept for the readable route it has, not as a recommendation over the Qwen builds.
+- **The Llama-3.1-8B result belongs to the build.** Of the three builds measured, only the Meta 4-bit conversion passes its live test: 42 of 44 `lines` requests answered (2 got no reply) and every reply that came back readable. The 100% is over the replies that came back, so by requests sent `lines` succeeded 95% of the time. On `lines` it raised 26 false alarms per run: fewer than Seed-Coder-8B (32) and more than the Llama-3.2-3B builds (11 to 21) and both Qwen builds (5, the fewest); on `json` it raised 37, the most of any model on that route. It was the one to use for the readable route it has, not as a recommendation over the Qwen builds.
 - Under `json` the Qwen builds found more of the seeded bugs than under `lines` (21 and 23 against 13) with more false alarms. Readability decides the route here, not recall, so `json` stays an option for a reviewer whose model is known to read it.
 - A larger set would be needed to say more: at `temperature: 0` a repeat of a case returns almost the same reply, so the 2 runs add little, and one bug is about 3 points of recall.
 

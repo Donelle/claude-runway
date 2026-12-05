@@ -95,25 +95,20 @@ other MLX config has been run since the change.
 | `reasoning-gguf-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (Q4_K_S GGUF) | all | any platform |
 | `reasoning-mlx-qwen-7b-4bit` | reasoning | `qwen2.5-coder-7b-instruct-mlx` | 6 | Apple Silicon |
 | `reasoning-mlx-qwen-7b-4bit-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | 6 | Apple Silicon |
-| `reasoning-mlx-qwen-7b-8bit` | reasoning | `qwen2.5-coder-7b-instruct` (8-bit MLX) | 6 | Apple Silicon |
-| `reasoning-mlx-llama-3.1-8b-4bit` | reasoning | `meta-llama-3.1-8b-instruct` (4-bit MLX) | 6 | Apple Silicon |
-| `reasoning-mlx-llama-3.2-3b-4bit` | reasoning | `llama-3.2-3b-instruct@4bit` | 6 | Apple Silicon |
-| `reasoning-mlx-llama-3.2-3b-8bit` | reasoning | `llama-3.2-3b-instruct@8bit` | 6 | Apple Silicon |
 | `pipeline-gguf-all-01` | all three | `qwen2.5-coder-7b-instruct` and `deepseek-r1-distill-qwen-7b` (both Q4_K_M GGUF), `contextLength` 16384 | all | any platform |
 | `pipeline-gguf-reason-verifier-01` | reasoning, verifier | the same two | all | any platform |
 | `pipeline-gguf-verifier-classifier-01` | verifier, classifier | the same two | 1, 2, 3, 4, 6 | any platform |
 | `pipeline-mlx-all-01` | all three | `qwen2.5-coder-7b-instruct-mlx` and `deepseek-r1-distill-qwen-7b`, `contextLength` 16384 | all | Apple Silicon |
 | `pipeline-mlx-reason-verifier-01` | reasoning, verifier | the same two | all | Apple Silicon |
 | `pipeline-mlx-verifier-classifier-01` | verifier, classifier | the same two | 1, 2, 3, 4, 6 | Apple Silicon |
-| `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b@4bit` | 1, 2, 3, 4, 6 | Apple Silicon |
-| `verifier-mlx-deepseek-7b-8bit` | verifier | `deepseek-r1-distill-qwen-7b@8bit` | 1, 2, 3, 4, 6 | Apple Silicon |
+| `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | 1, 2, 3, 4, 6 | Apple Silicon |
 | `verifier-gguf-deepseek-llama-8b` | verifier | `deepseek-r1-distill-llama-8b` | 1, 2, 3, 4, 6 | any platform |
 | `classifier-mlx-qwen-7b-4bit` | classifier | `qwen2.5-coder-7b-instruct-mlx` | 1, 2, 3, 4, 6 | Apple Silicon |
 | `classifier-gguf-qwen-7b` | classifier | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | 1, 2, 3, 4, 6 | any platform |
 
 **Runs on.** MLX builds run on Apple Silicon only; GGUF builds run on any platform LM Studio runs on. An id can resolve
-to a different build on another machine: `qwen2.5-coder-7b-instruct` is an 8-bit MLX build on the Mac and a Q4_K_M GGUF
-build on the Windows desktop, and `meta-llama-3.1-8b-instruct` can be served as a GGUF build there too. So the same
+to a different build on another machine: `qwen2.5-coder-7b-instruct` has been an 8-bit MLX build on the Mac and is a
+Q4_K_M GGUF build on the Windows desktop. So the same
 config can test different builds on the two machines. `prompts/README.md` maps the models that were measured to their
 source and quant, and has the numbers of two other Llama-3.1-8B builds that have no config here. The classifier models
 that were tried and have no config are in `../README.md` ("Code Classifier Models").
@@ -124,7 +119,8 @@ says nothing about how reliably it completes or how well it reviews. On the Wind
 loaded, `--plan-only` shows all three models of `pipeline-gguf-all-01` fitting in the detected 29.84 GiB budget
 (estimates: 9.74 GiB for the calling model and 5.33 GiB for each of the other two).
 
-**Every pipeline config uses the same verifier id**, so it means whichever build of that model is installed. LM Studio
+**Every pipeline config and `verifier-mlx-deepseek-7b` use the same verifier id**, so it means whichever build of that
+model is installed. LM Studio
 lists it without a suffix such as `@4bit` when only one build is there; with a second one, change the id to what `lms ls`
 shows.
 

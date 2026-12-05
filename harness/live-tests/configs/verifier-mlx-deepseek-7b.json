@@ -5,7 +5,7 @@
   "reviewers": [
     {
       "name": "verifier",
-      "model": "deepseek-r1-distill-qwen-7b@4bit",
+      "model": "deepseek-r1-distill-qwen-7b",
       "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
       "active": true,
       "type": [
