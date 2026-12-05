@@ -33,7 +33,7 @@ from typing import Callable, Mapping, Optional
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 CONFIGS = HERE / "configs"
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness", REPO_ROOT / "harness" / "pi",
+for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi",
                    REPO_ROOT / "harness" / "orchestrator"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))

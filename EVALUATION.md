@@ -290,17 +290,19 @@ Same role as Track D's savings estimate — a cheap diagnostic number, not a pas
 
 ## Track F: Local code review quality (not a token measurement)
 
-This track asks a different question from A to E: not "does it use fewer tokens" but "do the local-model reviewers find what matters, without crying wolf". It is measured by the scripts in `harness/` (see `harness/README.md`), which run the codebase reviewer against a real LM Studio. Nothing in `harness/` is run by CI.
+This track asks a different question from A to E: not "does it use fewer tokens" but "do the local-model reviewers find what matters, without crying wolf". It is measured by the harness in `harness/` (see `harness/README.md`), which runs the codebase reviewer against a real LM Studio, every reviewer in a Pi session in a Docker container. Nothing in `harness/` is run by CI.
 
-- **Seeded cases** (`harness/cases.py`): small repositories with defects planted at known lines, correct code that merely looks suspicious (decoys), and a clean case. Each run reports which defects were found, which decoys drew a false alarm, and how many findings landed nowhere.
-- **Parity with Copilot** (`harness/collect_copilot_history.py`, then `--history`): the existing Copilot reviews of a past PR are recorded read-only, the diff is reviewed again exactly as it stood at the commit Copilot reviewed, and the report says how many of Copilot's findings the local reviewers also raised, and how many further findings Copilot did not. The harness never requests or starts a Copilot review.
-- **Model choice**: `harness/README.md` lists the recommended models for each role. Use an `-Instruct` build: a base model never ends its turn, and the harness's up-front probe reports that in seconds.
+- **The test code:** the `harness-live-tests` branch, a frozen copy of this repository with six changes on top: 7 seeded bugs, 4 decoys (correct code that looks wrong) and one clean change.
+- **The answer key** (`harness/live-tests/answer_key.json`): each run reports which bugs were found, which decoys drew a false alarm, and which findings matched nothing (unscored, not counted as wrong). With a verifier stage the score is given before and after verification.
+- **Tests** are the configs in `harness/live-tests/configs/`, run with `harness/live-tests/orchestrate.py`. A run with no reasoning stage starts from fixed findings: a verifier's result is scored, a classifier's is only checked for working code.
+- **Model choice**: `harness/README.md` lists the models that were tried for each role. Use an `-Instruct` build: a base model never ends its turn, and the checks made before a run report that.
+- **Not measured today:** parity with Copilot. Nothing in the harness compares its findings with a pull request's past reviews.
 
 How to run it so the result means something:
 
-- Compare changes on identical input: the same case, the same model, with `--runs N` greater than 1 once a reviewer's temperature is above 0.
-- A finding Copilot did not raise is not automatically wrong. Treat the count as "to be judged", and judge a sample by hand.
-- One model, one repository and a handful of cases: treat results as directional, as with Track E.
+- Compare changes on identical input: the same changes, the same model, with `--runs` greater than 1 once a reviewer's temperature is above 0.
+- A finding that matches nothing in the answer key is not automatically wrong. Treat the count as "to be judged", and judge a sample by hand.
+- One repository and a handful of seeded bugs: treat results as directional, as with Track E.
 
 ## Track G: The cost of the review loop (Claude's tokens per review round, observed)
 

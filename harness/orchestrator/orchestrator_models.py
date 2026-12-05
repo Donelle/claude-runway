@@ -58,7 +58,7 @@ import orchestrator_memory as memory  # noqa: E402
 import orchestrator_planner as planner  # noqa: E402
 
 # The checks ask for one word. A model that thinks before it answers (a reasoning-distilled verifier, many calling models)
-# cannot do that in a few tokens, so it gets room to think. The same two caps as the older runners' probe.
+# cannot do that in a few tokens, so it gets room to think.
 PROBE_TOKENS = 40
 THINKING_PROBE_TOKENS = 2000
 CHECK_TIMEOUT_SECONDS = 90

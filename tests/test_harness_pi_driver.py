@@ -32,7 +32,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PI_DIR = REPO_ROOT / "harness" / "pi"
-for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness"):
+for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -1518,9 +1518,9 @@ class ChangeInTheSummaryTests(unittest.TestCase):
         self.assertEqual((score.change, len(score.clean_false_alarms), score.found, score.missed), ("change-5", 1, [], []))
 
 
-class NeitherCasesNorHarnessLibTests(unittest.TestCase):
-    def test_running_the_driver_and_the_scorer_imports_neither_cases_nor_harness_lib(self):
-        # In a new interpreter: this process has long since imported both for the other harness tests. A dry run goes through every
+class FreshInterpreterTests(unittest.TestCase):
+    def test_the_driver_and_the_scorer_run_in_a_new_interpreter(self):
+        # In a new interpreter: nothing the other harness tests imported can hide a missing import. A dry run goes through every
         # step before docker, including building the repository from the tags; scoring goes through the key.
         program = (
             "import sys\n"
@@ -1528,18 +1528,11 @@ class NeitherCasesNorHarnessLibTests(unittest.TestCase):
             "import pi_driver, score_run\n"
             f"code = pi_driver.main(['--dry-run', '--model', 'm', '--no-preflight', '--repo', {str(checkout())!r}])\n"
             "score_run.score_summary({'change': 'change-6', 'review_text': 'Reasoning review: 0 finding(s)\\n'})\n"
-            "print('RESULT', code, sorted(m for m in ('cases', 'harness_lib', 'live_branch_lib') if m in sys.modules))\n"
+            "print('RESULT', code)\n"
         )
         completed = subprocess.run([sys.executable, "-I", "-c", program], capture_output=True, text=True, timeout=120)
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(completed.stdout.strip().splitlines()[-1], "RESULT 0 []")
-
-    def test_neither_source_names_either_module_in_an_import(self):
-        for name in ("pi_driver.py", "score_run.py"):
-            source = (PI_DIR / name).read_text(encoding="utf-8")
-            with self.subTest(file=name):
-                self.assertNotRegex(source, r"(?m)^\s*(import|from)\s+(cases|harness_lib|live_branch_lib)\b")
-
+        self.assertEqual(completed.stdout.strip().splitlines()[-1], "RESULT 0")
 
 class PromptTests(unittest.TestCase):
     def test_the_reasoning_prompt_is_the_one_earlier_runs_used(self):
@@ -2025,7 +2018,7 @@ class PromptFileTests(unittest.TestCase):
         self.folder = Path(self._tmp.name).resolve()
         self.home = self.folder / "home"
         self.root = self.folder / "checkout"
-        for sub in ("harness/prompts", "harness/live-tests/prompts", "harness/live-tests/logs"):
+        for sub in ("harness/live-tests/prompts", "harness/live-tests/logs"):
             (self.root / sub).mkdir(parents=True)
 
     def file(self, relative: str, text: str = "You verify.", under=None) -> Path:
@@ -2037,8 +2030,12 @@ class PromptFileTests(unittest.TestCase):
     def problem(self, path: Path):
         return d.prompt_file_problem(path, self.home, (self.root,))
 
+    def test_the_live_tests_prompts_folder_is_the_only_one_of_a_checkout(self):
+        # Pinned: each folder added here is one more place a container can be given a file from.
+        self.assertEqual(d.PROMPT_SUBDIRS, (("harness", "live-tests", "prompts"),))
+
     def test_a_markdown_file_in_a_prompt_folder_or_outside_the_checkout_is_allowed(self):
-        for path in (self.file("harness/prompts/a.md"), self.file("harness/live-tests/prompts/b.md"),
+        for path in (self.file("harness/live-tests/prompts/a.md"),
                      self.file("mine/c.md", under=self.folder)):
             self.assertIsNone(self.problem(path), path)
 
@@ -2048,7 +2045,7 @@ class PromptFileTests(unittest.TestCase):
                 self.assertIn("not under", self.problem(self.file(relative)))
 
     def test_a_file_that_is_not_markdown_is_refused_wherever_it_is(self):
-        for path in (self.file("harness/prompts/key.json"), self.file("key.json", under=self.folder)):
+        for path in (self.file("harness/live-tests/prompts/key.json"), self.file("key.json", under=self.folder)):
             self.assertEqual(self.problem(path), "is not a .md file")
 
     def test_the_claude_and_pi_folders_are_refused(self):
@@ -2057,8 +2054,8 @@ class PromptFileTests(unittest.TestCase):
 
     def test_dot_dot_and_a_symlink_do_not_get_around_it(self):
         secret = self.file("harness/live-tests/logs/secret.md", KEY_MARKER)
-        self.assertTrue(self.problem(self.root / "harness" / "prompts" / ".." / "live-tests" / "logs" / "secret.md"))
-        link = self.root / "harness" / "prompts" / "innocent.md"
+        self.assertTrue(self.problem(self.root / "harness" / "live-tests" / "prompts" / ".." / "logs" / "secret.md"))
+        link = self.root / "harness" / "live-tests" / "prompts" / "innocent.md"
         try:
             link.symlink_to(secret)
         except OSError as error:
@@ -2080,7 +2077,7 @@ class PromptFileTests(unittest.TestCase):
             d.reviewers_from_config(self.config("../../README.md"))
 
     def test_the_container_gets_a_copy_and_a_path_to_the_copy(self):
-        source = self.file("harness/prompts/p.md", "Reply in lines.")
+        source = self.file("harness/live-tests/prompts/p.md", "Reply in lines.")
         before = {"rubric": [], "reviewers": [reviewer(promptFile=str(source), replyFormat="lines"), reviewer(name="two")]}
         config_dir = self.folder / "config"
         config_dir.mkdir()
@@ -2092,12 +2089,12 @@ class PromptFileTests(unittest.TestCase):
 
     def test_a_session_built_by_hand_is_checked_where_the_copy_is_made(self):
         for value, message in ((str(self.file("harness/README.md")), "not under"), ("prompts/p.md", "relative"),
-                               (str(self.root / "harness" / "prompts" / "gone.md"), "cannot copy")):
+                               (str(self.root / "harness" / "live-tests" / "prompts" / "gone.md"), "cannot copy")):
             with self.subTest(value=value), self.assertRaisesRegex(d.SessionError, message):
                 d.copy_prompt_files({"reviewers": [reviewer(promptFile=value)]}, self.folder, (self.root,))
 
     def test_something_that_is_not_a_regular_file_is_refused_before_it_is_read(self):
-        folder = self.root / "harness" / "prompts" / "folder.md"
+        folder = self.root / "harness" / "live-tests" / "prompts" / "folder.md"
         folder.mkdir()
         self.assertEqual(self.problem(folder), "is not a regular file")
         with self.assertRaisesRegex(d.SessionError, "not a regular file"):
@@ -2107,9 +2104,9 @@ class PromptFileTests(unittest.TestCase):
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "this system has no named pipes in the file system")
     def test_a_named_pipe_is_refused_and_never_waited_on(self):
-        pipe = self.root / "harness" / "prompts" / "pipe.md"
+        pipe = self.root / "harness" / "live-tests" / "prompts" / "pipe.md"
         os.mkfifo(pipe)
-        config = self.config("../../prompts/pipe.md")
+        config = self.config("../prompts/pipe.md")
 
         def with_the_checkout(config_path):
             with mock.patch.object(d, "REPO_ROOT", self.root):
@@ -2138,7 +2135,7 @@ class PromptFileTests(unittest.TestCase):
 
     def test_a_session_with_a_prompt_file_puts_it_in_the_container(self):
         with fake_root() as root:
-            source = root / "harness" / "prompts" / "p.md"
+            source = root / "harness" / "live-tests" / "prompts" / "p.md"
             source.parent.mkdir(parents=True)
             source.write_text("You review.", encoding="utf-8")
             spec = d.SessionSpec(model="c", lmstudio_url="http://h:1/v1", checkout=checkout(),

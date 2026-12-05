@@ -32,10 +32,9 @@ from pathlib import Path
 from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# `live_scoring_lib` (in harness/) is the only harness module this uses, and it depends on nothing else there: neither `cases.py`
-# nor `harness_lib.py` is imported, here or through it.
-if str(REPO_ROOT / "harness") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "harness"))
+# `live_scoring_lib` (in harness/live-tests/) is the only harness module this uses, and it depends on nothing else there.
+if str(REPO_ROOT / "harness" / "live-tests") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "harness" / "live-tests"))
 
 import live_scoring_lib as scoring  # noqa: E402
 
@@ -128,7 +127,7 @@ def score_summary(summary: dict, tags: Optional[tuple] = None) -> RunScore:
     change = summary.get("change")
     if not isinstance(change, str) or not change:
         raise ValueError("the summary names no change, so there is no answer key entry to score it against: it is not the output of a "
-                         "pi_driver.py that reviews the harness-live-tests branch (an older driver ran a case from cases.py). Run the driver again")
+                         "pi_driver.py that reviews the harness-live-tests branch (an older driver reviewed made-up code). Run the driver again")
     if tags is None:
         tags = scoring.load_answer_key()
     tag = next((t for t in tags if t.tag_id == change), None)

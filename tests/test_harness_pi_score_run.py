@@ -21,7 +21,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PI_DIR = REPO_ROOT / "harness" / "pi"
-for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness"):
+for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -325,18 +325,6 @@ class RunAsAScript(unittest.TestCase):
             completed = self.run_script(run)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertTrue(completed.stdout.startswith("change=change-6 stopped_by=completed readable=yes found=1/1"), completed.stdout)
-
-    def test_scoring_loads_neither_cases_nor_harness_lib(self):
-        program = (
-            "import sys\n"
-            f"sys.path.insert(0, {str(PI_DIR)!r})\n"
-            "import score_run\n"
-            "score_run.score_summary({'change': 'change-6', 'review_text': 'Reasoning review: 0 finding(s)\\n'})\n"
-            "print(sorted(m for m in ('cases', 'harness_lib', 'live_branch_lib') if m in sys.modules))\n"
-        )
-        completed = subprocess.run([sys.executable, "-I", "-c", program], capture_output=True, text=True, timeout=60)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertEqual(completed.stdout.strip(), "[]")
 
     def test_a_summary_with_no_change_exits_2_in_the_script_too(self):
         with tempfile.TemporaryDirectory() as tmp:

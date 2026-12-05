@@ -1,7 +1,7 @@
 # Reviewer prompt files
 
 Markdown prompts for the reasoning stage of the `codebase-reviewer` server, used through a reviewer's `promptFile`
-(in a reviewers file or a harness `--config`), or with a harness script's `--prompt-file`. They exist so that what a
+(in a reviewers file, or in a live test's config under `harness/live-tests/configs/`). They exist so that what a
 model is told can change as we learn what suits it, with no code change: a `promptFile` is read again on every review.
 
 ## What a `promptFile` does
@@ -12,7 +12,7 @@ model is told can change as we learn what suits it, with no code change: a `prom
   instructions for the reviewer's `replyFormat`; with one it adds none. The file has to tell the model how to reply,
   in the format `replyFormat` selects (`lines` by default), because the reader is strict. A model whose own format is
   neither can be given a `translator`: a script that turns its reply into the `replyFormat` format. No model measured so
-  far needs one, so no live test uses one yet.
+  far needs one, so no live test uses one, and the harness refuses a config that has one.
 - The repo's own rules and the description of how the diff is shown (`INPUT_FORMAT`) are still added, **after** the
   file. So the reply instructions in a file come before them, where the built-in text comes last; if that placement
   turns out to matter for a model, record it below.
@@ -29,6 +29,9 @@ model is told can change as we learn what suits it, with no code change: a `prom
 A test keeps `reasoning-lines.md` equal to the built-in text, so the copy cannot drift.
 
 ## What we have learned about models and prompts
+
+**A dated record.** The numbers below were measured with an earlier harness, on made-up cases that are gone, so they
+cannot be re-run and are not comparable with results on the `harness-live-tests` branch.
 
 Add a row for every measurement, with the case set and the number of runs, so nobody reads a small sample as stronger
 than it is. These first rows are the first reply-format experiments: one seeded case plus a clean one, two runs each, so they show that
@@ -47,7 +50,7 @@ models differ and not which one is best.
 
 ### Reply route per model, measured 2026-10-31
 
-Measured with `live_routes.py` on 14 cases (the 9 seeded cases holding 38 bugs and 13 decoys, plus the 5 clean ones), 2 runs, so 44 requests per route, at `temperature: 0`, with each model's built-in reply instructions and the same one-paragraph lens, loaded at a context of 8192. No `promptFile` and no `translator` was used or needed. "Unanswered" requests got no reply from LM Studio and are not counted against a format. "False alarms" are findings on a decoy plus findings that match no seeded bug, so they overstate real false alarms.
+Measured with the earlier harness's reply-route script on 14 cases (the 9 seeded cases holding 38 bugs and 13 decoys, plus the 5 clean ones), 2 runs, so 44 requests per route, at `temperature: 0`, with each model's built-in reply instructions and the same one-paragraph lens, loaded at a context of 8192. No `promptFile` and no `translator` was used or needed. "Unanswered" requests got no reply from LM Studio and are not counted against a format. "False alarms" are findings on a decoy plus findings that match no seeded bug, so they overstate real false alarms.
 
 **Name the build, not just the model.** A model family comes in several quantizations and several conversions of the same weights, and they behave differently (the Llama-3.1-8B builds listed after the table are the clearest case). LM Studio's id for a build can also change: it was `meta-llama-3.1-8b-instruct` while one Llama-3.1 build was installed and became `meta-llama-3.1-8b-instruct@8bit` once a second was added, and back to `meta-llama-3.1-8b-instruct` once that second build was removed. Two 4-bit conversions of the same model also behaved differently. So re-check an id with `lms ls --json` before trusting it. So every row says the quant, and this table gives the exact source of each build as `lms ls --json` reports it (`path` and `quantization`). Use it, not the family name, to say which model a number belongs to.
 
@@ -105,7 +108,7 @@ What this does and does not show:
 - Under `json` the Qwen builds found more of the seeded bugs than under `lines` (21 and 23 against 13) with more false alarms. Readability decides the route here, not recall, so `json` stays an option for a reviewer whose model is known to read it.
 - A larger set would be needed to say more: at `temperature: 0` a repeat of a case returns almost the same reply, so the 2 runs add little, and one bug is about 3 points of recall.
 
-To measure a model's route, run `harness/live_routes.py` (see the harness README): a route counts as reliable when 95% or more of its replies are readable, over enough runs to mean something, and a row here should say how many.
+To compare the two reply formats for a model today, run a reasoning config once with each `replyFormat` (see "Reply formats" in [the live tests](../README.md#reply-formats-lines-and-json)). The report's `Readable` column says how many replies could be read; a row here should say how many replies that was.
 
 In the first experiment (one seeded case, 3 bugs) recall did not change with the format: every readable model found the shell injection and almost
 nothing else. On the larger case set (table above) it does change for some models, so read the first rows as a smoke test and the 2026-10-31 table as the measurement.

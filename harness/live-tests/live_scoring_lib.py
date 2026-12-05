@@ -1,9 +1,8 @@
 """The answer key of the `harness-live-tests` branch, and how a review is scored against it.
 
 This is the part of the live harness that every consumer needs and that needs nothing else from it: the Pi scorer
-(`harness/pi/score_run.py`), the Pi driver, the older runners through `live_branch_lib.py`, and the orchestrator that comes
-later. It imports no other harness module. That is the point: `cases.py` (the made-up cases) and `harness_lib.py` (which
-imports it) are on their way out, and a tool that only scores a review must not need either of them.
+(`harness/pi/score_run.py`), the Pi driver and the orchestrator's commands and report. It imports no other harness module, so
+a tool that only scores a review needs nothing else.
 
 The branch is a frozen copy of this repository (`harness-live-tests/base`) with six one-commit changes on top of it, tagged
 `harness-live-tests/change-1` to `change-6`; see `harness/README.md`, "A real repository with seeded bugs". The answer key is
@@ -35,7 +34,7 @@ EVIDENCE_KINDS = ("diff", "same-file", "other-file")
 # What to run when a tag is missing: the README's own command, so a person can paste it.
 FETCH_COMMAND = "git fetch origin harness-live-tests 'refs/tags/harness-live-tests/*:refs/tags/harness-live-tests/*'"
 # Where the key lives, on this side of the repository only (see the module docstring).
-ANSWER_KEY_PATH = Path(__file__).resolve().parent / "live-tests" / "answer_key.json"
+ANSWER_KEY_PATH = Path(__file__).resolve().parent / "answer_key.json"
 # Reported lines are the model's reading of a diff, and drift by a few lines.
 LINE_TOLERANCE = 3
 
@@ -237,7 +236,7 @@ def nearest_anchor(finding, anchors: dict, taken: frozenset = frozenset()) -> Op
     not be credited to whichever happens to come first, or an exact hit on the second reads as a miss.
 
     When several anchors are equally near, the first listed wins, EXCEPT among anchors at the very same file and
-    line as that first one (two Copilot comments on one line): there, one not yet credited in `taken` is preferred,
+    line as that first one (two bugs or decoys on one line): there, one not yet credited in `taken` is preferred,
     so two claims at that line are matched one to one. Anchors merely at the same distance from a wide range are
     different places, and a claim there must not be credited with one it did not report."""
     gaps = {anchor_id: finding_distance(finding, file, line) for anchor_id, (file, line) in anchors.items()}
