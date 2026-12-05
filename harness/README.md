@@ -161,7 +161,6 @@ When you report or compare a result, name the build (format and quant, for examp
 
 - **Llama-3.1-8B-Instruct**
   - **MLX Repo (the build measured):** `mlx-community/Meta-Llama-3.1-8B-Instruct-4bit` (\~4.5 GB); `mlx-community/Llama-3.1-8B-Instruct-4bit` is a different 4-bit conversion that skipped findings and failed the live test, so it is not recommended
-  - **GGUF Alternative:** `bartowski/Meta-Llama-3.1-8B-Instruct-GGUF` (`Q4_K_M` \~4.9 GB)
   - **Embedded Template:** Llama-3 (`<|start_header_id|>`, `<|eot_id|>`)
   - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`, no `translator` (config `reasoning-mlx-llama-3.1-8b-4bit`). Measured on 38 seeded bugs over 14 cases, 2 runs: 42 of 44 requests answered and every reply that came back readable, and it passed the earlier live test's mechanics checks. It raised 26 false alarms per run on `lines`, against 5 for either Qwen build (the fewest), 11 to 21 for the Llama-3.2-3B builds and 32 for Seed-Coder-8B (the most, with the most bugs found, 24 of 38), so prefer the Qwen builds when fewer false alarms matter. The 8-bit MLX build and the other 4-bit conversion did worse and were dropped; see `live-tests/prompts/README.md` for each build's source and numbers.
   - **Why it works out of the box:** Highly aligned for stylistic critique and conversational feedback. It adheres strictly to custom review rules (e.g., "only highlight severity P0/P1 bugs and do not touch formatting").
