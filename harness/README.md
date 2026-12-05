@@ -242,4 +242,5 @@ caller is the model that calls the `review` tool. A download is the size of the 
 | **Classifier** | `lmstudio-community/granite-3.3-8b-instruct-GGUF` | 8B | Q4_K_M | \~4.9 GB | Granite | `classifier-gguf-granite-3.3-8b`, `pipeline-gguf-all-01`, `pipeline-gguf-verifier-classifier-01` |
 | **Verifier** | `lmstudio-community/DeepSeek-R1-Distill-Qwen-7B-GGUF` | 7B | Q4_K_M | \~4.7 GB | Reasoning ChatML | the `pipeline-gguf-*` configs |
 | **Verifier** | `bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF` | 8B | Q4_K_S | \~4.7 GB | Reasoning Llama-3 | `verifier-gguf-deepseek-llama-8b` |
+| **Verifier** | `unsloth/Seed-Coder-8B-Reasoning-GGUF` | 8B | Q4_K_S | \~4.8 GB | not recorded | `verifier-gguf-seed-coder-8b` |
 | **Caller** | `lmstudio-community/gemma-4-12B-it-GGUF` | 12B | Q4_K_M | \~7.6 GB | not recorded | every `-gguf-` config |

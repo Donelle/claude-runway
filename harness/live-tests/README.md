@@ -80,8 +80,8 @@ A config that runs more than one is `pipeline-[format]-[setup]-[number].json`, w
 `[format]` is `gguf` or `mlx`. The number tells apart configs of one format and setup. When adding a second one, take
 the next number.
 
-Every config names its changes and its calling model, and reviews each change 3 times, except `pipeline-gguf-all-01`,
-`pipeline-mlx-all-01` and `verifier-mlx-seed-coder-8b`, which review each change once. The calling model is
+Every config names its changes and its calling model. One with a classifier and no reasoning stage reviews each change
+twice, the fewest that lets its averages be compared between runs; every other config reviews it once. The calling model is
 `qwen2.5-coder-7b-instruct-mlx` for the MLX configs and `google/gemma-4-12b` for the others. **Never load a model of
 14B or larger on the MacBook;** the limit does not apply to the Windows desktop.
 
@@ -110,6 +110,7 @@ sessions, and none of them made a tool call.
 | `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | 1, 2, 3, 4, 6 | Apple Silicon |
 | `verifier-mlx-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (6-bit MLX), no complete run yet | 1, 2, 3, 4, 6 | Apple Silicon |
 | `verifier-gguf-deepseek-llama-8b` | verifier | `deepseek-r1-distill-llama-8b` (Q4_K_S GGUF) | 1, 2, 3, 4, 6 | any platform |
+| `verifier-gguf-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (Q4_K_S GGUF), no complete run yet | 1, 2, 3, 4, 6 | any platform |
 | `classifier-mlx-qwen-7b-4bit` | classifier | `qwen2.5-coder-7b-instruct-mlx` | 1, 2, 3, 4, 6 | Apple Silicon |
 | `classifier-mlx-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (4-bit MLX) | 1, 2, 3, 4, 6 | Apple Silicon |
 | `classifier-gguf-qwen-7b` | classifier | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | 1, 2, 3, 4, 6 | any platform |
@@ -120,7 +121,8 @@ to a different build on another machine: `qwen2.5-coder-7b-instruct` has been an
 Q4_K_M GGUF build on the Windows desktop. So the same
 config can test different builds on the two machines. The same goes for two configs on one machine:
 `reasoning-gguf-seed-coder-8b` and `reasoning-mlx-seed-coder-8b` name one id, `seed-coder-8b-instruct`, so on a Mac
-that has only the 6-bit MLX build, the GGUF config runs that build too, and its result is not a GGUF result. Check
+that has only the 6-bit MLX build, the GGUF config runs that build too, and its result is not a GGUF result.
+`verifier-gguf-seed-coder-8b` and `verifier-mlx-seed-coder-8b` share `seed-coder-8b-reasoning` the same way. Check
 with `lms ls --json` before recording one. `prompts/README.md` maps the models that were measured to their
 source and quant, and has the numbers of the Llama-3.1-8B builds, none of which has a config here. The classifier
 models that were measured are in `../README.md` ("Code Classifier Models").
@@ -157,7 +159,7 @@ the run incomplete (exit 1).
 | every review ran with no stage errors | every such run | a reviewer failed or reported a problem, or a stage has no result |
 | grounding kept every valid quote and dropped each wrong one | a verifier run | a finding was dropped that should not be, one in `expected.json` was kept, one is missing, or the results hold one that was not given or hold one more often than it was given |
 | every finding given to the classifiers got a usable answer | a run with a classifier | one came back unchecked, an answer is missing, or an answer is for a finding the classifiers were not given. After a verifier they are given what it did not reject |
-| each average repeats from run to run (within 0.1) | a run with a classifier | an entry's average for one finding moved more than that between runs. With one run it is "not checked", so a classifier config needs at least 2 runs (the ones that ship set 3) |
+| each average repeats from run to run (within 0.1) | a run with a classifier | an entry's average for one finding moved more than that between runs. With one run it is "not checked", so a classifier config needs at least 2 runs (the ones that ship set 2) |
 
 A verifier run also scores what stands after verification against the answer key. A classifier run has no score.
 
