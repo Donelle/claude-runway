@@ -139,7 +139,8 @@ The config setting is described in [the live tests](../README.md#a-config).
 
 | File | What it is |
 |---|---|
-| [`caller-model-example.md`](caller-model-example.md) | A starting point for any model, with no model's own call format in it. Copy it to `caller-<model>.md`. It loads and fills in for every stage, but **no model has been run with it yet**. |
+| [`caller-model-example.md`](caller-model-example.md) | A starting point for any model, with no model's own call format in it. Copy it to `caller-<model>.md`. It loads and fills in for every stage. |
+| [`caller-gemma-4-12b.md`](caller-gemma-4-12b.md) | What the configs with `google/gemma-4-12b` as their caller use. An exact copy of the example; so far run in classifier sessions only. |
 | [`caller-qwen2.5-coder-7b.md`](caller-qwen2.5-coder-7b.md) | What the configs with `qwen2.5-coder-7b-instruct-mlx` as their caller use. It ends with the exact line Qwen has to reply with. |
 
 ### What the example does, and why
@@ -169,3 +170,12 @@ On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs
 | No example of a call | 37 of 39 |
 | A line asking for reply type `toolCall`, against line 3 | 8 of 18 |
 | An example that described the call instead of showing its format | 0 of 18 |
+
+On Windows, caller `google/gemma-4-12b` (Q4_K_M GGUF), classifier sessions only. Reasoning, verifier and pipeline sessions have not been run with its file. Here a pass is a session the harness accepts, which a `review` call that ran with wrong arguments prevents even when a later call is right.
+
+| Wording | Sessions passed | Sessions with a call that errored |
+|---|---|---|
+| The driver's own prompt (several classifier configs and pipeline runs) | 63 of 66 | 3: each left out `findings_file`, and none passed |
+| The example, unchanged (`classifier-gguf-granite-3.3-8b`, 13 runs) | 65 of 65 | 2: both passed |
+
+The samples are small. The failures stopped, but calls that errored did not clearly become rarer, and the saved session records do not say what was wrong with the two.

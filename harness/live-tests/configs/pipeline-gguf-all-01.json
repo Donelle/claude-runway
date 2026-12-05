@@ -74,7 +74,8 @@
       "change-5",
       "change-6"
     ],
-    "runs": 3,
-    "callerModel": "google/gemma-4-12b"
+    "runs": 1,
+    "callerModel": "google/gemma-4-12b",
+    "callerPromptFile": "../prompts/caller-gemma-4-12b.md"
   }
 }
