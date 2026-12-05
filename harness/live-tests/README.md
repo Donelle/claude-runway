@@ -82,13 +82,18 @@ the next number.
 
 Every config names its changes and its calling model. One with a classifier and no reasoning stage reviews each change
 twice, the fewest that lets its averages be compared between runs; every other config reviews it once. The calling model is
-`qwen2.5-coder-7b-instruct-mlx` for the MLX configs and `google/gemma-4-12b` for the others. **Never load a model of
-14B or larger on the MacBook;** the limit does not apply to the Windows desktop.
+`qwen2.5-coder-7b-instruct-mlx` for the MLX configs and `google/gemma-4-12b` for the others, and each gives its caller a
+prompt file of its own ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)). **Never load a model
+of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop.
+
+The pipeline configs and `verifier-gguf-seed-coder-8b` load their reviewers with a `contextLength` of 16384, the others
+with 8192.
 
 A config with a reasoning stage reviews all six changes. One without reviews every change but `change-5`, which has no
 fixed findings to start from.
 
-In a screen on the Mac, `qwen2.5-coder-7b-instruct-mlx` as the caller passed 36 of 38 sessions against 19 of 21 for
+In a screen on the Mac, under the driver's own prompt (before the caller prompt files),
+`qwen2.5-coder-7b-instruct-mlx` as the caller passed 36 of 38 sessions against 19 of 21 for
 `google/gemma-4-12b`; the second round was stopped early, so the two did not get the same cases. That does not carry
 over to the GGUF build: on the Windows desktop `qwen2.5-coder-7b-instruct` wrote the `review` call as text in 18 of 18
 sessions, and none of them made a tool call.
@@ -101,10 +106,10 @@ sessions, and none of them made a tool call.
 | `reasoning-mlx-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct-mlx` | all | Apple Silicon |
 | `reasoning-mlx-qwen-7b-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | all | Apple Silicon |
 | `reasoning-mlx-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (6-bit MLX) | all | Apple Silicon |
-| `pipeline-gguf-all-01` | all three | `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` (all Q4_K_M GGUF), `contextLength` 16384 | all | any platform |
+| `pipeline-gguf-all-01` | all three | `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` (all Q4_K_M GGUF) | all | any platform |
 | `pipeline-gguf-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct` and `deepseek-r1-distill-qwen-7b` | all | any platform |
 | `pipeline-gguf-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` | 1, 2, 3, 4, 6 | any platform |
-| `pipeline-mlx-all-01` | all three | `qwen2.5-coder-7b-instruct-mlx` and `deepseek-r1-distill-qwen-7b`, `contextLength` 16384 | all | Apple Silicon |
+| `pipeline-mlx-all-01` | all three | `qwen2.5-coder-7b-instruct-mlx` and `deepseek-r1-distill-qwen-7b` | all | Apple Silicon |
 | `pipeline-mlx-reason-verifier-01` | reasoning, verifier | the same two | all | Apple Silicon |
 | `pipeline-mlx-verifier-classifier-01` | verifier, classifier | the same two | 1, 2, 3, 4, 6 | Apple Silicon |
 | `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | 1, 2, 3, 4, 6 | Apple Silicon |
@@ -122,8 +127,9 @@ Q4_K_M GGUF build on the Windows desktop. So the same
 config can test different builds on the two machines. The same goes for two configs on one machine:
 `reasoning-gguf-seed-coder-8b` and `reasoning-mlx-seed-coder-8b` name one id, `seed-coder-8b-instruct`, so on a Mac
 that has only the 6-bit MLX build, the GGUF config runs that build too, and its result is not a GGUF result.
-`verifier-gguf-seed-coder-8b` and `verifier-mlx-seed-coder-8b` share `seed-coder-8b-reasoning` the same way. Check
-with `lms ls --json` before recording one. `prompts/README.md` maps the models that were measured to their
+`verifier-gguf-seed-coder-8b` and `verifier-mlx-seed-coder-8b` share `seed-coder-8b-reasoning` the same way, the GGUF
+and MLX Granite configs share `granite-3.3-8b-instruct`, and the GGUF and MLX pipelines share
+`deepseek-r1-distill-qwen-7b`. Check with `lms ls --json` before recording one. `prompts/README.md` maps the models that were measured to their
 source and quant, and has the numbers of the Llama-3.1-8B builds, none of which has a config here. The classifier
 models that were measured are in `../README.md` ("Code Classifier Models").
 
