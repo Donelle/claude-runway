@@ -50,6 +50,6 @@
       "change-6"
     ],
     "runs": 3,
-    "callerModel": "google/gemma-4-12b"
+    "callerModel": "qwen2.5-coder-7b-instruct-mlx"
   }
 }
