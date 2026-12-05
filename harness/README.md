@@ -142,21 +142,21 @@ A model ships in more than one file format, and the format decides which machine
 
 - **On a machine without Apple Silicon only the GGUF builds run.** The MLX numbers below do not carry over to a GGUF build of the same model: Llama-3.2-3B at 4 bits found 19 of 38 bugs with 21 false alarms per run as MLX, and 15 of 38 with 11 as Q4_K_S GGUF (`live-tests/prompts/README.md` has both rows).
 - **A model id does not say its format.** `meta-llama-3.1-8b-instruct` was the 4-bit MLX build when it was measured on the Mac, and the same id on a Windows machine can be a Q4_K_M GGUF build, which was never measured. Check what an id loads with `lms ls --json` (`path` and `quantization`) before trusting a number.
-- **The GGUF alternatives named under each model in sections 1 to 3 were not run.** Only a build marked "measured" has numbers; on Windows or Linux read the rest as a pointer to try, not as a result. The GGUF builds that were measured are listed in "Measured GGUF builds" below.
+- **Only a build marked "measured" has numbers.** A GGUF build named in sections 1 to 3 as one the live tests run has no numbers there; the GGUF builds that were measured are listed in "Measured GGUF builds" below and in section 2.
 
 ### 1. Codebase-reviewer models
 
 The models behind the `codebase-reviewer` need to hold large contexts (e.g., git diffs, pull request comments, project style guides) and communicate structured, actionable suggestions in idiomatic English.
 
-When you report or compare a result, name the build (format and quant, for example "Llama-3.1-8B 4-bit MLX"), not just the family: LM Studio ids do not carry the quant reliably, and an id can change when a second build of the same model is installed. `live-tests/prompts/README.md` has a table mapping each config to its LM Studio id, source repository and quant.
+When you report or compare a result, name the build (format and quant, for example "Llama-3.1-8B 4-bit MLX"), not just the family: LM Studio ids do not carry the quant reliably, and an id can change when a second build of the same model is installed. `live-tests/prompts/README.md` has the LM Studio id, source repository and quant of the measured builds; [live-tests/README.md](live-tests/README.md) lists every config and its models.
 
 - **Qwen2.5-Coder-7B-Instruct**
   - **MLX Repo (the build measured):** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB); `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` is a different conversion and was not measured
-  - **Higher-Precision MLX:** `mlx-community/Qwen2.5-Coder-7B-Instruct-8bit` (\~7.9 GB)
-  - **GGUF Alternative:** `bartowski/Qwen2.5-Coder-7B-Instruct-GGUF` (`Q4_K_M` \~4.7 GB / `Q5_K_M` \~5.3 GB)
+  - **Higher-Precision MLX:** `mlx-community/Qwen2.5-Coder-7B-Instruct-8bit` (\~8.1 GB)
+  - **GGUF build the live tests run on Windows:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` (`Q4_K_M` \~4.7 GB), in `reasoning-gguf-qwen-7b`, `reasoning-gguf-qwen-7b-promptfile`, `classifier-gguf-qwen-7b`, `pipeline-gguf-all-01` and `pipeline-gguf-reason-verifier-01`
   - **Embedded Template:** Native ChatML (`<|im_start|>`, `<|im_end|>`)
-  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`, no `translator` (config `reasoning-mlx-qwen-7b-4bit`, which runs the 4-bit build). Measured on 38 seeded bugs over 14 cases, 2 runs: all replies readable. `json` also read (95% or so) and found more bugs with more false alarms; see `live-tests/prompts/README.md`.
-  - **Prompt files:** config `reasoning-mlx-qwen-7b-4bit-promptfile` runs the 4-bit build with `live-tests/prompts/reasoning-lines.md` as the whole prompt (a `promptFile` replaces the built-in reply instructions), so a real model is checked reading the lines format through a prompt file. No baselines. No live test uses a `translator`: no measured model needs one.
+  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`, no `translator` (config `reasoning-mlx-qwen-7b`, which runs the 4-bit build). Measured on 38 seeded bugs over 14 cases, 2 runs: all replies readable. `json` also read (95% or so) and found more bugs with more false alarms; see `live-tests/prompts/README.md`.
+  - **Prompt files:** config `reasoning-mlx-qwen-7b-promptfile` runs the 4-bit build with `live-tests/prompts/reasoning-lines.md` as the whole prompt (a `promptFile` replaces the built-in reply instructions), so a real model is checked reading the lines format through a prompt file. No baselines. No live test uses a `translator`: no measured model needs one.
   - **Why it works out of the box:** Unlike the Base variant, the `-Instruct` checkpoint contains pre-configured stop criteria in its tokenizer config. It handles multi-file diffs and refactoring without hallucinating follow-up text.
 
 - **Llama-3.1-8B-Instruct**
@@ -167,7 +167,7 @@ When you report or compare a result, name the build (format and quant, for examp
 
 ### Measured GGUF builds (any platform)
 
-The reviewer builds above are MLX, so they need Apple Silicon. These two GGUF builds were measured on the same 14 cases (38 seeded bugs, 13 decoys, 5 clean), 2 runs, `lines` route, at `temperature: 0`; the full table, with the `json` route and the unanswered requests, is in `live-tests/prompts/README.md`.
+The reviewer builds measured above are MLX, so they need Apple Silicon. These two GGUF builds were measured on the same 14 cases (38 seeded bugs, 13 decoys, 5 clean), 2 runs, `lines` route, at `temperature: 0`; the full table, with the `json` route and the unanswered requests, is in `live-tests/prompts/README.md`.
 
 | Build | LM Studio id | Source | Size | `lines` readable | Bugs found of 38 | False alarms per run | Config |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
@@ -191,6 +191,7 @@ For each finding the classifier answers, one rubric entry at a time, whether the
 
 - **Granite-3.3-8B-Instruct** (4-bit MLX): **10 of 16**.
   - **MLX Repo (the build measured):** `mlx-community/granite-3.3-8b-instruct-4bit`, LM Studio id `granite-3.3-8b-instruct`
+  - **GGUF build the live tests run on Windows:** `lmstudio-community/granite-3.3-8b-instruct-GGUF` (`Q4_K_M` \~4.9 GB), in `classifier-gguf-granite-3.3-8b`, `pipeline-gguf-all-01` and `pipeline-gguf-verifier-classifier-01`
   - **Measured:** three more misses than the Qwen builds, and the overlap finding went to `crash-on-input`, the lower level.
 
 - **Qwen3-4B-Instruct-2507** (4-bit MLX, the instruct build, not the thinking one): **12 of 16**.
@@ -202,76 +203,42 @@ For each finding the classifier answers, one rubric entry at a time, whether the
 Code verification requires explicit logic-tracing to catch off-by-one errors, race conditions, or unhandled null branches. These reasoning-distilled models generate hidden thinking chains before issuing an assessment.
 
 - **DeepSeek-R1-Distill-Qwen-7B**
-  - **MLX Repo:** `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` (\~4.4 GB)
-  - **Higher-Precision MLX:** `mlx-community/DeepSeek-R1-Distill-Qwen-7B-8bit` (\~7.8 GB)
-  - **GGUF Alternative:** `bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF` (`Q4_K_M` \~4.7 GB)
+  - **MLX Repo:** `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` (\~4.3 GB)
+  - **Higher-Precision MLX:** `mlx-community/DeepSeek-R1-Distill-Qwen-7B-8bit` (\~8.1 GB)
+  - **GGUF build the live tests run on Windows:** `lmstudio-community/DeepSeek-R1-Distill-Qwen-7B-GGUF` (`Q4_K_M` \~4.7 GB), in the `pipeline-gguf-*` configs
   - **Embedded Template:** Reasoning ChatML (outputs `<think>...</think>` before the answer)
   - **Why it works out of the box:** Distilled from DeepSeek-R1 onto Qwen2.5. Traces execution paths step-by-step and automatically stops generation once the final verdict is reached.
 
 - **DeepSeek-R1-Distill-Llama-8B**
-  - **MLX Repo:** `mlx-community/DeepSeek-R1-Distill-Llama-8B-4bit` (\~4.9 GB)
-  - **GGUF Alternative:** `bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF` (`Q4_K_M` \~4.9 GB)
+  - **MLX Repo:** `mlx-community/DeepSeek-R1-Distill-Llama-8B-4bit` (\~4.5 GB)
+  - **GGUF build the live tests run on Windows:** `bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF` (`Q4_K_S` \~4.7 GB), in `verifier-gguf-deepseek-llama-8b`
   - **Embedded Template:** Reasoning Llama-3 format
   - **Why it works out of the box:** Combines Llama-3 structure with reasoning tokens. Suitable for synthesizing edge-case unit tests (e.g., Hypothesis/PyTest) to falsify suspect code.
 
 ### Hugging Face Direct Download Reference
 
-Split by what runs where (see "Which build runs where"). A build in a table here was measured; a GGUF alternative named in a list above and absent from these tables was not.
+The models that a config in `live-tests/configs/` runs, split by what runs where (see "Which build runs where"). The
+caller is the model that calls the `review` tool. A download is the size of the model's files on Hugging Face
+(1 GB = 10^9 bytes), checked on 2026-12-05.
 
 #### Apple Silicon only (MLX)
 
-| Role           | Hugging Face Repository (MLX)                     | Parameters | Precision / Quant | Memory Footprint | Embedded Template |
-| -------------- | ------------------------------------------------- | ---------- | ----------------- | ---------------- | ----------------- |
-| **Reviewer**   | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B   | 4-bit             | \~4.3 GB         | ChatML            |
-| **Reviewer**   | `mlx-community/Qwen2.5-Coder-7B-Instruct-8bit`    | 7B         | 8-bit             | \~7.9 GB         | ChatML            |
-| **Reviewer**   | `mlx-community/Meta-Llama-3.1-8B-Instruct-4bit`   | 8B         | 4-bit             | \~4.5 GB         | Llama-3           |
-| **Classifier** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B   | 4-bit             | \~4.3 GB         | ChatML            |
-| **Classifier** | `mlx-community/granite-3.3-8b-instruct-4bit`      | 8B         | 4-bit             | \~4.3 GB         | Granite           |
-| **Classifier** | `lmstudio-community/Qwen3-4B-Instruct-2507-MLX-4bit` | 4B      | 4-bit             | \~2.3 GB         | ChatML            |
-| **Verifier**   | `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit`  | 7B         | 4-bit             | \~4.4 GB         | Reasoning ChatML  |
-| **Verifier**   | `mlx-community/DeepSeek-R1-Distill-Qwen-7B-8bit`  | 7B         | 8-bit             | \~7.8 GB         | Reasoning ChatML  |
-| **Verifier**   | `mlx-community/DeepSeek-R1-Distill-Llama-8B-4bit` | 8B         | 4-bit             | \~4.9 GB         | Reasoning Llama-3 |
+| Role | Hugging Face repository | Parameters | Quant | Download | Template | Live tests that run it |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| **Reviewer** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B | 4-bit | \~4.3 GB | ChatML | `reasoning-mlx-qwen-7b`, `reasoning-mlx-qwen-7b-promptfile`, `pipeline-mlx-all-01`, `pipeline-mlx-reason-verifier-01` |
+| **Reviewer** | not recorded (Seed-Coder-8B-Instruct, id `seed-coder-8b-instruct`) | 8B | not recorded | not recorded | not recorded | `reasoning-mlx-seed-coder-8b` |
+| **Classifier** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B | 4-bit | \~4.3 GB | ChatML | `classifier-mlx-qwen-7b-4bit`, `pipeline-mlx-all-01`, `pipeline-mlx-verifier-classifier-01` |
+| **Verifier** | `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` | 7B | 4-bit | \~4.3 GB | Reasoning ChatML | `verifier-mlx-deepseek-7b`, the `pipeline-mlx-*` configs |
+| **Caller** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B | 4-bit | \~4.3 GB | ChatML | every `-mlx-` config |
 
 #### Any platform (GGUF)
 
-| Role           | Hugging Face Repository (GGUF)                    | Parameters | Precision / Quant | Memory Footprint | Embedded Template |
-| -------------- | ------------------------------------------------- | ---------- | ----------------- | ---------------- | ----------------- |
-| **Reviewer**   | `unsloth/Seed-Coder-8B-Instruct-GGUF`             | 8B         | Q4_K_S            | \~4.8 GB         | not recorded      |
-| **Reviewer**   | `bartowski/Llama-3.2-3B-Instruct-GGUF`            | 3B         | Q4_K_S            | \~1.9 GB         | not recorded      |
-| **Classifier** | `lmstudio-community/Qwen2.5-Coder-14B-Instruct-GGUF` | 14B     | Q4_K_M            | \~8.4 GB         | ChatML            |
-
-The DeepSeek verifier builds above are listed from their MLX repositories. Of the harness's verifier configs, the two DeepSeek-Qwen ones (`verifier-mlx-...`) were measured on MLX builds and the DeepSeek-Llama one (`verifier-gguf-deepseek-llama-8b`) on a GGUF build, with mechanics checks only and no recorded quant. No GGUF verifier has a quality baseline, so on a non-Apple machine a verifier needs measuring before it is trusted.
-
-### Quick Verification Test
-
-To confirm that a downloaded Instruct model terminates correctly when tested via Python, load the model with its native chat template applied using this script:
-
-```python
-from mlx_lm import load, generate
-
-# Ensure you use the '-Instruct' version!
-repo_id = "mlx-community/Qwen2.5-Coder-7B-Instruct-4bit"
-model, tokenizer = load(repo_id)
-
-messages = [
-    {"role": "system", "content": "You are a code reviewer. Reply with one concise paragraph."},
-    {"role": "user", "content": "Review this function:\ndef add(a, b): return a + b"}
-]
-
-# Applies the embedded ChatML template and stop tokens
-prompt = tokenizer.apply_chat_template(
-    messages,
-    tokenize=False,
-    add_generation_prompt=True
-)
-
-response = generate(
-    model,
-    tokenizer,
-    prompt=prompt,
-    max_tokens=512,
-    verbose=False
-)
-
-print(response)
-```
+| Role | Hugging Face repository | Parameters | Quant | Download | Template | Live tests that run it |
+| :-- | :-- | :-- | :-- | :-- | :-- | :-- |
+| **Reviewer** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` | 7B | Q4_K_M | \~4.7 GB | ChatML | `reasoning-gguf-qwen-7b`, `reasoning-gguf-qwen-7b-promptfile`, `pipeline-gguf-all-01`, `pipeline-gguf-reason-verifier-01` |
+| **Reviewer** | `unsloth/Seed-Coder-8B-Instruct-GGUF` | 8B | Q4_K_S | \~4.8 GB | not recorded | `reasoning-gguf-seed-coder-8b` |
+| **Classifier** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` | 7B | Q4_K_M | \~4.7 GB | ChatML | `classifier-gguf-qwen-7b` |
+| **Classifier** | `lmstudio-community/granite-3.3-8b-instruct-GGUF` | 8B | Q4_K_M | \~4.9 GB | Granite | `classifier-gguf-granite-3.3-8b`, `pipeline-gguf-all-01`, `pipeline-gguf-verifier-classifier-01` |
+| **Verifier** | `lmstudio-community/DeepSeek-R1-Distill-Qwen-7B-GGUF` | 7B | Q4_K_M | \~4.7 GB | Reasoning ChatML | the `pipeline-gguf-*` configs |
+| **Verifier** | `bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF` | 8B | Q4_K_S | \~4.7 GB | Reasoning Llama-3 | `verifier-gguf-deepseek-llama-8b` |
+| **Caller** | `lmstudio-community/gemma-4-12B-it-GGUF` | 12B | Q4_K_M | \~7.6 GB | not recorded | every `-gguf-` config |

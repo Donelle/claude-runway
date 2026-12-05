@@ -55,7 +55,7 @@
     },
     {
       "name": "classifier",
-      "model": "qwen2.5-coder-7b-instruct",
+      "model": "granite-3.3-8b-instruct",
       "prompt": "You check whether a reported defect falls under a category's definition.",
       "active": true,
       "type": [

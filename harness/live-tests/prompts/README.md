@@ -60,8 +60,8 @@ The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF r
 
 | Config | LM Studio id | Source (`path`) | Format | Quant | Size |
 |---|---|---|---|---|---|
-| `reasoning-mlx-qwen-7b-4bit` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
-| `reasoning-mlx-qwen-7b-4bit-promptfile` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
+| `reasoning-mlx-qwen-7b` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
+| `reasoning-mlx-qwen-7b-promptfile` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
 | none | `qwen2.5-coder-7b-instruct` | `mlx-community/Qwen2.5-Coder-7B-Instruct-8bit` | MLX | 8-bit | 8.10 GB |
 | none | `meta-llama-3.1-8b-instruct` | `mlx-community/Meta-Llama-3.1-8B-Instruct-4bit` | MLX | 4-bit | 4.53 GB |
 | none | `llama-3.2-3b-instruct@4bit` | `mlx-community/Llama-3.2-3B-Instruct-4bit` | MLX | 4-bit | 1.82 GB |
