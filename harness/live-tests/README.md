@@ -80,7 +80,8 @@ A config that runs more than one is `pipeline-[format]-[setup]-[number].json`, w
 `[format]` is `gguf` or `mlx`. The number tells apart configs of one format and setup. When adding a second one, take
 the next number.
 
-Every config names its changes and its calling model, and reviews each change 3 times. The calling model is
+Every config names its changes and its calling model, and reviews each change 3 times, except `pipeline-gguf-all-01`,
+`pipeline-mlx-all-01` and `verifier-mlx-seed-coder-8b`, which review each change once. The calling model is
 `qwen2.5-coder-7b-instruct-mlx` for the MLX configs and `google/gemma-4-12b` for the others. **Never load a model of
 14B or larger on the MacBook;** the limit does not apply to the Windows desktop.
 
@@ -107,6 +108,7 @@ sessions, and none of them made a tool call.
 | `pipeline-mlx-reason-verifier-01` | reasoning, verifier | the same two | all | Apple Silicon |
 | `pipeline-mlx-verifier-classifier-01` | verifier, classifier | the same two | 1, 2, 3, 4, 6 | Apple Silicon |
 | `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | 1, 2, 3, 4, 6 | Apple Silicon |
+| `verifier-mlx-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (6-bit MLX), no complete run yet | 1, 2, 3, 4, 6 | Apple Silicon |
 | `verifier-gguf-deepseek-llama-8b` | verifier | `deepseek-r1-distill-llama-8b` (Q4_K_S GGUF) | 1, 2, 3, 4, 6 | any platform |
 | `classifier-mlx-qwen-7b-4bit` | classifier | `qwen2.5-coder-7b-instruct-mlx` | 1, 2, 3, 4, 6 | Apple Silicon |
 | `classifier-mlx-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (4-bit MLX) | 1, 2, 3, 4, 6 | Apple Silicon |

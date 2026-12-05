@@ -229,6 +229,7 @@ caller is the model that calls the `review` tool. A download is the size of the 
 | **Reviewer** | not recorded (Seed-Coder-8B-Instruct, id `seed-coder-8b-instruct`) | 8B | not recorded | not recorded | not recorded | `reasoning-mlx-seed-coder-8b` |
 | **Classifier** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B | 4-bit | \~4.3 GB | ChatML | `classifier-mlx-qwen-7b-4bit`, `pipeline-mlx-all-01`, `pipeline-mlx-verifier-classifier-01` |
 | **Verifier** | `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` | 7B | 4-bit | \~4.3 GB | Reasoning ChatML | `verifier-mlx-deepseek-7b`, the `pipeline-mlx-*` configs |
+| **Verifier** | `mlx-community/Seed-Coder-8B-Reasoning-6bit` | 8B | 6-bit | \~6.7 GB | not recorded | `verifier-mlx-seed-coder-8b` |
 | **Caller** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B | 4-bit | \~4.3 GB | ChatML | every `-mlx-` config |
 
 #### Any platform (GGUF)
