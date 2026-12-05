@@ -1,6 +1,5 @@
 {
   "stages": [
-    "reasoning",
     "verifier",
     "classifier"
   ],
@@ -32,26 +31,15 @@
   ],
   "reviewers": [
     {
-      "name": "general",
-      "model": "qwen2.5-coder-7b-instruct-mlx",
-      "prompt": "You review Python changes for defects that would crash, lose data, or return a wrong result, and for security problems such as shell, SQL or path injection. Be specific and skip style remarks.",
-      "active": true,
-      "type": [
-        "reasoning"
-      ],
-      "loadOnDemand": true,
-      "contextLength": 8192
-    },
-    {
       "name": "verifier",
-      "model": "deepseek-r1-distill-qwen-7b@4bit",
+      "model": "deepseek-r1-distill-qwen-7b",
       "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
       "active": true,
       "type": [
         "verifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 8192
+      "contextLength": 16384
     },
     {
       "name": "classifier",
@@ -62,13 +50,19 @@
         "classifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 8192
+      "contextLength": 16384
     }
   ],
   "testing": {
     "changes": [
+      "change-1",
+      "change-2",
+      "change-3",
+      "change-4",
       "change-6"
     ],
-    "callerModel": "google/gemma-4-12b"
+    "runs": 2,
+    "callerModel": "qwen2.5-coder-7b-instruct-mlx",
+    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md"
   }
 }

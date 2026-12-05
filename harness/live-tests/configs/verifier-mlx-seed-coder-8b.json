@@ -5,7 +5,7 @@
   "reviewers": [
     {
       "name": "verifier",
-      "model": "deepseek-r1-distill-qwen-7b@8bit",
+      "model": "seed-coder-8b-reasoning",
       "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
       "active": true,
       "type": [
@@ -23,6 +23,8 @@
       "change-4",
       "change-6"
     ],
-    "callerModel": "google/gemma-4-12b"
+    "runs": 1,
+    "callerModel": "qwen2.5-coder-7b-instruct-mlx",
+    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md"
   }
 }

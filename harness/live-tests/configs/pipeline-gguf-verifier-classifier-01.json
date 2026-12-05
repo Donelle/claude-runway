@@ -1,0 +1,68 @@
+{
+  "stages": [
+    "verifier",
+    "classifier"
+  ],
+  "rubric": [
+    {
+      "name": "injection-or-traversal",
+      "level": "high",
+      "score": 0.5,
+      "definition": "Untrusted input reaches a shell, a SQL statement or a filesystem path without validation."
+    },
+    {
+      "name": "crash-on-input",
+      "level": "moderate",
+      "score": 0.5,
+      "definition": "A valid or empty input makes the code raise an unhandled exception."
+    },
+    {
+      "name": "wrong-result",
+      "level": "moderate",
+      "score": 0.5,
+      "definition": "The code returns or changes the wrong data for valid input: a bad formula, an off-by-one, state shared between calls."
+    },
+    {
+      "name": "style-only",
+      "level": "low",
+      "score": 0.75,
+      "definition": "Naming, formatting or readability, with no effect on behaviour."
+    }
+  ],
+  "reviewers": [
+    {
+      "name": "verifier",
+      "model": "deepseek-r1-distill-qwen-7b",
+      "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384
+    },
+    {
+      "name": "classifier",
+      "model": "granite-3.3-8b-instruct",
+      "prompt": "You check whether a reported defect falls under a category's definition.",
+      "active": true,
+      "type": [
+        "classifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384
+    }
+  ],
+  "testing": {
+    "changes": [
+      "change-1",
+      "change-2",
+      "change-3",
+      "change-4",
+      "change-6"
+    ],
+    "runs": 2,
+    "callerModel": "google/gemma-4-12b",
+    "callerPromptFile": "../prompts/caller-gemma-4-12b.md"
+  }
+}

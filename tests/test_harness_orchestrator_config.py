@@ -113,6 +113,48 @@ class LoadTests(Base):
         self.assertEqual(len(test.demand().stages), 3)
 
 
+class CallerPromptTests(Base):
+    TEXT = "Call review with type {type} and params {params}."
+
+    def with_prompt(self, value):
+        return a_config({"callerModel": fake.CALLER, "callerPromptFile": value})
+
+    def test_without_one_the_drivers_own_prompt_is_used(self):
+        test = self.load(a_config())
+        self.assertEqual((test.caller_prompt_file, test.caller_prompt), ("", ""))
+
+    def test_the_file_is_read_from_the_configs_folder(self):
+        self.write(self.TEXT, "prompts/c.md")
+        test = self.load(self.with_prompt("../prompts/c.md"), "configs/mine.json")
+        self.assertEqual((test.caller_prompt_file, test.caller_prompt), ("../prompts/c.md", self.TEXT))
+
+    def test_crlf_line_ends_are_read_as_lf(self):
+        (self.root / "c.md").write_bytes(b"type {type}\r\nparams {params}\r\n")
+        self.assertEqual(self.load(self.with_prompt("c.md")).caller_prompt, "type {type}\nparams {params}\n")
+
+    def test_both_placeholders_are_required(self):
+        for text, missing in (("type {type}", "{params}"), ("params {params}", "{type}")):
+            with self.subTest(missing=missing):
+                self.write(text, "c.md")
+                self.assert_one_problem(self.with_prompt("c.md"), "must hold", missing)
+
+    def test_what_is_not_a_usable_file_is_refused(self):
+        self.write(self.TEXT, "c.txt")
+        self.write(self.TEXT + "x" * configs.MAX_CALLER_PROMPT_BYTES, "long.md")
+        self.write(self.TEXT + "\0", "nul.md")
+        for value, words in ((7, "must be a file name"), (" ", "must be a file name"), ("none.md", "cannot be read"),
+                             ("c.txt", "is not a .md file"), ("long.md", "is longer than"), ("nul.md", "NUL")):
+            with self.subTest(value=value):
+                self.assert_one_problem(self.with_prompt(value), "callerPromptFile", words)
+
+    def test_a_file_in_the_checkout_but_outside_the_prompt_folder_is_refused(self):
+        self.assert_one_problem(self.with_prompt(str(configs.REPO_ROOT / "README.md")), "is in the checkout")
+
+    def test_the_shipped_prompt_for_qwen_is_usable(self):
+        path = configs.HERE / "prompts" / "caller-qwen2.5-coder-7b.md"
+        self.assertEqual(self.load(self.with_prompt(str(path))).caller_prompt, path.read_text(encoding="utf-8"))
+
+
 class ReviewTests(Base):
     def test_one_review_for_each_change_and_run_with_its_own_id(self):
         test = self.load(a_config({"changes": ["change-6", "change-1"], "runs": 2, "callerModel": "gemma"}))
@@ -431,14 +473,16 @@ class RepositoryConfigTests(unittest.TestCase):
 
     def test_there_is_a_gguf_config_for_every_kind_of_run(self):
         stages = {configs.load(path).stages for path in configs.discover() if "-gguf-" in path.name}
-        self.assertEqual(stages, {("reasoning",), ("verifier",), ("classifier",), STAGES})
+        self.assertEqual(stages, {("reasoning",), ("verifier",), ("classifier",), ("reasoning", "verifier"),
+                                  ("verifier", "classifier"), STAGES})
 
-    def test_a_classifier_config_runs_twice_so_that_its_averages_can_be_compared(self):
+    def test_a_classifier_config_runs_more_than_once_so_that_its_averages_can_be_compared(self):
+        # With no reasoning stage the classifiers start from fixed findings, so their averages are compared between runs.
         for path in configs.discover():
             test = configs.load(path)
-            if test.stages == ("classifier",):
+            if "classifier" in test.stages and "reasoning" not in test.stages:
                 with self.subTest(config=path.name):
-                    self.assertEqual(test.runs, 2)
+                    self.assertGreaterEqual(test.runs, 2)
 
 
 class RepositoryFindingsTests(unittest.TestCase):

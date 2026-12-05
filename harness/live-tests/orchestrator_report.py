@@ -24,6 +24,7 @@ A finding's text comes out of a container, so it is kept to one printable line w
 Standard library only, apart from the harness's own modules and libs.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -560,6 +561,10 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
             "exit_code": exit_code, "started": started, "ended": ended, "seconds": round(ended - started, 1),
             "stages": list(test.stages), "changes": list(test.changes), "runs": test.runs, "caller": test.caller,
             "max_running": test.max_running,
+            # None for the driver's own prompt. The hash tells two wordings of one file apart.
+            "caller_prompt": {"file": test.caller_prompt_file,
+                              "sha256": hashlib.sha256(test.caller_prompt.encode("utf-8")).hexdigest()}
+            if test.caller_prompt else None,
         },
         "error": run.error, "check_failures": list(run.check_failures), "reasons": list(run.reasons),
         "report_problems": unreadable,
@@ -658,11 +663,17 @@ def _feedback_lines(result: dict, fixed: bool) -> list:
     return lines if len(lines) > 1 else [lines[0], "- none"]
 
 
+def _prompt_text(prompt: Optional[dict]) -> str:
+    if prompt is None:
+        return ""
+    return f" Caller prompt: {one_line(prompt['file'])} (sha256 {prompt['sha256'][:12]})."
+
+
 def render(report: dict) -> str:
     run, counts, found = report["run"], report["counts"], report["totals"]
     lines = [f"# Harness run: {one_line(run['config'])}", "",
              f"**{run['status']}** (exit {run['exit_code']}) in {run['seconds']:g} s. Stages: {', '.join(run['stages'])}. "
-             f"Calling model: {one_line(run['caller'])}. {counts['reviews']} review(s): "
+             f"Calling model: {one_line(run['caller'])}.{_prompt_text(run['caller_prompt'])} {counts['reviews']} review(s): "
              f"{', '.join(run['changes'])}, {run['runs']} run(s) each.", "",
              # Said before any problem: an error is listed under a reviewer whichever of the two models caused it.
              f"Every session runs on the calling model ({one_line(run['caller'])}), which calls the review tool. The tool "

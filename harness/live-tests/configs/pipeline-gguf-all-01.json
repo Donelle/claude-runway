@@ -33,7 +33,7 @@
   "reviewers": [
     {
       "name": "general",
-      "model": "qwen2.5-coder-7b-instruct-mlx",
+      "model": "qwen2.5-coder-7b-instruct",
       "prompt": "You review Python changes for defects that would crash, lose data, or return a wrong result, and for security problems such as shell, SQL or path injection. Be specific and skip style remarks.",
       "active": true,
       "type": [
@@ -55,7 +55,7 @@
     },
     {
       "name": "classifier",
-      "model": "qwen2.5-coder-7b-instruct-mlx",
+      "model": "granite-3.3-8b-instruct",
       "prompt": "You check whether a reported defect falls under a category's definition.",
       "active": true,
       "type": [
@@ -67,8 +67,15 @@
   ],
   "testing": {
     "changes": [
+      "change-1",
+      "change-2",
+      "change-3",
+      "change-4",
+      "change-5",
       "change-6"
     ],
-    "callerModel": "google/gemma-4-12b"
+    "runs": 1,
+    "callerModel": "google/gemma-4-12b",
+    "callerPromptFile": "../prompts/caller-gemma-4-12b.md"
   }
 }

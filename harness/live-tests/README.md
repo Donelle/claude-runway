@@ -49,6 +49,7 @@ A config is a reviewers file (`reviewers`, `rubric`) with `stages` (left out: ev
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
 | `callerModel` | The model Pi calls the review tool with | required |
+| `callerPromptFile` | A `.md` file, relative to the config's folder, with what the calling model is told ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)) | the driver's own prompt |
 | `changes` | The changes of the `harness-live-tests` branch to review | every change in `answer_key.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
@@ -67,56 +68,78 @@ is installed, so name the build in the config's file name.
 
 ## The configs that ship
 
-Every one names its changes and its calling model, which is `google/gemma-4-12b` for all of them. **Never load a model
-of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop. One id covers both builds of that
-model: LM Studio serves the build that is installed and, with both installed, the selected variant (`lms ls
-google/gemma-4-12b` lists them). The Mac runs below used the 4-bit MLX build.
+**File names.** A config that runs one stage is `[stage]-[format]-[model].json`, such as `reasoning-gguf-seed-coder-8b`.
+A config that runs more than one is `pipeline-[format]-[setup]-[number].json`, where the setup says which stages run:
 
-The MLX configs called `google/gemma-4-e4b` before. With it, one `classifier-mlx-qwen-7b-4bit` run on the Mac had 5 of
-10 reviews usable: in the other 5 no `review` call succeeded. With `google/gemma-4-12b` one run of the same config had 9
-of 10, and the tenth was refused for invalid parameters, so a run may still end incomplete. That is one run each, and no
-other MLX config has been run since the change.
+| Setup | Stages |
+| :--- | :--- |
+| `all` | reasoning, verifier, classifier |
+| `reason-verifier` | reasoning, verifier |
+| `verifier-classifier` | verifier, classifier |
+
+`[format]` is `gguf` or `mlx`. The number tells apart configs of one format and setup. When adding a second one, take
+the next number.
+
+Every config names its changes and its calling model. One with a classifier and no reasoning stage reviews each change
+twice, the fewest that lets its averages be compared between runs; every other config reviews it once. The calling model is
+`qwen2.5-coder-7b-instruct-mlx` for the MLX configs and `google/gemma-4-12b` for the others, and each gives its caller a
+prompt file of its own ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)). **Never load a model
+of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop.
+
+The pipeline configs and `verifier-gguf-seed-coder-8b` load their reviewers with a `contextLength` of 16384, the others
+with 8192.
+
+A config with a reasoning stage reviews all six changes. One without reviews every change but `change-5`, which has no
+fixed findings to start from.
+
+In a screen on the Mac, under the driver's own prompt (before the caller prompt files),
+`qwen2.5-coder-7b-instruct-mlx` as the caller passed 36 of 38 sessions against 19 of 21 for
+`google/gemma-4-12b`; the second round was stopped early, so the two did not get the same cases. That does not carry
+over to the GGUF build: on the Windows desktop `qwen2.5-coder-7b-instruct` wrote the `review` call as text in 18 of 18
+sessions, and none of them made a tool call.
 
 | Config | Stages | Reviewer models | Changes | Runs on |
 | :--- | :--- | :--- | :--- | :--- |
-| `reasoning-gguf-llama-3.2-3b` | reasoning | `bartowski/llama-3.2-3b-instruct` (Q4_K_S GGUF) | 6 | any platform |
-| `reasoning-gguf-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (Q4_K_S GGUF) | 6 | any platform |
-| `reasoning-mlx-qwen-7b-4bit` | reasoning | `qwen2.5-coder-7b-instruct-mlx` | 6 | Apple Silicon |
-| `reasoning-mlx-qwen-7b-4bit-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | 6 | Apple Silicon |
-| `reasoning-mlx-qwen-7b-8bit` | reasoning | `qwen2.5-coder-7b-instruct` (8-bit MLX) | 6 | Apple Silicon |
-| `reasoning-mlx-llama-3.1-8b-4bit` | reasoning | `meta-llama-3.1-8b-instruct` (4-bit MLX) | 6 | Apple Silicon |
-| `reasoning-mlx-llama-3.2-3b-4bit` | reasoning | `llama-3.2-3b-instruct@4bit` | 6 | Apple Silicon |
-| `reasoning-mlx-llama-3.2-3b-8bit` | reasoning | `llama-3.2-3b-instruct@8bit` | 6 | Apple Silicon |
-| `pipeline-mlx-qwen-7b-deepseek-7b` | reasoning, verifier | `qwen2.5-coder-7b-instruct-mlx`, `deepseek-r1-distill-qwen-7b@4bit` | 6 | Apple Silicon |
-| `pipeline-mlx-qwen-7b-deepseek-7b-8bit` | reasoning, verifier | `qwen2.5-coder-7b-instruct-mlx`, `deepseek-r1-distill-qwen-7b@8bit` | 6 | Apple Silicon |
-| `pipeline-mlx-qwen-7b-deepseek-llama-8b` | reasoning, verifier | `qwen2.5-coder-7b-instruct-mlx`, `deepseek-r1-distill-llama-8b` | 6 | Apple Silicon |
-| `pipeline-mlx-qwen-7b-8bit-deepseek-7b` | reasoning, verifier | `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b@4bit` | 6 | Apple Silicon |
-| `pipeline-mlx-qwen-7b-8bit-deepseek-llama-8b` | reasoning, verifier | `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-llama-8b` | 6 | Apple Silicon |
-| `pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b` | all three | `qwen2.5-coder-7b-instruct-mlx` (reasoning and classifier), `deepseek-r1-distill-qwen-7b@4bit` | 6 | Apple Silicon |
-| `pipeline-mlx-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b` | all three | the same, with `contextLength` 16384 and the verifier id without `@4bit` | 6 | Apple Silicon |
-| `pipeline-gguf-qwen-7b-deepseek-7b-classifier-qwen-7b-caller-gemma-12b` | all three | `qwen2.5-coder-7b-instruct` and `deepseek-r1-distill-qwen-7b` (both Q4_K_M GGUF), `contextLength` 16384 | 6 | any platform |
-| `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b@4bit` | 1, 2, 3, 4, 6 | Apple Silicon |
-| `verifier-mlx-deepseek-7b-8bit` | verifier | `deepseek-r1-distill-qwen-7b@8bit` | 1, 2, 3, 4, 6 | Apple Silicon |
-| `verifier-gguf-deepseek-llama-8b` | verifier | `deepseek-r1-distill-llama-8b` | 1, 2, 3, 4, 6 | any platform |
-| `classifier-mlx-qwen-7b-4bit` | classifier, 2 runs | `qwen2.5-coder-7b-instruct-mlx` | 1, 2, 3, 4, 6 | Apple Silicon |
-| `classifier-gguf-qwen-7b` | classifier, 2 runs | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | 1, 2, 3, 4, 6 | any platform |
+| `reasoning-gguf-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | all | any platform |
+| `reasoning-gguf-qwen-7b-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | all | any platform |
+| `reasoning-gguf-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (Q4_K_S GGUF) | all | any platform |
+| `reasoning-mlx-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct-mlx` | all | Apple Silicon |
+| `reasoning-mlx-qwen-7b-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | all | Apple Silicon |
+| `reasoning-mlx-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (6-bit MLX) | all | Apple Silicon |
+| `pipeline-gguf-all-01` | all three | `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` (all Q4_K_M GGUF) | all | any platform |
+| `pipeline-gguf-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct` and `deepseek-r1-distill-qwen-7b` | all | any platform |
+| `pipeline-gguf-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` | 1, 2, 3, 4, 6 | any platform |
+| `pipeline-mlx-all-01` | all three | `qwen2.5-coder-7b-instruct-mlx` and `deepseek-r1-distill-qwen-7b` | all | Apple Silicon |
+| `pipeline-mlx-reason-verifier-01` | reasoning, verifier | the same two | all | Apple Silicon |
+| `pipeline-mlx-verifier-classifier-01` | verifier, classifier | the same two | 1, 2, 3, 4, 6 | Apple Silicon |
+| `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | 1, 2, 3, 4, 6 | Apple Silicon |
+| `verifier-mlx-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (6-bit MLX), no complete run yet | 1, 2, 3, 4, 6 | Apple Silicon |
+| `verifier-gguf-deepseek-llama-8b` | verifier | `deepseek-r1-distill-llama-8b` (Q4_K_S GGUF) | 1, 2, 3, 4, 6 | any platform |
+| `verifier-gguf-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (Q4_K_S GGUF), no complete run yet | 1, 2, 3, 4, 6 | any platform |
+| `classifier-mlx-qwen-7b-4bit` | classifier | `qwen2.5-coder-7b-instruct-mlx` | 1, 2, 3, 4, 6 | Apple Silicon |
+| `classifier-mlx-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (4-bit MLX) | 1, 2, 3, 4, 6 | Apple Silicon |
+| `classifier-gguf-qwen-7b` | classifier | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | 1, 2, 3, 4, 6 | any platform |
+| `classifier-gguf-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (Q4_K_M GGUF) | 1, 2, 3, 4, 6 | any platform |
 
 **Runs on.** MLX builds run on Apple Silicon only; GGUF builds run on any platform LM Studio runs on. An id can resolve
-to a different build on another machine: `qwen2.5-coder-7b-instruct` is an 8-bit MLX build on the Mac and a Q4_K_M GGUF
-build on the Windows desktop, and `meta-llama-3.1-8b-instruct` can be served as a GGUF build there too. So the same
-config can test different builds on the two machines. `prompts/README.md` maps the models that were measured to their
-source and quant, and has the numbers of two other Llama-3.1-8B builds that have no config here. The classifier models
-that were tried and have no config are in `../README.md` ("Code Classifier Models").
+to a different build on another machine: `qwen2.5-coder-7b-instruct` has been an 8-bit MLX build on the Mac and is a
+Q4_K_M GGUF build on the Windows desktop. So the same
+config can test different builds on the two machines. The same goes for two configs on one machine:
+`reasoning-gguf-seed-coder-8b` and `reasoning-mlx-seed-coder-8b` name one id, `seed-coder-8b-instruct`, so on a Mac
+that has only the 6-bit MLX build, the GGUF config runs that build too, and its result is not a GGUF result.
+`verifier-gguf-seed-coder-8b` and `verifier-mlx-seed-coder-8b` share `seed-coder-8b-reasoning` the same way, the GGUF
+and MLX Granite configs share `granite-3.3-8b-instruct`, and the GGUF and MLX pipelines share
+`deepseek-r1-distill-qwen-7b`. Check with `lms ls --json` before recording one. `prompts/README.md` maps the models that were measured to their
+source and quant, and has the numbers of the Llama-3.1-8B builds, none of which has a config here. The classifier
+models that were measured are in `../README.md` ("Code Classifier Models").
 
-On the Mac the three-stage MLX config with the gemma 12B caller has completed once with a budget that holds every model
-(32 GiB) and once with one that does not (18 GiB, set with `--memory-gb`): one run each, which says nothing about how
-reliably it completes or how well it reviews. On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only`
-showed all three models of the GGUF three-stage config fitting in the detected 29.84 GiB budget (estimates: 9.74 GiB for
-the calling model and 5.33 GiB for each of the other two).
+On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only` shows all three models of `pipeline-gguf-all-01` fitting in the detected 29.84 GiB budget
+(estimates: 9.74 GiB for the calling model, 5.33 GiB for each Qwen-based model and 6.40 GiB for Granite).
 
-**Both three-stage `-caller-gemma-12b` configs use the same verifier id**, so it means whichever build of that model is
-installed. LM Studio lists it without a suffix such as `@4bit` when only one build is there; with a second one, change
-the id to what `lms ls` shows.
+**Every pipeline config and `verifier-mlx-deepseek-7b` use the same verifier id**, so it means whichever build of that
+model is installed. LM Studio
+lists it without a suffix such as `@4bit` when only one build is there; with a second one, change the id to what `lms ls`
+shows.
 
 ## A verifier or classifier alone
 
@@ -142,7 +165,7 @@ the run incomplete (exit 1).
 | every review ran with no stage errors | every such run | a reviewer failed or reported a problem, or a stage has no result |
 | grounding kept every valid quote and dropped each wrong one | a verifier run | a finding was dropped that should not be, one in `expected.json` was kept, one is missing, or the results hold one that was not given or hold one more often than it was given |
 | every finding given to the classifiers got a usable answer | a run with a classifier | one came back unchecked, an answer is missing, or an answer is for a finding the classifiers were not given. After a verifier they are given what it did not reject |
-| each average repeats from run to run (within 0.1) | a run with a classifier | an entry's average for one finding moved more than that between runs. With one run it is "not checked", so classifier configs set `runs: 2` |
+| each average repeats from run to run (within 0.1) | a run with a classifier | an entry's average for one finding moved more than that between runs. With one run it is "not checked", so a classifier config needs at least 2 runs (the ones that ship set 2) |
 
 A verifier run also scores what stands after verification against the answer key. A classifier run has no score.
 
@@ -170,23 +193,24 @@ takes: `diff`, `same-file` or `other-file`). The scoring rules and the table of 
 and `mcpservers/` of this checkout, the harness database folder and what it copies for the session, and nothing else.
 
 **Baselines.** None ships. A `<config name>.baselines.json` beside a config is compared with a run's totals, and a missed
-bar is reported without changing the exit code:
+bar is reported without changing the exit code. This one is for a config that reviews `change-6` only:
 
 ```json
 {"measured": "2026-11-08", "model": "some-model", "runType": "live",
  "metadata": {"tags": [
-   {"tagId": "change-1",
-    "bugs":   [{"id": "B1", "file": "libs/qdrant_batch_store.py", "line": 99, "class": "wrong-argument-order",
-                "claim": "the first two arguments are swapped", "evidence": "other-file"}],
-    "decoys": [{"id": "D1", "file": "libs/qdrant_batch_store.py", "line": 91,
-                "claim": "two processes can both create the collection", "evidence": "other-file"}]},
-   {"tagId": "change-5", "clean": true, "bugs": [], "decoys": []}]},
- "expect": {"min_other_file_found": 1, "max_clean_false_positives": 0}}
+   {"tagId": "change-6",
+    "bugs":   [{"id": "B7", "file": "libs/version_lib.py", "line": 35, "class": "logic",
+                "claim": "The success test is inverted: git describe exits 0 on success, so a real result is thrown away.",
+                "evidence": "diff"}],
+    "decoys": [{"id": "D4", "file": "libs/version_lib.py", "line": 30,
+                "claim": "A slow git describe raises TimeoutExpired, which escapes.", "evidence": "diff"}]}]},
+ "expect": {"min_diff_found": 1, "max_diff_decoy_alarms": 0}}
 ```
 
-`metadata.tags` is what the bars were counted on, in the shape of `answer_key.json`. They are compared only when the file
-is `live` with a measured date and bars, was counted on the same changes with the same bugs and decoys, and the run is
-complete; otherwise the report says why not.
+`metadata.tags` is what the bars were counted on: a copy of `answer_key.json`'s entries for the changes the config
+reviews, with every field the same, `class` and `claim` included. The bars are compared only when the file is `live`
+with a measured date and bars, was counted on the same changes with the same bugs and decoys, and the run is complete;
+otherwise the report says why not.
 
 | `expect` key | Meaning (per run, on what stands after verification when a verifier ran) |
 | :--- | :--- |

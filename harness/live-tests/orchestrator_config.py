@@ -3,10 +3,13 @@
 A config is a reviewers file (`reviewers`, `rubric`) with the keys the server would refuse: `stages`, which of the review's
 stages to run (left out: every stage an active reviewer has), and `testing`:
 
-    "testing": {"changes": ["change-6"], "runs": 1, "callerModel": "<model id>", "maxRunning": 1}
+    "testing": {"changes": ["change-6"], "runs": 1, "callerModel": "<model id>", "maxRunning": 1,
+                "callerPromptFile": "../prompts/<file>.md"}
 
 `callerModel`, the model Pi calls the review tool with, is required. The rest default to every change in the answer key,
-1 run and 1 session at a time. The memory budget belongs to the machine, so it is not a setting here.
+1 run, 1 session at a time and the driver's own prompt. The memory budget belongs to the machine, so it is not a setting
+here. `callerPromptFile`, relative to the config's folder, is what the calling model is told instead of that prompt; it
+must hold `{type}` and `{params}`, which are filled in for each session.
 
 A config with NO REASONING STAGE runs its first stage on fixed findings: `findings/<stage>/<change>.json`, in the review
 tool's findings-file format and with nothing in it that says which finding is right. Its changes default to the ones
@@ -53,7 +56,9 @@ EXPECTED_FILE = "expected.json"
 BASELINES_SUFFIX = ".baselines.json"
 REVIEWER_KEYS = ("reviewers", "rubric")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
-TESTING_KEYS = ("changes", "runs", "callerModel", "maxRunning")
+TESTING_KEYS = ("changes", "runs", "callerModel", "maxRunning", "callerPromptFile")
+# A prompt is passed to Pi as one command-line argument.
+MAX_CALLER_PROMPT_BYTES = 20_000
 # The longest a run folder's name is made (`orchestrator_control.make_run_folder`: date and time, the config's name cut to
 # 80 characters, a number), with room to spare. Review IDs start with it.
 LONGEST_RUN_FOLDER_NAME = 110
@@ -83,6 +88,9 @@ class LiveTest:
     # first) the claims grounding has to drop.
     supplied: Mapping = field(default_factory=dict)
     must_drop: Mapping = field(default_factory=dict)
+    # `testing.callerPromptFile` as written, and its text; both empty for the driver's own prompt.
+    caller_prompt_file: str = ""
+    caller_prompt: str = ""
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -191,6 +199,44 @@ def _testing(data: dict, known_changes: tuple, problems: list) -> tuple:
             _whole_number(testing, "maxRunning", problems))
 
 
+def _caller_prompt(data: dict, folder: Path, problems: list) -> tuple:
+    """`(testing.callerPromptFile as written, its text)`, both "" when there is none or it cannot be used. The file is
+    held to the same rule on where it may be as a reviewer's `promptFile`: it must not hand a model the answer key."""
+    testing = data.get("testing")
+    if not isinstance(testing, dict) or "callerPromptFile" not in testing:
+        return "", ""
+    written = testing["callerPromptFile"]
+    if not isinstance(written, str) or not written.strip():
+        problems.append(f"testing.callerPromptFile must be a file name (got {written!r})")
+        return "", ""
+    label = f"testing.callerPromptFile {written!r}"
+    try:
+        source = folder / os.path.expanduser(written)
+        why = pi_driver.prompt_file_problem(source, Path.home(), (REPO_ROOT,))
+        if why:
+            problems.append(f"{label} {why}")
+            return "", ""
+        with open(source, "rb") as handle:
+            raw = handle.read(MAX_CALLER_PROMPT_BYTES + 1)
+        # A Windows checkout can hold the file with CRLF line ends. The model must be told the same bytes on every machine,
+        # and the report's hash of the text must name the wording, not the checkout.
+        text = raw.decode("utf-8").replace("\r\n", "\n")
+    except (OSError, ValueError, RuntimeError) as exc:  # RuntimeError: a symlink that loops, before Python 3.13
+        problems.append(f"{label} cannot be read ({type(exc).__name__}: {exc})")
+        return "", ""
+    if len(raw) > MAX_CALLER_PROMPT_BYTES:
+        problems.append(f"{label} is longer than {MAX_CALLER_PROMPT_BYTES} bytes")
+        return "", ""
+    missing = [word for word in pi_driver.CALLER_PROMPT_PLACEHOLDERS if word not in text]
+    if missing:
+        problems.append(f"{label} must hold {' and '.join(missing)}, which are filled in for each session")
+        return "", ""
+    if "\0" in text:
+        problems.append(f"{label} holds a NUL character, which cannot be passed to Pi")
+        return "", ""
+    return written, text
+
+
 def _written_stages(data: dict, problems: list) -> Optional[tuple]:
     """The stages the config selects, in the order they run; None when it selects none itself (or not usably)."""
     if "stages" not in data:
@@ -276,6 +322,7 @@ def load(path: Path, *, answer_key: Optional[Path] = None, findings_dir: Optiona
         raise NotRunnable([*problems, str(exc)]) from exc
     changes, config_runs, caller, max_running = _testing(data, known, problems)
     runs = config_runs if runs is None else runs
+    prompt_file, prompt = _caller_prompt(data, path.parent, problems)
     written = _written_stages(data, problems)
 
     doc: Optional[dict] = None
@@ -312,7 +359,8 @@ def load(path: Path, *, answer_key: Optional[Path] = None, findings_dir: Optiona
         problems.append(f"its review IDs could be refused: {too_long}")
     if problems or doc is None:
         raise NotRunnable(problems)
-    return LiveTest(path.stem, path, stages, doc, changes, runs, caller, max_running, supplied, must_drop)
+    return LiveTest(path.stem, path, stages, doc, changes, runs, caller, max_running, supplied, must_drop, prompt_file,
+                    prompt)
 
 
 def remembering(estimator: Callable) -> Callable:

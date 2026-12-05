@@ -306,6 +306,21 @@ class CompleteRunTests(Base):
         self.assertIsNone(self.sessions.specs[0].findings_file)
         self.assertTrue(Path(self.sessions.specs[2].findings_file).is_relative_to(folder))
 
+    def test_a_configs_caller_prompt_is_what_each_session_is_told_and_the_report_names_it(self):
+        (self.root / "configs" / "caller.md").write_text("type={type} params={params}", encoding="utf-8")
+        self.config("prompted", {"callerPromptFile": "caller.md"})
+        self.assertEqual(self.run_config("prompted"), 0, self.text())
+        for spec in self.sessions.specs:
+            self.assertEqual(spec.prompt, pi_driver.caller_prompt("type={type} params={params}", spec.review_type))
+        self.assertEqual(self.report()["run"]["caller_prompt"]["file"], "caller.md")
+        self.assertIn("Caller prompt: caller.md (sha256 ", self.markdown())
+
+    def test_without_a_caller_prompt_sessions_get_the_drivers_own(self):
+        self.assertEqual(self.run_config(), 0, self.text())
+        self.assertEqual({spec.prompt for spec in self.sessions.specs}, {None})
+        self.assertIsNone(self.report()["run"]["caller_prompt"])
+        self.assertNotIn("Caller prompt:", self.markdown())
+
     def test_several_changes_and_runs_with_a_budget_that_does_not_hold_every_model(self):
         self.config("three", {"changes": ["change-6", "change-5"], "runs": 2})
         self.sessions.findings["general"] = []

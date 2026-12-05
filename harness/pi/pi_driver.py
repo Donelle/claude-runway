@@ -136,22 +136,32 @@ READ_ONLY_TOOLS = ("read", "grep", "find", "ls")
 
 # {repo} is replaced with the repository's path inside the container, {base} and {head} with the two tags it holds, and
 # {findings} with the findings file's path (plain replace, so the JSON braces need no escaping).
+REASONING_PARAMS = '{"repo_path": "{repo}", "base_ref": "{base}", "head_ref": "{head}"}'
+# A verifier or classifier session starts from a findings file.
+FINDINGS_PARAMS = '{"repo_path": "{repo}", "base_ref": "{base}", "head_ref": "{head}", "findings_file": "{findings}"}'
 DEFAULT_PROMPT = (
     "An MCP tool named review is available. Call it once with type \"reasoning\" and params "
-    '{"repo_path": "{repo}", "base_ref": "{base}", "head_ref": "{head}"}. '
-    "Then list the findings it returns, one per line. Do not edit any file."
+    + REASONING_PARAMS + ". Then list the findings it returns, one per line. Do not edit any file."
 )
-# The same words for a verifier or classifier session, which starts from a findings file.
+# The same words for a verifier or classifier session.
 FINDINGS_PROMPT = (
     "An MCP tool named review is available. Call it once with type \"{type}\" and params "
-    '{"repo_path": "{repo}", "base_ref": "{base}", "head_ref": "{head}", "findings_file": "{findings}"}. '
-    "Then list the findings it returns, one per line. Do not edit any file."
+    + FINDINGS_PARAMS + ". Then list the findings it returns, one per line. Do not edit any file."
 )
+# What a caller prompt of one's own must hold, so that one text serves every stage.
+CALLER_PROMPT_PLACEHOLDERS = ("{type}", "{params}")
 
 
 def default_prompt(review_type: str) -> str:
     """What Pi is asked in a session of `review_type`, with the placeholders still in it (see `fill_prompt`)."""
     return DEFAULT_PROMPT if review_type == "reasoning" else FINDINGS_PROMPT.replace("{type}", review_type)
+
+
+def caller_prompt(template: str, review_type: str) -> str:
+    """A caller prompt of one's own for a session of `review_type`: `{type}` and `{params}` filled in, the placeholders
+    inside the params still in it (see `fill_prompt`). The params are the default prompt's, so only the words differ."""
+    params = REASONING_PARAMS if review_type == "reasoning" else FINDINGS_PARAMS
+    return template.replace("{type}", review_type).replace("{params}", params)
 
 
 def fill_prompt(prompt: str, head_ref: str, findings_file: Optional[str]) -> str:
