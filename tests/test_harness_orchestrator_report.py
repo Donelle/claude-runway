@@ -22,9 +22,9 @@ import live_scoring_lib as scoring  # noqa: E402
 import orchestrator_combine as combining  # noqa: E402
 import orchestrator_pipeline as pipeline  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
-from reasoning_reviewer_lib import Finding  # noqa: E402
+from reasoning_reviewer_lib import Finding, collect_findings  # noqa: E402
 from reviewer_files_lib import finding_to_dict  # noqa: E402
-from verifier_reviewer_lib import CONFIRMED, REJECTED, UNCHECKED, Verified  # noqa: E402
+from verifier_reviewer_lib import CONFIRMED, REJECTED, UNCHECKED, Verified, ground_findings  # noqa: E402
 
 BUG = scoring.LiveBug("B1", "a.py", 10, "logic", "wrong", "diff")
 DECOY = scoring.LiveDecoy("D1", "a.py", 50, "looks wrong", "diff")
@@ -484,6 +484,70 @@ class EveryFindingIsListedTests(unittest.TestCase):
 
     def test_nothing_raised_says_none(self):
         self.assertEqual(reports._feedback_lines(self.result(), False), ["Findings, as the reasoning stage combined them:", "- none"])
+
+
+class EveryClaimIsListedTests(unittest.TestCase):
+    """A merged finding can hold several claims, and grounding drops one claim at a time. With no verifier the report lists
+    the combined findings, so each claim has to be listed once, and a dropped claim must not hide a standing one that only
+    looks like it. These run the real path: merge, ground, `finding_to_dict`, then the report's listing."""
+
+    FILE = "def save(path, data):\n    open(path).write(data)\n"
+    GOOD, BAD = "open(path).write(data)", "with open(path) as fh: fh.write(data)"  # the second is not in FILE
+    CLAIM = "save does not handle an exception from open"
+
+    def raised(self, reviewer, claim, quote, cls="error-handling", failing_input="any"):
+        return Finding(file="a.py", line_start=1, line_end=2, cls=cls, claim=claim, failing_input=failing_input,
+                       reviewers=(reviewer,), quote=quote)
+
+    def sections(self, *raised):
+        """`(listed, dropped)`: the lines under "Findings, as the reasoning stage combined them" and under "Dropped"."""
+        merged = [item for group in collect_findings(raised) for item in group.findings]
+        _grounded, ungrounded = ground_findings(merged, lambda name: self.FILE if name == "a.py" else None)
+        result = {"findings": [finding_to_dict(item) for item in merged], "verification": None, "classification": None,
+                  "ungrounded": [{"finding": finding_to_dict(item.finding), "reason": item.reason} for item in ungrounded]}
+        lines = reports._feedback_lines(result, False)
+        cut = lines.index("Dropped as ungrounded:") if "Dropped as ungrounded:" in lines else len(lines)
+        return [line for line in lines[1:cut] if line != "- none"], lines[cut + 1:]
+
+    def test_the_same_claim_with_one_good_quote_and_one_bad_lists_the_standing_one(self):
+        # Reviewers r1 and r2 make one claim at the same lines; only r1's quote is in the file. They merge into one finding
+        # with an alternate, and grounding drops r2's claim. The standing claim must not go with it.
+        for order in ((self.GOOD, self.BAD), (self.BAD, self.GOOD)):
+            with self.subTest(good_first=order[0] == self.GOOD):
+                listed, dropped = self.sections(self.raised("r1", self.CLAIM, order[0]), self.raised("r2", self.CLAIM, order[1]))
+                self.assertEqual((len(listed), len(dropped)), (1, 1), (listed, dropped))
+
+    def test_the_same_claim_with_another_failing_input_is_a_claim_of_its_own(self):
+        listed, dropped = self.sections(self.raised("r1", self.CLAIM, self.GOOD, failing_input="an empty path"),
+                                        self.raised("r2", self.CLAIM, self.BAD, failing_input="a missing directory"))
+        self.assertEqual((len(listed), len(dropped)), (1, 1), (listed, dropped))
+
+    def test_two_findings_of_different_classes_with_one_claim_are_told_apart(self):
+        listed, dropped = self.sections(self.raised("r1", self.CLAIM, self.GOOD, cls="error-handling"),
+                                        self.raised("r2", self.CLAIM, self.BAD, cls="other"))
+        self.assertEqual((len(listed), len(dropped)), (1, 1), (listed, dropped))
+
+    def test_an_alternate_with_a_different_claim_is_listed_with_its_parent(self):
+        other = "save ignores the return of write"
+        listed, dropped = self.sections(self.raised("r1", self.CLAIM, self.GOOD), self.raised("r2", other, self.GOOD))
+        self.assertEqual((len(listed), len(dropped)), (2, 0), (listed, dropped))
+        self.assertTrue(any(other in line for line in listed) and any(self.CLAIM in line for line in listed))
+
+    def test_a_standing_alternate_is_listed_when_its_parent_was_dropped(self):
+        other = "save ignores the return of write"
+        listed, dropped = self.sections(self.raised("r1", self.CLAIM, self.BAD), self.raised("r2", other, self.GOOD))
+        self.assertEqual((len(listed), len(dropped)), (1, 1), (listed, dropped))
+        self.assertIn(other, listed[0])
+
+    def test_a_claim_given_twice_with_one_copy_dropped_is_listed_once(self):
+        # Identical in every field: the dropped copy takes out one listed copy, not both.
+        unit = {"file": "a.py", "line_start": 1, "line_end": 2, "class": "c", "claim": "x", "failing_input": "i", "quote": "q",
+                "reviewers": ["r1"]}
+        lines = reports._feedback_lines({"findings": [unit, dict(unit)], "verification": None, "classification": None,
+                                         "ungrounded": [{"finding": dict(unit), "reason": "gone"}]}, False)
+        cut = lines.index("Dropped as ungrounded:")
+        self.assertEqual([line for line in lines[1:cut]], ["- a.py:1-2 x"])
+        self.assertEqual(len(lines) - cut - 1, 1)
 
 
 class ReviewerTableTests(unittest.TestCase):

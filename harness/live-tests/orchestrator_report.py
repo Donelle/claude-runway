@@ -598,9 +598,22 @@ def one_line(text: object, limit: int = _CLAIM_CHARS) -> str:
     return flat if len(flat) <= limit else flat[:limit] + "..."
 
 
-def _place(finding: Mapping) -> tuple:
-    """Which finding this is, to tell one listed twice: its file, lines and claim."""
-    return finding.get("file"), finding.get("line_start"), finding.get("line_end"), finding.get("claim")
+_UNIT_FIELDS = ("file", "line_start", "line_end", "class", "claim", "failing_input", "quote", "reviewers")
+_ALTERNATE_FIELDS = ("line_start", "line_end", "claim", "failing_input", "quote", "reviewers")
+
+
+def _claims_of(finding: Mapping) -> list:
+    """One finding for each claim, the way grounding takes them: the merged finding's own claim, then each alternate, which
+    shares the merged finding's file and class. A merged finding can hold several claims, and each is a finding."""
+    own = {key: finding.get(key) for key in _UNIT_FIELDS}
+    return [own, *({**own, **{key: alternate.get(key) for key in _ALTERNATE_FIELDS}}
+                   for alternate in finding.get("alternates") or ())]
+
+
+def _identity(unit: Mapping) -> tuple:
+    """Which claim this is: every field a claim is written with. Two claims at the same file, lines and wording can differ
+    in the code they quote or the input they fail on, and one can stand while the other was dropped."""
+    return tuple(json.dumps(unit.get(key), sort_keys=True) for key in _UNIT_FIELDS)
 
 
 def _where(finding: Mapping) -> str:
@@ -661,10 +674,15 @@ def _feedback_lines(result: dict, fixed: bool) -> list:
                   for row in result["verification"] if row["status"] != REJECTED]
     else:
         lines = ["Fixed findings, as given:" if fixed else "Findings, as the reasoning stage combined them:"]
-        # What grounding dropped is listed once, below, so it is left out of this list.
-        dropped = {_place(row["finding"]) for row in result["ungrounded"]}
-        lines += [f"- {_where(finding)} {one_line(finding['claim'])}" for finding in result["findings"]
-                  if _place(finding) not in dropped]
+        # What grounding dropped is listed once, below, so it is left out of this list. Every claim of a merged finding is
+        # listed, and a dropped claim takes out one claim that is the same in every field and no other.
+        dropped = Counter(_identity(row["finding"]) for row in result["ungrounded"])
+        for finding in result["findings"]:
+            for unit in _claims_of(finding):
+                if dropped[_identity(unit)] > 0:
+                    dropped[_identity(unit)] -= 1
+                else:
+                    lines.append(f"- {_where(unit)} {one_line(unit['claim'])}")
     if len(lines) == 1:
         lines.append("- none")
     rejected = [row for row in result["verification"] or () if row["status"] == REJECTED]
