@@ -68,7 +68,9 @@ def make_checkout(parent: Path, change_ids=("change-5", "change-6")) -> Path:
     checkout_git(repo, "init", "-q", "-b", "main")
     key = repo / "harness" / "live-tests" / "answer_key.json"
     key.parent.mkdir(parents=True)
-    key.write_text(KEY_MARKER + "\n", encoding="utf-8")
+    # newline="\n" on every file git commits here: write_text would turn each "\n" into "\r\n" on Windows, and `checkout_git` runs git
+    # with no configuration of the user's, so the CRLF would be committed and then read back by the tests.
+    key.write_text(KEY_MARKER + "\n", encoding="utf-8", newline="\n")
     checkout_git(repo, "add", "-A")
     checkout_git(repo, "commit", "-q", "-m", "main")
     checkout_git(repo, "checkout", "-q", "--orphan", "snapshot")
@@ -76,13 +78,13 @@ def make_checkout(parent: Path, change_ids=("change-5", "change-6")) -> Path:
     for relative, text in BASE_FILES.items():
         path = repo / relative
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
+        path.write_text(text, encoding="utf-8", newline="\n")
     checkout_git(repo, "add", "-A")
     checkout_git(repo, "commit", "-q", "-m", "base")
     checkout_git(repo, "tag", scoring.BASE_REF)
     for change in change_ids:
         checkout_git(repo, "checkout", "-q", "--detach", scoring.BASE_REF)
-        (repo / "libs" / "version_lib.py").write_text(f"{change}\n" + (OTHER_CHANGE_MARKER + "\n" if change == "change-5" else ""), encoding="utf-8")
+        (repo / "libs" / "version_lib.py").write_text(f"{change}\n" + (OTHER_CHANGE_MARKER + "\n" if change == "change-5" else ""), encoding="utf-8", newline="\n")
         checkout_git(repo, "commit", "-q", "-am", change)
         checkout_git(repo, "tag", scoring.PREFIX + change)
     checkout_git(repo, "checkout", "-q", "main")
