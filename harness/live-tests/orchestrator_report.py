@@ -206,7 +206,8 @@ def _bar(name: str, limit: float, got: float) -> dict:
 def compare_baselines(config_path: Path, status: str, tags: Sequence, before: dict, after: Optional[dict]) -> dict:
     """The bars of the config's baselines file against this run's totals, or why they are not compared. Bars apply to
     what stands after verification when a verifier ran, else to before it. They are compared only for a complete run of
-    exactly the changes, with exactly the bugs and decoys, that the file's bars were counted on. A missed bar is only
+    exactly the changes, with exactly the bugs and decoys, that the file's bars were counted on, and a clean-control bar only
+    when one of those changes is the clean control. A missed bar is only
     reported: it does not change how the run ended."""
     path = config_path.with_name(config_path.stem + BASELINES_SUFFIX)
     try:
@@ -240,6 +241,9 @@ def compare_baselines(config_path: Path, status: str, tags: Sequence, before: di
         return _not_compared("its bugs and decoys differ from the answer key's, so its bars were counted differently")
     if status != control.COMPLETE:
         return _not_compared(f"the run is {status}, not complete")
+    if "max_clean_false_positives" in expect and not any(tag.clean for tag in tags):
+        # With no clean change reviewed the count is always 0, so the bar would pass without testing anything.
+        return _not_compared("its bar counts findings on the clean control, and this run reviews no clean change")
     on, measured_on = (after, "after verification") if after is not None else (before, "before verification")
     if on is None:
         return _not_compared("the run raises no findings and has no verifier stage, so nothing is counted")

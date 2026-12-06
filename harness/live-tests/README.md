@@ -208,6 +208,8 @@ bar is reported without changing the exit code. This one is for a config that re
 `metadata.tags` is what the bars were counted on: a copy of `answer_key.json`'s entries for the changes the config
 reviews, with every field the same. The bars are compared only when the file is `live` with a measured date and bars, was
 counted on the same changes with the same bugs and decoys, and the run is complete; otherwise the report says why not.
+`max_clean_false_positives` is also compared only when the config reviews a clean change (`change-5`): with none, its count is
+always 0 and the bar would pass without testing anything.
 
 | `expect` key | Meaning (per run, on what stands after verification when a verifier ran) |
 | :--- | :--- |

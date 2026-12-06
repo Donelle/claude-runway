@@ -396,6 +396,22 @@ class BaselineTests(unittest.TestCase):
             with self.subTest(words=words, over=over):
                 self.assert_not_compared(self.compare(**over), words)
 
+    def test_a_clean_control_bar_is_not_compared_when_the_run_reviews_no_clean_change(self):
+        # The clean count is always 0 when no clean change was reviewed, so "at most 0" would pass without testing anything.
+        raised = reports.totals([TAG], [one(TAG, finding(), finding(50, "d"), finding(70, "e"))], 1)
+        self.assertEqual(raised["clean_false_positives"], 0.0)
+        got = self.compare(tags=(TAG,), before=raised, after=raised, metadata={"tags": [tag_data(TAG)]},
+                           expect={"max_clean_false_positives": 0})
+        self.assert_not_compared(got, "reviews no clean change")
+        self.assertNotIn("passed", got)
+
+    def test_the_same_bar_is_compared_when_a_clean_change_is_among_those_reviewed(self):
+        both = [TAG, CLEAN]
+        totals = reports.totals(both, [one(TAG, finding()), one(CLEAN)], 1)
+        got = self.compare(tags=both, before=totals, after=totals, metadata={"tags": [tag_data(TAG), tag_data(CLEAN)]},
+                           expect={"max_clean_false_positives": 0})
+        self.assertEqual((got["compared"], got["passed"]), (True, True))
+
     def test_only_a_complete_run_is_compared(self):
         for status in ("incomplete", "stopped", "could-not-start"):
             self.assert_not_compared(self.compare(status=status), status)
