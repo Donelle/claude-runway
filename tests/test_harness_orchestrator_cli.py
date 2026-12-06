@@ -259,10 +259,13 @@ class CompleteRunTests(Base):
         self.assertEqual([spec.review_type for spec in self.sessions.specs],
                          ["reasoning", "reasoning", "verifier", "classifier"])
         scores = report["reviews"][0]["scores"]
-        self.assertEqual((scores["before"]["found"], scores["before"]["on_decoys"]), ([BUG.id], [DECOY.id]))
-        self.assertEqual((scores["after"]["found"], scores["after"]["on_decoys"]), ([BUG.id], []))
-        self.assertEqual(scores["reviewers"]["general"]["found"], [BUG.id])
-        self.assertEqual(scores["reviewers"]["second"]["found"], [])
+        # What each stage raised and kept, as counts: nothing says a finding found the bug or alarmed the decoy.
+        self.assertEqual((scores["before"]["claims"], scores["after"]["claims"]), (2, 1))
+        self.assertEqual(scores["reviewers"]["general"]["claims"], 2)
+        self.assertEqual(scores["reviewers"]["second"]["claims"], 0)
+        for count in (scores["before"], scores["after"], *scores["reviewers"].values()):
+            for gone in ("found", "missed", "on_decoys", "unscored"):
+                self.assertNotIn(gone, count)
         self.assertTrue(report["totals"]["after"]["scored"])
         result = report["reviews"][0]["result"]
         self.assertEqual([row["status"] for row in result["verification"]].count("rejected"), 1)
@@ -348,14 +351,14 @@ class CompleteRunTests(Base):
         self.assertIsNone(self.report()["totals"]["after"])
         self.assertNotIn("After verification", self.markdown())
 
-    def test_nothing_found_is_a_scored_empty_result(self):
+    def test_nothing_found_is_a_counted_empty_result(self):
         self.sessions.findings = {"general": [], "second": []}
         self.assertEqual(self.run_config(), 0, self.text())
         scores = self.report()["reviews"][0]["scores"]
-        self.assertEqual((scores["after"]["scored"], scores["after"]["missed"]), (True, [BUG.id]))
+        self.assertEqual((scores["after"]["scored"], scores["after"]["claims"]), (True, 0))
         self.assertEqual(len(self.sessions.specs), 2)
 
-    def test_the_baselines_beside_the_config_are_compared_and_a_missed_bar_changes_no_exit_code(self):
+    def test_a_baselines_file_beside_the_config_is_read_and_a_bar_that_counted_found_bugs_is_refused(self):
         metadata = {"tags": [{
             "tagId": CHANGE.tag_id, "clean": False,
             "bugs": [{"id": b.id, "file": b.file, "line": b.line, "class": b.cls, "claim": b.claim,
@@ -366,13 +369,15 @@ class CompleteRunTests(Base):
         (self.root / "configs" / "three.baselines.json").write_text(json.dumps(
             {"measured": "2026-11-28", "model": "m", "runType": "live", "metadata": metadata,
              "expect": {f"min_{kind}_found": 2}}), encoding="utf-8")
-        self.assertEqual(self.run_config(), 0, self.text())
-        self.assertFalse(self.report()["baselines"]["passed"])
-        self.assertIn("baselines: NOT all met", self.text())
+        self.assertEqual(self.run_config(), 0, self.text())  # a baselines file never changes how the run ended
+        baselines = self.report()["baselines"]
+        self.assertFalse(baselines["compared"])
+        self.assertIn(f"min_{kind}_found", baselines["why"])
+        self.assertIn("not a live bar", baselines["why"])
 
 
 class NotCleanRunTests(Base):
-    def test_a_failed_reviewer_is_incomplete_and_never_scored_as_nothing_found(self):
+    def test_a_failed_reviewer_is_incomplete_and_never_counted_as_nothing_found(self):
         def during(spec, stop):
             if spec.reviewers["reviewers"][0]["name"] == "second":
                 return pi_driver.RunResult(stopped_by="timeout")
@@ -385,7 +390,7 @@ class NotCleanRunTests(Base):
         self.assertTrue(scores["before"]["partial"])
         self.assertFalse(report["baselines"]["compared"])
         text = self.markdown()
-        self.assertIn("not scored", text)
+        self.assertIn("not counted", text)
         # This reviewer failed with a saved session, so nothing is said about unsaved ones; a row that has one says so.
         self.assertNotIn("Failures with no saved session", text)
         row = {**report["reviewers"][0], "unsaved": 1}
@@ -398,14 +403,14 @@ class NotCleanRunTests(Base):
         self.assertIn("| Reviewer model |", text)
         self.assert_ran_cleanly()
 
-    def test_every_reasoning_reviewer_failing_scores_nothing(self):
+    def test_every_reasoning_reviewer_failing_counts_nothing(self):
         self.sessions.during = lambda spec, stop: pi_driver.RunResult(stopped_by="error")
         self.assertEqual(self.run_config(), 1, self.text())
         report = self.report()
         for score in (report["reviews"][0]["scores"]["before"], report["reviews"][0]["scores"]["after"],
                       report["totals"]["before"], report["totals"]["after"]):
             self.assertFalse(score["scored"])
-        self.assertNotIn("found 0 of", self.markdown())
+        self.assertNotIn("0 finding(s)", self.markdown())
 
     def test_an_unconfirmed_container_leaves_the_database_unread(self):
         def during(spec, stop):
@@ -574,7 +579,7 @@ class StandaloneRunTests(Base):
         report = self.report()
         scores = report["reviews"][0]["scores"]
         self.assertIsNone(scores["before"])
-        self.assertEqual((scores["after"]["found"], scores["after"]["on_decoys"]), ([BUG.id], []))
+        self.assertEqual(scores["after"]["claims"], 1)
         self.assertIsNone(report["totals"]["before"])
         self.assertTrue(report["totals"]["after"]["scored"])
         markdown = self.markdown()

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for harness/pi/score_run.py: scoring a pi_driver.py summary against the answer key's entry for the change it names.
+"""Tests for harness/pi/score_run.py: reading a pi_driver.py summary, listing the findings its review holds and counting the
+ones on the clean change. It credits no seeded bug to any finding: a finding's lines say where a model looked,
+not what it claimed.
 
-No Docker, no LM Studio, no network: the review text is canned in the format `format_review` prints, and the scoring is
-`live_scoring_lib.score_tag` against the real answer key (`harness/live-tests/answer_key.json`). The real change used throughout
-is `change-6` (one bug, B7 at `libs/version_lib.py:35`, and one decoy, D4 at `:30`) and, for the clean control, `change-5`.
+No Docker, no LM Studio, no network: the review text is canned in the format `format_review` prints, against the real answer
+key (`harness/live-tests/answer_key.json`). The real change used throughout is `change-6` (B7 at `libs/version_lib.py:35`, D4
+at `:30`) and, for the clean control, `change-5`.
 Stdlib-only (unittest, no pytest).
 
     .venv/bin/python -m unittest discover -s tests
@@ -81,64 +83,76 @@ class ParseTests(unittest.TestCase):
         self.assertEqual([(f.line_start, f.line_end, f.claim) for f in findings], [(10, 10, "first"), (11, 12, "second")])
         self.assertEqual({f.file for f in findings}, {"backup.py"})
 
-    def test_a_finding_with_no_line_gets_line_zero_and_matches_nothing(self):
+    def test_a_finding_with_no_line_gets_line_zero_and_is_still_listed(self):
         text = "Reasoning review: 1 finding(s)\n\n## other (1)\n- libs/version_lib.py [general] vague\n"
         findings = s.parse_review_text(text)
         self.assertEqual(findings[0].line_start, 0)
         score = s.score_summary(summary(text))
-        self.assertEqual((score.found, score.on_decoys, len(score.unscored)), ([], [], 1))
+        self.assertEqual((score.findings, score.listed), (1, ["libs/version_lib.py:0-0 [other] vague"]))
 
     def test_prose_and_blank_lines_are_not_findings(self):
         self.assertEqual(s.parse_review_text("Reasoning review: 0 finding(s)\n\nProblems (1):\n- something broke\n"), [])
 
 
 class ScoreTests(unittest.TestCase):
-    def test_the_bug_is_found_and_the_callers_repeat_of_its_place_is_counted(self):
+    def test_the_findings_are_listed_and_the_callers_repeat_of_their_place_is_counted(self):
         score = s.score_summary(summary(BUG_ONLY, final_text="the bug is at libs/version_lib.py:34"))
         self.assertTrue(score.readable)
-        self.assertEqual((score.change, score.found, score.missed), ("change-6", ["B7"], []))
-        self.assertEqual((score.on_decoys, score.clean_false_alarms, score.unscored), ([], [], []))
+        self.assertEqual((score.change, score.clean_false_alarms), ("change-6", []))
+        self.assertEqual(score.listed, ["libs/version_lib.py:34-35 [logic] the success test is inverted"])
         self.assertEqual((score.findings, score.final_repeats), (1, 1))
+
+    def test_nothing_is_credited_to_a_seeded_bug_or_decoy(self):
+        # The old rule called these three B7 found, D4 alarmed and an unscored remark, from their line numbers alone.
+        score = s.score_summary(summary(BUG_DECOY_AND_A_REMARK))
+        self.assertEqual(score.findings, 3)
+        self.assertEqual(set(vars(score)), {"readable", "change", "clean_false_alarms", "listed", "findings", "final_repeats", "note"})
+
+    def test_a_finding_of_any_wording_at_the_bugs_line_or_spanning_it_is_listed_and_credits_nothing(self):
+        # Seen in a real run: "nonsense claim" over lines 1-100000 used to find the bug.
+        text = ("Reasoning review: 1 finding(s)\n\n## other (1)\n"
+                "- libs/version_lib.py:1-100000 [general] nonsense claim\n")
+        score = s.score_summary(summary(text))
+        self.assertEqual(score.listed, ["libs/version_lib.py:1-100000 [other] nonsense claim"])
+        self.assertEqual(score.clean_false_alarms, [])
 
     def test_a_repeat_names_the_findings_start_line_and_no_other(self):
         # The review's finding is 34-35: the start line alone is enough, and the end line is not another place.
         self.assertEqual(s.score_summary(summary(BUG_ONLY, final_text="libs/version_lib.py:35")).final_repeats, 0)
         self.assertEqual(s.score_summary(summary(BUG_ONLY, final_text="libs/version_lib.py:34 and again libs/version_lib.py:34")).final_repeats, 1)
 
-    def test_a_finding_at_a_decoy_and_one_at_neither_are_told_apart_from_the_bug(self):
+    def test_every_finding_is_listed_in_order(self):
         score = s.score_summary(summary(BUG_DECOY_AND_A_REMARK, final_text="libs/version_lib.py:35 and libs/version_lib.py:12"))
-        self.assertEqual((score.found, score.missed, score.on_decoys), (["B7"], [], ["D4"]))
-        self.assertEqual(len(score.unscored), 1)
-        self.assertIn("libs/version_lib.py:12-12", score.unscored[0])
+        self.assertEqual([line.split(" ")[0] for line in score.listed],
+                         ["libs/version_lib.py:35-35", "libs/version_lib.py:30-30", "libs/version_lib.py:12-12"])
         self.assertEqual((score.findings, score.final_repeats), (3, 2))
 
-    def test_a_review_that_names_nothing_misses_the_bug_and_is_still_readable(self):
+    def test_a_review_that_names_nothing_is_still_readable(self):
         score = s.score_summary(summary(NOTHING))
         self.assertTrue(score.readable)
-        self.assertEqual((score.found, score.missed, score.findings), ([], ["B7"], 0))
+        self.assertEqual((score.findings, score.listed), (0, []))
 
-    def test_every_finding_on_the_clean_change_is_a_false_alarm_and_none_is_unscored(self):
+    def test_every_finding_on_the_clean_change_is_a_false_alarm(self):
         score = s.score_summary(summary(ON_THE_CLEAN_CHANGE, change="change-5"))
-        self.assertEqual((score.change, len(score.clean_false_alarms), score.unscored, score.on_decoys), ("change-5", 2, [], []))
-        self.assertEqual((score.found, score.missed), ([], []))  # it has no bug to find
+        self.assertEqual((score.change, len(score.clean_false_alarms)), ("change-5", 2))
+        self.assertEqual(score.clean_false_alarms, score.listed)
 
-    def test_the_answers_are_the_named_changes_not_a_default(self):
-        # The same review text is a hit on change-6 and an unscored remark on change-1, whose bugs are in another file.
-        self.assertEqual(s.score_summary(summary(BUG_ONLY, change="change-6")).found, ["B7"])
-        other = s.score_summary(summary(BUG_ONLY, change="change-1"))
-        self.assertEqual((other.found, other.missed, len(other.unscored)), ([], ["B1", "B2"], 1))
+    def test_the_same_text_on_any_other_change_has_no_false_alarm(self):
+        for change in ("change-1", "change-6"):
+            self.assertEqual(s.score_summary(summary(ON_THE_CLEAN_CHANGE, change=change)).clean_false_alarms, [])
+
+    def test_the_change_is_read_from_the_summary_and_must_be_in_the_key(self):
+        self.assertEqual(s.score_summary(summary(BUG_ONLY, change="change-1")).change, "change-1")
 
     def test_a_key_that_is_passed_in_is_used_instead_of_the_file(self):
-        tags = (live_scoring_lib.LiveTag("change-9", (live_scoring_lib.LiveBug("X1", "libs/version_lib.py", 35, "logic", "c", "diff"),)),)
-        score = s.score_summary(summary(BUG_ONLY, change="change-9"), tags)
-        self.assertEqual(score.found, ["X1"])
+        clean = (live_scoring_lib.LiveTag("change-9", clean=True),)
+        score = s.score_summary(summary(BUG_ONLY, change="change-9"), clean)
+        self.assertEqual(len(score.clean_false_alarms), 1)
 
-    def test_empty_text_is_unreadable_and_misses_every_bug_of_the_change(self):
+    def test_empty_text_is_unreadable_and_lists_nothing(self):
         score = s.score_summary(summary(""))
         self.assertFalse(score.readable)
-        self.assertEqual(score.missed, ["B7"])
-        self.assertEqual(s.score_summary(summary("", change="change-1")).missed, ["B1", "B2"])
-        self.assertEqual(s.score_summary(summary("", change="change-5")).missed, [])
+        self.assertEqual((score.findings, score.listed), (0, []))
 
     def test_text_that_is_not_text_reads_as_no_review_not_a_crash(self):
         for review_text in (None, 5, ["a"]):
@@ -153,10 +167,10 @@ class ScoreTests(unittest.TestCase):
             with self.subTest(text=text[:30]):
                 score = s.score_summary(summary(text))
                 self.assertFalse(score.readable)
-                self.assertEqual(score.missed, ["B7"])
+                self.assertEqual(score.listed, [])
                 self.assertIn("no review ran", score.note)
 
-    def test_a_refusal_is_not_scored_as_a_review(self):
+    def test_a_refusal_is_not_read_as_a_review(self):
         score = s.score_summary(summary("Error: the reviewers file is invalid"))
         self.assertFalse(score.readable)
         self.assertIn("refused", score.note)
@@ -165,13 +179,13 @@ class ScoreTests(unittest.TestCase):
         text = "INCOMPLETE REVIEW: 1 problem(s)\n" + BUG_ONLY + "\nProblems (1):\n- reviewer 'general': unreadable reply\n"
         score = s.score_summary(summary(text))
         self.assertFalse(score.readable)
-        self.assertEqual(score.found, ["B7"])
+        self.assertEqual(score.findings, 1)
         self.assertIn("INCOMPLETE REVIEW", score.note)
 
-    def test_a_run_whose_review_call_was_the_wrong_one_is_scored_but_not_readable(self):
+    def test_a_run_whose_review_call_was_the_wrong_one_is_listed_but_not_readable(self):
         # With the refs swapped, say, the text still looks like a review, so only the driver's list tells the two apart.
         score = s.score_summary(summary(BUG_ONLY, call_errors=["a review call that ran was not this session's: base_ref"], failures=[]))
-        self.assertEqual((score.readable, score.found, score.findings), (False, ["B7"], 1))
+        self.assertEqual((score.readable, score.findings), (False, 1))
         self.assertEqual(score.note, "FAILED SESSION: a review call that ran was not this session's: base_ref")
 
     def test_a_run_with_failures_is_not_readable_and_says_how_many_more_reasons_there_are(self):
@@ -219,40 +233,41 @@ class MainTests(unittest.TestCase):
         path.write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
         return str(path)
 
-    def test_one_line_row_carries_the_change_and_the_numbers(self):
+    def test_one_line_row_carries_the_change_and_the_counts(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = self.write(tmp, summary(BUG_DECOY_AND_A_REMARK, final_text="", stopped_by="completed", turns=2, tool_calls=1,
                                            review_calls=1, review_errors=0, elapsed_seconds=9.5))
             code, out, _err = self.run_main(path)
         self.assertEqual(code, 0)
-        for part in ("change=change-6", "stopped_by=completed", "readable=yes", "found=1/1", "decoy_alarms=1", "clean_false_alarms=0",
-                     "unscored=1", "findings=3", "review_calls=1", "review_errors=0", "turns=2", "tool_calls=1", "seconds=9.5",
+        for part in ("change=change-6", "stopped_by=completed", "readable=yes", "clean_false_alarms=0", "findings=3", "review_calls=1", "review_errors=0", "turns=2", "tool_calls=1", "seconds=9.5",
                      "caller_repeated=0/3"):
             self.assertIn(part, out)
         self.assertEqual(out.count("\n"), 1)  # one row
+        for gone in ("found=", "decoy_alarms=", "unscored="):
+            self.assertNotIn(gone, out)
 
     def test_the_row_of_the_clean_change_counts_its_false_alarms(self):
         with tempfile.TemporaryDirectory() as tmp:
             code, out, _err = self.run_main(self.write(tmp, summary(ON_THE_CLEAN_CHANGE, change="change-5")))
         self.assertEqual(code, 0)
-        for part in ("change=change-5", "found=0/0", "clean_false_alarms=2", "unscored=0"):
+        for part in ("change=change-5", "clean_false_alarms=2", "findings=2"):
             self.assertIn(part, out)
 
     def test_an_unreadable_review_says_why_in_the_row(self):
         with tempfile.TemporaryDirectory() as tmp:
             _code, out, _err = self.run_main(self.write(tmp, summary("MCP request timed out after 60000ms")))
         self.assertIn("readable=NO", out)
-        self.assertIn("found=0/1", out)
+        self.assertIn("findings=0", out)
         self.assertIn("(no review ran: MCP request timed out after 60000ms)", out)
 
-    def test_json_flag_prints_the_score(self):
+    def test_json_flag_prints_the_findings(self):
         with tempfile.TemporaryDirectory() as tmp:
             code, out, _err = self.run_main(self.write(tmp, summary(BUG_DECOY_AND_A_REMARK)), "--json")
         self.assertEqual(code, 0)
         printed = json.loads(out)
-        self.assertEqual((printed["change"], printed["found"], printed["on_decoys"], printed["missed"]), ("change-6", ["B7"], ["D4"], []))
-        self.assertEqual(len(printed["unscored"]), 1)
-        self.assertNotIn("other", printed)  # renamed: `unscored`, as the key's own report calls it
+        self.assertEqual((printed["change"], printed["findings"], len(printed["listed"])), ("change-6", 3, 3))
+        for gone in ("found", "missed", "on_decoys", "unscored"):
+            self.assertNotIn(gone, printed)
 
     def test_a_file_that_is_not_json_exits_2(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -269,7 +284,7 @@ class MainTests(unittest.TestCase):
                 path.write_bytes(mark + text.encode(encoding))
                 code, out, err = self.run_main(str(path), "--json")
                 self.assertEqual(code, 0, err)
-                self.assertEqual(json.loads(out)["found"], ["B7"])
+                self.assertEqual(json.loads(out)["findings"], 1)
 
     def test_a_file_that_is_not_text_in_either_encoding_exits_2(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -318,13 +333,13 @@ class RunAsAScript(unittest.TestCase):
     def run_script(self, path: Path, *extra):
         return subprocess.run([sys.executable, "-I", str(PI_DIR / "score_run.py"), str(path), *extra], capture_output=True, text=True, timeout=60)
 
-    def test_it_scores_a_summary_without_help_from_the_caller_s_path(self):
+    def test_it_reads_a_summary_without_help_from_the_caller_s_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp) / "run.json"
             run.write_text(json.dumps(summary(BUG_ONLY, stopped_by="completed")), encoding="utf-8")
             completed = self.run_script(run)
         self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertTrue(completed.stdout.startswith("change=change-6 stopped_by=completed readable=yes found=1/1"), completed.stdout)
+        self.assertTrue(completed.stdout.startswith("change=change-6 stopped_by=completed readable=yes clean_false_alarms=0 findings=1"), completed.stdout)
 
     def test_a_summary_with_no_change_exits_2_in_the_script_too(self):
         with tempfile.TemporaryDirectory() as tmp:

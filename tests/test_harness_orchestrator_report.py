@@ -1,5 +1,5 @@
-"""Tests of the harness orchestrator's report (`harness/live-tests/orchestrator_report.py`): scoring, the comparison
-with a baselines file, and what the report says. Results are built as the pipeline builds them; the whole report of a
+"""Tests of the harness orchestrator's report (`harness/live-tests/orchestrator_report.py`): what each review raised, the
+comparison with a baselines file, and what the report says. Nothing is credited to a seeded bug by line. Results are built as the pipeline builds them; the whole report of a
 real run through the commands is covered in `test_harness_orchestrator_cli.py`. No network, Docker or LM Studio.
 """
 
@@ -57,15 +57,16 @@ def review(*stages, verification=None, findings=()):
 
 
 class NoReasoningStageTests(unittest.TestCase):
-    """A run that starts from fixed findings raises nothing, so there is no score before verification."""
+    """A run that starts from fixed findings raises nothing, so there is no count before verification."""
 
-    def test_what_stands_after_verification_is_scored_and_nothing_before_it(self):
+    def test_what_stands_after_verification_is_counted_and_nothing_before_it(self):
         result = review(
             stage("verifier", verdicts=[usable("v")]),
             verification=[Verified(finding(10), CONFIRMED), Verified(finding(50, "decoy claim"), REJECTED)])
         got = reports.score_review(result, TAG, ())
         self.assertIsNone(got["before"])
-        self.assertEqual((got["after"]["found"], got["after"]["on_decoys"], got["after"]["partial"]), (["B1"], [], False))
+        self.assertEqual((got["after"]["claims"], got["after"]["clean_false_positives"], got["after"]["partial"]), (1, [], False))
+        self.assertNotIn("found", got["after"])
 
     def test_a_verifier_with_no_result_is_not_scored(self):
         got = reports.score_review(review(stage("verifier", combining.NO_USABLE_REVIEWER, [failed("v")])), TAG, ())
@@ -75,7 +76,7 @@ class NoReasoningStageTests(unittest.TestCase):
         got = reports.score_review(review(stage("classifier", verdicts=[usable("c")])), TAG, ())
         self.assertEqual((got["before"], got["after"], got["reviewers"]), (None, None, {}))
 
-    def test_baselines_are_not_compared_when_nothing_is_scored(self):
+    def test_baselines_are_not_compared_when_nothing_is_counted(self):
         with tempfile.TemporaryDirectory() as folder:
             config = Path(folder) / "mine.json"
             config.with_name("mine.baselines.json").write_text(json.dumps(
@@ -83,7 +84,7 @@ class NoReasoningStageTests(unittest.TestCase):
                  "metadata": {"tags": [{"tagId": "change-5", "clean": True, "bugs": [], "decoys": []}]}}),
                 encoding="utf-8")
             got = reports.compare_baselines(config, "complete", [CLEAN], None, None)
-        self.assertEqual((got["compared"], "nothing is scored" in got["why"]), (False, True))
+        self.assertEqual((got["compared"], "nothing is counted" in got["why"]), (False, True))
 
 
 class CodeCheckTests(unittest.TestCase):
@@ -225,34 +226,35 @@ class ScoreReviewTests(unittest.TestCase):
     def score(self, result, names=("r1",)):
         return reports.score_review(result, TAG, names)
 
-    def test_before_scores_each_reviewers_own_lines_and_after_what_was_not_rejected(self):
+    def test_before_counts_each_reviewers_own_findings_and_after_what_was_not_rejected(self):
         raised = [finding(10), finding(50, "decoy claim")]
         result = review(
             stage("reasoning", verdicts=[usable("r1", raised)]), stage("verifier", verdicts=[usable("v")]),
             verification=[Verified(raised[0], CONFIRMED), Verified(raised[1], REJECTED)])
         got = self.score(result)
-        self.assertEqual((got["before"]["found"], got["before"]["on_decoys"]), (["B1"], ["D1"]))
-        self.assertEqual((got["after"]["found"], got["after"]["on_decoys"]), (["B1"], []))
-        self.assertEqual(got["reviewers"]["r1"]["found"], ["B1"])
+        self.assertEqual((got["before"]["claims"], got["after"]["claims"], got["reviewers"]["r1"]["claims"]), (2, 1, 2))
+        # A finding at the bug's own line, and one at the decoy's, credit nothing: no bug or decoy appears in any count.
+        for count in (got["before"], got["after"], got["reviewers"]["r1"]):
+            self.assertEqual(set(count), {"scored", "partial", "claims", "clean_false_positives"})
         self.assertFalse(got["before"]["partial"] or got["after"]["partial"])
 
     def test_an_unchecked_finding_still_stands_after_verification(self):
         result = review(stage("reasoning", verdicts=[usable("r1", [finding()])]), stage("verifier"),
                         verification=[Verified(finding(), UNCHECKED)])
-        self.assertEqual(self.score(result)["after"]["found"], ["B1"])
+        self.assertEqual(self.score(result)["after"]["claims"], 1)
 
-    def test_a_merged_findings_wide_range_is_not_what_is_scored_before(self):
+    def test_a_merged_findings_wide_range_is_not_what_is_counted_before(self):
         wide = finding(10, end=50)  # what merging would make of two reports
         result = review(stage("reasoning", verdicts=[usable("r1", [finding(30, "elsewhere")])]), findings=[wide])
-        got = self.score(result)["before"]
-        self.assertEqual((got["found"], got["on_decoys"], len(got["unscored"])), ([], [], 1))
+        got = reports.score_review(result, CLEAN, ("r1",))["before"]
+        self.assertEqual(got["clean_false_positives"], ["a.py:30-30 [logic] elsewhere"])
 
     def test_no_verifier_stage_has_no_after_score_even_with_grounded_findings(self):
         result = review(stage("reasoning", verdicts=[usable("r1", [finding()])]), stage("classifier"),
                         verification=[Verified(finding(), UNCHECKED)])
         self.assertIsNone(self.score(result)["after"])
 
-    def test_a_reasoning_stage_with_nothing_usable_is_not_scored(self):
+    def test_a_reasoning_stage_with_nothing_usable_is_not_counted(self):
         for outcome in (combining.NO_USABLE_REVIEWER, combining.NOT_RUN):
             with self.subTest(outcome=outcome):
                 result = review(stage("reasoning", outcome, [failed("r1")]),
@@ -260,7 +262,7 @@ class ScoreReviewTests(unittest.TestCase):
                 got = self.score(result)
                 self.assertEqual((got["before"]["scored"], got["after"]["scored"], got["reviewers"]["r1"]["scored"]),
                                  (False, False, False))
-                self.assertNotIn("missed", got["before"])  # nothing that reads as zero found
+                self.assertNotIn("claims", got["before"])  # nothing that reads as zero found
 
     def test_a_verifier_with_no_result_leaves_after_not_scored(self):
         for outcome in (combining.NO_USABLE_REVIEWER, combining.MISMATCH, combining.DEPENDENCY_FAILED, combining.NOT_RUN):
@@ -274,10 +276,9 @@ class ScoreReviewTests(unittest.TestCase):
     def test_nothing_to_check_is_a_real_empty_result(self):
         got = self.score(review(stage("reasoning", verdicts=[usable("r1")]),
                                 stage("verifier", combining.NOTHING_TO_CHECK)))
-        self.assertEqual((got["after"]["scored"], got["after"]["found"], got["after"]["missed"], got["after"]["partial"]),
-                         (True, [], ["B1"], False))
+        self.assertEqual((got["after"]["scored"], got["after"]["claims"], got["after"]["partial"]), (True, 0, False))
 
-    def test_a_lost_reviewer_or_a_reported_problem_makes_the_score_partial(self):
+    def test_a_lost_reviewer_or_a_reported_problem_makes_the_count_partial(self):
         lost = review(stage("reasoning", verdicts=[usable("r1", [finding()]), failed("r2")], problems=["r2 broke"]),
                       stage("verifier", combining.NOTHING_TO_CHECK))
         got = self.score(lost, ("r1", "r2"))
@@ -290,36 +291,36 @@ class ScoreReviewTests(unittest.TestCase):
         got = self.score(verifier_short)
         self.assertEqual((got["before"]["partial"], got["after"]["partial"]), (False, True))
 
-    def test_a_reviewer_that_reported_an_unread_reply_has_a_partial_score(self):
+    def test_a_reviewer_that_reported_an_unread_reply_has_a_partial_count(self):
         got = self.score(review(stage("reasoning", verdicts=[usable("r1", errors=["one reply unread"])])))
         self.assertTrue(got["reviewers"]["r1"]["partial"])
 
-    def test_a_reviewer_that_never_ran_is_not_scored(self):
+    def test_a_reviewer_that_never_ran_is_not_counted(self):
         got = self.score(review(stage("reasoning", combining.NOT_RUN, [usable("r1", [finding()])])), ("r1", "r2"))
         self.assertTrue(got["reviewers"]["r1"]["scored"])
         self.assertEqual(got["reviewers"]["r2"], reports.not_scored("it did not run"))
 
 
 def one(tag, *findings, partial=False):
-    return (tag.tag_id, reports._score(list(findings), tag, partial))
+    return (tag.tag_id, reports._raised(list(findings), tag, partial))
 
 
 class TotalsTests(unittest.TestCase):
     def test_figures_are_averaged_over_the_runs(self):
         found = reports.totals([TAG, CLEAN], [one(TAG, finding()), one(TAG, finding(50, "d")),
                                               one(CLEAN, finding()), one(CLEAN)], runs=2)
-        self.assertEqual(found["kinds"]["diff"], {"bugs": 1, "found": 0.5, "decoys": 1, "alarms": 0.5})
-        self.assertEqual(found["clean_false_positives"], 0.5)
+        self.assertEqual((found["claims"], found["clean_false_positives"]), (1.5, 0.5))
+        self.assertNotIn("kinds", found)  # no per-kind found or decoy figures: nothing is credited to a bug
 
-    def test_a_review_that_was_not_scored_or_is_missing_means_no_totals(self):
+    def test_a_review_that_was_not_counted_or_is_missing_means_no_totals(self):
         for scored in ([one(TAG, finding()), ("change-5", reports.not_scored("x"))], [one(TAG, finding())],
                        [one(TAG), one(CLEAN), ("change-1", None)]):
             with self.subTest(scored=len(scored)):
                 got = reports.totals([TAG, CLEAN], scored, runs=1)
                 self.assertFalse(got["scored"])
-                self.assertNotIn("kinds", got)
+                self.assertNotIn("claims", got)
 
-    def test_one_partial_score_makes_the_totals_partial(self):
+    def test_one_partial_count_makes_the_totals_partial(self):
         self.assertTrue(reports.totals([TAG], [one(TAG, partial=True)], 1)["partial"])
 
 
@@ -332,34 +333,43 @@ def tag_data(tag):
 
 
 class BaselineTests(unittest.TestCase):
+    """Only what needs no judging can be a bar: the findings on the clean control."""
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.config = Path(folder.name) / "mine.json"
-        self.before = reports.totals([TAG], [one(TAG, finding(), finding(50, "d"))], 1)
-        self.after = reports.totals([TAG], [one(TAG, finding())], 1)
+        self.before = reports.totals([CLEAN], [one(CLEAN, finding(), finding(50, "d"))], 1)  # 2 on the clean change
+        self.after = reports.totals([CLEAN], [one(CLEAN, finding())], 1)  # 1
 
-    def compare(self, status="complete", tags=(TAG,), before=None, after="same", **over):
-        data = {"measured": "2026-11-28", "model": "m", "runType": "live", "metadata": {"tags": [tag_data(TAG)]},
-                "expect": {"min_diff_found": 1, "max_diff_decoy_alarms": 0, "max_clean_false_positives": 0}}
+    def compare(self, status="complete", tags=(CLEAN,), before=None, after="same", **over):
+        data = {"measured": "2026-11-28", "model": "m", "runType": "live", "metadata": {"tags": [tag_data(CLEAN)]},
+                "expect": {"max_clean_false_positives": 1}}
         data.update(over)
         self.config.with_name("mine.baselines.json").write_text(json.dumps(data), encoding="utf-8")
         return reports.compare_baselines(self.config, status, list(tags), before or self.before,
                                          self.after if after == "same" else after)
 
+    def test_the_only_bar_is_the_findings_on_the_clean_change(self):
+        self.assertEqual(list(reports.BARS), ["max_clean_false_positives"])
+
     def test_bars_apply_to_after_verification_when_a_verifier_ran(self):
         got = self.compare()
         self.assertEqual((got["compared"], got["passed"], got["on"]), (True, True, "after verification"))
-        self.assertEqual([bar["bar"] for bar in got["bars"]],
-                         ["min_diff_found", "max_diff_decoy_alarms", "max_clean_false_positives"])
+        self.assertEqual([bar["bar"] for bar in got["bars"]], ["max_clean_false_positives"])
 
     def test_and_to_before_it_when_none_did(self):
         got = self.compare(after=None)
         self.assertEqual((got["passed"], got["on"]), (False, "before verification"))
-        self.assertEqual([bar["passed"] for bar in got["bars"]], [True, False, True])
+        self.assertEqual([bar["passed"] for bar in got["bars"]], [False])
 
-    def test_only_the_bars_written_are_checked(self):
-        self.assertEqual(len(self.compare(expect={"min_diff_found": 1})["bars"]), 1)
+    def test_a_bar_that_counted_found_bugs_or_decoy_alarms_is_named_not_applied(self):
+        for name in ("min_diff_found", "min_same_file_found", "min_other_file_found", "max_diff_decoy_alarms"):
+            with self.subTest(name=name):
+                got = self.compare(expect={name: 1})
+                self.assertFalse(got["compared"])
+                self.assertIn(name, got["why"])
+                self.assertIn("not a live bar", got["why"])
 
     def test_every_bar_name_can_be_written(self):
         got = self.compare(expect={name: 0 for name in reports.BARS})
@@ -370,17 +380,17 @@ class BaselineTests(unittest.TestCase):
         self.assertIn(words, got["why"])
 
     def test_each_reason_not_to_compare(self):
-        other = scoring.LiveTag("change-1", (scoring.LiveBug("B1", "a.py", 99, "logic", "moved", "diff"),), (DECOY,))
+        other = scoring.LiveTag("change-5", (scoring.LiveBug("B1", "a.py", 99, "logic", "moved", "diff"),), ())
         cases = [
             ("not for a live run", {"runType": "synthetic"}),
             ("no measured date", {"measured": "not yet measured"}),
             ("no measured date", {"measured": "2026-13-45"}),
             ("no bars", {"expect": {}}),
-            ("not a number", {"expect": {"min_diff_found": "1"}}),
+            ("not a number", {"expect": {"max_clean_false_positives": "1"}}),
             ("not a live bar", {"expect": {"bugs_found_of_38": 3}}),
             ("tags", {"metadata": {}}),
             ("differ from the answer key", {"metadata": {"tags": [tag_data(other)]}}),
-            ("were counted on", {"metadata": {"tags": [tag_data(CLEAN)]}}),
+            ("were counted on", {"metadata": {"tags": [tag_data(TAG)]}}),
         ]
         for words, over in cases:
             with self.subTest(words=words, over=over):
@@ -390,15 +400,15 @@ class BaselineTests(unittest.TestCase):
         for status in ("incomplete", "stopped", "could-not-start"):
             self.assert_not_compared(self.compare(status=status), status)
 
-    def test_totals_that_were_not_scored_are_not_compared(self):
+    def test_totals_that_were_not_counted_are_not_compared(self):
         self.assert_not_compared(self.compare(after=reports.not_scored("short")), "short")
 
     def test_no_file_and_a_broken_one(self):
         self.assert_not_compared(
-            reports.compare_baselines(self.config, "complete", [TAG], self.before, None), "no baselines file")
+            reports.compare_baselines(self.config, "complete", [CLEAN], self.before, None), "no baselines file")
         self.config.with_name("mine.baselines.json").write_text("{", encoding="utf-8")
         self.assert_not_compared(
-            reports.compare_baselines(self.config, "complete", [TAG], self.before, None), "cannot be read")
+            reports.compare_baselines(self.config, "complete", [CLEAN], self.before, None), "cannot be read")
 
 
 class TextTests(unittest.TestCase):
@@ -408,10 +418,46 @@ class TextTests(unittest.TestCase):
         self.assertTrue(said.isprintable())
         self.assertEqual(len(reports.one_line("a" * 1000, 20)), 23)
 
-    def test_a_score_reads_as_not_scored_never_as_nothing_found(self):
-        self.assertEqual(reports.score_text(reports.not_scored("it broke")), "not scored (it broke)")
+    def test_a_count_that_was_not_made_reads_as_not_counted_never_as_nothing_found(self):
+        self.assertEqual(reports.score_text(reports.not_scored("it broke")), "not counted (it broke)")
         self.assertEqual(reports.score_text(None), "no verifier stage")
-        self.assertIn("(PARTIAL)", reports.score_text(reports._score([], TAG, True)))
+        self.assertIn("(PARTIAL)", reports.score_text(reports._raised([], TAG, True)))
+        self.assertEqual(reports.score_text(reports._raised([finding()], CLEAN, False)), "1 finding(s); clean false positives 1")
+
+
+class EveryFindingIsListedTests(unittest.TestCase):
+    """The report is what a person, or a judge, reads to see what was found: nothing is left out of it, and nothing in it
+    says a finding found a seeded bug."""
+
+    def result(self, **over):
+        base = {"findings": [], "verification": None, "ungrounded": [], "classification": None}
+        base.update(over)
+        return base
+
+    def row(self, line, claim, status="confirmed"):
+        return {"finding": {"file": "a.py", "line_start": line, "line_end": line, "claim": claim}, "status": status}
+
+    def test_a_rejected_and_a_dropped_finding_are_listed_as_such(self):
+        text = "\n".join(reports._feedback_lines(self.result(
+            verification=[self.row(10, "stands"), self.row(20, "gone", "rejected")],
+            ungrounded=[{"finding": self.row(30, "no quote")["finding"], "reason": "quote not in the file"}]), False))
+        self.assertIn("a.py:10 (confirmed) stands", text)
+        self.assertIn("Rejected by verification:\n- a.py:20 gone", text)
+        self.assertIn("Dropped as ungrounded:\n- a.py:30 no quote (quote not in the file)", text)
+
+    def test_a_classified_finding_shows_its_entry_level_and_average_and_credits_nothing(self):
+        row = dict(self.row(108, "`save_manifest` does not handle an exception"), status="classified", verification="confirmed",
+                   entry="B5", level="high", confidence=0.61, note="")
+        row["finding"]["line_end"] = 479
+        lines = reports._feedback_lines(self.result(classification=[row]), False)
+        self.assertEqual(lines[0], "Classified:")
+        self.assertIn("a.py:108-479 (confirmed) `save_manifest` does not handle an exception -> B5 [high], average probability 0.61",
+                      lines[1])
+        for word in ("found", "missed", "credited", "hit"):
+            self.assertNotIn(word, "\n".join(lines).replace("`save_manifest` does not handle an exception", ""))
+
+    def test_nothing_raised_says_none(self):
+        self.assertEqual(reports._feedback_lines(self.result(), False), ["Findings, as the reasoning stage combined them:", "- none"])
 
 
 class ReviewerTableTests(unittest.TestCase):

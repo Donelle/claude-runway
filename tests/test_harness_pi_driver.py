@@ -1506,16 +1506,16 @@ class ChangeInTheSummaryTests(unittest.TestCase):
         _code, summary = self.run_driver()
         self.assertEqual(next(iter(summary)), "change")
 
-    def test_score_run_scores_it_against_the_keys_answers_with_no_flag(self):
+    def test_score_run_reads_it_against_the_keys_change_with_no_flag(self):
         _code, summary = self.run_driver()
         score = score_run.score_summary(summary)
-        self.assertEqual((score.change, score.readable, score.found, score.missed, score.on_decoys), ("change-6", True, ["B7"], [], []))
+        self.assertEqual((score.change, score.readable, score.findings, score.clean_false_alarms), ("change-6", True, 1, []))
         self.assertIn("change=change-6", score_run.one_line(summary, score))
 
     def test_the_same_run_on_the_clean_change_is_all_false_alarms(self):
         _code, summary = self.run_driver("--change", "change-5", review=self.REVIEW.replace("libs/version_lib.py", "libs/qdrant_retry.py"))
         score = score_run.score_summary(summary)
-        self.assertEqual((score.change, len(score.clean_false_alarms), score.found, score.missed), ("change-5", 1, [], []))
+        self.assertEqual((score.change, len(score.clean_false_alarms)), ("change-5", 1))
 
 
 class FreshInterpreterTests(unittest.TestCase):

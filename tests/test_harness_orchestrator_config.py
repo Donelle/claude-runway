@@ -485,6 +485,41 @@ class RepositoryConfigTests(unittest.TestCase):
                     self.assertGreaterEqual(test.runs, 2)
 
 
+class RepositoryRubricTests(unittest.TestCase):
+    """A full pipeline run is judged by the rubric in its config, which holds one entry for each seeded bug and
+    decoy of the answer key; every other config keeps the generic rubric its fixtures were written for."""
+
+    GENERIC = ["injection-or-traversal", "crash-on-input", "wrong-result", "style-only"]
+
+    def rubric(self, path):
+        return json.loads(path.read_text(encoding="utf-8")).get("rubric", [])
+
+    def test_a_full_pipeline_config_has_one_entry_for_each_bug_and_decoy_of_the_key(self):
+        key = scoring.load_answer_key()
+        wanted = {item.id: (level, item.claim) for tag in key
+                  for level, items in (("high", tag.bugs), ("low", tag.decoys)) for item in items}
+        full = [path for path in configs.discover() if configs.load(path).stages == STAGES]
+        self.assertEqual(sorted(path.name for path in full), ["pipeline-gguf-all-01.json", "pipeline-mlx-all-01.json"])
+        for path in full:
+            with self.subTest(config=path.name):
+                rubric = self.rubric(path)
+                self.assertEqual(sorted(entry["name"] for entry in rubric), sorted(wanted))
+                self.assertEqual(len(wanted), 11)
+                for entry in rubric:
+                    self.assertEqual((entry["level"], entry["definition"], entry["score"]),
+                                     (wanted[entry["name"]][0], wanted[entry["name"]][1], 0.5), entry["name"])
+                    self.assertEqual(sorted(entry), sorted(("name", "level", "score", "definition")))
+                configs.load(path)  # and the reviewers file's own checks accept it
+
+    def test_no_other_config_changes_its_rubric(self):
+        for path in configs.discover():
+            if configs.load(path).stages == STAGES:
+                continue
+            with self.subTest(config=path.name):
+                names = [entry["name"] for entry in self.rubric(path)]
+                self.assertEqual(names, self.GENERIC if "classifier" in configs.load(path).stages else [])
+
+
 class RepositoryFindingsTests(unittest.TestCase):
     """`harness/live-tests/findings/`: what a session is given, which must not say which finding is right."""
 
@@ -512,9 +547,13 @@ class RepositoryFindingsTests(unittest.TestCase):
         for tag in self.TAGS:
             if tag.clean:
                 continue
-            score = scoring.score_tag(list(given[tag.tag_id].findings), tag)
-            with self.subTest(change=tag.tag_id):
-                self.assertEqual((score.missed, score.on_decoys), ([], [decoy.id for decoy in tag.decoys]))
+            findings = list(given[tag.tag_id].findings)
+            # A fixture check, not a score: each seeded bug and decoy has a finding whose own lines hold its line, so the file
+            # gives a verifier something to judge for every entry of the key. Nothing is credited to a bug by it.
+            for item in (*tag.bugs, *tag.decoys):
+                with self.subTest(change=tag.tag_id, id=item.id):
+                    self.assertTrue(any(finding.file == item.file and finding.line_start <= item.line <= finding.line_end
+                                        for finding in findings))
 
     def test_one_verifier_finding_is_expected_to_be_dropped(self):
         listed = json.loads((configs.FINDINGS / configs.EXPECTED_FILE).read_text(encoding="utf-8"))["verifier"]

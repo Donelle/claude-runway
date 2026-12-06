@@ -1,22 +1,26 @@
-"""What a harness run came to: scores against the answer key, the comparison with a baselines file, and the report.
+"""What a harness run came to: what each review raised, the comparison with a baselines file, and the report.
 
 `build` makes the report as data and `write` saves it in the run's folder as `report.json` and `report.md`. The folder is
 outside everything a container can see, which it must be: the report says which bugs were found.
 
+NOTHING HERE SAYS WHICH SEEDED BUG A FINDING FOUND. A finding's line range says where a model looked, not what it claimed, so
+crediting by line gave a bug to any finding on nearby lines. The report keeps every finding whole, with what each
+stage made of it (verifier status, classified rubric entry, level and average probability), for whoever judges them; the one
+count that needs no judging is the findings on the clean control.
+
 THE RULE THAT MATTERS MOST: something that was not measured is NEVER shown as nothing found. A reviewer that failed, a
-stage with no usable reviewer, verifiers that disagreed and a stage that never ran are "not scored", with the reason. A
-stage skipped because nothing was left to check is a real empty result. A score from a stage that lost a reviewer, or in
+stage with no usable reviewer, verifiers that disagreed and a stage that never ran are "not counted", with the reason. A
+stage skipped because nothing was left to check is a real empty result. A count from a stage that lost a reviewer, or in
 which one reported a problem, is marked partial.
 
-A RUN WITH NO REASONING STAGE starts from fixed findings, so it raises nothing: it has no score before verification (a
-verifier run scores what stands, a classifier run scores nothing). It has CHECKS instead, which are about the code and
+A RUN WITH NO REASONING STAGE starts from fixed findings, so it raises nothing: it has no count before verification (a
+verifier run counts what stands, a classifier run counts nothing). It has CHECKS instead, which are about the code and
 not about how good a model is: every review ran with no stage errors; grounding kept every valid quote and dropped each
 wrong one; every finding given to a classifier got a usable answer; and each average repeated from run to run. A failed
 check makes a complete run incomplete.
 
-SCORES, for each review: BEFORE verification, every finding the usable reasoning reviewers raised, with the lines they
-raised it with (the pipeline's merged findings widen a line range to cover everything folded in, which can turn two
-defects into one), a repeat counted once; for each reasoning reviewer, its own findings; and, only when a verifier stage
+COUNTS, for each review: BEFORE verification, every finding the usable reasoning reviewers raised, with the lines they
+raised it with, a repeat counted once; for each reasoning reviewer, its own findings; and, only when a verifier stage
 ran, AFTER it, everything not rejected.
 
 A finding's text comes out of a container, so it is kept to one printable line wherever it is printed.
@@ -52,12 +56,10 @@ from verifier_reviewer_lib import REJECTED, flatten  # noqa: E402
 
 REPORT_JSON = "report.json"
 REPORT_MD = "report.md"
-# The bars a live baselines file's `expect` may hold, by the key it is written with: the evidence kind it is about (None
-# for the clean control) and the figure of this run's totals it limits. A `min_` bar is a floor, a `max_` bar a ceiling.
+# The bars a live baselines file's `expect` may hold, by the key it is written with, and the figure of this run's totals it
+# limits. A `min_` bar is a floor, a `max_` bar a ceiling. Only what needs no judging: the findings on the clean control.
 BARS = {
-    **{f"min_{kind.replace('-', '_')}_found": (kind, "found") for kind in scoring.EVIDENCE_KINDS},
-    **{f"max_{kind.replace('-', '_')}_decoy_alarms": (kind, "alarms") for kind in scoring.EVIDENCE_KINDS},
-    "max_clean_false_positives": (None, "clean_false_positives"),
+    "max_clean_false_positives": "clean_false_positives",
 }
 _MEASURED_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLAIM_CHARS = 300
@@ -99,15 +101,14 @@ def without_repeats(findings: Sequence) -> list:
 
 
 def not_scored(why: str) -> dict:
+    """A count that was not made, and why. (`scored` is the key's name in report.json; it means "counted".)"""
     return {"scored": False, "why": why}
 
 
-def _score(findings: Sequence, tag, partial: bool) -> dict:
+def _raised(findings: Sequence, tag, partial: bool) -> dict:
     claims = without_repeats(findings)
-    result = scoring.score_tag(claims, tag)
-    return {"scored": True, "partial": partial, "claims": len(claims), "found": result.found, "missed": result.missed,
-            "on_decoys": result.on_decoys, "clean_false_positives": result.clean_false_positives,
-            "unscored": result.unscored}
+    return {"scored": True, "partial": partial, "claims": len(claims),
+            "clean_false_positives": scoring.clean_findings(claims, tag)}
 
 
 def _lost_something(stage: combining.StageResult) -> bool:
@@ -121,7 +122,7 @@ def _reviewer_score(verdict: Optional[combining.SessionVerdict], tag) -> dict:
     if verdict.status != combining.USABLE:
         return not_scored(f"{verdict.status}: {verdict.reason}")
     partial = bool(verdict.section and verdict.section.get("errors"))
-    return _score(reasoning_findings(verdict.entry or {}), tag, partial)
+    return _raised(reasoning_findings(verdict.entry or {}), tag, partial)
 
 
 def score_review(review, tag, reasoning_reviewers: Sequence[str]) -> dict:
@@ -140,7 +141,7 @@ def score_review(review, tag, reasoning_reviewers: Sequence[str]) -> dict:
         for verdict in reasoning.reviewers:
             if verdict.status == combining.USABLE:
                 raised.extend(reasoning_findings(verdict.entry or {}))
-        before = _score(raised, tag, _lost_something(reasoning))
+        before = _raised(raised, tag, _lost_something(reasoning))
     verifier = review.stage("verifier")
     partial = before is not None and bool(before.get("partial"))
     if verifier is None:
@@ -149,36 +150,33 @@ def score_review(review, tag, reasoning_reviewers: Sequence[str]) -> dict:
         after = not_scored(before["why"])
     elif verifier.outcome == combining.COMBINED:
         standing = [item.finding for item in review.verification or () if item.status != REJECTED]
-        after = _score(standing, tag, partial or _lost_something(verifier))
+        after = _raised(standing, tag, partial or _lost_something(verifier))
     elif verifier.outcome == combining.NOTHING_TO_CHECK:
-        after = _score([], tag, partial)
+        after = _raised([], tag, partial)
     else:
         after = not_scored(f"the verifier stage: {verifier.outcome}")
     return {"before": before, "after": after, "reviewers": per_reviewer}
 
 
 def totals(tags: Sequence, scored_reviews: Sequence, runs: int) -> dict:
-    """The per-kind totals of `scored_reviews`, a `(change, score)` for each review that should have one. Not scored
-    unless every change was scored `runs` times: an average over what happens to be there would pass for a result."""
+    """The per-run averages of `scored_reviews`, a `(change, count)` for each review that should have one. Not counted
+    unless every change was counted `runs` times: an average over what happens to be there would pass for a result."""
     by_change: dict = {tag.tag_id: [] for tag in tags}
     missing = []
     partial = False
-    for change, score in scored_reviews:
-        if score is None or not score["scored"]:
+    for change, count in scored_reviews:
+        if count is None or not count["scored"]:
             missing.append(change)
             continue
-        partial = partial or score["partial"]
-        by_change[change].append(scoring.TagScore(
-            score["found"], score["missed"], score["on_decoys"], score["clean_false_positives"], score["unscored"]))
+        partial = partial or count["partial"]
+        by_change[change].append(count)
     short = sorted(change for change, found in by_change.items() if len(found) != runs)
     if missing or short:
-        return not_scored(f"not every review was scored (short: {', '.join(short or sorted(set(missing)))})")
-    kinds = {kind: {"bugs": bugs, "found": found, "decoys": decoys, "alarms": alarms}
-             for kind, (bugs, found, decoys, alarms) in scoring.kind_totals(tuple(tags), by_change).items()}
-    every = [score for found in by_change.values() for score in found]
-    return {"scored": True, "partial": partial, "runs": runs, "kinds": kinds,
-            "clean_false_positives": sum(len(score.clean_false_positives) for score in every) / runs,
-            "unscored": sum(len(score.unscored) for score in every) / runs}
+        return not_scored(f"not every review was counted (short: {', '.join(short or sorted(set(missing)))})")
+    every = [count for found in by_change.values() for count in found]
+    return {"scored": True, "partial": partial, "runs": runs,
+            "claims": sum(count["claims"] for count in every) / runs,
+            "clean_false_positives": sum(len(count["clean_false_positives"]) for count in every) / runs}
 
 
 # ---------------------------------------------------------------------------
@@ -244,11 +242,10 @@ def compare_baselines(config_path: Path, status: str, tags: Sequence, before: di
         return _not_compared(f"the run is {status}, not complete")
     on, measured_on = (after, "after verification") if after is not None else (before, "before verification")
     if on is None:
-        return _not_compared("the run raises no findings and has no verifier stage, so nothing is scored")
+        return _not_compared("the run raises no findings and has no verifier stage, so nothing is counted")
     if not on["scored"]:
-        return _not_compared(f"there is no score {measured_on}: {on['why']}")
-    bars = [_bar(name, expect[name], (on if kind is None else on["kinds"][kind])[figure])
-            for name, (kind, figure) in BARS.items() if name in expect]
+        return _not_compared(f"there is no count {measured_on}: {on['why']}")
+    bars = [_bar(name, expect[name], on[figure]) for name, figure in BARS.items() if name in expect]
     return {"compared": True, "measured": str(data["measured"]), "model": str(data.get("model", "")), "on": measured_on,
             "bars": bars, "passed": all(bar["passed"] for bar in bars)}
 
@@ -604,15 +601,12 @@ def _where(finding: Mapping) -> str:
 
 
 def score_text(score: Optional[dict]) -> str:
-    """One score in a line, for the report and the command line."""
+    """One count in a line, for the report and the command line."""
     if score is None:
         return "no verifier stage"
     if not score["scored"]:
-        return f"not scored ({one_line(score['why'], 200)})"
-    bugs = len(score["found"]) + len(score["missed"])
-    text = (f"found {len(score['found'])} of {bugs} bug(s) [{', '.join(score['found']) or '-'}]; decoy alarms "
-            f"{len(score['on_decoys'])}; clean false positives {len(score['clean_false_positives'])}; unscored "
-            f"{len(score['unscored'])}")
+        return f"not counted ({one_line(score['why'], 200)})"
+    text = f"{score['claims']} finding(s); clean false positives {len(score['clean_false_positives'])}"
     return text + (" (PARTIAL)" if score["partial"] else "")
 
 
@@ -620,11 +614,9 @@ def _totals_lines(title: str, found: Optional[dict]) -> list:
     if found is None:
         return []
     if not found["scored"]:
-        return [f"- {title}: not scored ({one_line(found['why'], 200)})"]
-    kinds = "; ".join(f"{kind}: {figures['found']:g} of {figures['bugs']} found, {figures['alarms']:g} of "
-                      f"{figures['decoys']} decoy alarm(s)" for kind, figures in found["kinds"].items())
-    return [f"- {title}{' (PARTIAL)' if found['partial'] else ''}, per run: {kinds}; clean false positives "
-            f"{found['clean_false_positives']:g}; unscored {found['unscored']:g}"]
+        return [f"- {title}: not counted ({one_line(found['why'], 200)})"]
+    return [f"- {title}{' (PARTIAL)' if found['partial'] else ''}, per run: {found['claims']:g} finding(s); clean false "
+            f"positives {found['clean_false_positives']:g}"]
 
 
 def _count_line(result: dict, fixed: bool) -> str:
@@ -640,7 +632,9 @@ def _count_line(result: dict, fixed: bool) -> str:
 
 
 def _feedback_lines(result: dict, fixed: bool) -> list:
-    """What the furthest stage that has a result made of the findings."""
+    """Every finding the review raised, and what the furthest stage that has a result made of it. A finding the verifiers
+    rejected, or that was dropped as ungrounded, is listed too, as such: the report is what a person (or a judge) reads
+    to see what was found, so nothing is left out of it."""
     if result["classification"] is not None:
         lines = ["Classified:"]
         for row in result["classification"]:
@@ -653,14 +647,23 @@ def _feedback_lines(result: dict, fixed: bool) -> list:
             said = f" ({row['verification']})" if row["verification"] else ""
             lines.append(f"- {_where(row['finding'])}{said} {one_line(row['finding']['claim'])} -> {one_line(outcome)}")
     elif result["verification"] is not None:
-        standing = [row for row in result["verification"] if row["status"] != REJECTED]
-        lines = [f"After verification ({len(result['verification']) - len(standing)} rejected):"]
+        lines = ["After verification:"]
         lines += [f"- {_where(row['finding'])} ({row['status']}) {one_line(row['finding']['claim'])}"
-                  for row in standing]
+                  for row in result["verification"] if row["status"] != REJECTED]
     else:
         lines = ["Fixed findings, as given:" if fixed else "Findings, as the reasoning stage combined them:"]
         lines += [f"- {_where(finding)} {one_line(finding['claim'])}" for finding in result["findings"]]
-    return lines if len(lines) > 1 else [lines[0], "- none"]
+    if len(lines) == 1:
+        lines.append("- none")
+    rejected = [row for row in result["verification"] or () if row["status"] == REJECTED]
+    if rejected:
+        lines += ["Rejected by verification:"]
+        lines += [f"- {_where(row['finding'])} {one_line(row['finding']['claim'])}" for row in rejected]
+    if result["ungrounded"]:
+        lines += ["Dropped as ungrounded:"]
+        lines += [f"- {_where(row['finding'])} {one_line(row['finding']['claim'])} ({one_line(row['reason'], 200)})"
+                  for row in result["ungrounded"]]
+    return lines
 
 
 def _prompt_text(prompt: Optional[dict]) -> str:
@@ -685,7 +688,7 @@ def render(report: dict) -> str:
     fixed = "reasoning" not in run["stages"]
     if report["checks"]:
         lines += ["", "## Checks", *(f"- {check_text(check)}" for check in report["checks"])]
-    lines += ["", "## Scores", *_totals_lines("Before verification", found["before"]),
+    lines += ["", "## Findings raised", *_totals_lines("Before verification", found["before"]),
               *_totals_lines("After verification", found["after"])]
     baselines = report["baselines"]
     if baselines["compared"]:

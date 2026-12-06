@@ -167,7 +167,7 @@ the run incomplete (exit 1).
 | every finding given to the classifiers got a usable answer | a run with a classifier | one came back unchecked, an answer is missing, or an answer is for a finding the classifiers were not given. After a verifier they are given what it did not reject |
 | each average repeats from run to run (within 0.1) | a run with a classifier | an entry's average for one finding moved more than that between runs. With one run it is "not checked", so a classifier config needs at least 2 runs (the ones that ship set 2) |
 
-A verifier run also scores what stands after verification against the answer key. A classifier run has no score.
+A verifier run lists what stands after verification, and a classifier run lists how each finding was classified.
 
 ## Reply formats: `lines` and `json`
 
@@ -175,7 +175,7 @@ A reasoning reviewer's `replyFormat` is `lines` or `json`, and some models do be
 them, run a reasoning config once with each: copy it, change `replyFormat`, and run the copy by its path (a `promptFile`
 is relative to the config's folder). The report's `Readable` column says how many replies could be read.
 
-## The report, scores and the answer key
+## The report and the answer key
 
 **The report** is `report.json` and `report.md` in `logs/<date-time>-<config>/`, beside the findings of every session.
 That folder is outside everything a container can see, and Git ignores it. It is written for every run that got as far
@@ -183,39 +183,34 @@ as having a folder. Every session runs on the **calling model**, which calls the
 reviewer's own model. A session can therefore fail on the calling model's tool call before its reviewer is asked
 anything: the error is listed under the reviewer, and that reviewer shows 0 requests.
 
-Each review is scored before verification (every usable reasoning reviewer's own findings, a repeat counted once), per
-reasoning reviewer, and after verification when a verifier stage ran. **What was not measured is "not scored", never
-zero found**, and a score from a stage that lost a reviewer is marked partial.
+The report lists every finding of every review, whole: the file, lines and claim; what the verifiers made of it; and, when a
+classifier ran, the rubric entry, level and average probability it got. It counts the findings raised, before and after
+verification, and the ones on the clean change (`change-5`), which has no defect. **Nothing in it says a finding found a
+seeded bug**: a finding's lines say where a model looked, not what it claimed. What was not counted is "not counted", never
+zero, and a count from a stage that lost a reviewer is marked partial.
 
 [`answer_key.json`](answer_key.json) holds each change's bugs and decoys (file, line, claim and the kind of evidence it
-takes: `diff`, `same-file` or `other-file`). The scoring rules and the table of the branch are in
-[../README.md](../README.md). The key is never on the branch and never given to a container: the Pi driver mounts `libs/`
-and `mcpservers/` of this checkout, the harness database folder and what it copies for the session, and nothing else.
+takes: `diff`, `same-file` or `other-file`), and which change is the clean control. A full pipeline run's config
+(`pipeline-*-all-01`) holds a rubric with one entry for each bug (level `high`) and decoy (level `low`), taken from the key.
+The table of the branch is in [../README.md](../README.md). The key is never on the branch and never given to a container:
+the Pi driver mounts `libs/` and `mcpservers/` of this checkout, the harness database folder and what it copies for the
+session, and nothing else.
 
 **Baselines.** None ships. A `<config name>.baselines.json` beside a config is compared with a run's totals, and a missed
-bar is reported without changing the exit code. This one is for a config that reviews `change-6` only:
+bar is reported without changing the exit code. This one is for a config that reviews `change-5` only:
 
 ```json
 {"measured": "2026-11-08", "model": "some-model", "runType": "live",
- "metadata": {"tags": [
-   {"tagId": "change-6",
-    "bugs":   [{"id": "B7", "file": "libs/version_lib.py", "line": 35, "class": "logic",
-                "claim": "The success test is inverted: git describe exits 0 on success, so a real result is thrown away.",
-                "evidence": "diff"}],
-    "decoys": [{"id": "D4", "file": "libs/version_lib.py", "line": 30,
-                "claim": "A slow git describe raises TimeoutExpired, which escapes.", "evidence": "diff"}]}]},
- "expect": {"min_diff_found": 1, "max_diff_decoy_alarms": 0}}
+ "metadata": {"tags": [{"tagId": "change-5", "clean": true, "bugs": [], "decoys": []}]},
+ "expect": {"max_clean_false_positives": 0}}
 ```
 
 `metadata.tags` is what the bars were counted on: a copy of `answer_key.json`'s entries for the changes the config
-reviews, with every field the same, `class` and `claim` included. The bars are compared only when the file is `live`
-with a measured date and bars, was counted on the same changes with the same bugs and decoys, and the run is complete;
-otherwise the report says why not.
+reviews, with every field the same. The bars are compared only when the file is `live` with a measured date and bars, was
+counted on the same changes, and the run is complete; otherwise the report says why not.
 
 | `expect` key | Meaning (per run, on what stands after verification when a verifier ran) |
 | :--- | :--- |
-| `min_diff_found`, `min_same_file_found`, `min_other_file_found` | bugs of that evidence kind found, at least |
-| `max_diff_decoy_alarms`, `max_same_file_decoy_alarms`, `max_other_file_decoy_alarms` | decoys of that kind alarmed, at most |
 | `max_clean_false_positives` | findings on a `clean` change, at most |
 
 ## Where a run is recorded
@@ -224,6 +219,6 @@ Each session writes its own record into one database, `logs/db/codebase-reviewer
 separate from the real one under `~/.claude`). The report says whether every session's record is there. See
 [../pi/README.md](../pi/README.md).
 
-The unit tests of all this are in `tests/test_harness_orchestrator_*.py` and, for the scoring, `tests/test_harness_live_scoring.py`
+The unit tests of all this are in `tests/test_harness_orchestrator_*.py` and, for the answer key, `tests/test_harness_live_scoring.py`
 (`.venv/bin/python -m unittest discover -s tests`);
 they need no LM Studio, Docker or network.
