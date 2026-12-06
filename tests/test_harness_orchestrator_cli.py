@@ -26,7 +26,6 @@ for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orche
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
-import live_branch_lib as branch  # noqa: E402
 import live_scoring_lib as scoring  # noqa: E402
 import orchestrate  # noqa: E402
 import orchestrator_control as control  # noqa: E402
@@ -65,9 +64,9 @@ def make_checkout(repo: Path) -> None:
         (repo / name).write_text(file_text(), encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "base")
-    git(repo, "tag", branch.BASE_REF)
+    git(repo, "tag", scoring.BASE_REF)
     for tag in TAGS:
-        git(repo, "checkout", "-q", "--detach", branch.BASE_REF)
+        git(repo, "checkout", "-q", "--detach", scoring.BASE_REF)
         for name in files:
             (repo / name).write_text(file_text(f" {tag.tag_id}"), encoding="utf-8")
         git(repo, "commit", "-qam", tag.tag_id)
@@ -796,7 +795,7 @@ class PrecheckTests(Base):
         self.assertEqual(self.database.read_bytes(), b"untouched")
 
     def test_missing_tags_are_fetched_and_only_the_live_branchs(self):
-        git(self.origin, "tag", "-f", "unrelated", branch.BASE_REF)
+        git(self.origin, "tag", "-f", "unrelated", scoring.BASE_REF)
         self.addCleanup(git, self.origin, "tag", "-d", "unrelated")
         subprocess.run(["git", "-C", str(self.checkout), "tag", "-d", CHANGE.head, "unrelated"], capture_output=True,
                        check=False, timeout=60)
@@ -862,6 +861,145 @@ class StopCommandTests(Base):
         self.assertIn(f"another run holds the lock now ({another}): it was NOT asked to stop", self.text())
         self.assertNotIn("claude-runway-pi-of-the-other-run", self.text())
         self.assertEqual(self.docker.commands, [])
+
+
+class JudgeCommandTests(Base):
+    """`orchestrate.py judge`: the judge is loaded for its own step after a finished full-pipeline run, and unloaded."""
+
+    def setUp(self):
+        super().setUp()
+        self.lm.sizes["judge"] = fake.gib(6)
+        self.asked: list = []
+        self.replies: dict = {}  # a claim's words -> the reply; anything else is "none"
+
+    def asker(self, url, model, timeout):
+        def ask(system, content):
+            self.asked.append((model, timeout, content))
+            for words, reply in self.replies.items():
+                if words in content:
+                    return reply
+            return "MATCH: none\nREASON: nothing like it"
+        return ask
+
+    def full_run(self, judge="judge", stages=("reasoning", "verifier", "classifier")):
+        self.config("three", testing={"judgeModel": judge} if judge else None, stages=stages)
+        self.assertEqual(self.run_config(), 0, self.text())
+        self.said.clear()
+        return self.run_folder()
+
+    def judge(self, folder, *argv, **over):
+        return self.run_command("judge", str(folder), *argv, judge_asker=self.asker, **over)
+
+    def judged(self, folder):
+        return json.loads((folder / "judge.json").read_text(encoding="utf-8"))
+
+    def test_the_config_names_the_model_which_is_loaded_for_the_step_and_unloaded_after_it(self):
+        folder = self.full_run()
+        before = (folder / "report.json").read_bytes()
+        self.replies = {"the real bug": "MATCH: B7\nREASON: it is the inverted test"}
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual([(model, content.count("Claim: ")) for model, _timeout, content in self.asked],
+                         [("judge", 1)] * 2)
+        self.assertIn(("load", "judge", judging_context()), self.lm.history)
+        self.assertEqual(self.lm.history[-1], ("unload", "judge"))
+        self.assertEqual(self.lm.loaded_ids(), set())
+        result = self.judged(folder)
+        self.assertEqual((result["model"], result["counts"]["findings"], result["counts"]["not_judged"]), ("judge", 2, 0))
+        outcomes = {row["finding"]["claim"]: (row["outcome"], row["judge"]["match"]) for row in result["findings"]}
+        self.assertEqual(outcomes["the real bug"], ("classified", "B7"))
+        self.assertEqual([row["outcome"] for row in result["findings"]].count("rejected by verification"), 1)
+        self.assertTrue((folder / "judge.md").is_file())
+        self.assertEqual((folder / "report.json").read_bytes(), before)  # the run's own report is not touched
+        self.assertIn("judged 2 finding(s)", self.text())
+        self.assertIn("judge: ", self.text())
+        self.assert_ran_cleanly()
+
+    def test_the_run_can_be_named_by_its_folder_name_and_a_wrong_name_is_said(self):
+        folder = self.full_run()
+        self.assertEqual(self.run_command("judge", folder.name, judge_asker=self.asker), 0, self.text())
+        self.said.clear()
+        self.assertEqual(self.run_command("judge", "no-such-run", judge_asker=self.asker), 2)
+        self.assertIn("there is no run folder 'no-such-run'", self.text())
+
+    def test_judge_model_on_the_command_line_replaces_the_configs(self):
+        folder = self.full_run(judge="seed-coder")
+        self.lm.sizes["other"] = fake.gib(6)
+        self.assertEqual(self.judge(folder, "--judge-model", "other"), 0, self.text())
+        self.assertEqual({model for model, _t, _c in self.asked}, {"other"})
+        self.assertEqual(self.judged(folder)["model"], "other")
+
+    def test_a_config_with_no_judge_model_and_no_flag_is_refused_and_nothing_is_loaded(self):
+        folder = self.full_run(judge=None)
+        self.assertEqual(self.judge(folder), 2)
+        self.assertIn("no judge model", self.text())
+        self.assertNotIn(("load", "judge", judging_context()), self.lm.history)
+        self.assertFalse((folder / "judge.json").exists())
+
+    def test_a_model_that_made_the_run_is_refused_unless_it_is_allowed(self):
+        folder = self.full_run()
+        self.assertEqual(self.judge(folder, "--judge-model", "llama"), 2)
+        self.assertIn("grade its own work", self.text())
+        self.assertEqual(self.asked, [])
+        self.said.clear()
+        self.assertEqual(self.judge(folder, "--judge-model", "llama", "--allow-same-model"), 0, self.text())
+        self.assertEqual({model for model, _t, _c in self.asked}, {"llama"})
+
+    def test_a_model_that_is_not_downloaded_is_said_and_nothing_is_asked(self):
+        folder = self.full_run(judge="not-here")
+        self.assertEqual(self.judge(folder), 2)
+        self.assertIn("not-here is not downloaded", self.text())
+        self.assertEqual(self.asked, [])
+
+    def test_a_run_that_is_not_a_full_pipeline_is_refused_and_says_which_stage_is_missing(self):
+        folder = self.full_run(stages=("reasoning", "verifier"))
+        self.assertEqual(self.judge(folder), 2)
+        self.assertIn("classifier", self.text())
+        self.assertEqual(self.asked, [])
+
+    def test_a_finding_the_judge_cannot_be_read_for_makes_the_exit_code_1_and_the_model_is_still_unloaded(self):
+        folder = self.full_run()
+        self.replies = {"the real bug": "I think it is B7"}
+        self.assertEqual(self.judge(folder), 1, self.text())
+        self.assertEqual(self.judged(folder)["counts"]["not_judged"], 1)
+        self.assertEqual(self.lm.loaded_ids(), set())
+
+    def test_a_model_someone_loaded_is_used_and_left_loaded(self):
+        folder = self.full_run()
+        self.lm.load_by_hand("judge")
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.lm.loaded_ids(), {"judge"})
+        self.assertNotIn(("unload", "judge"), self.lm.history)
+
+    def test_ctrl_c_during_the_step_stops_it_and_unloads_the_model(self):
+        folder = self.full_run()
+
+        def interrupted(url, model, timeout):
+            def ask(system, content):
+                raise KeyboardInterrupt
+            return ask
+
+        self.assertEqual(self.run_command("judge", str(folder), judge_asker=interrupted), orchestrate.EXIT_STOPPED)
+        self.assertEqual(self.lm.loaded_ids(), set())
+        self.assertFalse((folder / "judge.json").exists())
+
+    def test_a_model_that_will_not_load_is_said_not_a_traceback(self):
+        folder = self.full_run()
+        self.lm.load_faults["judge"] = ["refuse"]
+        self.assertEqual(self.judge(folder), 2)
+        self.assertIn("could not be loaded", self.text())
+
+    def test_list_shows_each_configs_judge_model_and_warns_when_it_is_not_downloaded(self):
+        self.config("three", testing={"judgeModel": "judge"})
+        self.config("gone", testing={"judgeModel": "not-here"})
+        self.assertEqual(self.run_command("list"), 0)
+        text = self.text()
+        self.assertIn("judge: judge\n", text + "\n")
+        self.assertIn("judge: not-here (NOT DOWNLOADED", text)
+
+
+def judging_context():
+    import orchestrator_judge
+    return orchestrator_judge.CONTEXT_LENGTH
 
 
 class WhatAContainerCanSeeTests(Base):

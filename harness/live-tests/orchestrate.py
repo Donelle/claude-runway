@@ -6,6 +6,8 @@
     .venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N]
                                                        [--timeout S]
     .venv/bin/python harness/live-tests/orchestrate.py stop                  # from another terminal
+    .venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M]
+                                                       [--allow-same-model] [--timeout S]
 
 (.venv/Scripts/python.exe on Windows.)
 
@@ -21,9 +23,15 @@
             (an argument the parser refuses stops it before that).
   stop      asks the active run to stop, waits for it, and says what it unloaded and what may be left. It asks only the
             run it finds first, and names any other it then sees.
+  judge     after a full-pipeline run (reasoning and classifier stages): loads the judge model, has it place every finding
+            the run's report lists against the answer key's bugs and decoys, and writes `judge.json` and `judge.md` in the
+            run's folder, with the rubric's answer and the judge's side by side. The model is the config's
+            `testing.judgeModel`; `--judge-model` replaces it. A model that made the run is refused unless
+            `--allow-same-model`. It unloads what it loaded. The run's own report is not changed.
 
 EXIT CODE of `run`: 0 complete; 1 incomplete (a failed check of a run with no reasoning stage included); 2 could not
 start (nothing ran); 3 stopped. `list` gives 0 when it could list. `precheck` gives 0 when a run could start, else 2.
+`judge` gives 0 when every finding was judged, 1 when some could not be, 2 when it could not start.
 `stop` gives 0 when no run is active or the stopped one ended with nothing left, else 1; 2 means it could not do its
 job.
 
@@ -50,9 +58,9 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi",
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-import live_branch_lib as branch  # noqa: E402
 import live_scoring_lib as scoring  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
+import orchestrator_judge as judging  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
 # These five are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
 import orchestrator_control as control  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -60,6 +68,7 @@ import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMiss
 import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
 import plan_check  # noqa: E402  # pyright: ignore[reportMissingImports]
+from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
 from reasoning_reviewer_lib import split_diff  # noqa: E402
 from runway_defaults import LMSTUDIO_URL  # noqa: E402
 from verifier_reviewer_lib import git_file_reader  # noqa: E402
@@ -74,6 +83,26 @@ FETCH_TIMEOUT_SECONDS = 180
 
 def _print(line: str) -> None:
     print(line, flush=True)
+
+
+def make_judge_ask(setup_url: str, model: str, timeout: float) -> Callable:
+    """The real `ask(system, content) -> text` of the judge: one request to `model` in LM Studio. A request that failed, or a
+    reply that was cut off at the token limit (such a reply is not an answer), raises `judging.AskFailed`."""
+    import openai_lib  # imported here: only a judge needs the `openai` package
+    from lmstudio_client import build_client
+
+    client = build_client(setup_url, timeout=timeout)
+
+    def ask(system: str, content: str) -> str:
+        text = openai_lib.complete(client, model, system, content, max_tokens=judging.MAX_REPLY_TOKENS)
+        if text is None:
+            kind, detail = openai_lib.take_failure()
+            raise judging.AskFailed(f"the request failed: {kind or 'unknown'}" + (f" ({reports.one_line(detail, 200)})" if detail else ""))
+        if openai_lib.take_cut_off():
+            raise judging.AskFailed(f"the reply ran into the {judging.MAX_REPLY_TOKENS}-token limit before it ended")
+        return text
+
+    return ask
 
 
 @dataclass
@@ -94,6 +123,7 @@ class Setup:
     run_command: Callable = memory.run_command  # `lms` and `nvidia-smi`
     process: Callable = subprocess.run  # `docker` and `git`
     session: Callable = pi_driver.run_session
+    judge_asker: Callable = make_judge_ask  # `(LM Studio URL, model, timeout)` -> the judge's `ask`
     checker: Optional[Callable] = None  # None: the model driver's own checks
     system: Optional[str] = None
     machine: Optional[str] = None
@@ -156,7 +186,10 @@ def command_list(setup: Setup) -> int:
             setup.out(f"runnable      {path.stem}" + (" (models not checked)" if listed is None else ""))
             setup.out(f"    stages: {', '.join(test.stages)}; changes: {', '.join(test.changes)}; runs: {test.runs}; "
                       f"caller: {test.caller}"
-                      + (f"; caller prompt: {test.caller_prompt_file}" if test.caller_prompt_file else ""))
+                      + (f"; caller prompt: {test.caller_prompt_file}" if test.caller_prompt_file else "")
+                      + (f"; judge: {test.judge_model}" + (" (NOT DOWNLOADED: `judge` cannot use it)"
+                                                           if listed is not None and test.judge_model not in listed else "")
+                         if test.judge_model else ""))
     setup.out(f"{runnable} of {len(found)} config(s) runnable")
     return EXIT_OK
 
@@ -187,13 +220,13 @@ def _asked(setup: Setup, command: list, *, timeout: float = pi_driver.DOCKER_COM
 def _check_tags(setup: Setup, ok: Callable, failed: Callable) -> None:
     tags = scoring.load_answer_key(setup.answer_key)
     try:
-        missing = branch.missing_refs(setup.checkout, tags)
+        missing = scoring.missing_refs(setup.checkout, tags)
         if not missing:
             ok(f"the {len(tags) + 1} tags of the live branch are there")
             return
         fetched, said = _asked(setup, ["git", "-C", str(setup.checkout), "fetch", "--no-tags", "origin", TAG_REFSPEC],
                                timeout=FETCH_TIMEOUT_SECONDS, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-        still = branch.missing_refs(setup.checkout, tags)
+        still = scoring.missing_refs(setup.checkout, tags)
     except (OSError, subprocess.SubprocessError) as exc:
         failed(f"the branch's tags cannot be checked ({type(exc).__name__}: {exc})")
         return
@@ -328,7 +361,7 @@ def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
         return None
     made = {}
     for change in test.changes:
-        base, head = f"refs/tags/{branch.BASE_REF}", f"refs/tags/{scoring.PREFIX}{change}"
+        base, head = f"refs/tags/{scoring.BASE_REF}", f"refs/tags/{scoring.PREFIX}{change}"
         try:
             done = setup.process(
                 ["git", "-C", str(setup.checkout), "diff", "--no-color", "--no-ext-diff", "--no-textconv",
@@ -439,6 +472,61 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
 
 
 # ---------------------------------------------------------------------------
+# judge
+# ---------------------------------------------------------------------------
+
+
+def _run_folder(setup: Setup, given: str) -> Path:
+    """The folder of a finished run: `given` as a path, else as a name under `logs/`."""
+    for path in (Path(given), setup.logs_dir / given):
+        if os.path.isdir(path):
+            return path
+    raise CannotRun(f"there is no run folder {given!r}: give its path, or its name under {setup.logs_dir}")
+
+
+def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow_same: bool, timeout: int) -> int:
+    folder = _run_folder(setup, given)
+    try:
+        report = judging.read_report(folder)
+    except judging.NotJudgeable as exc:
+        raise CannotRun(str(exc)) from exc
+    model = judge_model or configs.judge_model(Path(report["run"]["config_path"]))
+    if not model:
+        raise CannotRun(f"no judge model: {report['run']['config']} has no testing.judgeModel (or its file {report['run']['config_path']} "
+                        "cannot be read). Add one to the config, or pass --judge-model")
+    problem = judging.own_model_problem(model, report)
+    if problem and not allow_same:
+        raise CannotRun(problem)
+    tags = scoring.load_answer_key(setup.answer_key)
+    if not judging.findings_of(report):
+        raise CannotRun("the run's report lists no finding, so there is nothing to judge")
+    with control.MachineLock(setup.lock_path):  # no run is active, so none is using the memory or the models
+        if model not in setup.listed():
+            raise CannotRun(f"the judge model {model} is not downloaded (LM Studio does not list it)")
+        loader = ModelLoader(setup.lmstudio_url, http=setup.http)
+        setup.out(f"loading the judge model {model}")
+        try:
+            loader.acquire(model, load_on_demand=True, context_length=judging.CONTEXT_LENGTH)
+        except ModelLoadError as exc:
+            raise CannotRun(f"the judge model could not be loaded: {exc}") from exc
+        try:
+            result = judging.build(report, tags, model, setup.judge_asker(setup.lmstudio_url, model, timeout))
+        finally:
+            # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
+            try:
+                if loader.release(model):
+                    setup.out(f"unloaded {model}")
+            except ModelLoadError as exc:
+                setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(exc, 600)}")
+    _json, markdown = judging.write(folder, result)
+    found = result["counts"]
+    setup.out(f"judged {found['findings']} finding(s): {found['agree']} agree, {found['differ']} differ, "
+              f"{found['no_rubric_answer']} with no rubric answer, {found['not_judged']} not judged")
+    setup.out(f"judge: {markdown}")
+    return EXIT_OK if not found["not_judged"] else EXIT_NOT_CLEAN
+
+
+# ---------------------------------------------------------------------------
 # stop
 # ---------------------------------------------------------------------------
 
@@ -508,6 +596,13 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--timeout", type=_from_one, default=pi_driver.DEFAULT_TIMEOUT_SECONDS,
                      help=f"seconds one session may take (default {pi_driver.DEFAULT_TIMEOUT_SECONDS})")
     commands.add_parser("stop", help="stop the active run and wait for it")
+    judge = commands.add_parser("judge", help="have a judge model place the findings of a finished full-pipeline run")
+    judge.add_argument("run", help="the run's folder, or its name under logs/")
+    judge.add_argument("--judge-model", help="the judge model (default: the config's testing.judgeModel)")
+    judge.add_argument("--allow-same-model", action="store_true",
+                       help="let a model that made the run judge it (it would grade its own work)")
+    judge.add_argument("--timeout", type=_from_one, default=judging.REQUEST_TIMEOUT_SECONDS,
+                       help=f"seconds one request may take (default {judging.REQUEST_TIMEOUT_SECONDS})")
     return parser
 
 
@@ -531,6 +626,9 @@ def _command(args: argparse.Namespace, setup: Setup) -> int:
             return command_precheck(setup, args.memory_gb)
         if args.command == "stop":
             return command_stop(setup)
+        if args.command == "judge":
+            return command_judge(setup, args.run, judge_model=args.judge_model, allow_same=args.allow_same_model,
+                                 timeout=args.timeout)
         return command_run(setup, args.config, only_plan=args.plan_only, memory_gb=args.memory_gb, timeout=args.timeout,
                            runs=args.runs)
     except CannotRun as exc:

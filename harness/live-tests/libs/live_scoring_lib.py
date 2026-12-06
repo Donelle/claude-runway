@@ -1,6 +1,6 @@
 """The answer key of the `harness-live-tests` branch: the seeded bugs and decoys of each change, and which change is the clean control.
 
-Read by the Pi scorer (`harness/pi/score_run.py`), the Pi driver and the orchestrator's config loader, commands and report. Where the branch's refs are checked, and the `git fetch` that gets them, is `live_branch_lib.py`.
+Read by the Pi scorer (`harness/pi/score_run.py`), the Pi driver and the orchestrator's config loader, commands and report.
 
 The branch is a frozen copy of this repository (`harness-live-tests/base`) with six one-commit changes on top of it, tagged
 `harness-live-tests/change-1` to `change-6`; see `harness/README.md`, "A real repository with seeded bugs". The answer key is
@@ -18,12 +18,16 @@ Standard library only, and it imports nothing else from `harness/`.
 """
 
 import json
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
 PREFIX = "harness-live-tests/"
+BASE_REF = PREFIX + "base"
 EVIDENCE_KINDS = ("diff", "same-file", "other-file")
+# What to run when a tag is missing: the README's own command, so a person can paste it.
+FETCH_COMMAND = "git fetch origin harness-live-tests 'refs/tags/harness-live-tests/*:refs/tags/harness-live-tests/*'"
 # Where the key lives, on this side of the repository only (see the module docstring).
 ANSWER_KEY_PATH = Path(__file__).resolve().parent.parent / "answer_key.json"
 
@@ -167,6 +171,30 @@ def load_answer_key(path: Optional[Path] = None) -> tuple:
         return parse_live_metadata(data)
     except LiveMetadataError as exc:
         raise LiveMetadataError(f"the answer key {path}: {exc}") from exc
+
+
+# ---------------------------------------------------------------------------
+# finding the branch
+# ---------------------------------------------------------------------------
+
+
+def missing_refs(repo: Path, tags: tuple, **run_arguments) -> list:
+    """The refs among `base` and `tags` that `repo` does not have as commits. `run_arguments` go to `subprocess.run`: a
+    caller says how its `git` is to be started."""
+    missing = []
+    for ref in (BASE_REF, *(tag.head for tag in tags)):
+        found = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                               capture_output=True, text=True, check=False, **run_arguments)
+        if found.returncode != 0:
+            missing.append(ref)
+    return missing
+
+
+def missing_refs_message(repo: Path, missing: list) -> str:
+    """What to tell a person whose checkout lacks `missing`: the README's own `git fetch`, ready to paste, and where to run it
+    (named in the sentence instead of using `git -C`)."""
+    return (f"{repo} does not have {', '.join(missing)}. A single-branch clone does not carry the live branch. "
+            f"Run this in {repo}:\n  {FETCH_COMMAND}")
 
 
 # ---------------------------------------------------------------------------

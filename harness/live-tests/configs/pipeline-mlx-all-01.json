@@ -118,6 +118,7 @@
     ],
     "runs": 1,
     "callerModel": "qwen2.5-coder-7b-instruct-mlx",
-    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md"
+    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md",
+    "judgeModel": "seed-coder-8b-instruct"
   }
 }

@@ -21,7 +21,6 @@ for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orche
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
-import live_branch_lib as branch  # noqa: E402
 import live_scoring_lib as scoring  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
 import orchestrator_control as control  # noqa: E402
@@ -83,6 +82,23 @@ class LoadTests(Base):
                                    "callerModel": "  gemma "}))
         self.assertEqual((test.changes, test.runs, test.max_running, test.caller),
                          (("change-6", "change-1"), 3, 2, "gemma"))
+
+    def test_a_judge_model_is_read_from_testing_and_is_empty_when_there_is_none(self):
+        self.assertEqual(self.load(a_config()).judge_model, "")
+        test = self.load(a_config({"callerModel": "gemma", "judgeModel": "  seed-coder "}))
+        self.assertEqual(test.judge_model, "seed-coder")
+
+    def test_a_judge_model_is_not_part_of_what_a_run_needs_loaded(self):
+        # A run never loads it: it is for `orchestrate.py judge`, run afterwards.
+        test = self.load(a_config({"callerModel": "gemma", "judgeModel": "seed-coder"}))
+        self.assertEqual(sorted(test.demand().needs), ["deepseek", "gemma", "llama"])
+
+    def test_the_judge_model_helper_reads_only_that_key_and_is_quiet_about_a_file_it_cannot_read(self):
+        path = self.write(a_config({"callerModel": "gemma", "judgeModel": "seed-coder"}))
+        self.assertEqual(configs.judge_model(path), "seed-coder")
+        self.assertEqual(configs.judge_model(self.write(a_config())), "")
+        self.assertEqual(configs.judge_model(self.write("{", "broken.json")), "")
+        self.assertEqual(configs.judge_model(self.root / "none.json"), "")
 
     def test_neither_testing_nor_stages_reaches_a_sessions_reviewers_file(self):
         self.assertEqual(sorted(self.load(a_config()).reviewers_doc), ["reviewers", "rubric"])
@@ -286,6 +302,18 @@ class NotRunnableTests(Base):
         self.assertIn("answer key", caught.exception.problems[0])
 
 
+class JudgeModelProblemTests(Base):
+    def test_a_judge_model_that_is_not_a_model_id_is_refused(self):
+        for bad in ("", "  ", 7, ["seed-coder"], None):
+            with self.subTest(judge=bad):
+                self.assert_one_problem(a_config({"callerModel": "gemma", "judgeModel": bad}), "testing.judgeModel")
+
+    def test_the_judge_has_no_key_of_its_own_anywhere_else_in_a_config(self):
+        # The judge's model is `testing.judgeModel`; its prompt is the harness's. A top-level key or a misspelling is refused.
+        self.assert_one_problem(a_config(judge="seed-coder"), "unknown key", "judge")
+        self.assert_one_problem(a_config({"callerModel": "gemma", "judgePrompt": "x"}), "unknown key", "judgePrompt")
+
+
 class ConfigLibraryErrorTests(Base):
     def test_the_config_librarys_own_error_is_a_reason_and_not_a_crash(self):
         with mock.patch.object(configs, "validate_reviewers", side_effect=configs.ConfigError("refused late")):
@@ -486,6 +514,18 @@ class RepositoryConfigTests(unittest.TestCase):
                     self.assertGreaterEqual(test.runs, 2)
 
 
+class RepositoryJudgeModelTests(unittest.TestCase):
+    def test_a_full_pipeline_config_names_a_judge_that_is_none_of_its_own_models(self):
+        full = [path for path in configs.discover() if path.stem.startswith("pipeline-") and path.stem.endswith("-all-01")]
+        self.assertEqual(sorted(path.stem for path in full), ["pipeline-gguf-all-01", "pipeline-mlx-all-01"])
+        for path in full:
+            with self.subTest(config=path.name):
+                test = configs.load(path)
+                self.assertTrue(test.judge_model)
+                own = {model for stage in test.demand().stages for _name, model in stage.reviewers} | {test.caller}
+                self.assertNotIn(test.judge_model, own)
+
+
 class RepositoryRubricTests(unittest.TestCase):
     """A full pipeline run is judged by the rubric in its config, which holds one entry for each seeded bug and
     decoy of the answer key; every other config keeps the generic rubric its fixtures were written for."""
@@ -562,7 +602,7 @@ class RepositoryFindingsTests(unittest.TestCase):
 
     def test_grounding_drops_exactly_the_findings_expected_to_be_dropped(self):
         # The review tool's own grounding, on the files as they are at each change.
-        if branch.missing_refs(REPO_ROOT, self.TAGS):
+        if scoring.missing_refs(REPO_ROOT, self.TAGS):
             self.skipTest("this checkout does not have the tags of the live branch")
         listed = json.loads((configs.FINDINGS / configs.EXPECTED_FILE).read_text(encoding="utf-8"))["verifier"]
         for change, given in self.files("verifier").items():

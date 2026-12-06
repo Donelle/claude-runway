@@ -17,6 +17,7 @@ and the config's models downloaded. A run takes minutes, so run them by hand.
 .venv/bin/python harness/live-tests/orchestrate.py precheck
 .venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N] [--timeout S]
 .venv/bin/python harness/live-tests/orchestrate.py stop
+.venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M] [--allow-same-model] [--timeout S]
 ```
 
 On Windows use `.venv\Scripts\python.exe`.
@@ -27,6 +28,7 @@ On Windows use `.venv\Scripts\python.exe`.
 | `precheck` | Takes the machine's lock, then checks that no harness container is left, Docker, the image, LM Studio, the memory budget and the branch's tags. Creates the database when it is missing, without opening one that is there. Fetches missing tags (`git fetch --no-tags`, those of the live branch only). Names models a killed run may have left. Removes and unloads nothing |
 | `run` | The precheck, then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`. `--timeout` is one session's limit in seconds (default 600). **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
 | `stop` | Run it from another terminal. Asks the active run to stop, waits for it, and says what it unloaded, what may be left and whether any harness container remains. While a run is still in its precheck there is nothing to ask yet: run it again. **It asks only the run it finds first.** If it then sees another one holding the lock, it says so, leaves it running and does not check containers, which may be that run's: run `stop` again to stop it |
+| `judge` | After a full-pipeline run has ended: loads the judge model, has it place every finding the run's report lists against the answer key's bugs and decoys, and writes `judge.json` and `judge.md` beside the report, with the rubric's answer and the judge's side by side. The model is the config's `testing.judgeModel` (`--judge-model` replaces it); one that made the run is refused unless `--allow-same-model`. It unloads what it loaded and does not change the run's report. See [the judge](../README.md#the-judge-is-the-rubric-right) |
 
 Ctrl+C in the run's own terminal stops it too. Exit codes of `run`: **0** complete and clean; **1** incomplete (a
 reviewer failed or reported a problem, a check failed, a model may be left loaded, or the database could not be read or
@@ -53,6 +55,7 @@ A config is a reviewers file (`reviewers`, `rubric`) with `stages` (left out: ev
 | `changes` | The changes of the `harness-live-tests` branch to review | every change in `answer_key.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
+| `judgeModel` | The model `orchestrate.py judge` uses on a finished full-pipeline run. A run never loads it, so it is not part of what a run needs. `list` shows it and says when it is not downloaded | none: `judge` then needs `--judge-model` |
 
 The memory budget belongs to the machine, so it is not a config setting (see `../orchestrator/README.md`). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key

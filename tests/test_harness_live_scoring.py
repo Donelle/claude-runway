@@ -2,7 +2,7 @@
 """Tests for harness/live-tests/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the clean control.
 
 No Docker, no LM Studio, no network, and no clone of the branch: the real key file is read as it is shipped, and findings are
-canned. The branch's refs are `test_harness_live_branch.py`.
+canned. The checks that a checkout has the branch's refs use a tiny temporary git repository with `harness-live-tests/*` tags.
 
 Stdlib-only (unittest, no pytest).
 
@@ -11,6 +11,7 @@ Stdlib-only (unittest, no pytest).
 
 import ast
 import collections
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -197,6 +198,53 @@ class StandsAlone(unittest.TestCase):
         imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
         self.assertEqual(sorted(imported - set(sys.stdlib_module_names)), [])
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args], check=True, capture_output=True)
+
+
+def make_repo(folder: Path, tag_ids=("change-1", "change-5")) -> Path:
+    """A throwaway repository with `harness-live-tests/base` and one commit per tag on top of it."""
+    repo = folder / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "f.txt").write_text("base\n", encoding="utf-8")
+    git(repo, "add", "f.txt")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "tag", s.BASE_REF)
+    for tag_id in tag_ids:
+        (repo / "f.txt").write_text(f"{tag_id}\n", encoding="utf-8")
+        git(repo, "commit", "-q", "-am", tag_id)
+        git(repo, "tag", s.PREFIX + tag_id)
+    return repo
+
+
+class FindingTheBranch(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def test_nothing_is_missing_when_every_ref_is_present(self):
+        self.assertEqual(s.missing_refs(make_repo(self.dir), (TAG, CLEAN)), [])
+
+    def test_a_missing_tag_is_named_and_the_present_ones_are_not(self):
+        self.assertEqual(s.missing_refs(make_repo(self.dir, tag_ids=("change-1",)), (TAG, CLEAN)), ["harness-live-tests/change-5"])
+
+    def test_a_checkout_with_no_base_is_missing_it_too(self):
+        repo = self.dir / "empty"
+        repo.mkdir()
+        git(repo, "init", "-q")
+        self.assertEqual(s.missing_refs(repo, (TAG, CLEAN))[0], s.BASE_REF)
+
+
+class FindingTheBranchMessage(unittest.TestCase):
+    def test_it_names_the_checkout_the_missing_refs_and_the_exact_fetch_command(self):
+        message = s.missing_refs_message(Path("/some/checkout"), ["harness-live-tests/change-6"])
+        self.assertIn("/some/checkout does not have harness-live-tests/change-6", message)
+        self.assertIn("git fetch origin harness-live-tests 'refs/tags/harness-live-tests/*:refs/tags/harness-live-tests/*'", message)
+        self.assertEqual(s.FETCH_COMMAND, "git fetch origin harness-live-tests 'refs/tags/harness-live-tests/*:refs/tags/harness-live-tests/*'")
 
 
 if __name__ == "__main__":

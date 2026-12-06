@@ -4,12 +4,14 @@ A config is a reviewers file (`reviewers`, `rubric`) with the keys the server wo
 stages to run (left out: every stage an active reviewer has), and `testing`:
 
     "testing": {"changes": ["change-6"], "runs": 1, "callerModel": "<model id>", "maxRunning": 1,
-                "callerPromptFile": "../prompts/<file>.md"}
+                "callerPromptFile": "../prompts/<file>.md", "judgeModel": "<model id>"}
 
 `callerModel`, the model Pi calls the review tool with, is required. The rest default to every change in the answer key,
 1 run, 1 session at a time and the driver's own prompt. The memory budget belongs to the machine, so it is not a setting
 here. `callerPromptFile`, relative to the config's folder, is what the calling model is told instead of that prompt; it
-must hold `{type}` and `{params}`, which are filled in for each session.
+must hold `{type}` and `{params}`, which are filled in for each session. `judgeModel` is the model that judges a finished
+full-pipeline run (`orchestrate.py judge`, `orchestrator_judge.py`). A run never loads it, so it is not part of what a run
+needs; each machine and format names its own, as it does `callerModel`.
 
 A config with NO REASONING STAGE runs its first stage on fixed findings: `findings/<stage>/<change>.json`, in the review
 tool's findings-file format and with nothing in it that says which finding is right. Its changes default to the ones
@@ -56,7 +58,7 @@ EXPECTED_FILE = "expected.json"
 BASELINES_SUFFIX = ".baselines.json"
 REVIEWER_KEYS = ("reviewers", "rubric")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
-TESTING_KEYS = ("changes", "runs", "callerModel", "maxRunning", "callerPromptFile")
+TESTING_KEYS = ("changes", "runs", "callerModel", "maxRunning", "callerPromptFile", "judgeModel")
 # A prompt is passed to Pi as one command-line argument.
 MAX_CALLER_PROMPT_BYTES = 20_000
 # The longest a run folder's name is made (`orchestrator_control.make_run_folder`: date and time, the config's name cut to
@@ -91,6 +93,8 @@ class LiveTest:
     # `testing.callerPromptFile` as written, and its text; both empty for the driver's own prompt.
     caller_prompt_file: str = ""
     caller_prompt: str = ""
+    # `testing.judgeModel`, "" when the config names none. Not part of `demand`: a run never loads it.
+    judge_model: str = ""
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -180,6 +184,29 @@ def _changes(testing: dict, known: tuple, problems: list) -> tuple:
     if len(set(value)) != len(value):
         problems.append("testing.changes names a change more than once")
     return tuple(value)
+
+
+def judge_model_of(data: object, problems: Optional[list] = None) -> str:
+    """`testing.judgeModel` of a config's content, "" when there is none. A value that is not a non-empty string is added to
+    `problems` when a list is given."""
+    testing = data.get("testing") if isinstance(data, dict) else None
+    if not isinstance(testing, dict) or "judgeModel" not in testing:
+        return ""
+    judge = testing["judgeModel"]
+    if not isinstance(judge, str) or not judge.strip():
+        if problems is not None:
+            problems.append("testing.judgeModel must be a model id (a non-empty string)")
+        return ""
+    return judge.strip()
+
+
+def judge_model(path: Path) -> str:
+    """`testing.judgeModel` of the config at `path`, "" when it names none or the file cannot be read as a config. The judge
+    command asks only this, so a run's own checks (fixtures, reviewers) are not repeated for it."""
+    try:
+        return judge_model_of(json.loads(Path(path).read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return ""
 
 
 def _testing(data: dict, known_changes: tuple, problems: list) -> tuple:
@@ -323,6 +350,7 @@ def load(path: Path, *, answer_key: Optional[Path] = None, findings_dir: Optiona
     changes, config_runs, caller, max_running = _testing(data, known, problems)
     runs = config_runs if runs is None else runs
     prompt_file, prompt = _caller_prompt(data, path.parent, problems)
+    judge = judge_model_of(data, problems)
     written = _written_stages(data, problems)
 
     doc: Optional[dict] = None
@@ -360,7 +388,7 @@ def load(path: Path, *, answer_key: Optional[Path] = None, findings_dir: Optiona
     if problems or doc is None:
         raise NotRunnable(problems)
     return LiveTest(path.stem, path, stages, doc, changes, runs, caller, max_running, supplied, must_drop, prompt_file,
-                    prompt)
+                    prompt, judge)
 
 
 def remembering(estimator: Callable) -> Callable:
