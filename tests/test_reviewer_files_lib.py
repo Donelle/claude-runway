@@ -262,7 +262,8 @@ class ReadFindingsFile(InTempDir):
             with self.subTest(length=len(path)):
                 with self.assertRaises(ReviewError) as caught:
                     files.read_findings_file(path, "verifier")
-                self.assertIn(repr(path), str(caught.exception))
+                # The error shows the path as the platform writes it (`\` on Windows), not as the model spelled it.
+                self.assertIn(repr(str(Path(path))), str(caught.exception))
                 if os.name != "nt":  # Windows reports such a name as invalid, which counts as not there
                     self.assertIn("cannot be read", str(caught.exception))
 

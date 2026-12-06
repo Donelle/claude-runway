@@ -92,8 +92,12 @@ jobs:
   # scripts must run, and `claude-runway-setup init --dry-run` must
   # generate config whose script/hook paths exist on disk. A separate job
   # (not a step in `test` above) because it needs the OS matrix below --
-  # `test` stays ubuntu-only since ruff/pyright/unittest have no OS-specific
-  # behavior to catch. Replaces the single ubuntu-only
+  # `test` stays ubuntu-only: ruff and pyright have no OS-specific behavior
+  # to catch. The unit tests do have some (paths print with backslashes on
+  # Windows, text files are written with CRLF, an open file cannot be
+  # deleted), but a Windows unit-test job took far too long to run, so
+  # contributors on Windows run `python -m unittest discover -s tests`
+  # themselves (see #230). Replaces the single ubuntu-only
   # "Build & smoke-test pip packaging" step this job used to be inline in
   # `test` -- same checks, now run on all 3 platforms instead
   # of just one; tests/test_pyproject.py's BuiltWheelHasExpectedDataLayout
