@@ -3383,6 +3383,12 @@ class Version6WithoutCharacterColumns(SavingsLedgerTestCase):
 
     _TABLES = ("sessions", "session_tools", "session_agents")
 
+    def tearDown(self):
+        # Cleanups queued with addCleanup run AFTER tearDown, but the base tearDown deletes the temporary folder. Windows cannot
+        # delete a database file that is still open, so the connections these tests close through addCleanup must be closed first.
+        self.doCleanups()
+        super().tearDown()
+
     def _make_db(self):
         conn = sqlite3.connect(str(L.resolve_db_path()))
         conn.execute(

@@ -227,8 +227,10 @@ class FindingTheBranch(unittest.TestCase):
 
 class FindingTheBranchMessage(unittest.TestCase):
     def test_it_names_the_checkout_the_missing_refs_and_the_exact_fetch_command(self):
-        message = s.missing_refs_message(Path("/some/checkout"), ["harness-live-tests/change-6"])
-        self.assertIn("/some/checkout does not have harness-live-tests/change-6", message)
+        checkout = Path("/some/checkout")
+        message = s.missing_refs_message(checkout, ["harness-live-tests/change-6"])
+        # The message shows the path the way the platform writes it (backslashes on Windows), so the expected text is built the same way.
+        self.assertIn(f"{checkout} does not have harness-live-tests/change-6", message)
         self.assertIn("git fetch origin harness-live-tests 'refs/tags/harness-live-tests/*:refs/tags/harness-live-tests/*'", message)
         self.assertEqual(s.FETCH_COMMAND, "git fetch origin harness-live-tests 'refs/tags/harness-live-tests/*:refs/tags/harness-live-tests/*'")
 
