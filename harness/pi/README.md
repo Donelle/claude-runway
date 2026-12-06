@@ -1,10 +1,10 @@
 # Testing the codebase-reviewer through Pi, in a container
 
-`pi_driver.py` runs [Pi](https://pi.dev) (a coding agent) in a throwaway Docker container, gives it the reviewer's MCP server, and asks it to call the `review` tool on a change of the `harness-live-tests` branch: real code with a seeded bug and a decoy (see [the harness README](../README.md#a-real-repository-with-seeded-bugs-the-harness-live-tests-branch)). It tests the path a real caller takes, finding the tool over MCP and calling it. `score_run.py` scores a reasoning run's output against the branch's answer key.
+`pi_driver.py` runs [Pi](https://pi.dev) (a coding agent) in a throwaway Docker container, gives it the reviewer's MCP server, and asks it to call the `review` tool on a change of the `harness-live-tests` branch: real code with a seeded bug and a decoy (see [the harness README](../README.md#a-real-repository-with-seeded-bugs-the-harness-live-tests-branch)). It tests the path a real caller takes, finding the tool over MCP and calling it. `score_run.py` lists the findings of a reasoning run's output and counts the ones on the clean change.
 
-One run is one **session**: one container, one review of one type (`reasoning`, `verifier` or `classifier`). The driver does only that. Reading a config for a whole run, choosing reviewers, loading models, combining results and scoring them belong to whoever calls it (the [orchestrator](../orchestrator/README.md)).
+One run is one **session**: one container, one review of one type (`reasoning`, `verifier` or `classifier`). The driver does only that. Reading a config for a whole run, choosing reviewers, loading models, combining results and judging them belong to whoever calls it (the [orchestrator](../orchestrator/README.md)).
 
-A development tool, not product code. CI does not run it (it needs Docker, LM Studio and real models); the driver's logic is covered by `tests/test_harness_pi_driver.py` with a fake `docker`, the scorer's by `tests/test_harness_pi_score_run.py`, and the shared-database check's by `tests/test_harness_shared_db_check.py`.
+A development tool, not product code. CI does not run it (it needs Docker, LM Studio and real models); the driver's logic is covered by `tests/test_harness_pi_driver.py` with a fake `docker`, the reader of a summary (`score_run.py`) by `tests/test_harness_pi_score_run.py`, and the shared-database check's by `tests/test_harness_shared_db_check.py`.
 
 ## Run it
 
@@ -40,7 +40,7 @@ lms load <each model that lms ps showed>            # restore what was loaded be
 
 The reviewer's model is not part of this: a reviewer with `loadOnDemand: true` is loaded by the reviewer server when it runs and unloaded again afterwards, except when the run is stopped during the review (Ctrl+C, or a cap or timeout that kills the container): the server dies before it can unload, so check `lms ps` and unload the reviewer model yourself. If the caller and the reviewer are the same model, load it once. Both models need room at the same time, so check `lms ps` against your GPU memory first (the sizes are in the tier table below).
 
-Output: one progress line per turn and tool call on stderr, then a JSON summary on stdout. It names the **`change`** that was reviewed, so `score_run.py` needs no flag to find its answers, and the session's `review_type` and `review_id`. **`results`** holds the review tool's structured results (complete findings, each verifier's verdicts, each classifier's probabilities, how many replies were readable, errors), as `libs/reviewer_files_lib.py` writes them. **`review_text`** is the reviewer tool's own text, from the last `review` call that ran (when none ran, what Pi said about the last one it refused); `final_text` is the caller's summary of it, which varies from run to run and can leave most of it out. `call_errors` and `failures` say why a run that finished did not pass.
+Output: one progress line per turn and tool call on stderr, then a JSON summary on stdout. It names the **`change`** that was reviewed, so `score_run.py` needs no flag to find its change, and the session's `review_type` and `review_id`. **`results`** holds the review tool's structured results (complete findings, each verifier's verdicts, each classifier's probabilities, how many replies were readable, errors), as `libs/reviewer_files_lib.py` writes them. **`review_text`** is the reviewer tool's own text, from the last `review` call that ran (when none ran, what Pi said about the last one it refused); `final_text` is the caller's summary of it, which varies from run to run and can leave most of it out. `call_errors` and `failures` say why a run that finished did not pass.
 
 | Exit code | Meaning |
 | :-- | :-- |
@@ -90,7 +90,7 @@ The limits that remain: the container runs as root on Windows (as your user on L
 
 LM Studio's address comes from `libs/runway_defaults.py` (`CLAUDE_RUNWAY_LMSTUDIO_URL`, else `http://localhost:1234/v1`). The container cannot use `localhost`, so the driver swaps that name for `host.docker.internal` and keeps the port; `--lmstudio-url` and `--host-lmstudio-url` override either side. Windows, macOS and Linux (WSL2) with Docker Desktop have been run (Docker Desktop resolves the name on all three): on plain Linux Docker Engine, without Docker Desktop, the name comes from `--add-host host.docker.internal:host-gateway`, which reaches LM Studio only if it listens beyond `127.0.0.1`, and that has not been tried.
 
-Which reviewer model to use is not a question for this kit: `harness/README.md` records the measured reviewer builds per role (reasoning, verifier, classifier) and which build runs where. What Pi adds is the **caller**: the model that finds the `review` tool over MCP and calls it with the right arguments. This section records which models can do that, per hardware tier. Sizes are the weights only. MLX builds run on Apple Silicon only, so the Mac rows (MLX) and the Windows rows (GGUF) are different builds and are not comparable.
+Which reviewer model to use is not a question for this kit: `harness/README.md` lists the reviewer builds per role (reasoning, verifier, classifier) and which build runs where. What Pi adds is the **caller**: the model that finds the `review` tool over MCP and calls it with the right arguments. This section records which models can do that, per hardware tier. Sizes are the weights only. MLX builds run on Apple Silicon only, so the Mac rows (MLX) and the Windows rows (GGUF) are different builds and are not comparable.
 
 **Machines the comparison is run on** (recorded 2026-11-23; the caller and the reviewer are loaded at the same time, so both must fit in what the GPU can use, which on a Mac is less than the unified memory):
 
@@ -127,23 +127,18 @@ Which reviewer model to use is not a question for this kit: `harness/README.md` 
 | Moderate | | `qwen2.5-32b-instruct` (19.9 GB) | 4 of 4 | none | 12 to 13 |
 | Large | 40 GB and up | none measured | | | no model of this size fits this GPU |
 
-### Scoring more callers
+### Comparing more callers
 
-To compare calling models, run the driver on **`change-6`** (the default: two lines added and two removed in `libs/version_lib.py`; one bug, `B7`, and one decoy, `D4`, both judgeable from the diff) with the **same reviewer settings** for every caller: the same `--config`, or the same `--reviewer-model`, and the same `--context-length`. `score_run.py` turns one run's JSON summary into one row, so every caller is scored the same way. It reads the change from the summary and scores the reviewer's text against that change's entry in the answer key (`harness/live-tests/answer_key.json`, the key the harness shares), by file and nearby line only:
+To compare calling models, run the driver on **`change-6`** (the default: two lines added and two removed in `libs/version_lib.py`) with the **same reviewer settings** for every caller: the same `--config`, or the same `--reviewer-model`, and the same `--context-length`. `score_run.py` turns one run's JSON summary into one row, so every caller is read the same way. It reads the change from the summary, lists the findings the reviewer's text holds, and counts them. It does not say which seeded bug a finding found: where a finding's lines sit says where the model looked, not what it claimed. The one count that needs no judging is the findings on `change-5`, the clean control that changes no behaviour: each is a **clean false alarm**.
 
-- a finding near a bug's line is **found**;
-- a finding at a decoy's line is a **decoy alarm**, a false alarm;
-- any finding on `change-5`, the clean control that changes no behaviour, is a **clean false alarm**;
-- anything else is **unscored**: shown, and never counted against the model, because the code is real and may have real bugs nobody has listed.
-
-A result that is not a review at all (Pi's `Validation failed for tool ...`, `MCP request timed out`) is marked `no review ran` instead of being scored as an empty review. A run the driver says did not pass (`call_errors` or `failures`) is still scored, but its row says `readable=NO` and `FAILED SESSION:` with the first reason:
+A result that is not a review at all (Pi's `Validation failed for tool ...`, `MCP request timed out`) is marked `no review ran` instead of being read as an empty review. A run the driver says did not pass (`call_errors` or `failures`) is still read, but its row says `readable=NO` and `FAILED SESSION:` with the first reason:
 
 ```
 .venv/bin/python harness/pi/pi_driver.py --model <caller> --config <config> > run.json
-.venv/bin/python harness/pi/score_run.py run.json
+.venv/bin/python harness/pi/score_run.py run.json            # one row; add --json for the findings themselves
 ```
 
-The row reads `change=change-6 stopped_by=completed readable=yes found=1/1 decoy_alarms=0 clean_false_alarms=0 unscored=0 findings=2 review_calls=1 review_errors=0 turns=2 tool_calls=1 seconds=10.8 caller_repeated=0/2`. That is a real run on the Windows machine above: the caller `google/gemma-4-12b`, already loaded (262144 context), and the reviewer `seed-coder-8b-instruct` (`reasoning-gguf-seed-coder-8b.json`), which the reviewer server loaded on demand at 8192 and unloaded afterwards. For a caller, the columns that matter are `readable`, `review_calls` against `review_errors` (failed calls before the review) and `turns`. `found`, `decoy_alarms` and `unscored` say how the reviewer did, not the caller, and `caller_repeated` is how many of the findings the caller's final message repeats. `score_run.py` exits 2 when the summary names no change (the output of an older driver, which reviewed made-up code) or one the key does not list. Run each caller 4 times, with the same reviewer, and record the rows in a new table of runs on `change-6`, beside the historical ones above.
+The row reads `change=change-6 stopped_by=completed readable=yes clean_false_alarms=0 findings=2 review_calls=1 review_errors=0 turns=2 tool_calls=1 seconds=10.8 caller_repeated=0/2`. For a caller, the columns that matter are `readable`, `review_calls` against `review_errors` (failed calls before the review) and `turns`; `caller_repeated` is how many of the findings the caller's final message repeats. `score_run.py` exits 2 when the summary names no change (the output of an older driver, which reviewed made-up code) or one the key does not list. Run each caller 4 times, with the same reviewer, and record the rows in a new table of runs on `change-6`, beside the historical ones above.
 
 ## One reviewer of each type, run for real
 

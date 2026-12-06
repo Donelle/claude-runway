@@ -3,7 +3,7 @@
 The code that runs every reviewer of a codebase-reviewer config in its own Pi session and combines the results. It has
 three parts: planning and loading the models, running a review's sessions and combining their results, and controlling a
 run. **The commands that use it are `../live-tests/orchestrate.py`** (`list`, `precheck`, `run`, `stop`; see
-`../live-tests/README.md`). What knows about tests (configs, the branch's changes, scores and the report) is under
+`../live-tests/README.md`). What knows about tests (configs, the branch's changes, the answer key and the report) is under
 `../live-tests/`; nothing in this folder does.
 
 A development tool, not product code: CI does not lint or type-check `harness/`. The tests for this folder

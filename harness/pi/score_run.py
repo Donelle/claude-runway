@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""Score one `pi_driver.py` run, to compare callers: did a review run, and how many of the change's seeded bugs does its text name.
+"""Read one `pi_driver.py` run, to compare callers: did a review run, and what findings does its text list.
 
 The driver prints a JSON summary whose `review_text` is the reviewer tool's own result and whose `change` names the change of
 the `harness-live-tests` branch that was reviewed (`change-6`). It does not say whether that text is a review at all (a caller's
-malformed call or a timeout produces text that is not), nor how many of the change's known defects it names; this does, against
-the answer key (`harness/live-tests/answer_key.json`), so a comparison of callers records the same numbers for every run:
+malformed call or a timeout produces text that is not); this does, and lists the findings it holds, so a comparison of callers
+records the same facts for every run:
 
     .venv/bin/python harness/pi/pi_driver.py --model <caller> --config <config> > run.json
     .venv/bin/python harness/pi/score_run.py run.json            # or: ... | score_run.py -
 
 A development tool, not product code (CI does not lint or type-check `harness/`; `tests/test_harness_pi_score_run.py` covers
 it, no Docker or LM Studio needed). It reads the finding lines the reasoning review prints (`format_review` in
-libs/reasoning_reviewer_lib.py: `- file:start[-end] [reviewers] claim`) and scores them with `live_scoring_lib.score_tag`, by
-file and nearby line only: a finding near a bug's line is a hit; at a decoy's line it is a false alarm; any finding on the clean
-change (`change-5`) is a false alarm; anything else is unscored, shown and never counted against the model. Standard library only.
+libs/reasoning_reviewer_lib.py: `- file:start[-end] [reviewers] claim`). It credits no bug to any finding: where a finding's lines
+sit says where the model looked, not what it claimed. It counts the findings, and the ones on the clean change (`change-5`),
+which is a control with no defect, so each is a false alarm. Standard library only.
 
 A run the driver says did not pass (`call_errors`: a `review` call that ran was not the session's, so its text may review
 another diff; or `failures`) is still scored, but its row says `readable=NO` and `FAILED SESSION:` with the first reason.
 
-Exit code: 0 = scored; 2 = the input could not be read, names no change or one the answer key does not list, or the key
+Exit code: 0 = read; 2 = the input could not be read, names no change or one the answer key does not list, or the key
 itself could not be read.
 """
 
@@ -49,7 +49,7 @@ REVIEW_HEADER = "Reasoning review:"
 
 @dataclass
 class ParsedFinding:
-    """What `live_scoring_lib.score_tag` reads from a finding: where it points, its class and its claim."""
+    """What `live_scoring_lib.clean_findings` reads from a finding: where it points, its class and its claim."""
 
     file: str
     line_start: int
@@ -86,13 +86,10 @@ def parse_review_text(text: str) -> list:
 
 @dataclass
 class RunScore:
-    readable: bool  # the score can be taken as it stands; when False, `note` says why
+    readable: bool  # the review can be taken as it stands; when False, `note` says why
     change: str = ""  # the change the run reviewed, as the driver named it
-    found: list = field(default_factory=list)  # bug ids a finding sits at
-    missed: list = field(default_factory=list)  # bug ids no finding sits at (all of them when the review is not readable)
-    on_decoys: list = field(default_factory=list)  # decoy ids a finding sits at: each is a false alarm
     clean_false_alarms: list = field(default_factory=list)  # findings on the clean change (`change-5`): each is a false alarm
-    unscored: list = field(default_factory=list)  # findings at no listed bug or decoy: shown, never counted against the model
+    listed: list = field(default_factory=list)  # every finding the review text holds, one line each (file:lines [class] claim)
     findings: int = 0
     # How many of the review's `file:line` places the caller's final message repeats (the caller's summary can drop most of it).
     final_repeats: int = 0
@@ -119,21 +116,20 @@ def session_problem(summary: dict) -> str:
 
 
 def score_summary(summary: dict, tags: Optional[tuple] = None) -> RunScore:
-    """Scores one driver summary against the answer key's entry for the change it names.
+    """Reads one driver summary: its findings, and the ones on the clean change, using the answer key's entry for the change it names.
 
     `tags` is the key as `live_scoring_lib.load_answer_key` returns it; left out, the key file is read. Raises ValueError when
     the summary names no change or one the key does not list, and `LiveMetadataError` (also a ValueError) when the key cannot be
     read; each message says which."""
     change = summary.get("change")
     if not isinstance(change, str) or not change:
-        raise ValueError("the summary names no change, so there is no answer key entry to score it against: it is not the output of a "
+        raise ValueError("the summary names no change, so there is no answer key entry to read it against: it is not the output of a "
                          "pi_driver.py that reviews the harness-live-tests branch (an older driver reviewed made-up code). Run the driver again")
     if tags is None:
         tags = scoring.load_answer_key()
     tag = next((t for t in tags if t.tag_id == change), None)
     if tag is None:
         raise ValueError(f"the summary's change {change!r} is not in the answer key, which lists {', '.join(t.tag_id for t in tags)}")
-    every_bug = [bug.id for bug in tag.bugs]
     # A hand-edited file can hold anything here; a number or null reads as no text, not as a crash.
     text = summary.get("review_text")
     text = text if isinstance(text, str) else ""
@@ -141,32 +137,29 @@ def score_summary(summary: dict, tags: Optional[tuple] = None) -> RunScore:
     final_text = final_text if isinstance(final_text, str) else ""
     stripped = text.lstrip()
     if not stripped:
-        return RunScore(False, change, missed=every_bug, note="no review text: the review tool returned nothing")
+        return RunScore(False, change, note="no review text: the review tool returned nothing")
     if stripped.startswith(REFUSAL_PREFIX):
-        return RunScore(False, change, missed=every_bug, note="the review tool refused: " + stripped.splitlines()[0])
+        return RunScore(False, change, note="the review tool refused: " + stripped.splitlines()[0])
     if REVIEW_HEADER not in stripped.splitlines()[0] and not stripped.startswith(INCOMPLETE_PREFIX):
         # Not a review at all: Pi's own "Validation failed for tool ..." (the caller sent the call wrongly), "MCP request timed
         # out after 60000ms", or anything else the tool's result does not open with. A reviewer never ran, or never answered.
-        return RunScore(False, change, missed=every_bug, note="no review ran: " + stripped.splitlines()[0][:90])
+        return RunScore(False, change, note="no review ran: " + stripped.splitlines()[0][:90])
     findings = parse_review_text(text)
-    scored = scoring.score_tag(findings, tag)
-    # An INCOMPLETE REVIEW header means a reviewer's reply was unreadable or failed: any bug missing may be that, not the model's eye.
-    incomplete = "INCOMPLETE REVIEW: a reviewer reported a problem, so a missed bug may be a failed reply" if stripped.startswith(INCOMPLETE_PREFIX) else ""
+    # An INCOMPLETE REVIEW header means a reviewer's reply was unreadable or failed: a finding missing may be that, not the model's eye.
+    incomplete = "INCOMPLETE REVIEW: a reviewer reported a problem, so a finding may be missing because of a failed reply" if stripped.startswith(INCOMPLETE_PREFIX) else ""
     note = "; ".join(part for part in (incomplete, session_problem(summary)) if part)
     return RunScore(
-        readable=not note, change=change, found=scored.found, missed=scored.missed, on_decoys=scored.on_decoys,
-        clean_false_alarms=scored.clean_false_positives, unscored=scored.unscored, findings=len(findings),
+        readable=not note, change=change, clean_false_alarms=scoring.clean_findings(findings, tag),
+        listed=[scoring.finding_text(finding) for finding in findings], findings=len(findings),
         final_repeats=final_repeats(final_text, findings), note=note,
     )
 
 
 def one_line(summary: dict, score: RunScore) -> str:
-    """The row to paste into the README's table, as `key=value` pairs."""
-    bugs = len(score.found) + len(score.missed)
+    """The run as one row of `key=value` pairs. Use `--json` for the findings themselves."""
     return (
         f"change={score.change} stopped_by={summary.get('stopped_by')} readable={'yes' if score.readable else 'NO'} "
-        f"found={len(score.found)}/{bugs} decoy_alarms={len(score.on_decoys)} clean_false_alarms={len(score.clean_false_alarms)} "
-        f"unscored={len(score.unscored)} findings={score.findings} "
+        f"clean_false_alarms={len(score.clean_false_alarms)} findings={score.findings} "
         f"review_calls={summary.get('review_calls')} review_errors={summary.get('review_errors')} "
         f"turns={summary.get('turns')} tool_calls={summary.get('tool_calls')} "
         f"seconds={summary.get('elapsed_seconds')} caller_repeated={score.final_repeats}/{score.findings}"
@@ -192,7 +185,7 @@ def load_summary(source: str) -> Optional[dict]:
 
 
 def main(argv: Optional[list] = None) -> int:
-    parser = argparse.ArgumentParser(description="Score one pi_driver.py JSON summary against the answer key's entry for the change it reviewed.")
+    parser = argparse.ArgumentParser(description="Read one pi_driver.py JSON summary: did a review run, and which findings does it list.")
     parser.add_argument("summary", help="the driver's JSON output file, or - for stdin")
     parser.add_argument("--json", action="store_true", help="print the score as JSON instead of one line")
     args = parser.parse_args(argv)

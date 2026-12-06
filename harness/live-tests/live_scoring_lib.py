@@ -1,30 +1,25 @@
-"""The answer key of the `harness-live-tests` branch, and how a review is scored against it.
+"""The answer key of the `harness-live-tests` branch: the seeded bugs and decoys of each change, and which change is the clean control.
 
 This is the part of the live harness that every consumer needs and that needs nothing else from it: the Pi scorer
-(`harness/pi/score_run.py`), the Pi driver and the orchestrator's commands and report. It imports no other harness module, so
-a tool that only scores a review needs nothing else.
+(`harness/pi/score_run.py`), the Pi driver and the orchestrator's commands and report. It imports no other harness module.
 
 The branch is a frozen copy of this repository (`harness-live-tests/base`) with six one-commit changes on top of it, tagged
 `harness-live-tests/change-1` to `change-6`; see `harness/README.md`, "A real repository with seeded bugs". The answer key is
-`harness/live-tests/answer_key.json`: for each change, the bugs and decoys a review is scored against. **It is never on the
-branch and never given to a container**: the branch has no `harness/`, and the Pi driver mounts only `libs/` and `mcpservers/`
-of this checkout, so a model that reads every file it can reach still cannot read the answers.
+`harness/live-tests/answer_key.json`: for each change, the bugs and decoys it holds. **The file is never on the branch and never
+mounted in a container**: the branch has no `harness/`, and the Pi driver mounts only `libs/` and `mcpservers/` of this checkout,
+so a model that reads every file it can reach still cannot read the key. Its claim texts do reach one kind of session: a full
+pipeline config's rubric copies them, and only a classifier session is given the rubric.
 
-Scoring rules (a finding is matched by file and nearby line only; the class or wording the model used is never compared):
-a finding within `LINE_TOLERANCE` lines of a bug's line, in that file, is a hit; one within that distance of a decoy's line is
-a false alarm; any finding on the clean change (`change-5`) is a false alarm; anything else is UNSCORED, reported but never
-counted against a model, because the code is real and may have real bugs nobody has listed. A finding as near a bug as a decoy
-goes to the bug.
-
-Results can be grouped by evidence kind (`diff`, `same-file`, `other-file`), because the question a live run answers is whether
-a model whose proof is in another file asks for it (the `need:` loop).
+Nothing here credits a bug to a finding. A finding's line range says where a model looked, not what it claimed, so matching by
+line gave a bug to any finding on nearby lines. What this module offers is the key itself, the `clean` flag of the
+control change (any finding on it is a false positive, which needs no line), and the evidence kinds the key's entries carry.
 
 Standard library only.
 """
 
 import json
 import subprocess
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -35,8 +30,6 @@ EVIDENCE_KINDS = ("diff", "same-file", "other-file")
 FETCH_COMMAND = "git fetch origin harness-live-tests 'refs/tags/harness-live-tests/*:refs/tags/harness-live-tests/*'"
 # Where the key lives, on this side of the repository only (see the module docstring).
 ANSWER_KEY_PATH = Path(__file__).resolve().parent / "answer_key.json"
-# Reported lines are the model's reading of a diff, and drift by a few lines.
-LINE_TOLERANCE = 3
 
 
 class LiveMetadataError(ValueError):
@@ -72,17 +65,6 @@ class LiveTag:
     @property
     def head(self) -> str:
         return PREFIX + self.tag_id
-
-
-@dataclass
-class TagScore:
-    """One run's findings against one tag."""
-
-    found: list = field(default_factory=list)  # bug ids hit
-    missed: list = field(default_factory=list)
-    on_decoys: list = field(default_factory=list)  # decoy ids alarmed
-    clean_false_positives: list = field(default_factory=list)  # findings on a clean tag
-    unscored: list = field(default_factory=list)  # matched nothing: reported, never counted against a model
 
 
 # ---------------------------------------------------------------------------
@@ -121,8 +103,8 @@ def parse_live_metadata(metadata) -> tuple:
     """The `LiveTag`s a live sidecar's `metadata` (or the answer key file, which holds the same thing) names, or
     `LiveMetadataError` naming what is wrong.
 
-    Strict on purpose: a typo in an answer key (a misspelt `line`, a bug left out of a tag) would change a score
-    without anything saying so."""
+    Strict on purpose: a typo in an answer key (a misspelt `line`, a bug left out of a tag) would change which
+    changes a baselines file is compared against, or which one is the clean control, without anything saying so."""
     if not isinstance(metadata, dict) or not isinstance(metadata.get("tags"), list) or not metadata["tags"]:
         raise LiveMetadataError("a live run's 'metadata' needs 'tags': a non-empty list, one entry per tag the run is against")
     _only("metadata", metadata, ("tags",))
@@ -217,77 +199,16 @@ def missing_refs_message(repo: Path, missing: list) -> str:
 
 
 # ---------------------------------------------------------------------------
-# scoring
+# the clean control
 # ---------------------------------------------------------------------------
 
 
-def finding_distance(finding, file: str, line: int) -> Optional[int]:
-    """Lines between the finding's range and `line` (0 when inside it); None when another file, beyond LINE_TOLERANCE,
-    or the finding has no known start line (the parser records a missing or invalid line number as 0, which is not a place)."""
-    same_file = finding.file == file or finding.file.endswith("/" + file) or file.endswith("/" + finding.file)
-    if not same_file or finding.line_start <= 0:
-        return None
-    gap = max(finding.line_start - line, line - max(finding.line_end, finding.line_start), 0)
-    return gap if gap <= LINE_TOLERANCE else None
-
-
-def nearest_anchor(finding, anchors: dict, taken: frozenset = frozenset()) -> Optional[tuple]:
-    """`(anchor id, distance)` of the anchor `finding` sits nearest to, or None. Two defects a few lines apart must
-    not be credited to whichever happens to come first, or an exact hit on the second reads as a miss.
-
-    When several anchors are equally near, the first listed wins, EXCEPT among anchors at the very same file and
-    line as that first one (two bugs or decoys on one line): there, one not yet credited in `taken` is preferred,
-    so two claims at that line are matched one to one. Anchors merely at the same distance from a wide range are
-    different places, and a claim there must not be credited with one it did not report."""
-    gaps = {anchor_id: finding_distance(finding, file, line) for anchor_id, (file, line) in anchors.items()}
-    near = {anchor_id: gap for anchor_id, gap in gaps.items() if gap is not None}
-    if not near:
-        return None
-    lead = min(near, key=lambda anchor_id: near[anchor_id])  # min() keeps the first listed of equals
-    same_place = [anchor_id for anchor_id in near if near[anchor_id] == near[lead] and anchors[anchor_id] == anchors[lead]]
-    return next((anchor_id for anchor_id in same_place if anchor_id not in taken), lead), near[lead]
-
-
-def _text(finding) -> str:
+def finding_text(finding) -> str:
+    """One finding (anything with `file`, `line_start`, `line_end`, `cls` and `claim`) as one line, to list it."""
     return f"{finding.file}:{finding.line_start}-{finding.line_end} [{finding.cls}] {finding.claim[:90]}"
 
 
-def score_tag(findings: list, tag: LiveTag) -> TagScore:
-    """Score one run's findings (anything with `file`, `line_start`, `line_end`, `cls` and `claim`) against one tag."""
-    result = TagScore()
-    bug_at = {bug.id: (bug.file, bug.line) for bug in tag.bugs}
-    decoy_at = {decoy.id: (decoy.file, decoy.line) for decoy in tag.decoys}
-    found: set = set()
-    alarmed: set = set()
-    for finding in findings:
-        if tag.clean:
-            result.clean_false_positives.append(_text(finding))
-            continue
-        bug = nearest_anchor(finding, bug_at, frozenset(found))
-        decoy = nearest_anchor(finding, decoy_at)
-        if bug is not None and (decoy is None or bug[1] <= decoy[1]):
-            found.add(bug[0])
-        elif decoy is not None:
-            alarmed.add(decoy[0])
-        else:
-            result.unscored.append(_text(finding))
-    result.found = [bug.id for bug in tag.bugs if bug.id in found]
-    result.missed = [bug.id for bug in tag.bugs if bug.id not in found]
-    result.on_decoys = [decoy.id for decoy in tag.decoys if decoy.id in alarmed]
-    return result
-
-
-def kind_totals(tags: tuple, scores_by_tag: dict) -> dict:
-    """`{kind: (bugs, found per run, decoys, alarms per run)}`, the per-run values averaged over the runs."""
-    runs = len(next(iter(scores_by_tag.values()))) if scores_by_tag else 0
-    totals = {}
-    for kind in EVIDENCE_KINDS:
-        bugs = sum(1 for t in tags for b in t.bugs if b.evidence == kind)
-        decoys = sum(1 for t in tags for d in t.decoys if d.evidence == kind)
-        found = alarms = 0
-        for tag in tags:
-            for score in scores_by_tag.get(tag.tag_id, []):
-                found += sum(1 for b in tag.bugs if b.evidence == kind and b.id in score.found)
-                alarms += sum(1 for d in tag.decoys if d.evidence == kind and d.id in score.on_decoys)
-        totals[kind] = (bugs, found / runs if runs else 0.0, decoys, alarms / runs if runs else 0.0)
-    return totals
+def clean_findings(findings: list, tag: LiveTag) -> list:
+    """Every finding on the clean control, as a line each; none for any other change. A change that holds no bug and no
+    decoy changes no behaviour, so a finding on it is a false positive whatever line it names."""
+    return [finding_text(finding) for finding in findings] if tag.clean else []

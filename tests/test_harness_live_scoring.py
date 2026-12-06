@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for harness/live-tests/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the rules a review is scored by.
+"""Tests for harness/live-tests/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the clean control.
 
 No Docker, no LM Studio, no network, and no clone of the branch: the real key file is read as it is shipped, and findings are
 canned. The checks that a checkout has the branch's refs use a tiny temporary git repository with `harness-live-tests/*` tags.
@@ -163,62 +163,33 @@ class ParsingIsStrict(unittest.TestCase):
                 self.assertIn("needs 'tags'", self.refused(data))
 
 
-class ScoringRules(unittest.TestCase):
-    def test_a_finding_at_a_bugs_line_or_within_the_tolerance_is_a_hit(self):
-        for line in (10, 13, 7):
-            with self.subTest(line=line):
-                score = s.score_tag([finding(start=line)], TAG)
-                self.assertEqual((score.found, score.missed, score.on_decoys, score.unscored), (["B1"], [], [], []))
+class NothingIsCreditedByLine(unittest.TestCase):
+    """A finding's lines say where a model looked, not what it claimed, so no bug or decoy is credited from them."""
 
-    def test_a_finding_beyond_the_tolerance_or_in_another_file_is_unscored_and_the_bug_is_missed(self):
-        for case in (finding(start=s.LINE_TOLERANCE + 11), finding(file="libs/other.py", start=10)):
-            with self.subTest(case=case):
-                score = s.score_tag([case], TAG)
-                self.assertEqual((score.found, score.missed, len(score.unscored), score.on_decoys), ([], ["B1"], 1, []))
+    def test_the_line_scoring_is_gone(self):
+        for name in ("score_tag", "TagScore", "kind_totals", "finding_distance", "nearest_anchor", "LINE_TOLERANCE"):
+            with self.subTest(name=name):
+                self.assertFalse(hasattr(s, name))
 
-    def test_a_finding_at_a_decoys_line_is_a_false_alarm(self):
-        score = s.score_tag([finding(start=30)], TAG)
-        self.assertEqual((score.found, score.on_decoys, score.unscored), ([], ["D1"], []))
+    def test_every_finding_on_the_clean_change_is_listed_whatever_it_says_or_names(self):
+        listed = s.clean_findings([finding(), finding(file="libs/x.py", start=1), finding(start=0)], CLEAN)
+        self.assertEqual(len(listed), 3)
+        self.assertTrue(all(line.startswith("libs/") for line in listed))
 
-    def test_every_finding_on_the_clean_change_is_a_false_alarm_whatever_it_says(self):
-        score = s.score_tag([finding(), finding(file="libs/x.py", start=1), finding(start=0)], CLEAN)
-        self.assertEqual((len(score.clean_false_positives), score.found, score.missed, score.on_decoys, score.unscored), (3, [], [], [], []))
+    def test_a_change_that_is_not_the_clean_control_lists_nothing_even_at_a_bugs_own_line(self):
+        # The old rule credited B1 here (line 10, and every range that spans it). Nothing is credited now.
+        self.assertEqual(s.clean_findings([finding(start=10), finding(start=1, end=100000, text="nonsense claim")], TAG), [])
 
-    def test_a_ranges_gap_is_measured_to_its_nearer_end(self):
-        self.assertEqual(s.finding_distance(finding(start=5, end=9), "libs/a.py", 10), 1)
-        self.assertEqual(s.finding_distance(finding(start=5, end=6), "libs/a.py", 10), None)  # 4 lines away: past the tolerance
-        self.assertEqual(s.finding_distance(finding(start=8, end=12), "libs/a.py", 10), 0)  # the line is inside the range
+    def test_the_real_change_three_finding_is_listed_and_credits_no_bug(self):
+        # Seen in a real run: a finding on 108-479 that is not the seeded bug (B5, line 477) was credited with it.
+        real = Finding("libs/sync_manifest_lib.py", 108, 479, "general", "`save_manifest` does not handle an exception")
+        change_three = next(t for t in s.load_answer_key() if t.tag_id == "change-3")
+        self.assertEqual(s.clean_findings([real], change_three), [])
+        self.assertEqual(s.finding_text(real), "libs/sync_manifest_lib.py:108-479 [general] `save_manifest` does not handle an exception")
 
-    def test_a_finding_with_no_line_points_nowhere(self):
-        score = s.score_tag([finding(start=0)], TAG)
-        self.assertEqual((score.found, len(score.unscored)), ([], 1))
-
-    def test_a_finding_nearer_a_decoy_is_not_credited_to_a_bug_and_a_tie_goes_to_the_bug(self):
-        tag = s.LiveTag("t", (bug("B", "f.py", 10),), (decoy("D", "f.py", 12),))
-        self.assertEqual(s.score_tag([finding("f.py", 12)], tag).on_decoys, ["D"])
-        self.assertEqual(s.score_tag([finding("f.py", 11)], tag).found, ["B"])
-
-    def test_two_findings_on_one_bug_are_one_hit(self):
-        self.assertEqual(s.score_tag([finding(start=10), finding(start=11, text="again")], TAG).found, ["B1"])
-
-    def test_two_bugs_at_one_line_are_credited_one_to_one(self):
-        tag = s.LiveTag("t", (bug("B", "f.py", 10), bug("C", "f.py", 10)))
-        self.assertEqual(s.score_tag([finding("f.py", 10), finding("f.py", 10, text="other")], tag).found, ["B", "C"])
-
-    def test_a_path_matches_by_its_tail_either_way_round(self):
-        for reported in ("libs/a.py", "a.py", "checkout/libs/a.py"):
-            with self.subTest(reported=reported):
-                self.assertEqual(s.score_tag([finding(reported, 10)], TAG).found, ["B1"])
-        self.assertEqual(s.score_tag([finding("xlibs/a.py", 10)], TAG).found, [])  # a longer name is not the same file
-
-    def test_the_class_and_wording_a_model_chose_are_never_compared(self):
-        odd = Finding("libs/a.py", 10, 10, "something-else-entirely", "words that match nothing")
-        self.assertEqual(s.score_tag([odd], TAG).found, ["B1"])
-
-    def test_totals_per_evidence_kind_are_averaged_over_the_runs(self):
-        tags = (TAG, CLEAN)
-        scores = {"change-1": [s.score_tag([finding(start=10), finding(start=30)], TAG), s.score_tag([], TAG)], "change-5": [s.score_tag([], CLEAN)] * 2}
-        self.assertEqual(s.kind_totals(tags, scores), {"diff": (0, 0.0, 1, 0.5), "same-file": (0, 0.0, 0, 0.0), "other-file": (1, 0.5, 0, 0.0)})
+    def test_a_finding_is_one_line_with_its_claim_cut_at_ninety_characters(self):
+        text = s.finding_text(finding(text="x" * 200))
+        self.assertEqual(text, "libs/a.py:10-10 [c] " + "x" * 90)
 
 
 class StandsAlone(unittest.TestCase):

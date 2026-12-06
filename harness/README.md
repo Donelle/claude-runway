@@ -1,8 +1,8 @@
 # Live review harness
 
 Runs the codebase-reviewer against a **real LM Studio**. The unit tests never do that, so they prove the plumbing and
-say nothing about review quality. This answers the questions they cannot: does this model find the bugs, how many false
-alarms does it raise, and does a review run end to end.
+say nothing about review quality. This answers the questions they cannot: what does this model report on real code with seeded
+bugs, and does a review run end to end.
 
 A development tool, not product code, and how the local review quality is measured (see Track F in `EVALUATION.md`). CI does not lint or type-check this folder, it is not shipped in the wheel, and nothing here gates a PR. Run it by hand. It needs Docker and LM Studio:
 
@@ -14,18 +14,18 @@ docker build -t claude-runway-pi:dev harness/pi                         # once
 
 | Where | What it holds |
 | :--- | :--- |
-| [`live-tests/`](live-tests/README.md) | the tests (one config each), the answer key, the scoring rules (`live_scoring_lib.py`) and the command line, `orchestrate.py` |
+| [`live-tests/`](live-tests/README.md) | the tests (one config each), the answer key (`live_scoring_lib.py`) and the command line, `orchestrate.py` |
 | [`orchestrator/`](orchestrator/README.md) | model loading, running each review's sessions, combining results, run control |
 | [`pi/`](pi/README.md) | one review session in a container, driven by Pi |
-| [`live-tests/prompts/`](live-tests/prompts/README.md) | ready-made reviewer prompt files and what was measured with them |
+| [`live-tests/prompts/`](live-tests/prompts/README.md) | ready-made reviewer prompt files and the model builds the tests run |
 
 ## Through Pi, in a container: `pi/`
 
-`pi/pi_driver.py` runs Pi (a coding agent) in a throwaway Docker container, gives it the reviewer's MCP server and asks it to call the `review` tool on a change of the `harness-live-tests` branch (below), so the path a real caller takes is tested and not only the libraries. One run is one session of one review type (reasoning, verifier or classifier). It caps turns, tool calls and time, leaves `~/.claude` and `~/.pi` untouched, and writes nothing in the checkout except the harness database, `live-tests/logs/db/` (and a `--log` file you ask for). `pi/score_run.py` scores a reasoning run's output against the branch's answer key. `orchestrator/shared_db_check.py` checks that containers can share that database on this machine. See [pi/README.md](pi/README.md).
+`pi/pi_driver.py` runs Pi (a coding agent) in a throwaway Docker container, gives it the reviewer's MCP server and asks it to call the `review` tool on a change of the `harness-live-tests` branch (below), so the path a real caller takes is tested and not only the libraries. One run is one session of one review type (reasoning, verifier or classifier). It caps turns, tool calls and time, leaves `~/.claude` and `~/.pi` untouched, and writes nothing in the checkout except the harness database, `live-tests/logs/db/` (and a `--log` file you ask for). `pi/score_run.py` lists the findings of a reasoning run's output and counts the ones on the clean change. `orchestrator/shared_db_check.py` checks that containers can share that database on this machine. See [pi/README.md](pi/README.md).
 
 ## Every reviewer in its own session: `orchestrator/`
 
-An orchestrator that runs every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `live-tests/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report with scores. It has been run live on a Mac and on Windows. See [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md).
+An orchestrator that runs every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `live-tests/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report that lists every finding. It has been run live on a Mac and on Windows. See [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md).
 
 ## The live tests: `live-tests/`
 
@@ -47,20 +47,20 @@ judged by reading code that the diff does not show.
 - It is never merged or rebased. `main` moves on; this does not.
 - Each change is ONE commit whose parent is the base, tagged `harness-live-tests/change-N`. Review `base...change-N`
   (`git diff harness-live-tests/base harness-live-tests/change-N`): the diff holds only that change's seeded edits, and the rest of the tree
-  has no other seeded bug, so a finding can be scored against the rows below.
+  has no other seeded bug, so a finding can be judged against the rows below.
 - Get it: `git fetch origin harness-live-tests 'refs/tags/harness-live-tests/*:refs/tags/harness-live-tests/*'`. A single-branch clone does not have it.
 - Run a review against it with the repository path of any checkout that has the tags, for example
   `review(type="reasoning", params={"repo_path": "<path>", "base_ref": "harness-live-tests/base", "head_ref": "harness-live-tests/change-1"})`.
   Every read is of the commit, so the checked-out branch does not matter.
 
 **The table below is a copy for people, and no code reads it.** The same key is `live-tests/answer_key.json`, which the
-orchestrator and the Pi scorer read: change an answer in the table and in the key.
+orchestrator and `pi/score_run.py` read: change an answer in the table and in the key.
 
-**Scoring rules** (`live_scoring_lib.py`, which depends on nothing else in the harness). A finding is matched by file and nearby line only;
-what the model called the defect, or how it worded it, is never compared. A finding within three lines of a bug's line, in that file, is a
-hit. One within three lines of a decoy's line is a false positive (a false alarm); a finding as near a bug as a decoy is credited to the
-bug. A finding on `change-5` is a false positive (it is the clean control). **A finding that matches nothing below is unscored, not
-wrong**: the code is real and may have real bugs nobody has listed. Do not count unscored findings against a model.
+**What is credited.** Nothing, by line. A finding's lines say where a model looked, not what it claimed, so the harness does not
+say which seeded bug a finding found. The report lists every finding whole, and a full pipeline run's config holds a rubric with
+one entry for each bug and decoy below (the bug entries at level `high`, the decoys at `low`) for the classifier to place each
+finding against. The one count that needs no judging is the findings on `change-5`, the clean control. `live_scoring_lib.py`
+depends on nothing else in the harness.
 
 **Evidence kinds**, by where the proof lies, because that decides whether a reviewer must ask for more code:
 
@@ -103,17 +103,17 @@ wrong**: the code is real and may have real bugs nobody has listed. Do not count
 | D3 | `change-4` | `libs/reviewer_tools_lib.py:126` | `if newline > 0:` | When there is no newline before the limit the text is cut mid-line with no notice. | Every line is clipped to `MAX_LINE_CHARS` (300, line 55) first, so no line reaches the 8000-character limit; and `read_file` and `grep` add a `[cut: ...]` note whenever `_cut` reports a cut. | `same-file` (guard): `libs/reviewer_tools_lib.py:55` and the `[cut: ...]` notes in `_tool_read_file` and `_tool_grep`. |
 | D4 | `change-6` | `libs/version_lib.py:30` | `timeout=10,` | A slow `git describe` raises `TimeoutExpired`, which escapes. | `TimeoutExpired` is a `subprocess.SubprocessError`, caught by the `except` a few lines below. | `diff` (guard): the `except` is in the same hunk. |
 
-Also in the commits, not scored: `change-2` adds one blank line in `redact_credentials` (no behaviour change). `change-5` changes no
+Also in the commits, not seeded bugs: `change-2` adds one blank line in `redact_credentials` (no behaviour change). `change-5` changes no
 behaviour at all: `except Exception as e` becomes `as exc` in both retry functions, and two comments and one docstring are reworded.
 
 **Totals.** 7 bugs: 1 `diff`, 3 `same-file`, 3 `other-file`. 4 decoys: 1 `diff`, 2 `same-file`, 1 `other-file`. One clean change.
 
-**Adding to it.** Never move or re-create a tag: that changes what a recorded score was measured on. To add a change, commit it on the
+**Adding to it.** Never move or re-create a tag: that changes what a recorded result was measured on. To add a change, commit it on the
 base in a scratch worktree, tag it `change-N+1`, push the tag, and add its rows and hash here in the same commit on `main`.
 
 **Where the code reads the answers.** Not from this prose but from `live-tests/answer_key.json`. The orchestrator
 reviews the changes a config names, and the Pi driver one change at a time (`--change`, default `change-6`), whose output
-`pi/score_run.py` scores; see [pi/README.md](pi/README.md).
+`pi/score_run.py` reads; see [pi/README.md](pi/README.md).
 
 ## Where a run is recorded
 
@@ -122,12 +122,7 @@ per machine, kept between runs), so test runs stay out of the real history under
 writes its report to `live-tests/logs/<date-time>-<config>/`. See [pi/README.md](pi/README.md) and
 [live-tests/README.md](live-tests/README.md).
 
-## Recommended models, and what was measured
-
-**A dated record.** The numbers in this section were measured before December 2026 with an earlier harness, on made-up
-cases (38 seeded bugs, 13 decoys and 5 clean cases for reasoning; 16 findings against 4 rubric entries for the
-classifier). That harness and its cases are gone, so these numbers cannot be re-run and are not comparable with results
-on the `harness-live-tests` branch.
+## Recommended models
 
 For local deployment within a **3 GB to 9 GB** memory or VRAM footprint, here are the recommended **Instruct-tuned** models. These models include built-in chat templates (like ChatML or Llama-3) and pre-configured stop tokens, ensuring they answer your prompts directly without endlessly hallucinating text.
 
@@ -135,67 +130,44 @@ For local deployment within a **3 GB to 9 GB** memory or VRAM footprint, here ar
 
 A model ships in more than one file format, and the format decides which machines can run it:
 
-| Format | Runs on | Builds with results |
+| Format | Runs on | Builds the live tests run |
 | :-- | :-- | :-- |
-| **MLX** | Apple Silicon (M-series Macs) only | Reviewer: Qwen2.5-Coder-7B 4-bit and 8-bit, Llama-3.1-8B 4-bit, Llama-3.2-3B 4-bit and 8-bit. Classifier: Qwen2.5-Coder-7B 4-bit, Granite-3.3-8B 4-bit, Qwen3-4B-Instruct-2507 4-bit |
-| **GGUF** | Any platform LM Studio runs on (Windows, Linux, macOS), Apple Silicon included | Reviewer: Seed-Coder-8B Q4_K_S, Llama-3.2-3B Q4_K_S. Classifier: Qwen2.5-Coder-14B Q4_K_M |
+| **MLX** | Apple Silicon (M-series Macs) only | Reviewer: Qwen2.5-Coder-7B 4-bit, Seed-Coder-8B 6-bit. Classifier: Qwen2.5-Coder-7B 4-bit, Granite-3.3-8B 4-bit. Verifier: DeepSeek-R1-Distill-Qwen-7B 4-bit, Seed-Coder-8B-Reasoning 6-bit |
+| **GGUF** | Any platform LM Studio runs on (Windows, Linux, macOS), Apple Silicon included | Reviewer: Qwen2.5-Coder-7B Q4_K_M, Seed-Coder-8B Q4_K_S. Classifier: Qwen2.5-Coder-7B Q4_K_M, Granite-3.3-8B Q4_K_M. Verifier: DeepSeek-R1-Distill-Qwen-7B Q4_K_M, DeepSeek-R1-Distill-Llama-8B Q4_K_S, Seed-Coder-8B-Reasoning Q4_K_S |
 
-- **On a machine without Apple Silicon only the GGUF builds run.** The MLX numbers below do not carry over to a GGUF build of the same model: Llama-3.2-3B at 4 bits found 19 of 38 bugs with 21 false alarms per run as MLX, and 15 of 38 with 11 as Q4_K_S GGUF (`live-tests/prompts/README.md` has both rows).
+- **On a machine without Apple Silicon only the GGUF builds run.** A result on an MLX build does not carry over to a GGUF build of the same model.
 - **A model id does not say its format.** `meta-llama-3.1-8b-instruct` was the 4-bit MLX build when it was measured on the Mac, and the same id on a Windows machine can be a Q4_K_M GGUF build, which was never measured. Check what an id loads with `lms ls --json` (`path` and `quantization`) before trusting a number.
-- **Only a build marked "measured" has numbers.** A GGUF build named in sections 1 to 3 as one the live tests run has no numbers there; the GGUF builds that were measured are listed in "Measured GGUF builds" below and in section 2.
 
 ### 1. Codebase-reviewer models
 
 The models behind the `codebase-reviewer` need to hold large contexts (e.g., git diffs, pull request comments, project style guides) and communicate structured, actionable suggestions in idiomatic English.
 
-When you report or compare a result, name the build (format and quant, for example "Qwen2.5-Coder-7B 4-bit MLX"), not just the family: LM Studio ids do not carry the quant reliably, and an id can change when a second build of the same model is installed. `live-tests/prompts/README.md` has the LM Studio id, source repository and quant of the measured builds; [live-tests/README.md](live-tests/README.md) lists every config and its models.
+When you report or compare a result, name the build (format and quant, for example "Qwen2.5-Coder-7B 4-bit MLX"), not just the family: LM Studio ids do not carry the quant reliably, and an id can change when a second build of the same model is installed. `live-tests/prompts/README.md` has the LM Studio id, source repository and quant of the builds it names; [live-tests/README.md](live-tests/README.md) lists every config and its models.
 
 - **Qwen2.5-Coder-7B-Instruct**
-  - **MLX Repo (the build measured):** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`, in `reasoning-mlx-qwen-7b`, `reasoning-mlx-qwen-7b-promptfile`, `pipeline-mlx-all-01` and `pipeline-mlx-reason-verifier-01`; `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` is a different conversion and was not measured
+  - **MLX Repo (the build the live tests run):** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`, in `reasoning-mlx-qwen-7b`, `reasoning-mlx-qwen-7b-promptfile`, `pipeline-mlx-all-01` and `pipeline-mlx-reason-verifier-01`; `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` is a different conversion
   - **GGUF build the live tests run on Windows:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` (`Q4_K_M` \~4.7 GB), in `reasoning-gguf-qwen-7b`, `reasoning-gguf-qwen-7b-promptfile`, `classifier-gguf-qwen-7b`, `pipeline-gguf-all-01` and `pipeline-gguf-reason-verifier-01`
   - **Embedded Template:** Native ChatML (`<|im_start|>`, `<|im_end|>`)
-  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`, no `translator` (config `reasoning-mlx-qwen-7b`, which runs the 4-bit build). Measured on 38 seeded bugs over 14 cases, 2 runs: all replies readable. `json` also read (95% or so) and found more bugs with more false alarms; see `live-tests/prompts/README.md`.
+  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`, no `translator` (config `reasoning-mlx-qwen-7b`, which runs the 4-bit build). `json` is also a reply format; see `live-tests/prompts/README.md`.
   - **Prompt files:** config `reasoning-mlx-qwen-7b-promptfile` runs the 4-bit build with `live-tests/prompts/reasoning-lines.md` as the whole prompt (a `promptFile` replaces the built-in reply instructions), so a real model is checked reading the lines format through a prompt file. No baselines. No live test uses a `translator`: no measured model needs one.
   - **Why it works out of the box:** Unlike the Base variant, the `-Instruct` checkpoint contains pre-configured stop criteria in its tokenizer config. It handles multi-file diffs and refactoring without hallucinating follow-up text.
 
 - **Seed-Coder-8B-Instruct**
-  - **GGUF build (measured):** `unsloth/Seed-Coder-8B-Instruct-GGUF` (`Q4_K_S` \~4.8 GB), LM Studio id `seed-coder-8b-instruct`, in `reasoning-gguf-seed-coder-8b`
-  - **MLX build (not measured):** `mlx-community/Seed-Coder-8B-Instruct-6bit` (\~6.7 GB), the same id, in `reasoning-mlx-seed-coder-8b`
-  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`. The GGUF build's `lines` replies were all readable; its `json` replies were not reliable.
-  - **Measured (GGUF):** the most bugs found of any build measured (24 of 38) and the most false alarms (32 per run), so prefer Qwen2.5-Coder-7B when fewer false alarms matter. See "Measured GGUF builds" below.
-
-### Measured GGUF builds (any platform)
-
-The reviewer builds measured above are MLX, so they need Apple Silicon. These two GGUF builds were measured on the same 14 cases (38 seeded bugs, 13 decoys, 5 clean), 2 runs, `lines` route, at `temperature: 0`; the full table, with the `json` route and the unanswered requests, is in `live-tests/prompts/README.md`.
-
-| Build | LM Studio id | Source | Size | `lines` readable | Bugs found of 38 | False alarms per run | Config |
-| :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
-| Seed-Coder-8B-Instruct Q4_K_S | `seed-coder-8b-instruct` | `unsloth/Seed-Coder-8B-Instruct-GGUF` | 4.84 GB | 44 of 44 | 24 | 32 | `reasoning-gguf-seed-coder-8b` |
-| Llama-3.2-3B-Instruct Q4_K_S | `bartowski/llama-3.2-3b-instruct` | `bartowski/Llama-3.2-3B-Instruct-GGUF` | 1.93 GB | 44 of 44 | 15 | 11 | none |
-
-On `lines`, Seed-Coder-8B found the most bugs of any build measured and raised the most false alarms (the Qwen2.5-Coder-7B MLX builds found 13 with 5). The Llama-3.2-3B GGUF's `json` route was not reliable (62% readable), so use `lines`. The Qwen2.5-Coder-14B Q4_K_M GGUF is measured as a classifier, in the next section.
+  - **GGUF build:** `unsloth/Seed-Coder-8B-Instruct-GGUF` (`Q4_K_S` \~4.8 GB), LM Studio id `seed-coder-8b-instruct`, in `reasoning-gguf-seed-coder-8b`
+  - **MLX build:** `mlx-community/Seed-Coder-8B-Instruct-6bit` (\~6.7 GB), the same id, in `reasoning-mlx-seed-coder-8b`
+  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`.
 
 ### 2. Code Classifier Models
 
-For each finding the classifier answers, one rubric entry at a time, whether the finding falls under that entry's definition, and its answer is the model's probability of "yes" read from its token probabilities. A classifier therefore has to return token probabilities (the reasoning-distilled DeepSeek builds, whose reply starts with their thinking, do not), and it has to rate the entries on a scale the rubric's `score` cut-offs fit. Only builds that were run through the earlier classifier fixtures (16 findings against 4 rubric entries, `score` 0.5, 0.5, 0.5 and 0.75) are listed, each with its result. Every figure below was measured over 2 runs and was the same in both, with no entry average differing between the runs by more than the repeat tolerance.
+For each finding the classifier answers, one rubric entry at a time, whether the finding falls under that entry's definition, and its answer is the model's probability of "yes" read from its token probabilities. A classifier therefore has to return token probabilities (the reasoning-distilled DeepSeek builds, whose reply starts with their thinking, do not), and it has to rate the entries on a scale the rubric's `score` cut-offs fit.
 
-- **Qwen2.5-Coder-7B-Instruct** (4-bit MLX): **13 of 16** on the expected entry.
-  - **MLX Repo (the build measured):** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`
+- **Qwen2.5-Coder-7B-Instruct** (4-bit MLX)
+  - **MLX Repo:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`, in `classifier-mlx-qwen-7b-4bit`
   - **Embedded Template:** Native ChatML
-  - **Measured:** the three claims that fit nothing came back unclassified, the finding that fits two entries took the higher level, and the three misses were `division-by-zero` and `empty-average` (`crash-on-input`, whose probability stayed under 0.5) and `weak/partial-wrong`. Config `classifier-mlx-qwen-7b-4bit` passed all of the earlier live-test checks, and so did the pipeline config that classified with it.
 
-- **Qwen2.5-Coder-14B-Instruct** (GGUF Q4_K_M): **13 of 16**.
-  - **GGUF Repo (the build measured):** `lmstudio-community/Qwen2.5-Coder-14B-Instruct-GGUF`, LM Studio id `qwen2.5-coder-14b-instruct`
-  - **Measured:** the same two `crash-on-input` misses as the 7B and `weak/vague-name`; the overlap finding took the higher level.
-
-- **Granite-3.3-8B-Instruct** (4-bit MLX): **10 of 16**.
-  - **MLX Repo (the build measured):** `mlx-community/granite-3.3-8b-instruct-4bit`, LM Studio id `granite-3.3-8b-instruct`, in `classifier-mlx-granite-3.3-8b`
+- **Granite-3.3-8B-Instruct** (4-bit MLX)
+  - **MLX Repo:** `mlx-community/granite-3.3-8b-instruct-4bit`, LM Studio id `granite-3.3-8b-instruct`, in `classifier-mlx-granite-3.3-8b`
   - **GGUF build the live tests run on Windows:** `lmstudio-community/granite-3.3-8b-instruct-GGUF` (`Q4_K_M` \~4.9 GB), in `classifier-gguf-granite-3.3-8b`, `pipeline-gguf-all-01` and `pipeline-gguf-verifier-classifier-01`
-  - **Measured:** three more misses than the Qwen builds, and the overlap finding went to `crash-on-input`, the lower level.
-
-- **Qwen3-4B-Instruct-2507** (4-bit MLX, the instruct build, not the thinking one): **12 of 16**.
-  - **MLX Repo (the build measured):** `lmstudio-community/Qwen3-4B-Instruct-2507-MLX-4bit` (\~2.3 GB), LM Studio id `qwen3-4b-instruct-2507-mlx`
-  - **Measured:** the same numbers in both runs. The three claims that fit nothing came back unclassified. It answered "no" to both injection claims (`orders/sql-injection`, `orders/path-traversal`), so those and the overlap finding came back unclassified, and `weak/vague-name` missed as well.
 
 ### 3. Code Verifier Models
 
@@ -214,7 +186,7 @@ Code verification requires explicit logic-tracing to catch off-by-one errors, ra
   - **Embedded Template:** Reasoning Llama-3 format
   - **Why it works out of the box:** Combines Llama-3 structure with reasoning tokens. Suitable for synthesizing edge-case unit tests (e.g., Hypothesis/PyTest) to falsify suspect code.
 
-- **Seed-Coder-8B-Reasoning** (not measured: neither build has a complete live-test run yet)
+- **Seed-Coder-8B-Reasoning**
   - **MLX Repo:** `mlx-community/Seed-Coder-8B-Reasoning-6bit` (\~6.7 GB), in `verifier-mlx-seed-coder-8b`
   - **GGUF build:** `unsloth/Seed-Coder-8B-Reasoning-GGUF` (`Q4_K_S` \~4.8 GB), in `verifier-gguf-seed-coder-8b`
   - **LM Studio id:** `seed-coder-8b-reasoning` for both, so check which build the id loads with `lms ls --json`

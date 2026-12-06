@@ -923,6 +923,40 @@ class ConfigTests(unittest.TestCase):
                     seen.add(role)
         self.assertEqual(seen, {"reasoning", "verifier", "classifier"})
 
+    def test_only_a_classifier_session_is_given_the_rubric_and_a_classifier(self):
+        # A full pipeline config's rubric holds the answer key's claims, so a reasoning or verifier session must not hold it.
+        rubric = [{"name": "B1", "level": "high", "score": 0.5, "definition": "the claim"}]
+        classifier = {**self.REVIEWER, "name": "c", "model": "m3", "type": ["classifier"]}
+        both = {**self.REVIEWER, "name": "vc", "model": "m2", "type": ["verifier", "classifier"]}
+        path = self.write({"rubric": rubric, "reviewers": [self.REVIEWER, both, classifier]})
+        whole = d.reviewers_from_config(path, "reasoning")
+        self.assertEqual(whole["rubric"], rubric)  # the config as a whole is unchanged: the orchestrator reads it this way
+        for role in ("reasoning", "verifier"):
+            with self.subTest(role=role):
+                got = d.session_reviewers(whole, role)
+                self.assertEqual(got["rubric"], [])
+                self.assertNotIn("classifier", {r for entry in got["reviewers"] for r in entry["type"]})
+                self.assertNotIn("c", [entry["name"] for entry in got["reviewers"]])
+                self.assertNotIn("m3", d.models_in(got))
+                d.validate_reviewers(json.loads(json.dumps(got)))  # and the review tool accepts what is left
+        self.assertEqual([r["name"] for r in d.session_reviewers(whole, "verifier")["reviewers"]], ["g", "vc"])
+        got = d.session_reviewers(whole, "classifier")
+        self.assertEqual(got["rubric"], rubric)
+        self.assertEqual([entry["type"] for entry in got["reviewers"]], [["reasoning"], ["verifier", "classifier"], ["classifier"]])
+        self.assertEqual(whole["rubric"], rubric)  # nothing was changed in place
+
+    def test_the_real_full_pipeline_configs_hold_no_claim_in_a_reasoning_or_verifier_session(self):
+        for name in ("pipeline-gguf-all-01.json", "pipeline-mlx-all-01.json"):
+            config = REPO_ROOT / "harness" / "live-tests" / "configs" / name
+            claims = [entry["definition"] for entry in json.loads(config.read_text(encoding="utf-8"))["rubric"]]
+            self.assertEqual(len(claims), 11)
+            for role in ("reasoning", "verifier"):
+                with self.subTest(config=name, role=role):
+                    sent = json.dumps(d.session_reviewers(d.reviewers_from_config(config, role), role))
+                    for claim in claims:
+                        self.assertNotIn(claim, sent)
+            self.assertIn(claims[0], json.dumps(d.session_reviewers(d.reviewers_from_config(config, "classifier"), "classifier")))
+
     def test_models_in_can_be_narrowed_to_one_type(self):
         data = {"reviewers": [{**self.REVIEWER, "model": "a"}, {**self.REVIEWER, "model": "b", "type": ["verifier"]}]}
         self.assertEqual((d.models_in(data, "verifier"), d.models_in(data, "reasoning")), (["b"], ["a"]))
@@ -1506,16 +1540,16 @@ class ChangeInTheSummaryTests(unittest.TestCase):
         _code, summary = self.run_driver()
         self.assertEqual(next(iter(summary)), "change")
 
-    def test_score_run_scores_it_against_the_keys_answers_with_no_flag(self):
+    def test_score_run_reads_it_against_the_keys_change_with_no_flag(self):
         _code, summary = self.run_driver()
         score = score_run.score_summary(summary)
-        self.assertEqual((score.change, score.readable, score.found, score.missed, score.on_decoys), ("change-6", True, ["B7"], [], []))
+        self.assertEqual((score.change, score.readable, score.findings, score.clean_false_alarms), ("change-6", True, 1, []))
         self.assertIn("change=change-6", score_run.one_line(summary, score))
 
     def test_the_same_run_on_the_clean_change_is_all_false_alarms(self):
         _code, summary = self.run_driver("--change", "change-5", review=self.REVIEW.replace("libs/version_lib.py", "libs/qdrant_retry.py"))
         score = score_run.score_summary(summary)
-        self.assertEqual((score.change, len(score.clean_false_alarms), score.found, score.missed), ("change-5", 1, [], []))
+        self.assertEqual((score.change, len(score.clean_false_alarms)), ("change-5", 1))
 
 
 class FreshInterpreterTests(unittest.TestCase):
