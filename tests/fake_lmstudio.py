@@ -8,8 +8,11 @@ unloads happened. No network.
 class FakeLmStudio:
     """Records every call and keeps a set of loaded models, like LM Studio."""
 
-    def __init__(self, loaded=(), fail_on=None, capacity=None):
+    def __init__(self, loaded=(), fail_on=None, capacity=None, contexts=None):
         self.loaded = {m: m for m in loaded}  # model id -> instance id
+        # model id -> the context length LM Studio reports for it once loaded (`loaded_context_length`); a model with
+        # no entry reports none, as an LM Studio that does not say.
+        self.contexts = dict(contexts or {})
         # Most models LM Studio will hold at once (None: no limit); a load past
         # it fails the way a machine that is out of memory does.
         self.capacity = capacity
@@ -24,7 +27,11 @@ class FakeLmStudio:
                 raise exc
         if url.endswith("/api/v0/models"):
             return {
-                "data": [{"id": i, "state": "loaded", "type": "llm"} for i in self.loaded]
+                "data": [
+                    {"id": i, "state": "loaded", "type": "llm",
+                     **({"loaded_context_length": self.contexts[i]} if i in self.contexts else {})}
+                    for i in self.loaded
+                ]
                 + [{"id": "downloaded-only", "state": "not-loaded", "type": "llm"}]
             }
         if url.endswith("/api/v1/models/load"):

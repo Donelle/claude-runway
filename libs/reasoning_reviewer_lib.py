@@ -56,6 +56,10 @@ CHARS_PER_TOKEN_GUESS = 3
 ASSUMED_CONTEXT_TOKENS = 8192
 # Share of the context kept back for the model's reply.
 REPLY_RESERVE_DIVISOR = 4
+# Characters a token for the OUTPUT limit (`output_limit_for`): deliberately HIGH, the opposite of CHARS_PER_TOKEN_GUESS. Chunk
+# sizing wants to overestimate a prompt's tokens (a chunk too big is refused); a limit wants to underestimate them, so it never
+# leaves less room than the reply really has. The reviewer database's recorded requests run from 3.6 to 4.7 characters a token.
+OUTPUT_LIMIT_CHARS_PER_TOKEN = 5
 MIN_CHUNK_CHARS = 500
 # A diff that needs more chunks than this per reviewer is refused with advice to
 # review a smaller range, rather than sent as hundreds of requests.
@@ -450,6 +454,36 @@ def chunk_chars_for(reviewer: Reviewer, system_prompt: str, override: Optional[i
             "raise its contextLength, shorten its prompt, or pass chunk_chars"
         )
     return room
+
+
+def context_tokens_for(reviewer: Reviewer, loader: ModelLoader) -> int:
+    """The context `reviewer`'s model is running with: what LM Studio reports as loaded, else the reviewer's
+    `contextLength`, else `ASSUMED_CONTEXT_TOKENS`. The server's number comes first because `contextLength` is only
+    used when this server loads the model, so a model the user loaded may have another."""
+    details = loader.model_details(reviewer.model)
+    loaded = details.get("loaded_context_length") if details else None
+    if isinstance(loaded, int) and not isinstance(loaded, bool) and loaded > 0:
+        return loaded
+    return reviewer.context_length or ASSUMED_CONTEXT_TOKENS
+
+
+def output_limit_for(context_tokens: int, prompt_chars: int) -> int:
+    """The `max_tokens` for a request of `prompt_chars` characters: the room the context has left after the prompt,
+    and never under the share `chunk_chars_for` keeps back for a reply.
+
+    Without a limit a looping model goes on past its context until the request times out. This one is "stop when the
+    context would be full". The prompt is counted at `OUTPUT_LIMIT_CHARS_PER_TOKEN`, a high guess, so for text of up to that
+    many characters a token (all that was recorded) the limit is at least the room the reply really has and never cuts off
+    one that fitted. Denser text can overshoot the context by a little; the server's own context stop then ends it."""
+    prompt_tokens = -(-prompt_chars // OUTPUT_LIMIT_CHARS_PER_TOKEN)
+    return max(context_tokens - prompt_tokens, context_tokens // REPLY_RESERVE_DIVISOR, 1)
+
+
+def cut_off_text(reviewer: str, cut: tuple) -> str:
+    """The problem for a reply stopped by its output limit; `cut` is `openai_lib.take_cut_off()`'s answer."""
+    limit, thinking = cut
+    spent = f" ({thinking} of them thinking)" if thinking is not None else ""
+    return f"reviewer {reviewer!r}: the reply was cut off at the output limit of {limit} tokens{spent}"
 
 
 def loop_enabled(reviewer: Reviewer, executor: object) -> bool:
@@ -1053,7 +1087,8 @@ def collect_findings(findings: Iterable[Finding]) -> list:
 # Running the reviewers
 # ---------------------------------------------------------------------------
 
-CompleteFn = Callable[[object, str, str, str], Optional[str]]
+# `openai_lib.complete`'s shape: (client, model, system, content, max_tokens=...).
+CompleteFn = Callable[..., Optional[str]]
 
 
 def _failure_text() -> str:
@@ -1122,9 +1157,13 @@ def _review_one(
     lessons: Sequence[str],
     recorder: Any = NULL_RECORDER,
     executor: object = None,
+    context_tokens: int = ASSUMED_CONTEXT_TOKENS,
 ) -> ReviewerResult:
     """One reviewer over every chunk. Raises when it produced nothing at all
     (every request failed); partial failures are recorded as problems.
+
+    Each request may generate what `context_tokens` has left after it (`output_limit_for`). A reply stopped by that
+    limit is read for what it holds and is always a problem too, since findings may be missing from it.
 
     A reviewer with `tools` (and an `executor`) may answer a chunk with `need:` lines instead of findings: the chunk is then asked
     again with what it asked for in front of it (`reviewer_need_lib`), up to the round limit. A reviewer without `tools` makes
@@ -1152,7 +1191,11 @@ def _review_one(
                 prompt_hash=prompt_hash,
             ) as req:
                 result.counts.requests += 1
-                reply = complete(client, reviewer.model, system, message)
+                reply = complete(
+                    client, reviewer.model, system, message,
+                    max_tokens=output_limit_for(context_tokens, len(system) + len(message)),
+                )
+                cut = openai_lib.take_cut_off()
                 finish_request(req, reply)
                 if reply is None:
                     failed += 1
@@ -1161,7 +1204,9 @@ def _review_one(
                     req.problem(last_failure)
                     continue
                 result.counts.replies += 1
-                if session is not None:
+                if session is not None and not cut:
+                    # A reply the limit stopped is not read as a request: its last lookup may be half written, and running it
+                    # would spend one of the few rounds on a lookup nobody asked for.
                     outcome = session.read(reply, req)
                     if outcome == ASKED:
                         asking = True
@@ -1177,8 +1222,14 @@ def _review_one(
                     except TranslatorError as exc:
                         # No fallback to the raw reply: the translator is what makes it readable.
                         result.counts.unreadable += 1
-                        result.problems.append(f"reviewer {reviewer.name!r}: chunk {number}/{len(chunks)}: the translator {exc}")
-                        req.problem(f"the translator {exc.brief}")
+                        if cut:
+                            # The translator was given half a reply, so the limit is the reason to report.
+                            problem = cut_off_text(reviewer.name, cut)
+                            result.problems.append(f"chunk {number}/{len(chunks)}: {problem}")
+                            req.problem(problem)
+                        else:
+                            result.problems.append(f"reviewer {reviewer.name!r}: chunk {number}/{len(chunks)}: the translator {exc}")
+                            req.problem(f"the translator {exc.brief}")
                         # The caller's result keeps what the translator printed; the session log's copy of it must not.
                         recorder.withhold(exc.printed)
                         continue
@@ -1188,6 +1239,11 @@ def _review_one(
                              detail=tuple(line for f in found for line in describe_finding(f)))
                 else:
                     result.counts.unreadable += 1
+                if cut:
+                    # Unreadable because it is unfinished: say that, not that the format was wrong. A reply that could
+                    # be read keeps its own problems, and is still incomplete.
+                    own = problems if found else []
+                    problems = [cut_off_text(reviewer.name, cut), *own]
                 result.findings.extend(found)
                 result.problems.extend(f"chunk {number}/{len(chunks)}: {p}" for p in problems)
                 for problem in problems:
@@ -1247,7 +1303,9 @@ def run_reasoning_review(
         return chunks
 
     def run_reviewer(reviewer: Reviewer, role: str) -> ReviewerResult:
-        return _review_one(reviewer, chunks_for, client, complete_fn, instructions, lessons, recorder, executor)
+        # Asked here, once the scheduler has the model ready, so LM Studio can report its loaded context.
+        context = context_tokens_for(reviewer, loader)
+        return _review_one(reviewer, chunks_for, client, complete_fn, instructions, lessons, recorder, executor, context)
 
     report = run_stages(config, loader, run_reviewer, max_reviewers, roles=("reasoning",), recorder=recorder)
     review = ReasoningReview(warnings=list(report.warnings), outcomes=list(report.outcomes))

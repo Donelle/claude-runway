@@ -89,7 +89,7 @@ class World:
         self.verdicts = verdicts or {}  # (model, claim) -> "confirmed" | "rejected" | "garbage"; else confirmed
         self.probabilities = probabilities or {}  # (model, rubric entry name) -> probability; else 0.9
 
-    def complete(self, client, model, system, text):
+    def complete(self, client, model, system, text, **options):
         if VERIFIER_MARKER not in system:
             said = self.findings.get(model, [])
             return said if isinstance(said, str) else json.dumps({"findings": said})

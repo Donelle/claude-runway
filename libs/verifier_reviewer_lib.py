@@ -41,6 +41,7 @@ from credential_redaction_lib import display_safe
 from codebase_reviewer_config_lib import Reviewer, ReviewersConfig, load_prompt
 from lmstudio_model_loader_lib import ModelLoader
 from reasoning_reviewer_lib import (
+    ASSUMED_CONTEXT_TOKENS,
     MIN_QUOTE_CHARS,
     Finding,
     ReasoningReview,
@@ -48,6 +49,8 @@ from reasoning_reviewer_lib import (
     ReviewError,
     _extract_json,
     chunk_chars_for,
+    context_tokens_for,
+    cut_off_text,
     describe_finding,
     finish_request,
     incomplete_review_line,
@@ -56,6 +59,7 @@ from reasoning_reviewer_lib import (
     instructions_from_file,
     loop_unavailable,
     need_format_for,
+    output_limit_for,
     prompt_hash_of,
     run_reasoning_review,
     split_diff,
@@ -452,7 +456,8 @@ def combine(decisions: Sequence[Decision]) -> str:
 # Running the verifiers
 # ---------------------------------------------------------------------------
 
-CompleteFn = Callable[[object, str, str, str], Optional[str]]
+# `openai_lib.complete`'s shape: (client, model, system, content, max_tokens=...).
+CompleteFn = Callable[..., Optional[str]]
 
 
 @dataclass
@@ -484,6 +489,7 @@ def _verify_one(
     complete: CompleteFn,
     recorder: Any = NULL_RECORDER,
     executor: object = None,
+    context_tokens: int = ASSUMED_CONTEXT_TOKENS,
 ) -> VerifierResult:
     """One verifier over every finding. Raises when it answered nothing at all (every request failed);
     a single failed request or unusable reply is a problem and that finding simply gets no vote from it.
@@ -492,7 +498,10 @@ def _verify_one(
     (which may name lookups), instead of a verdict: the finding is then
     asked again with what it asked for in front of it (`reviewer_need_lib`), up to the round limit; a verifier that still only
     asks then gives no vote on that finding (`VerifierResult.limit_hit`). One without `tools` makes one request per finding,
-    with exactly the prompt and message it always had."""
+    with exactly the prompt and message it always had.
+
+    Each request may generate what `context_tokens` has left after it (`output_limit_for`). A reply stopped by that limit
+    still counts when it holds a whole verdict; otherwise the problem names the limit and the finding gets no vote."""
     loop = loop_enabled(reviewer, executor)
     system = with_need_instructions(reviewer, build_verifier_prompt(reviewer), executor, "verifier")
     reference = loop_reserve(reviewer, system, executor)
@@ -519,7 +528,11 @@ def _verify_one(
                 prompt_chars=len(system) + len(message), reply_format="json", translator=None, prompt_hash=prompt_hash,
             ) as req:
                 result.counts.requests += 1
-                reply = complete(client, reviewer.model, system, message)
+                reply = complete(
+                    client, reviewer.model, system, message,
+                    max_tokens=output_limit_for(context_tokens, len(system) + len(message)),
+                )
+                cut = openai_lib.take_cut_off()
                 finish_request(req, reply)
                 if reply is None:
                     failed += 1
@@ -528,7 +541,8 @@ def _verify_one(
                     req.problem(last_failure)
                     continue
                 result.counts.replies += 1
-                if session is not None:
+                if session is not None and not cut:
+                    # A reply the limit stopped is not read as a request: its last lookup may be half written.
                     outcome = session.read(reply, req)
                     if outcome == ASKED:
                         asking = True
@@ -548,6 +562,8 @@ def _verify_one(
                     req.note(f"{decision.verdict}: {decision.reasoning}" if decision.reasoning else decision.verdict, detail=tuple(detail))
                     result.decisions[index] = decision
                 elif problem is not None:
+                    if cut:
+                        problem = cut_off_text(reviewer.name, cut)
                     result.counts.unreadable += 1
                     result.problems.append(f"finding {index + 1}/{len(findings)}: {problem}")
                     req.problem(problem)
@@ -610,7 +626,9 @@ def verify_step(
     complete_fn = complete or openai_lib.complete
 
     def run_verifier(reviewer: Reviewer, role: str) -> VerifierResult:
-        return _verify_one(reviewer, checked, read, client, complete_fn, recorder, executor)
+        # Asked here, once the scheduler has the model ready, so LM Studio can report its loaded context.
+        context = context_tokens_for(reviewer, loader)
+        return _verify_one(reviewer, checked, read, client, complete_fn, recorder, executor, context)
 
     report = run_stages(config, loader, run_verifier, max_reviewers, roles=("verifier",), recorder=recorder)
     review.outcomes = list(report.outcomes)

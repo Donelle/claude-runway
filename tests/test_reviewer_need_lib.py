@@ -28,6 +28,7 @@ import reviewer_tools_lib  # noqa: E402
 from codebase_reviewer_config_lib import ConfigError, Reviewer, ReviewersConfig, load_prompt, validate_reviewers  # noqa: E402
 from reviewer_db_lib import hash_text  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
+from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
 from reasoning_reviewer_lib import (  # noqa: E402
     Finding,
@@ -110,7 +111,7 @@ class Script:
         self.replies = list(replies)
         self.calls: list = []
 
-    def __call__(self, client, model, system, content):
+    def __call__(self, client, model, system, content, **options):
         self.calls.append((model, system, content))
         return self.replies[min(len(self.calls), len(self.replies)) - 1]
 
@@ -564,6 +565,17 @@ class VerifierLoop(unittest.TestCase):
         self.assertEqual(result.verified[0].status, UNCHECKED)
         self.assertEqual(result.verified[0].note, "no verifier gave a usable answer")
 
+    def test_a_reply_the_output_limit_stopped_is_not_run_as_a_request_and_is_reported_as_cut_off(self):
+        # The reply is a whole request for a lookup, cut off after it: it may as well have been half written, so nothing runs.
+        executor = StubExecutor()
+        client = FakeOpenAIClient(lambda kwargs: Reply.cut_off(ask(("grep", {"pattern": "run("}))))
+        result = verify_findings(config(reviewer()), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])), client, [finding()],
+                                 lambda path: SOURCE, 1, executor=executor)
+        self.assertEqual((executor.calls, len(client.calls)), ([], 1))
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("cut off at the output limit", result.errors[0])
+        self.assertEqual(result.verified[0].status, UNCHECKED)
+
     def test_another_verifiers_answer_still_decides_when_one_gives_up(self):
         executor = StubExecutor()
         asker = Reviewer(name="asker", model="model-a", prompt="p", active=True, roles=("verifier",), load_on_demand=False,
@@ -571,7 +583,7 @@ class VerifierLoop(unittest.TestCase):
         plain = Reviewer(name="plain", model="model-b", prompt="p", active=True, roles=("verifier",), load_on_demand=False,
                          reply_format="json")
 
-        def complete(client, model, system, content):
+        def complete(client, model, system, content, **options):
             return verdict() if model == "model-b" else ask(("grep", {"pattern": "a"}))
 
         result = verify_findings(config(asker, plain), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a", "model-b"])), object(),
@@ -669,6 +681,16 @@ class ReasoningLoop(unittest.TestCase):
         self.assertEqual(len(script.calls), need.MAX_NEED_ROUNDS + 1)
         self.assertEqual(review.finding_count, 0)
         self.assertTrue(any("kept asking for more context after the round limit" in e for e in review.errors))
+
+    def test_a_reply_the_output_limit_stopped_is_not_run_as_a_request_and_is_reported_as_cut_off(self):
+        executor = StubExecutor()
+        client = FakeOpenAIClient(lambda kwargs: Reply.cut_off("need: grep run("))
+        review = run_reasoning_review(config(reviewer(roles=("reasoning",), reply_format="lines")),
+                                      ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])), client, DIFF, "/unused", 1,
+                                      executor=executor)
+        self.assertEqual((executor.calls, len(client.calls)), ([], 1))
+        self.assertEqual(len(review.errors), 1)
+        self.assertIn("cut off at the output limit", review.errors[0])
 
     def test_a_reply_that_is_neither_findings_nor_a_request_is_a_problem_as_before(self):
         review, script = self.run_it(["FINDING\nfile: a.py\n"], StubExecutor(), reply_format="json")

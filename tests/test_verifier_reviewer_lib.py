@@ -24,8 +24,9 @@ sys.path.insert(0, str(REPO_ROOT / "tests"))
 import verifier_reviewer_lib  # noqa: E402
 from codebase_reviewer_config_lib import Reviewer, ReviewersConfig  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
+from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader, ModelNotLoadedError  # noqa: E402
-from reasoning_reviewer_lib import Alternate, Finding, ReasoningReview, ReviewError, collect_findings  # noqa: E402
+from reasoning_reviewer_lib import Alternate, Finding, ReasoningReview, ReviewError, collect_findings, output_limit_for  # noqa: E402
 from verifier_reviewer_lib import (  # noqa: E402
     CONFIRMED,
     DISPUTED,
@@ -100,11 +101,13 @@ class StubComplete:
     def __init__(self, replies):
         self.replies = replies  # callable(model, system, content) -> str | None
         self.calls: list = []
+        self.options: list = []  # the keyword arguments of each call, beside `calls`
         self._lock = threading.Lock()
 
-    def __call__(self, client, model, system, content):
+    def __call__(self, client, model, system, content, **options):
         with self._lock:
             self.calls.append((model, system, content))
+            self.options.append(options)
         return self.replies(model, system, content)
 
 
@@ -416,6 +419,51 @@ class GitFileReader(unittest.TestCase):
                                                git_file_reader(self.repo, "HEAD", ["big.py"]))
         self.assertEqual((len(grounded), ungrounded), (1, []))
         self.assertEqual(grounded[0].line_start, lines + 1)
+
+
+class OutputLimit(unittest.TestCase):
+    """Every verifier request carries an output limit, and a reply it stopped is reported as that."""
+
+    FILES = {"a.py": SOURCE}
+
+    def _verify(self, answer, *, config=None, context=8192):
+        client = FakeOpenAIClient(lambda kwargs: answer)
+        fake = FakeLmStudio(loaded=("model-a",), contexts={"model-a": context})
+        result = verify_findings(config or cfg(rv("v1", "model-a")), ModelLoader(BASE, http=fake), client, [fnd()], reader(self.FILES), 1)
+        return result, client
+
+    def test_each_request_is_sent_with_the_limit_for_its_own_size(self):
+        stub = StubComplete(lambda *a: verdict())
+        fake = FakeLmStudio(loaded=("model-a",), contexts={"model-a": 4096})
+        verify_findings(cfg(rv("v1", "model-a")), ModelLoader(BASE, http=fake), object(), [fnd(), fnd(claim="another")],
+                        reader(self.FILES), 1, complete=stub)
+        self.assertEqual(len(stub.calls), 2)
+        for (_, system, content), options in zip(stub.calls, stub.options, strict=True):
+            self.assertEqual(options, {"max_tokens": output_limit_for(4096, len(system) + len(content))})
+
+    def test_a_verifier_that_never_stopped_thinking_gives_no_vote_and_the_problem_names_the_limit(self):
+        result, client = self._verify(Reply.cut_off("", reasoning_tokens=7000))
+        limit = client.calls[0]["max_tokens"]
+        self.assertEqual([(v.status, v.note) for v in result.verified], [(UNCHECKED, "no verifier gave a usable answer")])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn(f"cut off at the output limit of {limit} tokens (7000 of them thinking)", result.errors[0])
+        self.assertNotIn("not JSON", result.errors[0])
+
+    def test_a_whole_verdict_that_was_cut_after_it_still_counts(self):
+        result, _ = self._verify(Reply.cut_off(verdict("confirmed")))
+        self.assertEqual([v.status for v in result.verified], [CONFIRMED])
+        self.assertEqual(result.errors, [])
+
+    def test_a_half_verdict_is_a_problem_naming_the_limit_not_a_format_error(self):
+        result, _ = self._verify(Reply.cut_off(verdict("confirmed")[:40]))
+        self.assertEqual([v.status for v in result.verified], [UNCHECKED])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("cut off at the output limit", result.errors[0])
+
+    def test_the_same_garbage_that_ended_by_itself_is_still_a_format_error(self):
+        result, _ = self._verify("I am not sure.")
+        self.assertTrue(any("not JSON" in e for e in result.errors))
+        self.assertFalse(any("output limit" in e for e in result.errors))
 
 
 class VerifyFindings(unittest.TestCase):
