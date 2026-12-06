@@ -46,10 +46,11 @@ from typing import Callable, Mapping, Optional
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "orchestrator", HERE):
+                   REPO_ROOT / "harness" / "orchestrator", HERE, HERE / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
+import live_branch_lib as branch  # noqa: E402
 import live_scoring_lib as scoring  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
@@ -186,13 +187,13 @@ def _asked(setup: Setup, command: list, *, timeout: float = pi_driver.DOCKER_COM
 def _check_tags(setup: Setup, ok: Callable, failed: Callable) -> None:
     tags = scoring.load_answer_key(setup.answer_key)
     try:
-        missing = scoring.missing_refs(setup.checkout, tags)
+        missing = branch.missing_refs(setup.checkout, tags)
         if not missing:
             ok(f"the {len(tags) + 1} tags of the live branch are there")
             return
         fetched, said = _asked(setup, ["git", "-C", str(setup.checkout), "fetch", "--no-tags", "origin", TAG_REFSPEC],
                                timeout=FETCH_TIMEOUT_SECONDS, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-        still = scoring.missing_refs(setup.checkout, tags)
+        still = branch.missing_refs(setup.checkout, tags)
     except (OSError, subprocess.SubprocessError) as exc:
         failed(f"the branch's tags cannot be checked ({type(exc).__name__}: {exc})")
         return
@@ -327,7 +328,7 @@ def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
         return None
     made = {}
     for change in test.changes:
-        base, head = f"refs/tags/{scoring.BASE_REF}", f"refs/tags/{scoring.PREFIX}{change}"
+        base, head = f"refs/tags/{branch.BASE_REF}", f"refs/tags/{scoring.PREFIX}{change}"
         try:
             done = setup.process(
                 ["git", "-C", str(setup.checkout), "diff", "--no-color", "--no-ext-diff", "--no-textconv",

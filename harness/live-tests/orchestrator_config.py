@@ -37,7 +37,7 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 CONFIGS = HERE / "configs"
 for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "orchestrator"):
+                   REPO_ROOT / "harness" / "orchestrator", HERE / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 

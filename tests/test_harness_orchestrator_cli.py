@@ -21,11 +21,12 @@ from unittest import mock
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "live-tests"):
+                   REPO_ROOT / "harness" / "live-tests", REPO_ROOT / "harness" / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
+import live_branch_lib as branch  # noqa: E402
 import live_scoring_lib as scoring  # noqa: E402
 import orchestrate  # noqa: E402
 import orchestrator_control as control  # noqa: E402
@@ -64,9 +65,9 @@ def make_checkout(repo: Path) -> None:
         (repo / name).write_text(file_text(), encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "base")
-    git(repo, "tag", scoring.BASE_REF)
+    git(repo, "tag", branch.BASE_REF)
     for tag in TAGS:
-        git(repo, "checkout", "-q", "--detach", scoring.BASE_REF)
+        git(repo, "checkout", "-q", "--detach", branch.BASE_REF)
         for name in files:
             (repo / name).write_text(file_text(f" {tag.tag_id}"), encoding="utf-8")
         git(repo, "commit", "-qam", tag.tag_id)
@@ -361,7 +362,7 @@ class CompleteRunTests(Base):
     def test_a_baselines_file_beside_the_config_is_read_and_a_bar_that_counted_found_bugs_is_refused(self):
         metadata = {"tags": [{
             "tagId": CHANGE.tag_id, "clean": False,
-            "bugs": [{"id": b.id, "file": b.file, "line": b.line, "class": b.cls, "claim": b.claim,
+            "bugs": [{"id": b.id, "file": b.file, "line": b.line, "claim": b.claim,
                       "evidence": b.evidence} for b in CHANGE.bugs],
             "decoys": [{"id": d.id, "file": d.file, "line": d.line, "claim": d.claim, "evidence": d.evidence}
                        for d in CHANGE.decoys]}]}
@@ -795,7 +796,7 @@ class PrecheckTests(Base):
         self.assertEqual(self.database.read_bytes(), b"untouched")
 
     def test_missing_tags_are_fetched_and_only_the_live_branchs(self):
-        git(self.origin, "tag", "-f", "unrelated", scoring.BASE_REF)
+        git(self.origin, "tag", "-f", "unrelated", branch.BASE_REF)
         self.addCleanup(git, self.origin, "tag", "-d", "unrelated")
         subprocess.run(["git", "-C", str(self.checkout), "tag", "-d", CHANGE.head, "unrelated"], capture_output=True,
                        check=False, timeout=60)

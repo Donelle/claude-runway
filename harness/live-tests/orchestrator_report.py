@@ -40,7 +40,7 @@ from typing import Mapping, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", HERE):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", HERE, HERE / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 

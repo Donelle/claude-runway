@@ -32,9 +32,9 @@ from pathlib import Path
 from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# `live_scoring_lib` (in harness/live-tests/) is the only harness module this uses, and it depends on nothing else there.
-if str(REPO_ROOT / "harness" / "live-tests") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "harness" / "live-tests"))
+# `live_scoring_lib` (in harness/live-tests/libs/) is the only harness module this uses, and it depends on nothing else there.
+if str(REPO_ROOT / "harness" / "live-tests" / "libs") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "harness" / "live-tests" / "libs"))
 
 import live_scoring_lib as scoring  # noqa: E402
 

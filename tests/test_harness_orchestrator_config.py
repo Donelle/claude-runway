@@ -16,11 +16,12 @@ from unittest import mock
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "live-tests"):
+                   REPO_ROOT / "harness" / "live-tests", REPO_ROOT / "harness" / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
+import live_branch_lib as branch  # noqa: E402
 import live_scoring_lib as scoring  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
 import orchestrator_control as control  # noqa: E402
@@ -561,7 +562,7 @@ class RepositoryFindingsTests(unittest.TestCase):
 
     def test_grounding_drops_exactly_the_findings_expected_to_be_dropped(self):
         # The review tool's own grounding, on the files as they are at each change.
-        if scoring.missing_refs(REPO_ROOT, self.TAGS):
+        if branch.missing_refs(REPO_ROOT, self.TAGS):
             self.skipTest("this checkout does not have the tags of the live branch")
         listed = json.loads((configs.FINDINGS / configs.EXPECTED_FILE).read_text(encoding="utf-8"))["verifier"]
         for change, given in self.files("verifier").items():

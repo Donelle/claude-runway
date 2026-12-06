@@ -32,10 +32,11 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PI_DIR = REPO_ROOT / "harness" / "pi"
-for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests"):
+for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
+import live_branch_lib as branch  # noqa: E402
 import live_scoring_lib as scoring  # noqa: E402
 import pi_driver as d  # noqa: E402
 import reviewer_db_lib  # noqa: E402
@@ -79,9 +80,9 @@ def make_checkout(parent: Path, change_ids=("change-5", "change-6")) -> Path:
         path.write_text(text, encoding="utf-8")
     checkout_git(repo, "add", "-A")
     checkout_git(repo, "commit", "-q", "-m", "base")
-    checkout_git(repo, "tag", scoring.BASE_REF)
+    checkout_git(repo, "tag", branch.BASE_REF)
     for change in change_ids:
-        checkout_git(repo, "checkout", "-q", "--detach", scoring.BASE_REF)
+        checkout_git(repo, "checkout", "-q", "--detach", branch.BASE_REF)
         (repo / "libs" / "version_lib.py").write_text(f"{change}\n" + (OTHER_CHANGE_MARKER + "\n" if change == "change-5" else ""), encoding="utf-8")
         checkout_git(repo, "commit", "-q", "-am", change)
         checkout_git(repo, "tag", scoring.PREFIX + change)
@@ -193,7 +194,7 @@ def reviewers_for(role: str) -> dict:
 
 def review_args(review_type: str = "reasoning", head: str = "harness-live-tests/change-6", findings=None, **params) -> dict:
     """The arguments of the `review` call a session is for; `params` replaces or adds keys of its params."""
-    sent = {"repo_path": d.C_REPO, "base_ref": scoring.BASE_REF, "head_ref": head, **params}
+    sent = {"repo_path": d.C_REPO, "base_ref": branch.BASE_REF, "head_ref": head, **params}
     if findings is not None:
         sent.setdefault("findings_file", findings)
     return {"type": review_type, "params": sent}
@@ -1250,7 +1251,7 @@ class ChangeRepositoryTests(unittest.TestCase):
         return checkout_git(checkout(), "rev-parse", f"{ref}^{{commit}}").strip()
 
     def test_it_holds_the_base_and_the_change_and_nothing_else(self):
-        base, change = self.commit_of(scoring.BASE_REF), self.commit_of("harness-live-tests/change-6")
+        base, change = self.commit_of(branch.BASE_REF), self.commit_of("harness-live-tests/change-6")
         self.assertEqual(sorted(self.git("rev-list", "--all").split()), sorted([base, change]))
         self.assertEqual(sorted(self.git("for-each-ref", "--format=%(refname)").split()),
                          ["refs/tags/harness-live-tests/base", "refs/tags/harness-live-tests/change-6"])
@@ -1277,7 +1278,7 @@ class ChangeRepositoryTests(unittest.TestCase):
         self.assertEqual([name for name, _text in rules], [".github/instructions/rules.instructions.md"])
 
     def test_the_diff_to_review_is_the_base_against_the_change(self):
-        diff = self.git("diff", "--name-only", f"{scoring.BASE_REF}...harness-live-tests/change-6")
+        diff = self.git("diff", "--name-only", f"{branch.BASE_REF}...harness-live-tests/change-6")
         self.assertEqual(diff.split(), ["libs/version_lib.py"])
 
     def test_nothing_from_main_or_from_another_change_is_anywhere_in_it(self):
@@ -1290,7 +1291,7 @@ class ChangeRepositoryTests(unittest.TestCase):
                 self.assertNotIn(marker, everything)
                 self.assertNotIn(marker, files)
         self.assertFalse((self.repo / "harness").exists())
-        for commit in (self.commit_of(scoring.BASE_REF), self.commit_of("harness-live-tests/change-6")):
+        for commit in (self.commit_of(branch.BASE_REF), self.commit_of("harness-live-tests/change-6")):
             self.assertNotIn("answer_key.json", self.git("ls-tree", "-r", "--name-only", commit))
 
     def test_another_change_gets_its_own_repository(self):
@@ -1311,7 +1312,7 @@ class ChangeRepositoryTests(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("harness-live-tests/change-6", message)
         self.assertNotIn("harness-live-tests/change-5", message)  # present, so not named as missing
-        self.assertIn(scoring.FETCH_COMMAND, message)
+        self.assertIn(branch.FETCH_COMMAND, message)
         self.assertIn(str(short), message)
 
     def test_a_checkout_with_no_branch_at_all_names_the_base_too(self):
@@ -1343,7 +1344,7 @@ class ChangeRepositoryTests(unittest.TestCase):
                 d.check_checkout(checkout(), self.tag)
             self.assertIn("could not run git", str(caught.exception))
         # The tag check goes through the scoring module's own git call.
-        with mock.patch.object(d.scoring, "missing_refs", side_effect=FileNotFoundError("git")), self.assertRaises(d.ChangeRepoError) as caught:
+        with mock.patch.object(d.branch, "missing_refs", side_effect=FileNotFoundError("git")), self.assertRaises(d.ChangeRepoError) as caught:
             d.check_checkout(checkout(), self.tag)
         self.assertIn("could not run git", str(caught.exception))
 
@@ -1489,7 +1490,7 @@ class ChangeOptionTests(unittest.TestCase):
             with mock.patch.object(d, "host_model_check", side_effect=AssertionError("the preflight ran first")):
                 code, out, err = self.run_main("--model", "m", "--repo", str(plain), "--build", "--docker", "no-such-docker-xyz")
         self.assertEqual((code, out), (2, ""))
-        self.assertIn(scoring.FETCH_COMMAND, err)
+        self.assertIn(branch.FETCH_COMMAND, err)
         self.assertNotIn("could not start", err)
         self.assertEqual(self.scratch_dirs(), before)
 
@@ -1509,7 +1510,7 @@ class ChangeOptionTests(unittest.TestCase):
                 code, _out, err = self.run_main("--dry-run", "--model", "m")
         self.assertEqual(code, 2)
         self.assertIn(f"Run this in {plain}:", err)
-        self.assertIn(scoring.FETCH_COMMAND, err)
+        self.assertIn(branch.FETCH_COMMAND, err)
 
     def test_the_old_case_flag_is_gone(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
@@ -1615,7 +1616,7 @@ class ExpectedCallTests(unittest.TestCase):
         self.assertIn("type was 'verifier', not 'reasoning'", problem)
 
     def test_swapped_refs_are_caught(self):
-        problems = self.mismatches(review_args(base_ref=self.HEAD, head_ref=scoring.BASE_REF))
+        problems = self.mismatches(review_args(base_ref=self.HEAD, head_ref=branch.BASE_REF))
         self.assertEqual([p.split()[0] for p in problems], ["base_ref", "head_ref"])
 
     def test_another_repository_is_caught_and_a_trailing_slash_is_not_another(self):

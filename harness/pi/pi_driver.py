@@ -61,13 +61,14 @@ from typing import Callable, Optional
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PI_DIR = Path(__file__).resolve().parent
 
-# `libs/` (the reviewer's config validator, `runway_defaults`, the LM Studio helpers) and `harness/live-tests/` (the live scoring module) are
-# imported by bare name, as everywhere in this repository. The only harness module used is `live_scoring_lib`, which depends on
-# nothing else there.
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests"):
+# `libs/` (the reviewer's config validator, `runway_defaults`, the LM Studio helpers) and `harness/live-tests/libs/` (the live scoring modules) are
+# imported by bare name, as everywhere in this repository. The only harness modules used are `live_scoring_lib` and
+# `live_branch_lib`, which depend on nothing else there.
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
+import live_branch_lib as branch  # noqa: E402
 import live_scoring_lib as scoring  # noqa: E402
 from codebase_reviewer_config_lib import ROLES, ConfigError, read_settings, validate_reviewers  # noqa: E402
 
@@ -165,7 +166,7 @@ def caller_prompt(template: str, review_type: str) -> str:
 
 
 def fill_prompt(prompt: str, head_ref: str, findings_file: Optional[str]) -> str:
-    return (prompt.replace("{repo}", C_REPO).replace("{base}", scoring.BASE_REF).replace("{head}", head_ref)
+    return (prompt.replace("{repo}", C_REPO).replace("{base}", branch.BASE_REF).replace("{head}", head_ref)
             .replace("{findings}", findings_file or ""))
 
 
@@ -188,7 +189,7 @@ class ExpectedCall:
     head_ref: str
     findings_file: Optional[str] = None
     repo_path: str = C_REPO
-    base_ref: str = scoring.BASE_REF
+    base_ref: str = branch.BASE_REF
 
     def mismatches(self, args: object) -> list:
         """What is wrong with the arguments of a `review` call; empty when it is this session's call.
@@ -1033,11 +1034,11 @@ def check_checkout(checkout: Path, tag) -> None:
     if probe.returncode != 0:
         raise ChangeRepoError(f"{checkout} cannot be used as the checkout that has the {scoring.PREFIX}* tags (--repo): {_first_line(probe)}")
     try:
-        missing = scoring.missing_refs(checkout, (tag,), **own_process_group())
+        missing = branch.missing_refs(checkout, (tag,), **own_process_group())
     except (OSError, subprocess.SubprocessError) as exc:
         raise ChangeRepoError(f"could not run git ({type(exc).__name__}: {exc})") from exc
     if missing:
-        raise ChangeRepoError(scoring.missing_refs_message(checkout, missing))
+        raise ChangeRepoError(branch.missing_refs_message(checkout, missing))
 
 
 def build_change_repo(parent: Path, checkout: Path, tag) -> Path:
@@ -1055,7 +1056,7 @@ def build_change_repo(parent: Path, checkout: Path, tag) -> Path:
     for args in (
         ("init", "-q"),
         # --no-tags: only the two refs named, not any other tag that happens to point at what they bring.
-        ("fetch", "-q", "--no-tags", str(checkout), *(f"refs/tags/{ref}:refs/tags/{ref}" for ref in (scoring.BASE_REF, tag.head))),
+        ("fetch", "-q", "--no-tags", str(checkout), *(f"refs/tags/{ref}:refs/tags/{ref}" for ref in (branch.BASE_REF, tag.head))),
         ("checkout", "-q", "--detach", f"refs/tags/{tag.head}"),
     ):
         done = _git(repo, *args)
