@@ -78,7 +78,7 @@ def claim_of(content) -> str:
     return content.split("Claim: ", 1)[1].split("\n", 1)[0]
 
 
-def complete(client, model, system, content):
+def complete(client, model, system, content, **options):
     """The stub for the reasoning and verifier stages."""
     if "checking ONE reported defect" in system:
         verdict = VERIFIERS[model][claim_of(content)]

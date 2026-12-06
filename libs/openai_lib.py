@@ -212,7 +212,35 @@ def server_error_text(exc: BaseException) -> Optional[str]:
     return text if text.strip() else None
 
 
-def complete(oai_client, model: str, system: str, content: str) -> Optional[str]:
+def take_cut_off() -> Optional[Tuple[int, Optional[int]]]:
+    """Return and clear (output limit, thinking tokens) when this thread's last complete() reply was stopped by the
+    `max_tokens` it was given, else None. The thinking count is None when the server did not break it out.
+
+    A reply stopped this way is returned like any other, and may be empty (a reasoning model that never finished
+    thinking) or half an answer, so a caller that passes `max_tokens` has to ask. A reply stopped because the
+    context was full (LM Studio's "contextLengthReached") is not this: the limit was never reached."""
+    cut = getattr(_usage_state, "cut_off", None)
+    _usage_state.cut_off = None
+    return cut
+
+
+def _cut_off_from(response, max_tokens: int, usage: Optional[dict]) -> Optional[Tuple[int, Optional[int]]]:
+    """Whether `response` was stopped by `max_tokens`, as take_cut_off() reports it. Duck-typed, never raises.
+
+    LM Studio's native path says which limit stopped it (`stats.stop_reason`), and that is believed over
+    `finish_reason`, which is "length" for a full context too. A server with no stop reason has only the latter."""
+    try:
+        stop_reason = (usage or {}).get("stop_reason")
+        if stop_reason:
+            hit = stop_reason == "maxPredictedTokensReached"
+        else:
+            hit = getattr(response.choices[0], "finish_reason", None) == "length"
+        return (max_tokens, (usage or {}).get("reasoning_tokens")) if hit else None
+    except Exception:
+        return None
+
+
+def complete(oai_client, model: str, system: str, content: str, max_tokens: Optional[int] = None) -> Optional[str]:
     """Returns the completion text, or None if the request failed for any reason
     (connection error, model not found, timeout, HTTP 400, etc.) -- callers must
     check for None rather than assume the server is up because an earlier step
@@ -224,10 +252,16 @@ def complete(oai_client, model: str, system: str, content: str) -> Optional[str]
     error in the client's own SDK, so the client translates it explicitly rather
     than this function inferring it from "not a connection error"). `oai_client`
     is any object with an OpenAI-shaped `chat.completions.create(...)`; the
-    caller builds it."""
+    caller builds it.
+
+    `max_tokens` is the most the model may generate (LM Studio counts a reasoning
+    model's thinking in it); left out, no limit is sent. A reply it stopped is
+    reported by take_cut_off()."""
     _failure_state.kind = None
     _failure_state.detail = None
     _usage_state.usage = None
+    _usage_state.cut_off = None
+    limit = {} if max_tokens is None else {"max_tokens": max_tokens}
     try:
         response = oai_client.chat.completions.create(
             model=model,
@@ -236,6 +270,7 @@ def complete(oai_client, model: str, system: str, content: str) -> Optional[str]
                 {"role": "user", "content": content},
             ],
             temperature=0,
+            **limit,
         )
     except CompletionTimeout:
         _failure_state.kind = "timeout"
@@ -253,7 +288,10 @@ def complete(oai_client, model: str, system: str, content: str) -> Optional[str]
         else:
             _failure_state.kind = "other"
         return None
-    _usage_state.usage = _usage_from(response)
+    usage = _usage_from(response)
+    _usage_state.usage = usage
+    if max_tokens is not None:
+        _usage_state.cut_off = _cut_off_from(response, max_tokens, usage)
     return response.choices[0].message.content or ""
 
 

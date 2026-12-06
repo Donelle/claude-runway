@@ -19,10 +19,12 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIBS = os.path.join(ROOT, "libs")
 sys.path.insert(0, LIBS)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 sys.path.insert(0, os.path.join(ROOT, "harness", "orchestrator"))
 
 import local_compress_lib  # noqa: E402
 import openai_lib  # noqa: E402
+from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 
 
 def _response(text="hello"):
@@ -98,6 +100,57 @@ class CompleteSendsExactlyTheRequestItAlwaysSent(unittest.TestCase):
         self.assertEqual(call["temperature"], 0)
         self.assertEqual((call["max_tokens"], call["logprobs"], call["top_logprobs"]), (3, True, 10))
         self.assertEqual(openai_lib.take_failure(), ("no_probabilities", None))
+
+
+class CompleteOutputLimit(unittest.TestCase):
+    """`max_tokens` is sent only when a caller asks, and a reply it stopped is reported on its own side channel."""
+
+    def _ask(self, answer, max_tokens=500):
+        client = FakeOpenAIClient(lambda kwargs: answer)
+        reply = openai_lib.complete(client, "m", "s", "c", max_tokens=max_tokens)
+        return client, reply, openai_lib.take_cut_off()
+
+    def test_the_limit_is_sent_when_given_and_left_out_when_not(self):
+        client, _, _ = self._ask("ok", max_tokens=500)
+        self.assertEqual(client.calls[0]["max_tokens"], 500)
+        client = RecordingClient()
+        openai_lib.complete(client, "m", "s", "c")
+        self.assertNotIn("max_tokens", client.calls[0])
+
+    def test_a_reply_stopped_by_the_limit_is_reported_with_the_thinking_it_held(self):
+        _, reply, cut = self._ask(Reply.cut_off("", reasoning_tokens=499), max_tokens=500)
+        self.assertEqual(reply, "")  # still returned like any reply: a caller that passed a limit has to ask
+        self.assertEqual(cut, (500, 499))
+
+    def test_a_server_that_does_not_break_out_thinking_gives_none_for_it(self):
+        self.assertEqual(self._ask(Reply.cut_off("half an answer"))[2], (500, None))
+
+    def test_reading_clears_it(self):
+        self._ask(Reply.cut_off())
+        self.assertIsNone(openai_lib.take_cut_off())
+
+    def test_a_reply_that_ended_by_itself_is_not_cut_off(self):
+        self.assertIsNone(self._ask("done")[2])
+
+    def test_a_full_context_is_not_the_limit(self):
+        """LM Studio reports finish_reason "length" for this too; its own stop reason says it was the context."""
+        self.assertIsNone(self._ask(Reply("", "contextLengthReached", "length"))[2])
+
+    def test_with_no_stop_reason_a_length_finish_is_the_limit(self):
+        """LM Studio's /v1 path has no `stats`; the OpenAI finish_reason is all there is."""
+        self.assertEqual(self._ask(Reply("x", None, "length"))[2], (500, None))
+        self.assertIsNone(self._ask(Reply("x", None, "stop"))[2])
+
+    def test_a_request_with_no_limit_is_never_reported_as_cut_off(self):
+        client = FakeOpenAIClient(lambda kwargs: Reply.cut_off())
+        openai_lib.complete(client, "m", "s", "c")
+        self.assertIsNone(openai_lib.take_cut_off())
+
+    def test_a_failed_request_clears_an_earlier_report(self):
+        self._ask(Reply.cut_off())
+        openai_lib.complete(FakeOpenAIClient(lambda kwargs: Reply.cut_off()), "m", "s", "c", max_tokens=5)
+        openai_lib.complete(RecordingClient(OSError("down")), "m", "s", "c", max_tokens=5)
+        self.assertIsNone(openai_lib.take_cut_off())
 
 
 class FailureReasonsAreReportedFromTheSharedThreadLocal(unittest.TestCase):

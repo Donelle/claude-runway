@@ -25,6 +25,7 @@ sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 from codebase_reviewer_config_lib import Reviewer, ReviewersConfig  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
+from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader, ModelNotLoadedError  # noqa: E402
 from reasoning_reviewer_lib import (  # noqa: E402
     GAP_MARKER,
@@ -45,8 +46,10 @@ from reasoning_reviewer_lib import (  # noqa: E402
     chunk_diff,
     chunk_file_diff,
     collect_findings,
+    context_tokens_for,
     format_review,
     instruction_files_for,
+    output_limit_for,
     parse_findings as _parse_findings,
     run_reasoning_review,
     split_diff,
@@ -826,11 +829,13 @@ class StubComplete:
     def __init__(self, replies):
         self.replies = replies  # callable(model, system, content) -> str | None
         self.calls: list = []
+        self.options: list = []  # the keyword arguments of each call, beside `calls`
         self._lock = threading.Lock()
 
-    def __call__(self, client, model, system, content):
+    def __call__(self, client, model, system, content, **options):
         with self._lock:
             self.calls.append((model, system, content))
+            self.options.append(options)
         return self.replies(model, system, content)
 
 
@@ -1330,6 +1335,102 @@ class ReplyInstructionsInThePrompt(unittest.TestCase):
                 prompt = build_system_prompt(rv(prompt="", prompt_file=str(path)))
                 self.assertIn(OUTPUT_FORMAT_LINES, prompt)
                 self.assertIn("NEW version", prompt)
+
+
+class OutputLimit(unittest.TestCase):
+    """Every request carries an output limit, sized from the context the model is running with."""
+
+    def test_the_limit_is_the_room_the_context_has_left_after_the_prompt(self):
+        # 3 characters a token, rounded up: 3000 characters are 1000 tokens.
+        self.assertEqual(output_limit_for(8192, 3000), 8192 - 1000)
+        self.assertEqual(output_limit_for(8192, 3001), 8192 - 1001)
+
+    def test_it_never_falls_under_the_share_kept_back_for_a_reply(self):
+        self.assertEqual(output_limit_for(8192, 10 ** 6), 8192 // 4)
+        self.assertGreaterEqual(output_limit_for(1, 10 ** 6), 1)
+
+    def test_a_reply_that_fits_in_the_context_is_never_cut_off(self):
+        """The case that answered at 4,128 tokens in a 8,192 context with an 815-token prompt."""
+        self.assertGreater(output_limit_for(8192, 815 * 3), 4128)
+        self.assertGreater(output_limit_for(16384, 815 * 3), 4128)
+
+    def test_the_context_is_what_lm_studio_reports_as_loaded_before_anything_configured(self):
+        loader = ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",), contexts={"model-a": 32768}))
+        self.assertEqual(context_tokens_for(rv(context=8192), loader), 32768)
+
+    def test_with_no_reported_context_it_is_the_reviewers_context_length_then_the_assumed_one(self):
+        loader = ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",)))
+        self.assertEqual(context_tokens_for(rv(context=16384), loader), 16384)
+        self.assertEqual(context_tokens_for(rv(), loader), 8192)
+
+    def test_an_lm_studio_that_cannot_be_asked_falls_back_the_same_way(self):
+        loader = ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",), fail_on={"/api/v0/models": OSError("down")}))
+        self.assertEqual(context_tokens_for(rv(context=16384), loader), 16384)
+
+    def test_each_request_is_sent_with_the_limit_for_its_own_size(self):
+        diff = file_diff("big.py", [[f"+line {h}-{i}" for i in range(20)] for h in range(8)])
+        stub = StubComplete(lambda *a: reply())
+        fake = FakeLmStudio(loaded=("model-a",), contexts={"model-a": 4096})
+        run_reasoning_review(cfg(rv()), ModelLoader(BASE, http=fake), object(), diff, Path("/unused"), 1, chunk_chars=1000, complete=stub)
+        self.assertGreater(len(stub.calls), 1)
+        for (_, system, content), options in zip(stub.calls, stub.options, strict=True):
+            self.assertEqual(options, {"max_tokens": output_limit_for(4096, len(system) + len(content))})
+
+
+class ACutOffReply(unittest.TestCase):
+    """A reply the output limit stopped is reported as that, never as a wrong format, and the review is incomplete."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.diff = file_diff("a.py", [["+one"]])
+
+    def _run(self, config, answer, **kw):
+        client = FakeOpenAIClient(lambda kwargs: answer)
+        result = run_reasoning_review(
+            config, ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",), contexts={"model-a": 8192})), client, self.diff, self.root, 1, **kw
+        )
+        return result, client
+
+    def test_a_model_that_never_stopped_thinking_is_reported_with_the_limit_and_its_thinking(self):
+        result, client = self._run(cfg(rv()), Reply.cut_off("", reasoning_tokens=6000))
+        limit = client.calls[0]["max_tokens"]
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn(f"cut off at the output limit of {limit} tokens (6000 of them thinking)", result.errors[0])
+        self.assertIn("chunk 1/1", result.errors[0])
+        self.assertNotIn("not JSON", result.errors[0])
+        self.assertTrue(format_review(result).startswith("INCOMPLETE REVIEW"))
+
+    def test_the_findings_in_half_a_reply_are_kept_and_the_review_is_still_incomplete(self):
+        half = block(claim="found before the cut") + "\nFINDING\nfile: a.py\nlines: 4\nclass: quoting\nclai"
+        result, _ = self._run(cfg(rv(reply_format="lines")), Reply.cut_off(half))
+        self.assertEqual([f.claim for g in result.groups for f in g.findings], ["found before the cut"])
+        self.assertTrue(any("cut off at the output limit" in e for e in result.errors), result.errors)
+        self.assertTrue(format_review(result).startswith("INCOMPLETE REVIEW"))
+
+    def test_a_complete_answer_of_no_findings_is_still_incomplete_when_it_was_cut(self):
+        result, _ = self._run(cfg(rv()), Reply.cut_off(reply()))
+        self.assertEqual(result.finding_count, 0)
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("cut off at the output limit", result.errors[0])
+
+    def test_the_same_replies_that_ended_by_themselves_report_nothing(self):
+        result, _ = self._run(cfg(rv(reply_format="lines")), block(claim="a finding"))
+        self.assertEqual((result.finding_count, result.errors), (1, []))
+
+    def test_a_full_context_is_left_to_its_own_report(self):
+        result, _ = self._run(cfg(rv()), Reply("", "contextLengthReached", "length"))
+        self.assertEqual(len(result.errors), 1)
+        self.assertNotIn("output limit", result.errors[0])
+
+    def test_a_translator_given_half_a_reply_does_not_get_the_blame(self):
+        bad = self.root / "tr.py"
+        bad.write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+        result, _ = self._run(cfg(rv(translator=str(bad), reply_format="lines")), Reply.cut_off("half"))
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("cut off at the output limit", result.errors[0])
+        self.assertNotIn("the translator", result.errors[0])
 
 
 class LinesAndTranslatorEndToEnd(unittest.TestCase):

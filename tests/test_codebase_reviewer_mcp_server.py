@@ -418,7 +418,7 @@ class ReviewTool(unittest.TestCase):
         git("commit", "-q", "-am", "change")
         seen = []
 
-        def complete(client, model, system, content):
+        def complete(client, model, system, content, **options):
             seen.append(content)
             return json.dumps({"findings": [{"file": "app.py", "line_start": 2, "line_end": 2, "class": "output",
                                              "claim": "prints a constant", "failing_input": "any"}]})
@@ -461,7 +461,7 @@ class ReviewTool(unittest.TestCase):
         (repo / "app.py").write_text("uncommitted = True\n", encoding="utf-8")
         shown = []
 
-        def complete(client, model, system, content):
+        def complete(client, model, system, content, **options):
             if "checking ONE reported defect" in system:
                 shown.append(content)
                 return json.dumps({"verdict": "confirmed", "failing_input": "cmd='a; b'", "wrong_result": "runs b", "reasoning": "traced"})
@@ -608,7 +608,7 @@ class ReviewTool(unittest.TestCase):
         git("commit", "-q", "-am", "change")
         shown = []
 
-        def complete(client, model, system, content):
+        def complete(client, model, system, content, **options):
             if "checking ONE reported defect" in system:
                 shown.append(content)
                 return json.dumps({"verdict": "confirmed", "failing_input": "cmd='a; b'", "wrong_result": "runs b", "reasoning": "traced"})
@@ -781,7 +781,7 @@ class ServerRunWithStubbedModels(unittest.TestCase):
     def findings_file(self, findings, statuses=None) -> str:
         return self.write_findings(findings_document(findings, statuses))
 
-    def complete(self, client, model, system, content):
+    def complete(self, client, model, system, content, **options):
         if "checking ONE reported defect" in system:
             self.requests.append("verifier")
             return json.dumps({"verdict": "confirmed", "failing_input": "cmd='a; b'", "wrong_result": "runs b", "reasoning": "traced"})
@@ -1010,7 +1010,7 @@ class ResultsFileAndReviewId(ServerRunWithStubbedModels):
 
     def test_a_results_file_names_a_run_that_failed_part_way_with_its_error(self):
         # The only verifier's model fails every request: the review still finishes (incomplete), and the file says which reviewer failed.
-        def failing(client, model, system, content):
+        def failing(client, model, system, content, **options):
             return None
 
         fake = FakeLmStudio(loaded=["model-b", "model-c"])

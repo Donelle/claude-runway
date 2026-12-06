@@ -56,7 +56,7 @@ VERDICT = json.dumps({"verdict": "confirmed", "failing_input": "any", "wrong_res
 RUBRIC = (RubricEntry("injection", "high", "input reaches a shell", 0.6),)
 
 
-def complete(client, model, system, text):
+def complete(client, model, system, text, **options):
     """The stub model call the reasoning and verifier stages share: the verifier's instructions tell the two apart."""
     return VERDICT if "checking ONE reported defect" in system else TWO_FINDINGS
 
@@ -215,7 +215,7 @@ class ARunNeedsNoRecorder(unittest.TestCase):
         for review_type, opening in (("reasoning", "Reasoning review:"), ("verifier", "Verified review:"),
                                      ("classifier", "Classified review:")):
             state = self.default_state()
-            state.complete = lambda client, model, system, text: "this is not a review"
+            state.complete = lambda client, model, system, text, **options: "this is not a review"
             lines = orch.run_orchestrated(state, orch.RulesPolicy(review_type)).splitlines()
             self.assertTrue(lines[0].startswith("INCOMPLETE REVIEW: "), (review_type, lines[0]))
             self.assertTrue(lines[1].startswith(opening), (review_type, lines[1]))
@@ -245,7 +245,7 @@ class ModelsAreCheckedBeforeAnyStep(unittest.TestCase):
     def run_type(self, review_type):
         state = state_for(config=self.config, lmstudio=loader("model-a"))
         calls = []
-        state.complete = lambda *a: calls.append(a) or TWO_FINDINGS
+        state.complete = lambda *a, **options: calls.append(a) or TWO_FINDINGS
         with self.assertRaises(ModelLoadError) as raised:
             orch.run_orchestrated(state, orch.RulesPolicy(review_type))
         self.assertEqual(calls, [], "no reasoning request may be sent before the models are known to be loaded")
@@ -329,7 +329,7 @@ class TheLoopEnforcesTheInvariants(unittest.TestCase):
 
     def test_verify_may_only_take_grounded_findings(self):
         # The second finding quotes code that is not in the file, so it is dropped at `ground` and is no target for `verify`.
-        def reply(client, model, system, text):
+        def reply(client, model, system, text, **options):
             if "checking ONE reported defect" in system:
                 return VERDICT
             return json.dumps({"findings": [finding("real", "x = 1"), finding("invented", "z = 9", line=2)]})
@@ -340,7 +340,7 @@ class TheLoopEnforcesTheInvariants(unittest.TestCase):
 
     def grounded_only_state(self, *script, **kwargs):
         """A run over one real finding (its claim names line 1, its quote is on line 2) and one invented finding."""
-        def reply(client, model, system, text):
+        def reply(client, model, system, text, **options):
             return json.dumps({"findings": [finding("real constant", "y = 2", line=1), finding("invented", "z = 9", line=2)]})
         state = state_for(complete=reply)
         return state, orch.run_orchestrated(state, ScriptedPolicy(*script), **kwargs)
@@ -370,7 +370,7 @@ class TheLoopEnforcesTheInvariants(unittest.TestCase):
         self.assertIn("refused an action", text)
 
     def test_a_run_that_ends_after_ground_with_nothing_grounded_says_what_was_dropped(self):
-        def reply(client, model, system, text):
+        def reply(client, model, system, text, **options):
             return json.dumps({"findings": [finding("invented", "z = 9")]})
         state = state_for(complete=reply)
         text = orch.run_orchestrated(state, ScriptedPolicy(A("reason"), A("ground")))
@@ -416,7 +416,7 @@ class StageRunsAloneOnSuppliedFindings(unittest.TestCase):
     """The verifier and the classifier start from findings the caller supplied: the stages before them do not run."""
 
     def asked(self, seen):
-        def reply(client, model, system, text):
+        def reply(client, model, system, text, **options):
             kind = "verifier" if "checking ONE reported defect" in system else "reasoning"
             seen.append(kind)
             return VERDICT if kind == "verifier" else TWO_FINDINGS
@@ -465,7 +465,7 @@ class StageRunsAloneOnSuppliedFindings(unittest.TestCase):
         self.assertEqual([f.claim for f in state.grounded], ["one claim", "another claim"])
 
     def test_the_classifier_runs_only_the_classifiers_on_the_findings_with_the_status_each_arrived_with(self):
-        def refuse(client, model, system, text):
+        def refuse(client, model, system, text, **options):
             raise AssertionError("no reasoning or verifier request may be sent")
         calls: list = []
 
@@ -614,7 +614,7 @@ class StructuredResultsOfARun(unittest.TestCase):
         self.assertTrue(any("step cap" in w for w in results["verifier"]["warnings"]))
 
     def test_a_reviewer_that_failed_has_an_error_and_no_counts(self):
-        def failing(client, model, system, text):
+        def failing(client, model, system, text, **options):
             raise RuntimeError("model blew up")
         state, results = self.run_full("reasoning", complete=failing)
         (entry,) = results["reasoning"]["reviewers"]

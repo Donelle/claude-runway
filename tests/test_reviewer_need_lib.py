@@ -110,7 +110,7 @@ class Script:
         self.replies = list(replies)
         self.calls: list = []
 
-    def __call__(self, client, model, system, content):
+    def __call__(self, client, model, system, content, **options):
         self.calls.append((model, system, content))
         return self.replies[min(len(self.calls), len(self.replies)) - 1]
 
@@ -571,7 +571,7 @@ class VerifierLoop(unittest.TestCase):
         plain = Reviewer(name="plain", model="model-b", prompt="p", active=True, roles=("verifier",), load_on_demand=False,
                          reply_format="json")
 
-        def complete(client, model, system, content):
+        def complete(client, model, system, content, **options):
             return verdict() if model == "model-b" else ask(("grep", {"pattern": "a"}))
 
         result = verify_findings(config(asker, plain), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a", "model-b"])), object(),
