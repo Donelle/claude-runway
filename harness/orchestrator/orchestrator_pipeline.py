@@ -291,7 +291,10 @@ class _Pipeline:
             for position, (name, model) in enumerate(stage.reviewers, start=1):
                 # The containers neither load nor unload: the model driver does, so the review tool only checks.
                 entry = {**copy.deepcopy(written[name]), "loadOnDemand": False}
-                session_file = {"rubric": copy.deepcopy(doc.get("rubric", [])), "reviewers": [entry]}
+                # Only a classifier session is given the rubric: its entries describe the seeded bugs, so a reasoning or
+                # verifier session must not hold them. The review tool accepts an empty rubric until a classifier is active.
+                rubric = copy.deepcopy(doc.get("rubric", [])) if stage.role == "classifier" else []
+                session_file = {"rubric": rubric, "reviewers": [entry]}
                 entries.append(_Entry(position, name, model, session_file))
             stages.append(entries)
         return stages

@@ -192,6 +192,7 @@ zero, and a count from a stage that lost a reviewer is marked partial.
 [`answer_key.json`](answer_key.json) holds each change's bugs and decoys (file, line, claim and the kind of evidence it
 takes: `diff`, `same-file` or `other-file`), and which change is the clean control. A full pipeline run's config
 (`pipeline-*-all-01`) holds a rubric with one entry for each bug (level `high`) and decoy (level `low`), taken from the key.
+Only a classifier session is given the rubric; reasoning and verifier sessions get an empty one, since its entries describe the seeded bugs.
 The table of the branch is in [../README.md](../README.md). The key is never on the branch and never given to a container:
 the Pi driver mounts `libs/` and `mcpservers/` of this checkout, the harness database folder and what it copies for the
 session, and nothing else.

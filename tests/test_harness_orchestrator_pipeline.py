@@ -342,7 +342,7 @@ class TheSameAsTheAllInOneReview(Base):
 
 
 class WhatASessionIsGiven(Base):
-    def test_a_reviewers_file_with_its_one_entry_not_loaded_on_demand_and_the_rubric(self):
+    def test_a_reviewers_file_with_its_one_entry_not_loaded_on_demand_and_the_rubric_only_for_a_classifier(self):
         reviewers = copy.deepcopy(SEVERAL)
         written = copy.deepcopy(reviewers)
         self.run_it(reviewers, world=SEVERAL_WORLD)
@@ -351,8 +351,11 @@ class WhatASessionIsGiven(Base):
         by_name = {entry["name"]: entry for entry in written["reviewers"]}
         for request in self.sessions.requests:
             with self.subTest(request.reviewer):
+                # Only a classifier session holds the rubric (its entries can describe the seeded bugs); the others get an
+                # empty one, which the review tool accepts until a classifier is active.
                 self.assertEqual(request.reviewers, {
-                    "rubric": RUBRIC, "reviewers": [{**by_name[request.reviewer], "loadOnDemand": False}]})
+                    "rubric": RUBRIC if request.stage == "classifier" else [],
+                    "reviewers": [{**by_name[request.reviewer], "loadOnDemand": False}]})
                 validate_reviewers(copy.deepcopy(request.reviewers))
                 self.assertEqual(request.model, f"m-{request.reviewer}")
                 self.assertEqual(request.review.review_id, "change-6-run-1")
