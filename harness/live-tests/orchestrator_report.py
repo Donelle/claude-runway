@@ -1,7 +1,7 @@
 """What a harness run came to: what each review raised, the comparison with a baselines file, and the report.
 
 `build` makes the report as data and `write` saves it in the run's folder as `report.json` and `report.md`. The folder is
-outside everything a container can see, which it must be: the report says which bugs were found.
+outside everything a container can see, which it must be: a model that could read earlier reports would see what earlier reviews found.
 
 NOTHING HERE SAYS WHICH SEEDED BUG A FINDING FOUND. A finding's line range says where a model looked, not what it claimed, so
 crediting by line gave a bug to any finding on nearby lines. The report keeps every finding whole, with what each
@@ -74,7 +74,7 @@ REPEATS = f"each average repeats from run to run (within {REPEAT_TOLERANCE:g})"
 
 
 # ---------------------------------------------------------------------------
-# Scoring
+# Counting
 # ---------------------------------------------------------------------------
 
 
@@ -91,7 +91,7 @@ def _repeats(finding, other) -> bool:
 
 
 def without_repeats(findings: Sequence) -> list:
-    """`findings` as they are to be scored: each keeps the lines it was reported with, and a repeat of an earlier one is
+    """`findings` as they are to be counted: each keeps the lines it was reported with, and a repeat of an earlier one is
     left out."""
     kept: list = []
     for finding in findings:
@@ -594,6 +594,11 @@ def one_line(text: object, limit: int = _CLAIM_CHARS) -> str:
     return flat if len(flat) <= limit else flat[:limit] + "..."
 
 
+def _place(finding: Mapping) -> tuple:
+    """Which finding this is, to tell one listed twice: its file, lines and claim."""
+    return finding.get("file"), finding.get("line_start"), finding.get("line_end"), finding.get("claim")
+
+
 def _where(finding: Mapping) -> str:
     start, end = finding.get("line_start") or 0, finding.get("line_end") or 0
     lines = "" if start <= 0 else f":{start}" + (f"-{end}" if end > start else "")
@@ -652,7 +657,10 @@ def _feedback_lines(result: dict, fixed: bool) -> list:
                   for row in result["verification"] if row["status"] != REJECTED]
     else:
         lines = ["Fixed findings, as given:" if fixed else "Findings, as the reasoning stage combined them:"]
-        lines += [f"- {_where(finding)} {one_line(finding['claim'])}" for finding in result["findings"]]
+        # What grounding dropped is listed once, below, so it is left out of this list.
+        dropped = {_place(row["finding"]) for row in result["ungrounded"]}
+        lines += [f"- {_where(finding)} {one_line(finding['claim'])}" for finding in result["findings"]
+                  if _place(finding) not in dropped]
     if len(lines) == 1:
         lines.append("- none")
     rejected = [row for row in result["verification"] or () if row["status"] == REJECTED]

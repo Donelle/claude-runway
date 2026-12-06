@@ -5,9 +5,10 @@ This is the part of the live harness that every consumer needs and that needs no
 
 The branch is a frozen copy of this repository (`harness-live-tests/base`) with six one-commit changes on top of it, tagged
 `harness-live-tests/change-1` to `change-6`; see `harness/README.md`, "A real repository with seeded bugs". The answer key is
-`harness/live-tests/answer_key.json`: for each change, the bugs and decoys it holds. **It is never on the branch and never given
-to a container**: the branch has no `harness/`, and the Pi driver mounts only `libs/` and `mcpservers/` of this checkout, so a model
-that reads every file it can reach still cannot read the answers.
+`harness/live-tests/answer_key.json`: for each change, the bugs and decoys it holds. **The file is never on the branch and never
+mounted in a container**: the branch has no `harness/`, and the Pi driver mounts only `libs/` and `mcpservers/` of this checkout,
+so a model that reads every file it can reach still cannot read the key. Its claim texts do reach one kind of session: a full
+pipeline config's rubric copies them, and only a classifier session is given the rubric.
 
 Nothing here credits a bug to a finding. A finding's line range says where a model looked, not what it claimed, so matching by
 line gave a bug to any finding on nearby lines. What this module offers is the key itself, the `clean` flag of the
@@ -102,8 +103,8 @@ def parse_live_metadata(metadata) -> tuple:
     """The `LiveTag`s a live sidecar's `metadata` (or the answer key file, which holds the same thing) names, or
     `LiveMetadataError` naming what is wrong.
 
-    Strict on purpose: a typo in an answer key (a misspelt `line`, a bug left out of a tag) would change a score
-    without anything saying so."""
+    Strict on purpose: a typo in an answer key (a misspelt `line`, a bug left out of a tag) would change which
+    changes a baselines file is compared against, or which one is the clean control, without anything saying so."""
     if not isinstance(metadata, dict) or not isinstance(metadata.get("tags"), list) or not metadata["tags"]:
         raise LiveMetadataError("a live run's 'metadata' needs 'tags': a non-empty list, one entry per tag the run is against")
     _only("metadata", metadata, ("tags",))

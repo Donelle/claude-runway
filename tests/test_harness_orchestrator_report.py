@@ -456,6 +456,16 @@ class EveryFindingIsListedTests(unittest.TestCase):
         for word in ("found", "missed", "credited", "hit"):
             self.assertNotIn(word, "\n".join(lines).replace("`save_manifest` does not handle an exception", ""))
 
+    def test_a_finding_dropped_as_ungrounded_is_listed_once_when_no_verifier_ran(self):
+        # No verification and no classification: the combined findings are listed, and so is what grounding dropped.
+        kept, dropped = self.row(10, "stays")["finding"], self.row(30, "no quote")["finding"]
+        lines = reports._feedback_lines(self.result(
+            findings=[kept, dropped], ungrounded=[{"finding": dropped, "reason": "quote not in the file"}]), False)
+        text = "\n".join(lines)
+        self.assertEqual(text.count("no quote"), 1)
+        self.assertIn("Findings, as the reasoning stage combined them:\n- a.py:10 stays", text)
+        self.assertIn("Dropped as ungrounded:\n- a.py:30 no quote", text)
+
     def test_nothing_raised_says_none(self):
         self.assertEqual(reports._feedback_lines(self.result(), False), ["Findings, as the reasoning stage combined them:", "- none"])
 

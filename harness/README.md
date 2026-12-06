@@ -165,15 +165,9 @@ For each finding the classifier answers, one rubric entry at a time, whether the
   - **MLX Repo:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`, in `classifier-mlx-qwen-7b-4bit`
   - **Embedded Template:** Native ChatML
 
-- **Qwen2.5-Coder-14B-Instruct** (GGUF Q4_K_M)
-  - **GGUF Repo:** `lmstudio-community/Qwen2.5-Coder-14B-Instruct-GGUF`, LM Studio id `qwen2.5-coder-14b-instruct`
-
 - **Granite-3.3-8B-Instruct** (4-bit MLX)
   - **MLX Repo:** `mlx-community/granite-3.3-8b-instruct-4bit`, LM Studio id `granite-3.3-8b-instruct`, in `classifier-mlx-granite-3.3-8b`
   - **GGUF build the live tests run on Windows:** `lmstudio-community/granite-3.3-8b-instruct-GGUF` (`Q4_K_M` \~4.9 GB), in `classifier-gguf-granite-3.3-8b`, `pipeline-gguf-all-01` and `pipeline-gguf-verifier-classifier-01`
-
-- **Qwen3-4B-Instruct-2507** (4-bit MLX, the instruct build, not the thinking one)
-  - **MLX Repo:** `lmstudio-community/Qwen3-4B-Instruct-2507-MLX-4bit` (\~2.3 GB), LM Studio id `qwen3-4b-instruct-2507-mlx`
 
 ### 3. Code Verifier Models
 

@@ -370,7 +370,7 @@ def _report(setup: Setup, test: configs.LiveTest, result, folder: Path, **about)
         for item in report["reviews"]:
             after = item["scores"]["after"]
             shown = after if after is not None else item["scores"]["before"]
-            if shown is not None:  # a classifier-only run has nothing to score
+            if shown is not None:  # a classifier-only run has nothing to count
                 setup.out(f"{item['key']}, {'after' if after is not None else 'before'} verification: "
                           f"{reports.score_text(shown)}")
         for check in report["checks"]:

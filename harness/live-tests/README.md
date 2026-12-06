@@ -129,9 +129,8 @@ config can test different builds on the two machines. The same goes for two conf
 that has only the 6-bit MLX build, the GGUF config runs that build too, and its result is not a GGUF result.
 `verifier-gguf-seed-coder-8b` and `verifier-mlx-seed-coder-8b` share `seed-coder-8b-reasoning` the same way, the GGUF
 and MLX Granite configs share `granite-3.3-8b-instruct`, and the GGUF and MLX pipelines share
-`deepseek-r1-distill-qwen-7b`. Check with `lms ls --json` before recording one. `prompts/README.md` maps the models that were measured to their
-source and quant, and has the numbers of the Llama-3.1-8B builds, none of which has a config here. The classifier
-models that were measured are in `../README.md` ("Code Classifier Models").
+`deepseek-r1-distill-qwen-7b`. Check with `lms ls --json` before recording one. `prompts/README.md` maps the builds the live tests run to their
+source and quant. The models for each role are in `../README.md` ("Recommended models").
 
 On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only` shows all three models of `pipeline-gguf-all-01` fitting in the detected 29.84 GiB budget
 (estimates: 9.74 GiB for the calling model, 5.33 GiB for each Qwen-based model and 6.40 GiB for Granite).
@@ -193,9 +192,9 @@ zero, and a count from a stage that lost a reviewer is marked partial.
 takes: `diff`, `same-file` or `other-file`), and which change is the clean control. A full pipeline run's config
 (`pipeline-*-all-01`) holds a rubric with one entry for each bug (level `high`) and decoy (level `low`), taken from the key.
 Only a classifier session is given the rubric; reasoning and verifier sessions get an empty one, since its entries describe the seeded bugs.
-The table of the branch is in [../README.md](../README.md). The key is never on the branch and never given to a container:
-the Pi driver mounts `libs/` and `mcpservers/` of this checkout, the harness database folder and what it copies for the
-session, and nothing else.
+The table of the branch is in [../README.md](../README.md). The key file is never on the branch and never mounted
+in a container: the Pi driver mounts `libs/` and `mcpservers/` of this checkout, the harness database folder and what it
+copies for the session, and nothing else. Its claim texts do reach the classifier sessions, through the rubric above.
 
 **Baselines.** None ships. A `<config name>.baselines.json` beside a config is compared with a run's totals, and a missed
 bar is reported without changing the exit code. This one is for a config that reviews `change-5` only:
@@ -208,7 +207,7 @@ bar is reported without changing the exit code. This one is for a config that re
 
 `metadata.tags` is what the bars were counted on: a copy of `answer_key.json`'s entries for the changes the config
 reviews, with every field the same. The bars are compared only when the file is `live` with a measured date and bars, was
-counted on the same changes, and the run is complete; otherwise the report says why not.
+counted on the same changes with the same bugs and decoys, and the run is complete; otherwise the report says why not.
 
 | `expect` key | Meaning (per run, on what stands after verification when a verifier ran) |
 | :--- | :--- |

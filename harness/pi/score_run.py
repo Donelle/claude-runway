@@ -116,14 +116,14 @@ def session_problem(summary: dict) -> str:
 
 
 def score_summary(summary: dict, tags: Optional[tuple] = None) -> RunScore:
-    """Scores one driver summary against the answer key's entry for the change it names.
+    """Reads one driver summary: its findings, and the ones on the clean change, using the answer key's entry for the change it names.
 
     `tags` is the key as `live_scoring_lib.load_answer_key` returns it; left out, the key file is read. Raises ValueError when
     the summary names no change or one the key does not list, and `LiveMetadataError` (also a ValueError) when the key cannot be
     read; each message says which."""
     change = summary.get("change")
     if not isinstance(change, str) or not change:
-        raise ValueError("the summary names no change, so there is no answer key entry to score it against: it is not the output of a "
+        raise ValueError("the summary names no change, so there is no answer key entry to read it against: it is not the output of a "
                          "pi_driver.py that reviews the harness-live-tests branch (an older driver reviewed made-up code). Run the driver again")
     if tags is None:
         tags = scoring.load_answer_key()

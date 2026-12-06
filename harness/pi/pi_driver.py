@@ -572,6 +572,21 @@ def reviewers_from_config(path: Path, review_type: str = "reasoning") -> dict:
     return reviewers
 
 
+def session_reviewers(reviewers: dict, review_type: str) -> dict:
+    """The reviewers file one session of `review_type` is given, from a whole config's (`reviewers_from_config`). A classifier
+    session gets it as it is. Any other session gets no rubric and no classifier role: a config's rubric can describe the
+    seeded bugs, and only a classifier session may hold them. The review tool refuses an active classifier with no rubric, so
+    the role is taken out of every reviewer, and a reviewer left with no role is dropped. The orchestrator makes each session's
+    file itself; this is for a session started on its own."""
+    if review_type == "classifier":
+        return reviewers
+    entries = [{**entry, "type": [role for role in entry["type"] if role != "classifier"]}
+               if isinstance(entry, dict) and isinstance(entry.get("type"), list) else entry
+               for entry in reviewers["reviewers"]]
+    return {**reviewers, "rubric": [],
+            "reviewers": [entry for entry in entries if not (isinstance(entry, dict) and entry.get("type") == [])]}
+
+
 def container_url(host_url: str, alias: str = CONTAINER_HOST_ALIAS) -> str:
     """`host_url` as the container must spell it.
 
@@ -1409,7 +1424,7 @@ def main(argv: Optional[list] = None) -> int:
         return 2
     if args.config:
         try:
-            reviewers = reviewers_from_config(args.config, args.type)
+            reviewers = session_reviewers(reviewers_from_config(args.config, args.type), args.type)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
