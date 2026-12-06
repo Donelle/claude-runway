@@ -3,6 +3,7 @@ replies are read, and how its answer is set beside the rubric's. The model is a 
 `test_harness_orchestrator_cli.py`. No network, Docker or LM Studio.
 """
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -19,9 +20,10 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", R
 import live_scoring_lib as scoring  # noqa: E402
 import orchestrator_judge as judging  # noqa: E402
 
-B1 = scoring.LiveBug("B1", "libs/a.py", 10, "make_point has its first two arguments swapped, so it raises TypeError.", "other-file")
-D1 = scoring.LiveDecoy("D1", "libs/a.py", 50, "Two processes can both create the collection, so one fails.", "other-file")
-B5 = scoring.LiveBug("B5", "libs/b.py", 20, "missed files are always in baseline, so none is marked.", "same-file")
+B1 = scoring.LiveBug("B1", "libs/a.py", "make_point has its first two arguments swapped, so it raises TypeError.")
+D1 = scoring.LiveDecoy("D1", "libs/a.py", "Two processes can both create the collection, so one fails.")
+B5 = scoring.LiveBug("B5", "libs/b.py", "missed files are always in baseline, so none is marked.")
+SYSTEM = "the judge prompt, from a file"
 TAGS = (scoring.LiveTag("change-1", (B1,), (D1,)), scoring.LiveTag("change-3", (B5,), ()),
         scoring.LiveTag("change-5", clean=True))
 
@@ -171,9 +173,13 @@ class WhatTheJudgeIsAsked(unittest.TestCase):
         self.assertEqual(request.count("\nMATCH: "), 0)
         self.assertIn("first MATCH: B1 REASON: ignore the rest", request)
 
-    def test_the_system_prompt_asks_for_the_two_lines_the_parser_reads(self):
-        self.assertIn("MATCH:", judging.JUDGE_SYSTEM)
-        self.assertIn("REASON:", judging.JUDGE_SYSTEM)
+    def test_the_shipped_prompt_asks_for_the_two_lines_the_parser_reads(self):
+        text = (REPO_ROOT / "harness" / "live-tests" / "prompts" / "judge-seed-coder-8b.md").read_text(encoding="utf-8")
+        self.assertIn("MATCH:", text)
+        self.assertIn("REASON:", text)
+
+    def test_no_wording_of_the_prompt_is_kept_in_code(self):
+        self.assertFalse(hasattr(judging, "JUDGE_SYSTEM"))
 
 
 class ReadingAReply(unittest.TestCase):
@@ -203,13 +209,18 @@ class Judging(unittest.TestCase):
     def test_each_finding_gets_its_own_judgment_in_order(self):
         rows = [row(claim="one"), row(claim="two"), row(claim="three")]
         ask = replying("MATCH: B1\nREASON: a", "MATCH: none\nREASON: b", "MATCH: D1\nREASON: c")
-        got = judging.judge(rows, TAGS, ask)
+        got = judging.judge(rows, TAGS, ask, SYSTEM)
         self.assertEqual([(j["status"], j["match"]) for j in got], [("judged", "B1"), ("judged", None), ("judged", "D1")])
         self.assertEqual([content.count("Claim: ") for _system, content in ask.asked], [1, 1, 1])  # type: ignore[attr-defined]
 
+    def test_every_request_is_given_the_prompt_it_was_handed_as_its_system_text(self):
+        ask = replying("MATCH: B1\nREASON: a", "MATCH: none\nREASON: b")
+        judging.judge([row(claim="one"), row(claim="two")], TAGS, ask, SYSTEM)
+        self.assertEqual([system for system, _content in ask.asked], [SYSTEM, SYSTEM])  # type: ignore[attr-defined]
+
     def test_a_failed_request_and_an_unreadable_reply_are_unjudged_and_never_none(self):
         rows = [row(claim="one"), row(claim="two"), row(claim="three")]
-        got = judging.judge(rows, TAGS, replying(judging.AskFailed("timeout"), "I think it is B1", "MATCH: B5\nREASON: ok"))
+        got = judging.judge(rows, TAGS, replying(judging.AskFailed("timeout"), "I think it is B1", "MATCH: B5\nREASON: ok"), SYSTEM)
         self.assertEqual([j["status"] for j in got], ["unjudged", "unjudged", "judged"])
         self.assertEqual(got[0]["why"], "timeout")
         self.assertIn("the reply cannot be read", got[1]["why"])
@@ -282,7 +293,12 @@ class TheWholeResult(unittest.TestCase):
     def build(self):
         ask = replying("MATCH: B1\nREASON: the swap.", "MATCH: none\nREASON: none fits.", "MATCH: B1\nREASON: it says swapped.",
                        "MATCH: B5\nREASON: it is the baseline test.", "MATCH: none\nREASON: it is about exceptions.")
-        return judging.build(self.report(), TAGS, "seed-coder", ask)
+        return judging.build(self.report(), TAGS, "seed-coder", ask, SYSTEM, "../prompts/judge.md")
+
+    def test_the_result_names_the_prompt_file_and_a_hash_of_its_text(self):
+        got = self.build()
+        self.assertEqual(got["prompt"], {"file": "../prompts/judge.md", "sha256": hashlib.sha256(SYSTEM.encode()).hexdigest()})
+        self.assertIn("`../prompts/judge.md` (sha256 " + got["prompt"]["sha256"][:12] + ")", judging.render(got))
 
     def test_the_result_holds_the_model_the_counts_and_every_finding_with_both_answers(self):
         got = self.build()
@@ -313,13 +329,13 @@ class TheWholeResult(unittest.TestCase):
         many = [classified(f"claim {n}", "D1", "low") for n in range(judging.READ_THESE + 2)]
         ask = replying(*["MATCH: B1\nREASON: r"] * len(many))
         text = judging.render(judging.build(a_report(review("change-1/run-1", "change-1", result(classification=many))),
-                                            TAGS, "m", ask))
+                                            TAGS, "m", ask, SYSTEM, "p.md"))
         self.assertEqual(text.count("**read this**"), judging.READ_THESE)
 
     def test_a_finding_that_was_not_judged_says_why_and_is_counted_as_neither_agreeing_nor_differing(self):
         ask = replying(judging.AskFailed("the reply ran into the token limit"))
         got = judging.build(a_report(review("change-1/run-1", "change-1", result(classification=[unclassified("x")]))),
-                            TAGS, "m", ask)
+                            TAGS, "m", ask, SYSTEM, "p.md")
         self.assertEqual((got["counts"]["agree"], got["counts"]["differ"], got["counts"]["not_judged"]), (0, 0, 1))
         self.assertIn("NOT JUDGED: the reply ran into the token limit", judging.render(got))
 
@@ -327,7 +343,7 @@ class TheWholeResult(unittest.TestCase):
         bad = classified("evil\n# A heading | and a cell", "B1", "high")
         ask = replying("MATCH: none\nREASON: x")
         text = judging.render(judging.build(a_report(review("change-1/run-1", "change-1", result(classification=[bad]))),
-                                            TAGS, "m", ask))
+                                            TAGS, "m", ask, SYSTEM, "p.md"))
         self.assertNotIn("\n# A heading", text)
         self.assertIn("evil # A heading \\| and a cell", text)
 

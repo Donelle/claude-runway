@@ -1327,8 +1327,9 @@ class ReplyInstructionsInThePrompt(unittest.TestCase):
 
     def test_the_shipped_prompt_files_load_and_the_lines_one_matches_the_built_in_text(self):
         folder = REPO_ROOT / "harness" / "live-tests" / "prompts"
-        # `caller-*.md` are for the calling model of a live test, not for a reviewer (see the folder's README).
-        files = sorted(p for p in folder.glob("*.md") if p.name != "README.md" and not p.name.startswith("caller-"))
+        # `caller-*.md` are for the calling model of a live test and `judge-*.md` for its judge, not for a reviewer (see the
+        # folder's README).
+        files = sorted(p for p in folder.glob("*.md") if p.name != "README.md" and not p.name.startswith(("caller-", "judge-")))
         self.assertTrue(files)
         for path in files:
             with self.subTest(path=path.name):

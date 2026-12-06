@@ -119,6 +119,7 @@
     "runs": 1,
     "callerModel": "google/gemma-4-12b",
     "callerPromptFile": "../prompts/caller-gemma-4-12b.md",
-    "judgeModel": "seed-coder-8b-instruct"
+    "judgeModel": "seed-coder-8b-instruct",
+    "judgePromptFile": "../prompts/judge-seed-coder-8b.md"
   }
 }

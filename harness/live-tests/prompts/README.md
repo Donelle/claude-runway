@@ -1,12 +1,14 @@
 # Prompt files
 
-The prompts the live tests can be given, and the model builds they run on. Two kinds of file live here, for the two
-models in a session:
+The prompts the live tests can be given, and the model builds they run on. Three kinds of file live here, for the
+three models a live test can use:
 
 - **Reviewer prompts** tell the model being tested how to review and how to reply. A reviewer names one with
   `promptFile`.
 - **Caller prompts** (`caller-*.md`) tell the calling model how to call the `review` tool. A config names one with
   `testing.callerPromptFile`.
+- **Judge prompts** (`judge-*.md`) tell the judge model how to place a finding against the answer key's items and how to
+  reply. A config names one with `testing.judgePromptFile`.
 
 ## Contents
 
@@ -15,6 +17,7 @@ models in a session:
   - [The files](#the-files)
   - [The model builds](#the-model-builds)
 - [Caller model prompt files](#caller-model-prompt-files)
+- [Judge prompt files](#judge-prompt-files)
 
 ## Reviewer prompt files
 
@@ -122,3 +125,11 @@ On Windows, caller `google/gemma-4-12b` (Q4_K_M GGUF), classifier sessions only.
 | The example, unchanged (`classifier-gguf-granite-3.3-8b`, 13 runs) | 65 of 65 | 2: both passed |
 
 The samples are small. The failures stopped, but calls that errored did not clearly become rarer, and the saved session records do not say what was wrong with the two.
+
+## Judge prompt files
+
+The judge ([the judge](../../README.md#the-judge-is-the-rubric-right)) is given its whole system text from a file named by `testing.judgePromptFile`; no wording of it is kept in code. The file is plain text with no placeholders: each request after it is one finding and the answer key's items. It has to ask for the two lines the judge's reader accepts, `MATCH: <id or none>` and `REASON: <one sentence>`; any other reply is "unjudged". It must not hold the answer key or the rubric's answers (the prompt folder rule above keeps files elsewhere out). The judge's result names the file and a hash of its text, so results from different wordings can be told apart.
+
+| File | What it is |
+|---|---|
+| [`judge-seed-coder-8b.md`](judge-seed-coder-8b.md) | What the full-pipeline configs with `seed-coder-8b-instruct` as their judge use. |

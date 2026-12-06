@@ -40,6 +40,8 @@ WAIT_SECONDS = 20
 TAGS = scoring.load_answer_key()
 CHANGE = next(tag for tag in TAGS if tag.tag_id == "change-6")
 BUG, DECOY = CHANGE.bugs[0], CHANGE.decoys[0]
+# Where the fixture file puts each seeded item's finding (the key no longer holds a line).
+BUG_LINE, DECOY_LINE = 35, 30
 FILE_LINES = 600
 
 
@@ -74,16 +76,16 @@ def make_checkout(repo: Path) -> None:
     git(repo, "checkout", "-q", "main")
 
 
-def raised(anchor, claim: str) -> Finding:
-    """A finding at an answer key entry's place, quoting a line that is in the file."""
-    return Finding(file=anchor.file, line_start=anchor.line, line_end=anchor.line, cls="logic", claim=claim,
-                   failing_input="any", reviewers=("general",), quote=f"line {anchor.line} {CHANGE.tag_id}")
+def raised(anchor, line: int, claim: str) -> Finding:
+    """A finding in an answer key entry's file, quoting a line that is in the file."""
+    return Finding(file=anchor.file, line_start=line, line_end=line, cls="logic", claim=claim,
+                   failing_input="any", reviewers=("general",), quote=f"line {line} {CHANGE.tag_id}")
 
 
-HIT = raised(BUG, "the real bug")
-ALARM = raised(DECOY, "the decoy")
+HIT = raised(BUG, BUG_LINE, "the real bug")
+ALARM = raised(DECOY, DECOY_LINE, "the decoy")
 # A fixed finding whose quoted code is in no file, which grounding has to drop.
-WRONG = Finding(file=BUG.file, line_start=BUG.line, line_end=BUG.line, cls="logic", claim="the wrong quote",
+WRONG = Finding(file=BUG.file, line_start=BUG_LINE, line_end=BUG_LINE, cls="logic", claim="the wrong quote",
                 failing_input="any", reviewers=("general",), quote="no such line anywhere")
 
 
@@ -361,18 +363,15 @@ class CompleteRunTests(Base):
     def test_a_baselines_file_beside_the_config_is_read_and_a_bar_that_counted_found_bugs_is_refused(self):
         metadata = {"tags": [{
             "tagId": CHANGE.tag_id, "clean": False,
-            "bugs": [{"id": b.id, "file": b.file, "line": b.line, "claim": b.claim,
-                      "evidence": b.evidence} for b in CHANGE.bugs],
-            "decoys": [{"id": d.id, "file": d.file, "line": d.line, "claim": d.claim, "evidence": d.evidence}
-                       for d in CHANGE.decoys]}]}
-        kind = BUG.evidence.replace("-", "_")
+            "bugs": [{"id": b.id, "file": b.file, "claim": b.claim} for b in CHANGE.bugs],
+            "decoys": [{"id": d.id, "file": d.file, "claim": d.claim} for d in CHANGE.decoys]}]}
         (self.root / "configs" / "three.baselines.json").write_text(json.dumps(
             {"measured": "2026-11-28", "model": "m", "runType": "live", "metadata": metadata,
-             "expect": {f"min_{kind}_found": 2}}), encoding="utf-8")
+             "expect": {"min_diff_found": 2}}), encoding="utf-8")
         self.assertEqual(self.run_config(), 0, self.text())  # a baselines file never changes how the run ended
         baselines = self.report()["baselines"]
         self.assertFalse(baselines["compared"])
-        self.assertIn(f"min_{kind}_found", baselines["why"])
+        self.assertIn("min_diff_found", baselines["why"])
         self.assertIn("not a live bar", baselines["why"])
 
 
@@ -881,8 +880,13 @@ class JudgeCommandTests(Base):
             return "MATCH: none\nREASON: nothing like it"
         return ask
 
-    def full_run(self, judge="judge", stages=("reasoning", "verifier", "classifier")):
-        self.config("three", testing={"judgeModel": judge} if judge else None, stages=stages)
+    def full_run(self, judge="judge", stages=("reasoning", "verifier", "classifier"), prompt="the judge prompt\n"):
+        testing: dict = {"judgeModel": judge} if judge else {}
+        if prompt:
+            (self.root / "prompts").mkdir(exist_ok=True)
+            (self.root / "prompts" / "judge.md").write_text(prompt, encoding="utf-8")
+            testing["judgePromptFile"] = "../prompts/judge.md"
+        self.config("three", testing=testing or None, stages=stages)
         self.assertEqual(self.run_config(), 0, self.text())
         self.said.clear()
         return self.run_folder()
@@ -927,6 +931,24 @@ class JudgeCommandTests(Base):
         self.assertEqual(self.judge(folder, "--judge-model", "other"), 0, self.text())
         self.assertEqual({model for model, _t, _c in self.asked}, {"other"})
         self.assertEqual(self.judged(folder)["model"], "other")
+
+    def test_the_model_is_given_the_prompt_file_as_its_system_text_and_the_result_names_the_file(self):
+        systems: list = []
+
+        def asker(url, model, timeout):
+            return lambda system, content: systems.append(system) or "MATCH: none\nREASON: x"
+        folder = self.full_run(prompt="Reply with MATCH and REASON.\n")
+        self.assertEqual(self.run_command("judge", str(folder), judge_asker=asker), 0, self.text())
+        self.assertEqual(set(systems), {"Reply with MATCH and REASON.\n"})
+        self.assertEqual(self.judged(folder)["prompt"]["file"], "../prompts/judge.md")
+        self.assertIn("`../prompts/judge.md` (sha256 ", (folder / "judge.md").read_text(encoding="utf-8"))
+
+    def test_a_config_with_no_judge_prompt_file_is_refused_and_nothing_is_loaded(self):
+        folder = self.full_run(prompt="")
+        self.assertEqual(self.judge(folder), 2)
+        self.assertIn("no judge prompt", self.text())
+        self.assertNotIn(("load", "judge", judging_context()), self.lm.history)
+        self.assertFalse((folder / "judge.json").exists())
 
     def test_a_config_with_no_judge_model_and_no_flag_is_refused_and_nothing_is_loaded(self):
         folder = self.full_run(judge=None)

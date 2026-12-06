@@ -494,6 +494,12 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
     if not model:
         raise CannotRun(f"no judge model: {report['run']['config']} has no testing.judgeModel (or its file {report['run']['config_path']} "
                         "cannot be read). Add one to the config, or pass --judge-model")
+    prompt_file, prompt, why = configs.judge_prompt(Path(report["run"]["config_path"]))
+    if why:
+        raise CannotRun("; ".join(why))
+    if not prompt:
+        raise CannotRun(f"no judge prompt: {report['run']['config']} has no testing.judgePromptFile (or its file "
+                        f"{report['run']['config_path']} cannot be read). Add one to the config")
     problem = judging.own_model_problem(model, report)
     if problem and not allow_same:
         raise CannotRun(problem)
@@ -510,7 +516,7 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
         except ModelLoadError as exc:
             raise CannotRun(f"the judge model could not be loaded: {exc}") from exc
         try:
-            result = judging.build(report, tags, model, setup.judge_asker(setup.lmstudio_url, model, timeout))
+            result = judging.build(report, tags, model, setup.judge_asker(setup.lmstudio_url, model, timeout), prompt, prompt_file)
         finally:
             # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
             try:
