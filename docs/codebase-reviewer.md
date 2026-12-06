@@ -104,14 +104,15 @@ How the prompt is built, per reviewer: its own prompt, then the `.github/instruc
 
 ### How much a model may write in reply
 
-Every reasoning and verifier request carries an output limit (`max_tokens`), so a model that thinks without end is stopped instead of running until the request times out. The limit is the room the model's context has left after the prompt: its context minus the prompt at three characters a token, and never under a quarter of the context (the share `chunk_chars` keeps back for a reply). A reply that would have fitted in the context is therefore never cut off. LM Studio counts a thinking model's thinking in the limit.
+Every reasoning and verifier request carries an output limit (`max_tokens`), so a model that thinks without end is stopped instead of running until the request times out. The limit is the room the model's context has left after the prompt: its context minus the prompt at five characters a token, and never under a quarter of the context (the share `chunk_chars` keeps back for a reply). Five is a high guess on purpose, so the prompt is counted as smaller than it is and the limit is not smaller than the room the reply has: recorded requests ran from 3.6 to 4.7 characters a token, so a reply that fitted in the context is not cut off. Text denser than five characters a token can overshoot the context by a little, and the server's own stop for a full context ends it. LM Studio's MLX runtime counts a thinking model's thinking in the limit; its GGUF runtime was not checked.
 
 The context used is the one LM Studio reports for the loaded model, then the reviewer's `contextLength`, then 8192 tokens. Look at the first, not the second, when a limit looks wrong: `contextLength` is used only when the server loads the model, so a model you loaded yourself keeps the context you gave it.
 
-A reply stopped by the limit says so: the problem reads `the reply was cut off at the output limit of N tokens (M of them thinking)`, in place of a format error such as `the reply was not JSON`. The review is then marked incomplete, whatever was read from the reply:
+A reply stopped by the limit says so: the problem reads `the reply was cut off at the output limit of N tokens (M of them thinking)`, in place of a format error such as `the reply was not JSON`. What happens next differs by role:
 
-*   **Reasoning:** the findings in a half reply are kept, and the review is still incomplete, because findings may be missing from the part that was cut.
-*   **Verifier:** a verdict that is whole counts; otherwise the finding gets no vote from that verifier and is reported `unchecked`.
+*   **Reasoning:** the findings in a half reply are kept, and the review is always marked incomplete, because findings may be missing from the part that was cut.
+*   **Verifier:** a verdict that is whole counts, and nothing is flagged: the answer is complete, and only the request's recorded `stop_reason` shows the cut. Otherwise the finding gets no vote from that verifier, the problem names the limit, and the finding is reported `unchecked`.
+*   **A reviewer with `tools`:** a reply the limit stopped is never read as a request for lookups, since its last lookup may be half written.
 
 The limit is not a time limit. At about 80 to 100 tokens a second (seen on one Apple M5 Max with MLX), an 8192-token context allows a request of about 70 to 90 seconds, so with the default 60-second request timeout (`CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS`) the timeout can still end a looping request first. Raise the timeout to let the limit do it. A request stopped because the context was full (LM Studio's `contextLengthReached`) is not this case and is not reported as one.
 

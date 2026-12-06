@@ -4,7 +4,8 @@ which server is behind it (libs/lmstudio_client.py adds the LM Studio specifics)
 
 Two halves, both importable without `openai` installed:
   - the request functions (`complete`, `yes_probability`) and their side
-    channels (why the last request on this thread failed, its token counts).
+    channels (why the last request on this thread failed, its token counts, and
+    whether `complete`'s optional `max_tokens` stopped its reply).
     They take the client as an argument and only call
     `client.chat.completions.create(...)`, so they depend on no SDK. They live
     here, and not in libs/local_compress_lib.py, so the codebase-reviewer

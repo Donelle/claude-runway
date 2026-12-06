@@ -541,7 +541,8 @@ def _verify_one(
                     req.problem(last_failure)
                     continue
                 result.counts.replies += 1
-                if session is not None:
+                if session is not None and not cut:
+                    # A reply the limit stopped is not read as a request: its last lookup may be half written.
                     outcome = session.read(reply, req)
                     if outcome == ASKED:
                         asking = True

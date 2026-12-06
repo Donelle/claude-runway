@@ -56,6 +56,10 @@ CHARS_PER_TOKEN_GUESS = 3
 ASSUMED_CONTEXT_TOKENS = 8192
 # Share of the context kept back for the model's reply.
 REPLY_RESERVE_DIVISOR = 4
+# Characters a token for the OUTPUT limit (`output_limit_for`): deliberately HIGH, the opposite of CHARS_PER_TOKEN_GUESS. Chunk
+# sizing wants to overestimate a prompt's tokens (a chunk too big is refused); a limit wants to underestimate them, so it never
+# leaves less room than the reply really has. The reviewer database's recorded requests run from 3.6 to 4.7 characters a token.
+OUTPUT_LIMIT_CHARS_PER_TOKEN = 5
 MIN_CHUNK_CHARS = 500
 # A diff that needs more chunks than this per reviewer is refused with advice to
 # review a smaller range, rather than sent as hundreds of requests.
@@ -468,8 +472,10 @@ def output_limit_for(context_tokens: int, prompt_chars: int) -> int:
     and never under the share `chunk_chars_for` keeps back for a reply.
 
     Without a limit a looping model goes on past its context until the request times out. This one is "stop when the
-    context would be full", so it does not cut off a reply that had room."""
-    prompt_tokens = -(-prompt_chars // CHARS_PER_TOKEN_GUESS)
+    context would be full". The prompt is counted at `OUTPUT_LIMIT_CHARS_PER_TOKEN`, a high guess, so for text of up to that
+    many characters a token (all that was recorded) the limit is at least the room the reply really has and never cuts off
+    one that fitted. Denser text can overshoot the context by a little; the server's own context stop then ends it."""
+    prompt_tokens = -(-prompt_chars // OUTPUT_LIMIT_CHARS_PER_TOKEN)
     return max(context_tokens - prompt_tokens, context_tokens // REPLY_RESERVE_DIVISOR, 1)
 
 
@@ -1198,7 +1204,9 @@ def _review_one(
                     req.problem(last_failure)
                     continue
                 result.counts.replies += 1
-                if session is not None:
+                if session is not None and not cut:
+                    # A reply the limit stopped is not read as a request: its last lookup may be half written, and running it
+                    # would spend one of the few rounds on a lookup nobody asked for.
                     outcome = session.read(reply, req)
                     if outcome == ASKED:
                         asking = True

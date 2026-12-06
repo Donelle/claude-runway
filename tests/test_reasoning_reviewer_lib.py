@@ -1341,18 +1341,27 @@ class OutputLimit(unittest.TestCase):
     """Every request carries an output limit, sized from the context the model is running with."""
 
     def test_the_limit_is_the_room_the_context_has_left_after_the_prompt(self):
-        # 3 characters a token, rounded up: 3000 characters are 1000 tokens.
-        self.assertEqual(output_limit_for(8192, 3000), 8192 - 1000)
-        self.assertEqual(output_limit_for(8192, 3001), 8192 - 1001)
+        # 5 characters a token, rounded up: 3000 characters are counted as 600 tokens.
+        self.assertEqual(output_limit_for(8192, 3000), 8192 - 600)
+        self.assertEqual(output_limit_for(8192, 3001), 8192 - 601)
 
     def test_it_never_falls_under_the_share_kept_back_for_a_reply(self):
         self.assertEqual(output_limit_for(8192, 10 ** 6), 8192 // 4)
         self.assertGreaterEqual(output_limit_for(1, 10 ** 6), 1)
 
     def test_a_reply_that_fits_in_the_context_is_never_cut_off(self):
-        """The case that answered at 4,128 tokens in a 8,192 context with an 815-token prompt."""
-        self.assertGreater(output_limit_for(8192, 815 * 3), 4128)
-        self.assertGreater(output_limit_for(16384, 815 * 3), 4128)
+        """The room a reply really has is the context less the prompt's real tokens. Real prompts ran from 3.6 to 4.7
+        characters a token (the reviewer database's recorded requests), so for any ratio up to the five the limit counts
+        at, the limit is at least that room. A chunker-style guess of three would have given a full chunk 2,048 here."""
+        system = "x" * 4000
+        rev = rv(context=8192)
+        full_prompt = len(system) + chunk_chars_for(rev, system)  # the largest request the chunker will build
+        for chars_per_token in (3.0, 3.6, 3.9, 4.3, 4.7, 5.0):
+            with self.subTest(chars_per_token=chars_per_token):
+                room = int(8192 - full_prompt / chars_per_token)  # whole tokens
+                self.assertGreaterEqual(output_limit_for(8192, full_prompt), room)
+        self.assertGreater(output_limit_for(8192, 815 * 4), 4128)  # the reply that answered, with its 815-token prompt
+        self.assertGreater(output_limit_for(16384, 815 * 4), 4128)
 
     def test_the_context_is_what_lm_studio_reports_as_loaded_before_anything_configured(self):
         loader = ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",), contexts={"model-a": 32768}))
