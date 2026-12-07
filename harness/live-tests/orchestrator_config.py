@@ -209,8 +209,9 @@ def _changes(testing: dict, known: tuple, problems: list) -> tuple:
 
 
 def _judge(data: object, folder: Path, problems: list) -> JudgeSettings:
-    """`testing.judge` of a config's content, empty when there is none. Every key is required, and a problem is added for
-    each one that is missing or wrong."""
+    """`testing.judge` of a config's content, empty when there is none. `model`, `contextLength` and `promptFile` are
+    required and `maxReplyTokens` and `timeoutSeconds` are optional (0 when absent); a problem is added for each key that is
+    missing or wrong."""
     testing = data.get("testing") if isinstance(data, dict) else None
     if not isinstance(testing, dict) or "judge" not in testing:
         return JudgeSettings()

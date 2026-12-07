@@ -27,11 +27,14 @@
             the run's report lists against the answer key's bugs and decoys, and writes `judge.json` and `judge.md` in the
             run's folder, with the rubric's answer and the judge's side by side. The model is the config's
             `testing.judge.model`; `--judge-model` replaces it. A model that made the run is refused unless
-            `--allow-same-model`. It unloads what it loaded. The run's own report is not changed.
+            `--allow-same-model`. It unloads what it loaded. The run's own report is not changed. A judge result already
+            in the folder is replaced, and a line says which model made it. Ctrl+C stops it: nothing is written and the
+            model is unloaded. HOWEVER IT ENDS, its last line starts `judge ended`, which is what a watcher of the output
+            waits for (an argument the parser refuses stops it before that).
 
 EXIT CODE of `run`: 0 complete; 1 incomplete (a failed check of a run with no reasoning stage included); 2 could not
 start (nothing ran); 3 stopped. `list` gives 0 when it could list. `precheck` gives 0 when a run could start, else 2.
-`judge` gives 0 when every finding was judged, 1 when some could not be, 2 when it could not start.
+`judge` gives 0 when every finding was judged, 1 when some could not be, 2 when it could not start, 3 when it was stopped.
 `stop` gives 0 when no run is active or the stopped one ended with nothing left, else 1; 2 means it could not do its
 job.
 
@@ -75,6 +78,7 @@ from verifier_reviewer_lib import git_file_reader  # noqa: E402
 
 EXIT_OK, EXIT_NOT_CLEAN, EXIT_CANNOT_RUN, EXIT_STOPPED = 0, 1, 2, 3
 RUN_ENDED = "run ended"  # how the last line of every `run` starts
+JUDGE_ENDED = "judge ended"  # and of every `judge`
 # Only the tags of the live branch, and no other tag that comes with them.
 TAG_REFSPEC = f"refs/tags/{scoring.PREFIX}*:refs/tags/{scoring.PREFIX}*"
 # A fetch of a few small commits; this only ends one that is stuck.
@@ -361,7 +365,7 @@ def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, 
             model=test.caller, reviewers=request.reviewers, lmstudio_url=url, review_type=request.stage,
             change=request.review.key.split("/")[0], checkout=setup.checkout, findings_file=request.findings_file,
             review_id=request.review.review_id, context_length=demand.needs[test.caller].context, timeout=timeout,
-            image=setup.image, docker=setup.docker,
+            image=setup.image, docker=setup.docker, keep_events=True,
             prompt=pi_driver.caller_prompt(test.caller_prompt, request.stage) if test.caller_prompt else None)
         # Isolated: a Ctrl+C here must reach only this process, or the `docker` client ends before the stop is seen.
         return setup.session(spec, stop=stop, spawn=pi_driver.spawn_isolated)
@@ -541,6 +545,9 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
                     setup.out(f"unloaded {model}")
             except ModelLoadError as exc:
                 setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(exc, 600)}")
+    earlier = judging.earlier_model(folder)
+    if earlier is not None:
+        setup.out(f"this run's earlier judge result (judged by {earlier}) is replaced: judge.json and judge.md hold only the latest")
     _json, markdown = judging.write(folder, result)
     found = result["counts"]
     setup.out(f"judged {found['findings']} finding(s): {found['agree']} agree, {found['differ']} differ, "
@@ -638,8 +645,10 @@ def main(argv: Optional[list] = None, setup: Optional[Setup] = None) -> int:
         code = _command(args, setup)
         return code
     finally:
-        if args.command == "run":
-            setup.out(f"{RUN_ENDED} (exit {code})" if code is not None else f"{RUN_ENDED} on an unexpected error")
+        # What a watcher of the output of a background `run` or `judge` waits for, so it never depends on anything else.
+        ended = {"run": RUN_ENDED, "judge": JUDGE_ENDED}.get(args.command)
+        if ended:
+            setup.out(f"{ended} (exit {code})" if code is not None else f"{ended} on an unexpected error")
 
 
 def _command(args: argparse.Namespace, setup: Setup) -> int:

@@ -2,7 +2,7 @@
 
 The code that runs every reviewer of a codebase-reviewer config in its own Pi session and combines the results. It has
 three parts: planning and loading the models, running a review's sessions and combining their results, and controlling a
-run. **The commands that use it are `../live-tests/orchestrate.py`** (`list`, `precheck`, `run`, `stop`; see
+run. **The commands that use it are `../live-tests/orchestrate.py`** (`list`, `precheck`, `run`, `stop`, `judge`; see
 `../live-tests/README.md`). What knows about tests (configs, the branch's changes, the answer key and the report) is under
 `../live-tests/`; nothing in this folder does.
 
@@ -92,8 +92,8 @@ saved. If the driver's checks before the first session fail, nothing runs.
 
 Under the findings folder the caller gives, in a folder per review:
 
-- `sessions/<stage>-<position>-<reviewer>.json`: what the session was asked, its whole result and the verdict on it,
-  written as soon as it ends. When an unexpected error ends the run, the sessions still running are stopped, waited for
+- `sessions/<stage>-<position>-<reviewer>.json`: what the session was asked, its result and the verdict on it,
+  written as soon as it ends. The result holds Pi's events (`result.events`) only when the session did not pass. When an unexpected error ends the run, the sessions still running are stopped, waited for
   and saved too. A reviewer whose model could not be had ran no session, so it has no file.
 - `verifier-input.json` and `classifier-input.json`: what each of those stages was given.
 

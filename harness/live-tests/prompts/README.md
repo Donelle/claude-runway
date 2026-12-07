@@ -134,3 +134,4 @@ The judge ([the judge](../../README.md#the-judge-is-the-rubric-right)) is given 
 |---|---|
 | [`judge-model-example.md`](judge-model-example.md) | A starting point for any judge model, with no model's own format in it. Copy it to `judge-<model>.md` and name the copy in `testing.judge.promptFile`. It holds no id, claim or answer of the key. |
 | [`judge-gemma-4-12b.md`](judge-gemma-4-12b.md) | Judge prompt for gemma-4-12b model. |
+| [`judge-seed-coder-8b-reasoning.md`](judge-seed-coder-8b-reasoning.md) | Judge prompt for the seed-coder-8b-reasoning model, which `pipeline-gguf-all-01` names. |

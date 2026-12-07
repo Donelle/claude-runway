@@ -28,7 +28,7 @@ On Windows use `.venv\Scripts\python.exe`.
 | `precheck` | Takes the machine's lock, then checks that no harness container is left, Docker, the image, LM Studio, the memory budget and the branch's tags. Creates the database when it is missing, without opening one that is there. Fetches missing tags (`git fetch --no-tags`, those of the live branch only). Names models a killed run may have left. Removes and unloads nothing |
 | `run` | The precheck, then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`. `--timeout` is one session's limit in seconds (default 600). **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
 | `stop` | Run it from another terminal. Asks the active run to stop, waits for it, and says what it unloaded, what may be left and whether any harness container remains. While a run is still in its precheck there is nothing to ask yet: run it again. **It asks only the run it finds first.** If it then sees another one holding the lock, it says so, leaves it running and does not check containers, which may be that run's: run `stop` again to stop it |
-| `judge` | After a full-pipeline run has ended: loads the judge model, has it place every finding the run's report lists against the answer key's bugs and decoys, and writes `judge.json` and `judge.md` beside the report, with the rubric's answer and the judge's side by side. How it runs is the config's `testing.judge` (`--judge-model` replaces its model); one that made the run is refused unless `--allow-same-model`. It unloads what it loaded and does not change the run's report. See [the judge](../README.md#the-judge-is-the-rubric-right) |
+| `judge` | After a full-pipeline run has ended: loads the judge model, has it place every finding the run's report lists against the answer key's bugs and decoys, and writes `judge.json` and `judge.md` beside the report, with the rubric's answer and the judge's side by side. How it runs is the config's `testing.judge` (`--judge-model` replaces its model); one that made the run is refused unless `--allow-same-model`. It unloads what it loaded and does not change the run's report. A judge result already in the folder is replaced (a line says which model's), and the last line, however it ends, starts `judge ended` (an argument the parser refuses stops it before that). Ctrl+C stops it with exit code 3: nothing is written and the model is unloaded. See [the judge](../README.md#the-judge-is-the-rubric-right) |
 
 Ctrl+C in the run's own terminal stops it too. Exit codes of `run`: **0** complete and clean; **1** incomplete (a
 reviewer failed or reported a problem, a check failed, a model may be left loaded, or the database could not be read or
@@ -183,7 +183,12 @@ is relative to the config's folder). The report's `Readable` column says how man
 That folder is outside everything a container can see, and Git ignores it. It is written for every run that got as far
 as having a folder. Every session runs on the **calling model**, which calls the review tool; the tool then asks the
 reviewer's own model. A session can therefore fail on the calling model's tool call before its reviewer is asked
-anything: the error is listed under the reviewer, and that reviewer shows 0 requests.
+anything: the error is listed under the reviewer, and that reviewer shows 0 requests. To see what the calling model sent
+instead of a call, read the session's file, `findings/<change>/run-<n>/sessions/<stage>-<position>-<reviewer>.json`: a
+session that did not pass keeps Pi's events in its `result.events` (the calling model's whole messages, the tool's start and
+end, the turn records; not the streamed updates, and cut at 200,000 characters: from the first event that does not fit
+nothing more is kept, so there are no gaps, and a closing `events_left_out` record counts what was cut). A session that
+passed keeps none.
 
 The report lists every finding of every review, whole: the file, lines and claim; what the verifiers made of it; and, when a
 classifier ran, the rubric entry, level and average probability it got. It counts the findings raised, before and after

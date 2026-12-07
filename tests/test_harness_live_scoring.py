@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for harness/live-tests/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the clean control.
+"""Tests for harness/live-tests/libs/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the clean control.
 
 No Docker, no LM Studio, no network, and no clone of the branch: the real key file is read as it is shipped, and findings are
 canned. The checks that a checkout has the branch's refs use a tiny temporary git repository with `harness-live-tests/*` tags.

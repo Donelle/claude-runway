@@ -11,7 +11,7 @@ pipeline config's rubric copies them, and only a classifier session is given the
 
 Nothing here says which bug a finding found. A finding's line range says where a model looked, not what it claimed, so matching by
 line gave a bug to any finding on nearby lines; which item a finding matches is for the
-rubric (and, later, a judge). What this module offers is the key itself, the `clean` flag of the control change (any finding on it is a false positive,
+rubric and for the judge (`orchestrator_judge.py`). What this module offers is the key itself, the `clean` flag of the control change (any finding on it is a false positive,
 which needs no judging).
 
 Standard library only, and it imports nothing else from `harness/`.

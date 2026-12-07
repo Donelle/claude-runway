@@ -29,7 +29,8 @@ WHAT IT HOLDS TO:
     the exception goes on, so no container is left running behind it.
 
 SAVED FILES, under `<findings folder>/<review key>/`: `sessions/<stage>-<position>-<reviewer>.json` (what was asked for,
-the whole result and the verdict on it) and `verifier-input.json` and `classifier-input.json` (each stage's input,
+the whole result and the verdict on it; the result of a session that did not pass also holds Pi's events, see
+`RunResult.events`) and `verifier-input.json` and `classifier-input.json` (each stage's input,
 supplied findings included).
 
 Standard library only, apart from the sibling libs.
@@ -577,6 +578,8 @@ class _Pipeline:
         saved = result
         if dataclasses.is_dataclass(result) and not isinstance(result, type):
             saved = dataclasses.asdict(result)
+            if verdict.status == combining.USABLE:
+                saved.pop("events", None)  # Pi's events are kept to explain a session that did not pass, not for one that did
         self._write(path, {
             "request": {
                 "review": request.review.key, "review_id": request.review.review_id, "stage": request.stage,

@@ -63,8 +63,10 @@ class SkillShape(unittest.TestCase):
         self.assertTrue(self.text.startswith("---\nname: cr-gh-run-harness\n"))
         self.assertRegex(self.text, r'(?m)^description: ".+"$')
 
-    def test_it_gives_the_four_commands_in_the_order_they_are_used(self):
-        self.assertEqual([arguments[0] for _line, arguments in self.commands], ["list", "precheck", "run", "stop"])
+    def test_it_gives_the_five_commands_in_the_order_they_are_used(self):
+        # `judge` comes last: it runs on a finished run, after the report has been given (step 8).
+        self.assertEqual([arguments[0] for _line, arguments in self.commands],
+                         ["list", "precheck", "run", "stop", "judge"])
 
     def test_each_command_is_one_the_orchestrator_accepts(self):
         parser = orchestrate.build_parser()
@@ -79,7 +81,7 @@ class SkillShape(unittest.TestCase):
     def test_every_command_resolves_the_interpreter_for_both_venv_layouts_in_its_own_block(self):
         # A variable set in an earlier block is empty by then, and the script would be run without the venv.
         blocks = [block for block in bash_blocks(self.text) if "$PYTHON" in block]
-        self.assertEqual(len(blocks), 4)
+        self.assertEqual(len(blocks), 5)
         for block in blocks:
             self.assertIn(RESOLVER_LINE, block, block)
             self.assertLess(block.index(RESOLVER_LINE), block.index(SCRIPT), block)
@@ -116,11 +118,28 @@ class SkillShape(unittest.TestCase):
 
     def test_the_monitor_ends_on_the_line_the_orchestrator_prints_last(self):
         self.assertIn(f'grep -c "^{orchestrate.RUN_ENDED} " "$F"', self.text)
-        [loop] = [block for block in bash_blocks(self.text) if "shown=0" in block]
+        [loop] = [block for block in bash_blocks(self.text) if "shown=0" in block and "^run ended " in block]
         # Whether it has ended is asked BEFORE the lines are counted, so that nothing written up to then is missed.
         self.assertLess(loop.index("ended=$(grep"), loop.index("total=$(wc"))
         self.assertIn("stop the monitor", self.text)
         self.assertIn("A line cut short ends in `...`", self.text)
+
+    def test_the_judge_monitor_ends_on_the_line_the_judge_command_prints_last(self):
+        # Like `run ended`, and not a line that the background task adds: nothing the skill waits for depends on that.
+        self.assertIn(f'grep -c "^{orchestrate.JUDGE_ENDED} " "$F"', self.text)
+        [loop] = [block for block in bash_blocks(self.text) if "shown=0" in block and f"^{orchestrate.JUDGE_ENDED} " in block]
+        self.assertLess(loop.index("ended=$(grep"), loop.index("total=$(wc"))
+        self.assertNotIn("exited with code", self.text)
+        self.assertIn("`timeout_ms` 1800000", self.text)
+
+    def test_the_judge_is_given_the_run_folders_name_and_never_a_path_that_bash_or_a_space_would_break(self):
+        self.assertIn("the run folder's NAME under `logs/`", self.text)
+        self.assertIn("never the whole path", self.text)
+        self.assertIn("loses its backslashes in bash", self.text)
+
+    def test_it_tells_what_a_stopped_judge_left_and_what_a_refused_argument_does_to_the_monitor(self):
+        self.assertIn("`3`: it was stopped (Ctrl+C); nothing was written and the model was unloaded", self.text)
+        self.assertIn("only an argument the command's parser refuses stops it before that", self.text)
 
     def test_it_warns_that_one_run_leaves_the_repeat_check_unmade(self):
         self.assertIn("this check will then not be made", self.text)

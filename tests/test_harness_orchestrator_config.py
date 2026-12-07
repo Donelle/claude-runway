@@ -672,6 +672,22 @@ class RepositoryFindingsTests(unittest.TestCase):
                     if stage == "classifier":
                         self.assertEqual(set(given.statuses), {"unchecked"})
 
+    def test_the_verifier_findings_hold_a_finding_in_the_file_of_every_bug_and_decoy_of_their_change(self):
+        given = self.files("verifier")
+        self.assertEqual(sorted(given), [tag.tag_id for tag in self.TAGS if not tag.clean])
+        for tag in self.TAGS:
+            if tag.clean:
+                continue
+            findings = list(given[tag.tag_id].findings)
+            # A fixture check, not a score (the key has no lines any more): each file the key names for the change has at least as
+            # many findings as the key has items in it, so a verifier is given something to judge for every entry of the key.
+            wanted: dict = {}
+            for item in (*tag.bugs, *tag.decoys):
+                wanted[item.file] = wanted.get(item.file, 0) + 1
+            for file, items in wanted.items():
+                with self.subTest(change=tag.tag_id, file=file):
+                    self.assertGreaterEqual(sum(1 for finding in findings if finding.file == file), items)
+
     def test_one_verifier_finding_is_expected_to_be_dropped(self):
         listed = json.loads((configs.FINDINGS / configs.EXPECTED_FILE).read_text(encoding="utf-8"))["verifier"]
         self.assertEqual({change: len(claims) for change, claims in listed.items()}, {"change-6": 1})

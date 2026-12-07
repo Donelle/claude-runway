@@ -44,7 +44,8 @@ from verifier_reviewer_lib import REJECTED  # noqa: E402
 
 JUDGE_JSON = "judge.json"
 JUDGE_MD = "judge.md"
-# One request. A judge model on a laptop answers two lines in seconds; this only ends one that is stuck.
+# The most one request may take when neither the config's `timeoutSeconds` nor `--timeout` says. A model that answers at once
+# needs a few seconds; one that thinks before it answers can take the whole limit, and one that loops is ended by it.
 REQUEST_TIMEOUT_SECONDS = 120
 # How much of a finding's text goes into the request, so that one very long claim cannot crowd out the key's items.
 _FIELD_CHARS = 700
@@ -230,8 +231,8 @@ def _level_of(match: Optional[str], tags: Sequence) -> Optional[str]:
 
 
 def compare(rows: Sequence, judgments: Sequence, tags: Sequence) -> list:
-    """Each row with its judgment and how they stand: `verdict` is agree, differ, no rubric answer (the finding never reached
-    the classifier) or not judged. `same_level` compares only the level (bug or decoy), the coarser reading. `lost` is true for
+    """Each row with its judgment and how they stand: `verdict` is agree, differ, no rubric answer (the finding was dropped
+    before the classifier, or the classifier could not answer it) or not judged. `same_level` compares only the level (bug or decoy), the coarser reading. `lost` is true for
     a finding the pipeline threw away before the classifier that the judge matches to a seeded item."""
     compared: list = []
     for row, judgment in zip(rows, judgments):
@@ -318,7 +319,8 @@ def render(result: Mapping) -> str:
              "and nothing of the rubric's answer.", "",
              "## Where the rubric and the judge stand",
              f"- {found['findings']} finding(s): {found['agree']} agree, {found['differ']} differ, {found['no_rubric_answer']} "
-             f"never reached the classifier (no rubric answer), {found['not_judged']} not judged.",
+             f"had no rubric answer (dropped before the classifier, or the classifier could not answer), "
+             f"{found['not_judged']} not judged.",
              f"- Bug or decoy, ignoring which one: the same level for {found['same_level']} of {found['with_both_answers']} "
              "finding(s) that have both answers.",
              f"- Thrown away before the classifier, yet matched to a seeded item by the judge: {found['lost_before_classifier']}."]
@@ -339,6 +341,19 @@ def render(result: Mapping) -> str:
                                         _cell(row["finding"].get("claim") or ""), _cell(row["outcome"], 40),
                                         _cell(_rubric_text(row), 60), _cell(_judge_with_reason(row), 240), row["verdict"]]) + " |")
     return "\n".join(lines) + "\n"
+
+
+def earlier_model(folder: Path) -> Optional[str]:
+    """The model of the judge result already in the run's folder, which `write` replaces: its name, `"unknown"` when there is
+    a file that cannot be read as a result, and None when there is no earlier result."""
+    path = Path(folder) / JUDGE_JSON
+    if not path.exists():
+        return None
+    try:
+        model = json.loads(path.read_text(encoding="utf-8"))["model"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "unknown"
+    return model if isinstance(model, str) and model else "unknown"
 
 
 def write(folder: Path, result: Mapping) -> tuple:

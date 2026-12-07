@@ -306,6 +306,7 @@ class CompleteRunTests(Base):
             self.assertEqual(spec.review_id, f"{folder.name}-change-6-r1")
             self.assertEqual(spec.lmstudio_url, pi_driver.container_url(fake.URL))
             self.assertEqual(spec.context_length, 16384)
+            self.assertTrue(spec.keep_events)  # so a session that fails can be explained
             self.assertEqual(len(spec.reviewers["reviewers"]), 1)
             self.assertFalse(spec.reviewers["reviewers"][0]["loadOnDemand"])
         self.assertIsNone(self.sessions.specs[0].findings_file)
@@ -925,6 +926,37 @@ class JudgeCommandTests(Base):
         self.assertIn("judged 2 finding(s)", self.text())
         self.assertIn("judge: ", self.text())
         self.assert_ran_cleanly()
+
+    def test_the_last_line_says_how_it_ended_whatever_happened_and_is_printed_once(self):
+        folder = self.full_run()
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.said[-1], "judge ended (exit 0)")
+        self.said.clear()
+        self.assertEqual(self.run_command("judge", "no-such-run", judge_asker=self.asker), 2)  # it could not start
+        self.assertEqual(self.said[-1], "judge ended (exit 2)")
+        self.said.clear()
+        with mock.patch.object(orchestrate.judging, "read_report", side_effect=RuntimeError("boom")), \
+                self.assertRaises(RuntimeError):
+            self.judge(folder)
+        self.assertEqual(self.said[-1], "judge ended on an unexpected error")
+        self.assertEqual(sum(line.startswith("judge ended ") for line in self.said), 1)
+
+    def test_a_run_prints_no_judge_line_and_the_other_commands_neither(self):
+        self.assertEqual(self.run_config(), 0, self.text())
+        for command in ("list", "precheck", "stop"):
+            self.run_command(command)
+        self.assertFalse(any(line.startswith("judge ended ") for line in self.said), self.text())
+
+    def test_a_second_judge_of_the_same_run_says_it_replaces_the_first_and_names_its_model(self):
+        folder = self.full_run(judge="seed-coder")
+        self.lm.sizes["seed-coder"] = fake.gib(6)
+        self.lm.sizes["other"] = fake.gib(6)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertNotIn("is replaced", self.text())  # nothing was there
+        self.said.clear()
+        self.assertEqual(self.judge(folder, "--judge-model", "other"), 0, self.text())
+        self.assertIn("earlier judge result (judged by seed-coder) is replaced", self.text())
+        self.assertEqual(self.judged(folder)["model"], "other")
 
     def test_the_run_can_be_named_by_its_folder_name_and_a_wrong_name_is_said(self):
         folder = self.full_run()

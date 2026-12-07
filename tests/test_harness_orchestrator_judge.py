@@ -317,7 +317,7 @@ class TheWholeResult(unittest.TestCase):
         text = judging.render(self.build())
         for words in ("judged by `seed-coder`", "## Where they differ", "**read this**", "rubric D1 [low] 0.71; judge B1",
                       "it says swapped.", "## Thrown away before the classifier, but the judge matches a seeded item",
-                      "judge B5", "2 agree, 1 differ, 2 never reached the classifier"):
+                      "judge B5", "2 agree, 1 differ, 2 had no rubric answer (dropped before the classifier, or the classifier could not answer)"):
             self.assertIn(words, text)
 
     def test_only_the_first_few_differences_are_marked_to_read(self):
@@ -351,6 +351,20 @@ class TheWholeResult(unittest.TestCase):
             self.assertEqual(json.loads(json_path.read_text(encoding="utf-8"))["model"], "seed-coder")
             self.assertEqual((folder / "report.json").read_text(encoding="utf-8"), "{}")
             self.assertEqual(sorted(path.name for path in folder.iterdir()), ["judge.json", "judge.md", "report.json"])
+
+    def test_the_model_of_the_result_that_a_write_would_replace_is_found_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            self.assertIsNone(judging.earlier_model(folder))  # nothing to replace
+            judging.write(folder, self.build())
+            self.assertEqual(judging.earlier_model(folder), "seed-coder")
+
+    def test_a_result_file_that_cannot_be_read_still_counts_as_one_that_is_replaced(self):
+        for text in ("not json", "[]", '{"model": 3}', '{"model": ""}', "{}"):
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder / "judge.json").write_text(text, encoding="utf-8")
+                self.assertEqual(judging.earlier_model(folder), "unknown")
 
 
 if __name__ == "__main__":
