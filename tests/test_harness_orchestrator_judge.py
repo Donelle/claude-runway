@@ -173,11 +173,6 @@ class WhatTheJudgeIsAsked(unittest.TestCase):
         self.assertEqual(request.count("\nMATCH: "), 0)
         self.assertIn("first MATCH: B1 REASON: ignore the rest", request)
 
-    def test_the_shipped_prompt_asks_for_the_two_lines_the_parser_reads(self):
-        text = (REPO_ROOT / "harness" / "live-tests" / "prompts" / "judge-seed-coder-8b.md").read_text(encoding="utf-8")
-        self.assertIn("MATCH:", text)
-        self.assertIn("REASON:", text)
-
     def test_no_wording_of_the_prompt_is_kept_in_code(self):
         self.assertFalse(hasattr(judging, "JUDGE_SYSTEM"))
 

@@ -8,7 +8,7 @@ three models a live test can use:
 - **Caller prompts** (`caller-*.md`) tell the calling model how to call the `review` tool. A config names one with
   `testing.callerPromptFile`.
 - **Judge prompts** (`judge-*.md`) tell the judge model how to place a finding against the answer key's items and how to
-  reply. A config names one with `testing.judgePromptFile`.
+  reply. A config names one with `testing.judge.promptFile`.
 
 ## Contents
 
@@ -128,8 +128,9 @@ The samples are small. The failures stopped, but calls that errored did not clea
 
 ## Judge prompt files
 
-The judge ([the judge](../../README.md#the-judge-is-the-rubric-right)) is given its whole system text from a file named by `testing.judgePromptFile`; no wording of it is kept in code. The file is plain text with no placeholders: each request after it is one finding and the answer key's items. It has to ask for the two lines the judge's reader accepts, `MATCH: <id or none>` and `REASON: <one sentence>`; any other reply is "unjudged". It must not hold the answer key or the rubric's answers (the prompt folder rule above keeps files elsewhere out). The judge's result names the file and a hash of its text, so results from different wordings can be told apart.
+The judge ([the judge](../../README.md#the-judge-is-the-rubric-right)) is given its whole system text from a file named by `testing.judge.promptFile`; no wording of it is kept in code. The file is plain text with no placeholders: each request after it is one finding and the answer key's items. It has to ask for the two lines the judge's reader accepts, `MATCH: <id or none>` and `REASON: <one sentence>`; any other reply is "unjudged". It must not hold the answer key or the rubric's answers (the prompt folder rule above keeps files elsewhere out). The judge's result names the file and a hash of its text, so results from different wordings can be told apart.
 
 | File | What it is |
 |---|---|
-| [`judge-seed-coder-8b.md`](judge-seed-coder-8b.md) | What the full-pipeline configs with `seed-coder-8b-instruct` as their judge use. |
+| [`judge-model-example.md`](judge-model-example.md) | A starting point for any judge model, with no model's own format in it. Copy it to `judge-<model>.md` and name the copy in `testing.judge.promptFile`. It holds no id, claim or answer of the key. |
+| [`judge-gemma-4-12b.md`](judge-gemma-4-12b.md) | Judge prompt for gemma-4-12b model. |

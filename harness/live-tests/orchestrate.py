@@ -26,7 +26,7 @@
   judge     after a full-pipeline run (reasoning and classifier stages): loads the judge model, has it place every finding
             the run's report lists against the answer key's bugs and decoys, and writes `judge.json` and `judge.md` in the
             run's folder, with the rubric's answer and the judge's side by side. The model is the config's
-            `testing.judgeModel`; `--judge-model` replaces it. A model that made the run is refused unless
+            `testing.judge.model`; `--judge-model` replaces it. A model that made the run is refused unless
             `--allow-same-model`. It unloads what it loaded. The run's own report is not changed.
 
 EXIT CODE of `run`: 0 complete; 1 incomplete (a failed check of a run with no reasoning stage included); 2 could not
@@ -69,7 +69,7 @@ import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMiss
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
 import plan_check  # noqa: E402  # pyright: ignore[reportMissingImports]
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
-from reasoning_reviewer_lib import split_diff  # noqa: E402
+from reasoning_reviewer_lib import output_limit_for, split_diff  # noqa: E402
 from runway_defaults import LMSTUDIO_URL  # noqa: E402
 from verifier_reviewer_lib import git_file_reader  # noqa: E402
 
@@ -85,21 +85,36 @@ def _print(line: str) -> None:
     print(line, flush=True)
 
 
-def make_judge_ask(setup_url: str, model: str, timeout: float) -> Callable:
+def make_judge_ask(setup_url: str, model: str, timeout: float, context_length: int, max_reply_tokens: int = 0) -> Callable:
     """The real `ask(system, content) -> text` of the judge: one request to `model` in LM Studio. A request that failed, or a
-    reply that was cut off at the token limit (such a reply is not an answer), raises `judging.AskFailed`."""
+    reply that was cut off at the limit (such a reply is not an answer), raises `judging.AskFailed`.
+
+    THE LIMIT is worked out for each request, as the reviewers' is (`reasoning_reviewer_lib.output_limit_for`): the room the
+    `context_length` has left after the request. A model that thinks before it answers spends most of a reply on thinking, and
+    LM Studio counts that against the limit, so a fixed number cuts off whichever finding it thinks longest about, while the
+    answer itself is two lines. `max_reply_tokens`, when not 0, replaces the computed limit."""
     import openai_lib  # imported here: only a judge needs the `openai` package
     from lmstudio_client import build_client
 
     client = build_client(setup_url, timeout=timeout)
 
     def ask(system: str, content: str) -> str:
-        text = openai_lib.complete(client, model, system, content, max_tokens=judging.MAX_REPLY_TOKENS)
+        limit = max_reply_tokens or output_limit_for(context_length, len(system) + len(content))
+        text = openai_lib.complete(client, model, system, content, max_tokens=limit)
         if text is None:
             kind, detail = openai_lib.take_failure()
+            if kind == "timeout":
+                # Said on its own: a model that loops while it thinks gets here, and the limit is a setting.
+                raise judging.AskFailed(f"the request ran past the {timeout:g}-second limit (the model may be looping while it "
+                                        "thinks; raise testing.judge.timeoutSeconds or pass --timeout)")
             raise judging.AskFailed(f"the request failed: {kind or 'unknown'}" + (f" ({reports.one_line(detail, 200)})" if detail else ""))
-        if openai_lib.take_cut_off():
-            raise judging.AskFailed(f"the reply ran into the {judging.MAX_REPLY_TOKENS}-token limit before it ended")
+        cut = openai_lib.take_cut_off()
+        if cut:
+            thinking = cut[1]
+            raise judging.AskFailed(
+                f"the reply ran into the {limit}-token limit before it ended"
+                + (f" ({thinking} of those tokens were thinking)" if thinking is not None else "")
+                + ("; raise testing.judge.maxReplyTokens" if max_reply_tokens else "; raise testing.judge.contextLength"))
         return text
 
     return ask
@@ -123,7 +138,8 @@ class Setup:
     run_command: Callable = memory.run_command  # `lms` and `nvidia-smi`
     process: Callable = subprocess.run  # `docker` and `git`
     session: Callable = pi_driver.run_session
-    judge_asker: Callable = make_judge_ask  # `(LM Studio URL, model, timeout)` -> the judge's `ask`
+    # `(LM Studio URL, model, timeout, context length, max reply tokens or 0)` -> the judge's `ask`
+    judge_asker: Callable = make_judge_ask
     checker: Optional[Callable] = None  # None: the model driver's own checks
     system: Optional[str] = None
     machine: Optional[str] = None
@@ -187,9 +203,9 @@ def command_list(setup: Setup) -> int:
             setup.out(f"    stages: {', '.join(test.stages)}; changes: {', '.join(test.changes)}; runs: {test.runs}; "
                       f"caller: {test.caller}"
                       + (f"; caller prompt: {test.caller_prompt_file}" if test.caller_prompt_file else "")
-                      + (f"; judge: {test.judge_model}" + (" (NOT DOWNLOADED: `judge` cannot use it)"
-                                                           if listed is not None and test.judge_model not in listed else "")
-                         if test.judge_model else ""))
+                      + (f"; judge: {test.judge.model}" + (" (NOT DOWNLOADED: `judge` cannot use it)"
+                                                           if listed is not None and test.judge.model not in listed else "")
+                         if test.judge.model else ""))
     setup.out(f"{runnable} of {len(found)} config(s) runnable")
     return EXIT_OK
 
@@ -484,22 +500,20 @@ def _run_folder(setup: Setup, given: str) -> Path:
     raise CannotRun(f"there is no run folder {given!r}: give its path, or its name under {setup.logs_dir}")
 
 
-def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow_same: bool, timeout: int) -> int:
+def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow_same: bool,
+                  timeout: Optional[int] = None) -> int:
     folder = _run_folder(setup, given)
     try:
         report = judging.read_report(folder)
     except judging.NotJudgeable as exc:
         raise CannotRun(str(exc)) from exc
-    model = judge_model or configs.judge_model(Path(report["run"]["config_path"]))
-    if not model:
-        raise CannotRun(f"no judge model: {report['run']['config']} has no testing.judgeModel (or its file {report['run']['config_path']} "
-                        "cannot be read). Add one to the config, or pass --judge-model")
-    prompt_file, prompt, why = configs.judge_prompt(Path(report["run"]["config_path"]))
+    settings, why = configs.judge_settings(Path(report["run"]["config_path"]))
     if why:
         raise CannotRun("; ".join(why))
-    if not prompt:
-        raise CannotRun(f"no judge prompt: {report['run']['config']} has no testing.judgePromptFile (or its file "
-                        f"{report['run']['config_path']} cannot be read). Add one to the config")
+    if not settings.prompt:
+        raise CannotRun(f"no judge settings: {report['run']['config']} has no testing.judge (or its file {report['run']['config_path']} "
+                        "cannot be read). Add one to the config: model, contextLength and promptFile")
+    model = judge_model or settings.model
     problem = judging.own_model_problem(model, report)
     if problem and not allow_same:
         raise CannotRun(problem)
@@ -512,11 +526,14 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
         loader = ModelLoader(setup.lmstudio_url, http=setup.http)
         setup.out(f"loading the judge model {model}")
         try:
-            loader.acquire(model, load_on_demand=True, context_length=judging.CONTEXT_LENGTH)
+            loader.acquire(model, load_on_demand=True, context_length=settings.context_length)
         except ModelLoadError as exc:
             raise CannotRun(f"the judge model could not be loaded: {exc}") from exc
         try:
-            result = judging.build(report, tags, model, setup.judge_asker(setup.lmstudio_url, model, timeout), prompt, prompt_file)
+            # The command line's, else the config's, else the command's own limit for one request.
+            seconds = timeout or settings.timeout_seconds or judging.REQUEST_TIMEOUT_SECONDS
+            asker = setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens)
+            result = judging.build(report, tags, model, asker, settings.prompt, settings.prompt_file)
         finally:
             # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
             try:
@@ -604,11 +621,12 @@ def build_parser() -> argparse.ArgumentParser:
     commands.add_parser("stop", help="stop the active run and wait for it")
     judge = commands.add_parser("judge", help="have a judge model place the findings of a finished full-pipeline run")
     judge.add_argument("run", help="the run's folder, or its name under logs/")
-    judge.add_argument("--judge-model", help="the judge model (default: the config's testing.judgeModel)")
+    judge.add_argument("--judge-model", help="the judge model (default: the config's testing.judge.model)")
     judge.add_argument("--allow-same-model", action="store_true",
                        help="let a model that made the run judge it (it would grade its own work)")
-    judge.add_argument("--timeout", type=_from_one, default=judging.REQUEST_TIMEOUT_SECONDS,
-                       help=f"seconds one request may take (default {judging.REQUEST_TIMEOUT_SECONDS})")
+    judge.add_argument("--timeout", type=_from_one,
+                       help="seconds one request may take (default: the config's testing.judge.timeoutSeconds, else "
+                            f"{judging.REQUEST_TIMEOUT_SECONDS})")
     return parser
 
 

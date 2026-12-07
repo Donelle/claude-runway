@@ -3,9 +3,12 @@
 The rubric is answered by a small local classifier (a yes/no question for each finding and entry, averaged over classifiers).
 Nothing checks it. The judge is a second model that reads the same findings and says which seeded item of the answer key
 each one states (B1-B7 bugs, D1-D4 decoys), or none, so that a person can see where the two disagree. It is the harness's
-own tool: it is not part of a review, and the review tool never sees it. Its MODEL is `testing.judgeModel` of the run's config
-(or `--judge-model`), as `callerModel` is, because each machine and format has models of its own. Its PROMPT is the file named by
-`testing.judgePromptFile`, as the caller's is by `callerPromptFile`: no wording is kept in code.
+own tool: it is not part of a review, and the review tool never sees it. How it runs is `testing.judge` of the run's config,
+as `callerModel` is, because each machine and format has models of its own: its `model` (`--judge-model` replaces it), the
+`contextLength` it is loaded with and its prompt, the file `promptFile`, as the caller's is `callerPromptFile`: no wording is
+kept in code. A reply's token limit is the room the context has left after the request, worked out for each one (a model that
+thinks first spends most of its reply thinking, which counts against the limit; a fixed number left the longest thinker
+"unjudged"); `maxReplyTokens`, optional, replaces it.
 
 WHAT IT READS: every finding the run's report lists for each review, not only the classified ones. A finding that grounding
 dropped (its quote is not in the file) or that the verifiers rejected never reaches the classifier, so the rubric has no
@@ -41,10 +44,6 @@ from verifier_reviewer_lib import REJECTED  # noqa: E402
 
 JUDGE_JSON = "judge.json"
 JUDGE_MD = "judge.md"
-# How many tokens a reply may take: two short lines. A model that thinks first runs into this and is "unjudged".
-MAX_REPLY_TOKENS = 300
-# The context the judge model is loaded with when it is not loaded already: the key's items and one finding are about 2000 tokens.
-CONTEXT_LENGTH = 8192
 # One request. A judge model on a laptop answers two lines in seconds; this only ends one that is stuck.
 REQUEST_TIMEOUT_SECONDS = 120
 # How much of a finding's text goes into the request, so that one very long claim cannot crowd out the key's items.
@@ -265,7 +264,7 @@ def own_model_problem(model: str, report: Mapping) -> Optional[str]:
     used = {row["model"] for row in report["reviewers"]} | {report["run"]["caller"]}
     if model in used:
         return (f"{model} is one of the models that made this run ({', '.join(sorted(used))}), so it would grade its own "
-                "work. Name another in the config's testing.judgeModel or with --judge-model, or pass --allow-same-model")
+                "work. Name another in the config's testing.judge.model or with --judge-model, or pass --allow-same-model")
     return None
 
 

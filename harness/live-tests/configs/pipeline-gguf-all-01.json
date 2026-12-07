@@ -119,7 +119,11 @@
     "runs": 1,
     "callerModel": "google/gemma-4-12b",
     "callerPromptFile": "../prompts/caller-gemma-4-12b.md",
-    "judgeModel": "seed-coder-8b-instruct",
-    "judgePromptFile": "../prompts/judge-seed-coder-8b.md"
+    "judge": {
+      "model": "seed-coder-8b-reasoning",
+      "contextLength": 8192,
+      "timeoutSeconds": 90,
+      "promptFile": "../prompts/judge-seed-coder-8b-reasoning.md"
+    }
   }
 }

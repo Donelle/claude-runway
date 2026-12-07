@@ -869,9 +869,12 @@ class JudgeCommandTests(Base):
         super().setUp()
         self.lm.sizes["judge"] = fake.gib(6)
         self.asked: list = []
+        self.limits: list = []  # `(context length, max reply tokens or 0)` each asker was made with
         self.replies: dict = {}  # a claim's words -> the reply; anything else is "none"
 
-    def asker(self, url, model, timeout):
+    def asker(self, url, model, timeout, context_length, max_reply_tokens):
+        self.limits.append((context_length, max_reply_tokens))
+
         def ask(system, content):
             self.asked.append((model, timeout, content))
             for words, reply in self.replies.items():
@@ -880,13 +883,17 @@ class JudgeCommandTests(Base):
             return "MATCH: none\nREASON: nothing like it"
         return ask
 
-    def full_run(self, judge="judge", stages=("reasoning", "verifier", "classifier"), prompt="the judge prompt\n"):
-        testing: dict = {"judgeModel": judge} if judge else {}
-        if prompt:
-            (self.root / "prompts").mkdir(exist_ok=True)
-            (self.root / "prompts" / "judge.md").write_text(prompt, encoding="utf-8")
-            testing["judgePromptFile"] = "../prompts/judge.md"
-        self.config("three", testing=testing or None, stages=stages)
+    def judge_node(self, model="judge", prompt="the judge prompt\n", **over):
+        """A complete `testing.judge`, with its prompt file written."""
+        (self.root / "prompts").mkdir(exist_ok=True)
+        (self.root / "prompts" / "judge.md").write_text(prompt, encoding="utf-8")
+        node = {"model": model, "contextLength": CONTEXT, "promptFile": "../prompts/judge.md"}
+        node.update(over)
+        return node
+
+    def full_run(self, judge="judge", stages=("reasoning", "verifier", "classifier"), prompt="the judge prompt\n", **over):
+        testing = {"judge": self.judge_node(judge, prompt, **over)} if judge else None
+        self.config("three", testing=testing, stages=stages)
         self.assertEqual(self.run_config(), 0, self.text())
         self.said.clear()
         return self.run_folder()
@@ -904,7 +911,8 @@ class JudgeCommandTests(Base):
         self.assertEqual(self.judge(folder), 0, self.text())
         self.assertEqual([(model, content.count("Claim: ")) for model, _timeout, content in self.asked],
                          [("judge", 1)] * 2)
-        self.assertIn(("load", "judge", judging_context()), self.lm.history)
+        self.assertIn(("load", "judge", CONTEXT), self.lm.history)  # the config's contextLength
+        self.assertEqual(self.limits, [(CONTEXT, 0)])  # and no maxReplyTokens: each reply's limit is worked out
         self.assertEqual(self.lm.history[-1], ("unload", "judge"))
         self.assertEqual(self.lm.loaded_ids(), set())
         result = self.judged(folder)
@@ -935,7 +943,7 @@ class JudgeCommandTests(Base):
     def test_the_model_is_given_the_prompt_file_as_its_system_text_and_the_result_names_the_file(self):
         systems: list = []
 
-        def asker(url, model, timeout):
+        def asker(url, model, timeout, context_length, max_reply_tokens):
             return lambda system, content: systems.append(system) or "MATCH: none\nREASON: x"
         folder = self.full_run(prompt="Reply with MATCH and REASON.\n")
         self.assertEqual(self.run_command("judge", str(folder), judge_asker=asker), 0, self.text())
@@ -943,19 +951,96 @@ class JudgeCommandTests(Base):
         self.assertEqual(self.judged(folder)["prompt"]["file"], "../prompts/judge.md")
         self.assertIn("`../prompts/judge.md` (sha256 ", (folder / "judge.md").read_text(encoding="utf-8"))
 
-    def test_a_config_with_no_judge_prompt_file_is_refused_and_nothing_is_loaded(self):
-        folder = self.full_run(prompt="")
-        self.assertEqual(self.judge(folder), 2)
-        self.assertIn("no judge prompt", self.text())
-        self.assertNotIn(("load", "judge", judging_context()), self.lm.history)
-        self.assertFalse((folder / "judge.json").exists())
-
-    def test_a_config_with_no_judge_model_and_no_flag_is_refused_and_nothing_is_loaded(self):
+    def test_a_config_with_no_judge_is_refused_even_with_a_model_on_the_command_line_and_nothing_is_loaded(self):
         folder = self.full_run(judge=None)
-        self.assertEqual(self.judge(folder), 2)
-        self.assertIn("no judge model", self.text())
-        self.assertNotIn(("load", "judge", judging_context()), self.lm.history)
-        self.assertFalse((folder / "judge.json").exists())
+        for argv in ((), ("--judge-model", "judge")):
+            with self.subTest(argv=argv):
+                self.said.clear()
+                self.assertEqual(self.judge(folder, *argv), 2)
+                self.assertIn("no judge settings", self.text())
+                self.assertNotIn(("load", "judge", CONTEXT), self.lm.history)
+                self.assertFalse((folder / "judge.json").exists())
+
+    def test_each_configs_own_numbers_are_used(self):
+        folder = self.full_run(contextLength=3000, maxReplyTokens=REPLY_TOKENS)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertIn(("load", "judge", 3000), self.lm.history)
+        self.assertEqual(self.limits, [(3000, REPLY_TOKENS)])
+
+    def test_the_time_one_request_may_take_is_the_command_lines_else_the_configs_else_the_commands_own(self):
+        import shutil
+        default = orchestrate.judging.REQUEST_TIMEOUT_SECONDS
+        # `(timeoutSeconds in the config, --timeout, the seconds a request is given)`. `full_run` wants one run folder.
+        for config_says, line_says, expected in ((None, None, default), (90, None, 90), (90, 30, 30), (None, 30, 30)):
+            with self.subTest(config=config_says, command_line=line_says):
+                self.asked.clear()
+                folder = self.full_run(**({"timeoutSeconds": config_says} if config_says else {}))
+                self.assertEqual(self.judge(folder, *(("--timeout", str(line_says)) if line_says else ())), 0, self.text())
+                self.assertEqual({timeout for _model, timeout, _content in self.asked}, {expected})
+                shutil.rmtree(folder)
+
+    def test_a_request_that_ran_out_of_time_says_the_limit_and_which_settings_change_it(self):
+        import openai_lib
+        with mock.patch.object(openai_lib, "complete", mock.Mock(return_value=None)), \
+                mock.patch.object(openai_lib, "take_failure", return_value=("timeout", "read timed out")):
+            ask = orchestrate.make_judge_ask("http://x", "judge", 90, 8192)
+            with self.assertRaises(orchestrate.judging.AskFailed) as caught:
+                ask("system", "content")
+        self.assertIn("90-second limit", str(caught.exception))
+        self.assertIn("testing.judge.timeoutSeconds", str(caught.exception))
+        self.assertIn("--timeout", str(caught.exception))
+
+    def test_a_reply_limit_is_the_rooms_the_context_has_left_so_that_a_thinking_model_is_not_cut_off_early(self):
+        import openai_lib
+        from reasoning_reviewer_lib import output_limit_for
+        context, system, content = 8192, "s" * 700, "c" * 2300
+        done = mock.Mock(return_value="MATCH: none\nREASON: x")
+        with mock.patch.object(openai_lib, "complete", done), mock.patch.object(openai_lib, "take_cut_off", return_value=None):
+            orchestrate.make_judge_ask("http://x", "judge", 5, context)(system, content)
+        limit = done.call_args.kwargs["max_tokens"]
+        self.assertEqual(limit, output_limit_for(context, len(system) + len(content)))
+        # A thinking model spent about 3000 tokens on one finding: that must fit, with the room the request leaves to spare.
+        self.assertGreater(limit, 3000)
+        self.assertLessEqual(limit, context)
+
+    def test_the_limit_follows_each_request_and_never_falls_under_a_quarter_of_the_context(self):
+        import openai_lib
+        done = mock.Mock(return_value="MATCH: none\nREASON: x")
+        with mock.patch.object(openai_lib, "complete", done), mock.patch.object(openai_lib, "take_cut_off", return_value=None):
+            ask = orchestrate.make_judge_ask("http://x", "judge", 5, 4096)
+            ask("s", "c" * 400)
+            ask("s", "c" * 4000)
+            ask("s", "c" * 100000)  # more than the context holds
+        short, long, huge = (call.kwargs["max_tokens"] for call in done.call_args_list)
+        self.assertGreater(short, long)
+        self.assertEqual(huge, 4096 // 4)
+
+    def test_a_reply_cut_off_at_the_limit_is_unjudged_and_the_message_says_how_much_was_thinking_and_what_to_raise(self):
+        import openai_lib
+        cut = mock.Mock(return_value="MATCH: B7\nREASON: partial")
+        with mock.patch.object(openai_lib, "complete", cut), \
+                mock.patch.object(openai_lib, "take_cut_off", return_value=(7000, 6990)):
+            ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192)
+            with self.assertRaises(orchestrate.judging.AskFailed) as caught:
+                ask("system", "content")
+        limit = cut.call_args.kwargs["max_tokens"]
+        self.assertIn(f"{limit}-token limit", str(caught.exception))
+        self.assertIn("6990 of those tokens were thinking", str(caught.exception))
+        self.assertIn("testing.judge.contextLength", str(caught.exception))
+        self.assertNotIn("maxReplyTokens", str(caught.exception))
+
+    def test_a_maxreplytokens_in_the_config_replaces_the_limit_and_the_message_names_it(self):
+        import openai_lib
+        cut = mock.Mock(return_value="MATCH: B7\nREASON: partial")
+        with mock.patch.object(openai_lib, "complete", cut), \
+                mock.patch.object(openai_lib, "take_cut_off", return_value=(900, None)):
+            ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192, 900)
+            with self.assertRaises(orchestrate.judging.AskFailed) as caught:
+                ask("system", "content")
+        self.assertEqual(cut.call_args.kwargs["max_tokens"], 900)
+        self.assertIn("900-token limit", str(caught.exception))
+        self.assertIn("testing.judge.maxReplyTokens", str(caught.exception))
+        self.assertNotIn("thinking", str(caught.exception))
 
     def test_a_model_that_made_the_run_is_refused_unless_it_is_allowed(self):
         folder = self.full_run()
@@ -995,7 +1080,7 @@ class JudgeCommandTests(Base):
     def test_ctrl_c_during_the_step_stops_it_and_unloads_the_model(self):
         folder = self.full_run()
 
-        def interrupted(url, model, timeout):
+        def interrupted(url, model, timeout, context_length, max_reply_tokens):
             def ask(system, content):
                 raise KeyboardInterrupt
             return ask
@@ -1011,17 +1096,16 @@ class JudgeCommandTests(Base):
         self.assertIn("could not be loaded", self.text())
 
     def test_list_shows_each_configs_judge_model_and_warns_when_it_is_not_downloaded(self):
-        self.config("three", testing={"judgeModel": "judge"})
-        self.config("gone", testing={"judgeModel": "not-here"})
+        self.config("three", testing={"judge": self.judge_node("judge")})
+        self.config("gone", testing={"judge": self.judge_node("not-here")})
         self.assertEqual(self.run_command("list"), 0)
         text = self.text()
         self.assertIn("judge: judge\n", text + "\n")
         self.assertIn("judge: not-here (NOT DOWNLOADED", text)
 
 
-def judging_context():
-    import orchestrator_judge
-    return orchestrator_judge.CONTEXT_LENGTH
+CONTEXT = 4096  # what the judge tests' configs give as `testing.judge.contextLength`
+REPLY_TOKENS = 777  # what a test gives as `testing.judge.maxReplyTokens`, which the configs of these tests leave out
 
 
 class WhatAContainerCanSeeTests(Base):
