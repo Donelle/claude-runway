@@ -265,10 +265,15 @@ class SetBesideTheRubric(unittest.TestCase):
 
 
 class TheJudgeMustNotGradeItsOwnWork(unittest.TestCase):
-    def test_a_model_that_made_the_run_is_refused_whichever_role_it_had(self):
-        for model in ("reasoner", "classifier-model", "caller-model"):
+    def test_a_reviewers_model_is_refused_whichever_stage_it_had(self):
+        for model in ("reasoner", "classifier-model"):
             with self.subTest(model=model):
                 self.assertIn("grade its own work", judging.own_model_problem(model, a_report()))
+
+    def test_the_calling_model_may_judge_because_it_only_sends_the_call_and_writes_no_finding(self):
+        self.assertEqual(a_report()["run"]["caller"], "caller-model")
+        self.assertIsNone(judging.own_model_problem("caller-model", a_report()))
+        self.assertNotIn("caller-model", judging.own_model_problem("reasoner", a_report()))
 
     def test_another_model_is_fine(self):
         self.assertIsNone(judging.own_model_problem("seed-coder", a_report()))

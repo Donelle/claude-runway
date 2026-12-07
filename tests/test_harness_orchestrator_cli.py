@@ -1083,6 +1083,18 @@ class JudgeCommandTests(Base):
         self.assertEqual(self.judge(folder, "--judge-model", "llama", "--allow-same-model"), 0, self.text())
         self.assertEqual({model for model, _t, _c in self.asked}, {"llama"})
 
+    def test_the_calling_model_is_not_refused_as_judge_because_it_writes_no_finding(self):
+        self.lm.sizes["caller-only"] = fake.gib(6)
+        testing = {"callerModel": "caller-only", "judge": self.judge_node("caller-only")}
+        self.config("three", testing=testing, stages=("reasoning", "verifier", "classifier"))
+        self.assertEqual(self.run_config(), 0, self.text())
+        folder = self.run_folder()
+        self.assertEqual(json.loads((folder / "report.json").read_text(encoding="utf-8"))["run"]["caller"], "caller-only")
+        self.said.clear()
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertNotIn("grade its own work", self.text())
+        self.assertEqual({model for model, _t, _c in self.asked}, {"caller-only"})
+
     def test_a_model_that_is_not_downloaded_is_said_and_nothing_is_asked(self):
         folder = self.full_run(judge="not-here")
         self.assertEqual(self.judge(folder), 2)

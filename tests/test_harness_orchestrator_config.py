@@ -599,7 +599,7 @@ class RepositoryConfigTests(unittest.TestCase):
 
 
 class RepositoryJudgeModelTests(unittest.TestCase):
-    def test_a_full_pipeline_config_names_a_judge_that_is_none_of_its_own_models(self):
+    def test_a_full_pipeline_config_names_a_judge_that_is_none_of_its_reviewers_models(self):
         full = [path for path in configs.discover() if path.stem.startswith("pipeline-") and path.stem.endswith("-all-01")]
         self.assertEqual(sorted(path.stem for path in full), ["pipeline-gguf-all-01", "pipeline-mlx-all-01"])
         for path in full:
@@ -612,7 +612,8 @@ class RepositoryJudgeModelTests(unittest.TestCase):
                 self.assertEqual(test.judge.max_reply_tokens, 0)
                 self.assertIn("MATCH:", test.judge.prompt)  # the prompt the config names, whatever its file is called
                 self.assertIn("REASON:", test.judge.prompt)
-                own = {model for stage in test.demand().stages for _name, model in stage.reviewers} | {test.caller}
+                # The calling model is left out on purpose: it only sends the call to the review tool and writes no finding.
+                own = {model for stage in test.demand().stages for _name, model in stage.reviewers}
                 self.assertNotIn(test.judge.model, own)
 
 

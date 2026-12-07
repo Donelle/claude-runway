@@ -26,8 +26,8 @@
   judge     after a full-pipeline run (reasoning and classifier stages): loads the judge model, has it place every finding
             the run's report lists against the answer key's bugs and decoys, and writes `judge.json` and `judge.md` in the
             run's folder, with the rubric's answer and the judge's side by side. The model is the config's
-            `testing.judge.model`; `--judge-model` replaces it. A model that made the run is refused unless
-            `--allow-same-model`. It unloads what it loaded. The run's own report is not changed. A judge result already
+            `testing.judge.model`; `--judge-model` replaces it. A model that is one of the run's reviewers is
+            refused unless `--allow-same-model` (the calling model is not: it writes no finding). It unloads what it loaded. The run's own report is not changed. A judge result already
             in the folder is replaced, and a line says which model made it. Ctrl+C stops it: nothing is written and the
             model is unloaded. HOWEVER IT ENDS, its last line starts `judge ended`, which is what a watcher of the output
             waits for (an argument the parser refuses stops it before that).
@@ -630,7 +630,7 @@ def build_parser() -> argparse.ArgumentParser:
     judge.add_argument("run", help="the run's folder, or its name under logs/")
     judge.add_argument("--judge-model", help="the judge model (default: the config's testing.judge.model)")
     judge.add_argument("--allow-same-model", action="store_true",
-                       help="let a model that made the run judge it (it would grade its own work)")
+                       help="let one of the run's reviewers' models judge it (it would grade its own work)")
     judge.add_argument("--timeout", type=_from_one,
                        help="seconds one request may take (default: the config's testing.judge.timeoutSeconds, else "
                             f"{judging.REQUEST_TIMEOUT_SECONDS})")

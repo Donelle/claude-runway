@@ -260,11 +260,12 @@ def counts(compared: Sequence) -> dict:
 
 
 def own_model_problem(model: str, report: Mapping) -> Optional[str]:
-    """Why `model` should not judge this run: it is one of the models that made it, so it would grade its own work. None when
-    it is not."""
-    used = {row["model"] for row in report["reviewers"]} | {report["run"]["caller"]}
+    """Why `model` should not judge this run: it is one of the reviewers' models (reasoning, verifier, classifier), which wrote
+    or checked the findings and gave the rubric's answer, so it would grade its own work. None when it is not. The calling model
+    is not one of them: it only sends the call to the review tool and writes none of the findings, so it may judge."""
+    used = {row["model"] for row in report["reviewers"]}
     if model in used:
-        return (f"{model} is one of the models that made this run ({', '.join(sorted(used))}), so it would grade its own "
+        return (f"{model} is one of the reviewers' models of this run ({', '.join(sorted(used))}), so it would grade its own "
                 "work. Name another in the config's testing.judge.model or with --judge-model, or pass --allow-same-model")
     return None
 

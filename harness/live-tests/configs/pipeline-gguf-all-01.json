@@ -120,10 +120,10 @@
     "callerModel": "google/gemma-4-12b",
     "callerPromptFile": "../prompts/caller-gemma-4-12b.md",
     "judge": {
-      "model": "seed-coder-8b-reasoning",
+      "model": "google/gemma-4-12b",
       "contextLength": 8192,
       "timeoutSeconds": 90,
-      "promptFile": "../prompts/judge-seed-coder-8b-reasoning.md"
+      "promptFile": "../prompts/judge-gemma-4-12b.md"
     }
   }
 }
