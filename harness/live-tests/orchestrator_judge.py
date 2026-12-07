@@ -113,8 +113,8 @@ def findings_of(report: Mapping) -> list:
         if result is None:
             continue
 
-        def row(finding: Mapping, outcome: str, rubric: Optional[dict] = None, note: str = "") -> dict:
-            return {"review": item["key"], "change": item["change"], "finding": dict(finding), "outcome": outcome,
+        def row(finding: Mapping, outcome: str, rubric: Optional[dict] = None, note: str = "", *, of: Mapping = item) -> dict:
+            return {"review": of["key"], "change": of["change"], "finding": dict(finding), "outcome": outcome,
                     "rubric": rubric, "note": note}
 
         classified = result["classification"]
@@ -254,7 +254,7 @@ def compare(rows: Sequence, judgments: Sequence, tags: Sequence) -> list:
     before the classifier, or the classifier could not answer it) or not judged. `same_level` compares only the level (bug or decoy), the coarser reading. `lost` is true for
     a finding the pipeline threw away before the classifier that the judge matches to a seeded item."""
     compared: list = []
-    for row, judgment in zip(rows, judgments):
+    for row, judgment in zip(rows, judgments, strict=True):
         match = judgment.get("match")
         rubric = row["rubric"]
         if judgment["status"] != "judged":
