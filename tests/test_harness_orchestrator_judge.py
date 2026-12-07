@@ -142,6 +142,19 @@ class TheReport(unittest.TestCase):
             with self.subTest(folder=folder.name), self.assertRaises(judging.NotJudgeable):
                 judging.read_report(folder)
 
+    def test_stages_that_are_not_a_list_of_names_and_a_report_with_no_config_path_are_not_judgeable_either(self):
+        for stages in (None, 5, "reasoning classifier", ["reasoning", 3]):
+            report = a_report()
+            report["run"]["stages"] = stages  # a_report makes a list of whatever it is given
+            with self.subTest(stages=stages), self.assertRaises(judging.NotJudgeable) as caught:
+                judging.read_report(self.folder(report))
+            self.assertIn("run.stages", str(caught.exception))
+        report = a_report()
+        del report["run"]["config_path"]
+        with self.assertRaises(judging.NotJudgeable) as caught:
+            judging.read_report(self.folder(report))
+        self.assertIn("config_path", str(caught.exception))
+
     def test_a_run_without_a_reasoning_or_a_classifier_stage_is_refused_and_says_which(self):
         for stages, said in ((("classifier",), "reasoning"), (("reasoning", "verifier"), "classifier")):
             with self.subTest(stages=stages), self.assertRaises(judging.NotJudgeable) as caught:

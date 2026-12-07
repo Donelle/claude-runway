@@ -91,7 +91,10 @@ def read_report(folder: Path) -> dict:
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
         stages = report["run"]["stages"]
-        _ = (report["reviews"], report["reviewers"], report["run"]["caller"], report["run"]["folder"], report["run"]["config"])
+        if not isinstance(stages, list) or not all(isinstance(stage, str) for stage in stages):
+            raise TypeError(f"run.stages is {stages!r}, not a list of stage names")
+        _ = (report["reviews"], report["reviewers"], report["run"]["caller"], report["run"]["folder"], report["run"]["config"],
+             report["run"]["config_path"])
     except FileNotFoundError:
         raise NotJudgeable(f"{path} is not there: the run has no report (was it stopped before the report was made?)") from None
     except (OSError, ValueError, KeyError, TypeError) as exc:
