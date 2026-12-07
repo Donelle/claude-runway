@@ -21,22 +21,23 @@
             LM Studio and nothing else, and creates nothing. `--timeout` is the limit of one session, in seconds. Ctrl+C
             stops the run. HOWEVER IT ENDS, its last line starts `run ended`, which is what a watcher of the output waits for
             (an argument the parser refuses stops it before that).
-  stop      asks the active run to stop, waits for it, and says what it unloaded and what may be left. It asks only the
-            run it finds first, and names any other it then sees.
+  stop      asks the active run (or the judge of one) to stop, waits for it, and says what it unloaded and what may be
+            left. It asks only the one it finds first, and names any other it then sees. A judge stops between two
+            findings (a request already sent is waited for), writes nothing and unloads its model.
   judge     after a full-pipeline run (reasoning and classifier stages): loads the judge model, has it place every finding
-            the run's report lists against the answer key's bugs and decoys, and writes `judge.json` and `judge.md` in the
+            the run's report lists against the bugs and decoys of the change it was made on, and writes `judge.json` and `judge.md` in the
             run's folder, with the rubric's answer and the judge's side by side. The model is the config's
             `testing.judge.model`; `--judge-model` replaces it. A model that is one of the run's reviewers is
             refused unless `--allow-same-model` (the calling model is not: it writes no finding). It unloads what it loaded. The run's own report is not changed. A judge result already
-            in the folder is replaced, and a line says which model made it. Ctrl+C stops it: nothing is written and the
-            model is unloaded. HOWEVER IT ENDS, its last line starts `judge ended`, which is what a watcher of the output
+            in the folder is replaced, and a line says which model made it. Ctrl+C or `stop` stops it: nothing is
+            written and the model is unloaded. HOWEVER IT ENDS, its last line starts `judge ended`, which is what a watcher of the output
             waits for (an argument the parser refuses stops it before that).
 
 EXIT CODE of `run`: 0 complete; 1 incomplete (a failed check of a run with no reasoning stage included); 2 could not
 start (nothing ran); 3 stopped. `list` gives 0 when it could list. `precheck` gives 0 when a run could start, else 2.
 `judge` gives 0 when every finding was judged, 1 when some could not be, 2 when it could not start, 3 when it was stopped.
 `stop` gives 0 when no run is active or the stopped one ended with nothing left, else 1; 2 means it could not do its
-job.
+job. For a judge it gives 0 once the judge has ended (the judge's own output says whether its model was unloaded).
 
 A development tool, not product code; `tests/test_harness_orchestrator_cli.py` covers it with fakes. See
 `harness/orchestrator/README.md`.
@@ -524,27 +525,37 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
     tags = scoring.load_answer_key(setup.answer_key)
     if not judging.findings_of(report):
         raise CannotRun("the run's report lists no finding, so there is nothing to judge")
-    with control.MachineLock(setup.lock_path):  # no run is active, so none is using the memory or the models
-        if model not in setup.listed():
-            raise CannotRun(f"the judge model {model} is not downloaded (LM Studio does not list it)")
-        loader = ModelLoader(setup.lmstudio_url, http=setup.http)
-        setup.out(f"loading the judge model {model}")
-        try:
-            loader.acquire(model, load_on_demand=True, context_length=settings.context_length)
-        except ModelLoadError as exc:
-            raise CannotRun(f"the judge model could not be loaded: {exc}") from exc
-        try:
-            # The command line's, else the config's, else the command's own limit for one request.
-            seconds = timeout or settings.timeout_seconds or judging.REQUEST_TIMEOUT_SECONDS
-            asker = setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens)
-            result = judging.build(report, tags, model, asker, settings.prompt, settings.prompt_file)
-        finally:
-            # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
+    try:
+        with control.MachineLock(setup.lock_path) as lock:  # no run is active, so none is using the memory or the models
+            # Named, so that `stop` can ask it to stop. A request left in the folder (by a stopped run, or an earlier judge)
+            # is cleared first, or it would stop this one at once.
+            control.clear_stop_request(folder)
+            lock.name_run(folder, control.JUDGE_KIND)
+            if model not in setup.listed():
+                raise CannotRun(f"the judge model {model} is not downloaded (LM Studio does not list it)")
+            loader = ModelLoader(setup.lmstudio_url, http=setup.http)
+            setup.out(f"loading the judge model {model}. `stop` or Ctrl+C ends it")
             try:
-                if loader.release(model):
-                    setup.out(f"unloaded {model}")
+                loader.acquire(model, load_on_demand=True, context_length=settings.context_length)
             except ModelLoadError as exc:
-                setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(exc, 600)}")
+                raise CannotRun(f"the judge model could not be loaded: {exc}") from exc
+            try:
+                # The command line's, else the config's, else the command's own limit for one request.
+                seconds = timeout or settings.timeout_seconds or judging.REQUEST_TIMEOUT_SECONDS
+                asker = setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens)
+                result = judging.build(report, tags, model, asker, settings.prompt, settings.prompt_file,
+                                       stop=lambda: control.stop_requested(folder))
+            finally:
+                # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
+                try:
+                    if loader.release(model):
+                        setup.out(f"unloaded {model}")
+                except ModelLoadError as exc:
+                    setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(exc, 600)}")
+                control.clear_stop_request(folder)
+    except judging.Stopped:
+        setup.out("the judge was asked to stop: nothing was written")
+        return EXIT_STOPPED
     earlier = judging.earlier_model(folder)
     if earlier is not None:
         setup.out(f"this run's earlier judge result (judged by {earlier}) is replaced: judge.json and judge.md hold only the latest")
@@ -570,6 +581,14 @@ def command_stop(setup: Setup) -> int:
         setup.out("a precheck is under way (or a run that is still in its own): nothing was asked to stop. "
                   "Run `stop` again once the run has started")
         return EXIT_NOT_CLEAN
+    if found.kind == control.JUDGE_KIND:
+        # The judge of a run that had ended: that run's state says nothing about it, and it starts no container. It unloads its
+        # own model before it lets the lock go, and says in its own output if that failed (`MAY BE LEFT LOADED`).
+        setup.out(f"the judge of {found.folder} ended. Its own output says whether it unloaded its model")
+        if found.another is not None:
+            setup.out(f"another run holds the lock now ({found.another}): it was NOT asked to stop. Run `stop` again to stop it")
+            return EXIT_NOT_CLEAN
+        return EXIT_OK
     state = found.state or {}
     clean = control.is_final(found.state)
     if clean:

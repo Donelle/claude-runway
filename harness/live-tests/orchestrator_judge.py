@@ -71,6 +71,10 @@ class NotJudgeable(Exception):
     """A run that cannot be judged; the message says why."""
 
 
+class Stopped(Exception):
+    """The judge was asked to stop (`stop`) between two findings; nothing is kept of what it had judged."""
+
+
 class AskFailed(Exception):
     """The model call failed or gave nothing usable; the message says why."""
 
@@ -161,11 +165,12 @@ def key_text(tags: Sequence) -> str:
     return "\n".join(lines)
 
 
-def build_request(row: Mapping, tags: Sequence) -> str:
-    """What the judge is asked for one finding: the key's items and the finding. It holds nothing from the rubric's answer."""
+def build_request(row: Mapping, tag) -> str:
+    """What the judge is asked for one finding: the items of the change it was made on (`tag`) and the finding. It holds
+    nothing from the rubric's answer."""
     finding = row["finding"]
     shown = {name: reports.one_line(finding.get(name) or "", _FIELD_CHARS) for name in ("claim", "failing_input", "quote")}
-    return (f"Known items:\n{key_text(tags)}\n\n"
+    return (f"Known items:\n{key_text([tag])}\n\n"
             f"The finding below was made on {row['change']}.\n"
             f"Where: {reports.one_line(reports.where(finding), 200)}\n"
             f"Kind: {reports.one_line(finding.get('class') or '', 80)}\n"
@@ -181,31 +186,45 @@ _REASON = re.compile(r"^[ \t]*REASON:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE | re.M
 
 
 def parse_reply(text: str, ids: Sequence[str]) -> tuple:
-    """`(match, reason)` of a reply: `match` is one of `ids` or None for "none". Raises `ValueError` saying what is wrong with
-    a reply that is not exactly one `MATCH:` line (an id of the key, or none) and one `REASON:` line. Never guesses."""
+    """`(match, reason)` of a reply: `match` is one of `ids` (the items of the finding's change) or None for "none". Raises
+    `ValueError` saying what is wrong with a reply that is not exactly one `MATCH:` line (one of `ids`, or none) and one
+    `REASON:` line, with no other text (a `<think>` block aside). Never guesses."""
     text = _THINKING.sub("", text)
     matches, reasons = _MATCH.findall(text), _REASON.findall(text)
     if len(matches) != 1:
         raise ValueError(f"expected one MATCH line, found {len(matches)}")
     if len(reasons) != 1:
         raise ValueError(f"expected one REASON line, found {len(reasons)}")
+    if sum(1 for line in text.splitlines() if line.strip()) != 2:
+        raise ValueError("the reply holds text besides the MATCH and REASON lines")
     said = matches[0].strip().rstrip(".").strip("`*").strip()
     if said.casefold() == NONE:
         return None, reasons[0]
     by_name = {name.casefold(): name for name in ids}
     if said.casefold() not in by_name:
-        raise ValueError(f"MATCH is {reports.one_line(said, 40)!r}, which is neither an item of the key nor none")
+        raise ValueError(f"MATCH is {reports.one_line(said, 40)!r}, which is neither an item of the finding's change nor none")
     return by_name[said.casefold()], reasons[0]
 
 
-def judge(rows: Sequence, tags: Sequence, ask: Callable[[str, str], str], system: str) -> list:
+def judge(rows: Sequence, tags: Sequence, ask: Callable[[str, str], str], system: str,
+          stop: Callable[[], bool] = lambda: False) -> list:
     """One judgment for each row, in order: `{"status": "judged", "match": id or None, "reason"}` or `{"status": "unjudged",
-    "why"}`. A request that failed or a reply that cannot be read is unjudged; the other findings are still judged."""
-    ids = [item.id for tag in tags for item in (*tag.bugs, *tag.decoys)]
+    "why"}`. A finding is placed only among the items of the change it was made on: a reply naming an item of another change
+    cannot be read, so it is unjudged. A request that failed or a reply that cannot be read is unjudged; the other findings are
+    still judged. `stop()` is asked before each request: when it is true this raises `Stopped` (a request already sent is
+    waited for)."""
+    by_change = {tag.tag_id: tag for tag in tags}
     judgments: list = []
     for row in rows:
+        if stop():
+            raise Stopped("asked to stop")
+        tag = by_change.get(row["change"])
+        if tag is None:
+            judgments.append({"status": "unjudged", "why": f"the answer key has no change {row['change']}"})
+            continue
+        ids = [item.id for item in (*tag.bugs, *tag.decoys)]
         try:
-            match, reason = parse_reply(ask(system, build_request(row, tags)), ids)
+            match, reason = parse_reply(ask(system, build_request(row, tag)), ids)
         except AskFailed as exc:
             judgments.append({"status": "unjudged", "why": str(exc)})
         except ValueError as exc:
@@ -270,11 +289,12 @@ def own_model_problem(model: str, report: Mapping) -> Optional[str]:
     return None
 
 
-def build(report: Mapping, tags: Sequence, model: str, ask: Callable[[str, str], str], system: str, prompt_file: str) -> dict:
+def build(report: Mapping, tags: Sequence, model: str, ask: Callable[[str, str], str], system: str, prompt_file: str,
+          stop: Callable[[], bool] = lambda: False) -> dict:
     """The judge's result for a run's report: its model, its prompt (the file, and a hash of the text so that results from
     different wordings can be told apart), the counts and every finding with both answers."""
     rows = findings_of(report)
-    compared = compare(rows, judge(rows, tags, ask, system), tags)
+    compared = compare(rows, judge(rows, tags, ask, system, stop), tags)
     return {"model": model, "prompt": {"file": prompt_file, "sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()},
             "run": report["run"]["folder"], "config": report["run"]["config"], "counts": counts(compared), "findings": compared}
 

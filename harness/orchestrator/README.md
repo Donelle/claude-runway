@@ -110,7 +110,9 @@ The pipeline's tests use the review tool itself with only the model calls stubbe
 - **A run's folder** (`<date-time>-<name>`) holds `state.json`, `models.jsonl` (the model record), `findings/` and a stop
   request when there is one.
 - **Stopping.** `stop_run` writes the request into the active run's folder and waits for the lock to be freed. It
-  asks only the run it finds first: if it then sees another one holding the lock, it stops waiting and names it without
+  asks only the run it finds first (a `judge` of a finished run names itself in the lock's sidecar with `kind: judge`, so
+  `stop` asks it the same way and says it is the judge; it polls the request between two findings): if it then sees another
+  one holding the lock, it stops waiting and names it without
   asking it to stop. (Nothing tells a run that started afterwards from one whose name a killed run left behind, so in
   the second case `stop` has to be run again.)
   `run_controlled` runs the work in a worker thread while the main thread watches for the request. Ctrl+C, `SIGTERM` and

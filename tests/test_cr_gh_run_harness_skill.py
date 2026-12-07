@@ -138,7 +138,8 @@ class SkillShape(unittest.TestCase):
         self.assertIn("loses its backslashes in bash", self.text)
 
     def test_it_tells_what_a_stopped_judge_left_and_what_a_refused_argument_does_to_the_monitor(self):
-        self.assertIn("`3`: it was stopped (Ctrl+C); nothing was written and the model was unloaded", self.text)
+        self.assertIn("`3`: it was stopped (Ctrl+C, or `stop`); nothing was written and the model was unloaded", self.text)
+        self.assertIn("asks the run (or the judge of step 8, while it runs) to stop", self.text)
         self.assertIn("only an argument the command's parser refuses stops it before that", self.text)
 
     def test_it_warns_that_one_run_leaves_the_repeat_check_unmade(self):

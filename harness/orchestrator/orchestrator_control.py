@@ -59,6 +59,7 @@ LOCK_PATH = Path.home() / ".claude" / "claude-runway" / "harness-orchestrator.lo
 
 STATE_FILE = "state.json"
 STOP_FILE = "stop.requested"
+RUN_KIND, JUDGE_KIND = "run", "judge"  # what can hold the lock and be asked to stop
 RECORD_FILE = "models.jsonl"  # the model driver's record of what it loaded
 FINDINGS_FOLDER = "findings"
 
@@ -182,11 +183,12 @@ class MachineLock:
             self.release()
             raise ControlError(f"cannot clear {self.sidecar} ({exc})") from exc
 
-    def name_run(self, folder: Path) -> None:
-        """Says which run holds the lock, so `stop` knows where to send its request."""
+    def name_run(self, folder: Path, kind: str = RUN_KIND) -> None:
+        """Says which run holds the lock, so `stop` knows where to send its request. `kind` is what holds it: a `run`, or a
+        `judge` of a run that has ended (its folder is the one it judges)."""
         if self._fd is None:
             raise ControlError("only the holder of the lock can name the run")
-        _write_json(self.sidecar, {"run_folder": str(Path(folder).resolve()), "pid": os.getpid()})
+        _write_json(self.sidecar, {"run_folder": str(Path(folder).resolve()), "pid": os.getpid(), "kind": kind})
 
     def release(self) -> None:
         if self._fd is None:
@@ -226,6 +228,11 @@ class MachineLock:
         data = _read_json(self.sidecar)
         folder = data.get("run_folder") if data else None
         return Path(folder) if isinstance(folder, str) and folder else None
+
+    def active_kind(self) -> str:
+        """What the sidecar says holds the lock: `RUN_KIND` or `JUDGE_KIND` (a sidecar with no kind is a run's)."""
+        data = _read_json(self.sidecar)
+        return JUDGE_KIND if data and data.get("kind") == JUDGE_KIND else RUN_KIND
 
 
 # ---------------------------------------------------------------------------
@@ -273,6 +280,11 @@ def request_stop(folder: Path) -> None:
 
 def stop_requested(folder: Path) -> bool:
     return (Path(folder) / STOP_FILE).exists()
+
+
+def clear_stop_request(folder: Path) -> None:
+    """Removes a stop request, so that one left in a finished run's folder does not stop the next judge of it."""
+    (Path(folder) / STOP_FILE).unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -750,6 +762,7 @@ class StopReport:
     folder: Optional[Path] = None
     state: Optional[dict] = None  # the stopped run's last state; not a final one when it ended without saying how
     another: Optional[Path] = None  # a run that was seen holding the lock afterwards. It was NOT asked to stop
+    kind: str = RUN_KIND  # what was asked to stop: a run, or the judge of one that had ended
 
 
 def stop_run(lock: MachineLock, tell: Callable[[str], None], *, poll: float = 0.5, remind: float = 30.0,
@@ -773,7 +786,8 @@ def stop_run(lock: MachineLock, tell: Callable[[str], None], *, poll: float = 0.
         request_stop(target)
     except OSError as exc:
         raise ControlError(f"cannot write the stop request into {target} ({exc})") from exc
-    tell(f"asked the run in {target} to stop; waiting for it to finish up")
+    kind = lock.active_kind()
+    tell(f"asked the {kind} in {target} to stop; waiting for it to finish up")
     reminded = clock()
     another = None
     while lock.held():
@@ -785,4 +799,4 @@ def stop_run(lock: MachineLock, tell: Callable[[str], None], *, poll: float = 0.
             reminded = clock()
             tell("still waiting for the run to finish up (a model load cannot be interrupted)")
         sleep(poll)
-    return StopReport(ENDED, target, read_state(target), another)
+    return StopReport(ENDED, target, read_state(target), another, kind)

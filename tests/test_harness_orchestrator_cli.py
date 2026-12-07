@@ -863,6 +863,16 @@ class StopCommandTests(Base):
         self.assertEqual(self.docker.commands, [])
 
 
+    def test_a_judge_that_was_asked_to_stop_is_said_to_have_ended_and_no_run_state_or_container_is_looked_at(self):
+        folder = self.root / "judged"
+        found = control.StopReport(control.ENDED, folder, {"status": "complete"}, None, control.JUDGE_KIND)
+        with mock.patch.object(control, "stop_run", return_value=found):
+            self.assertEqual(self.run_command("stop"), 0)
+        self.assertIn(f"the judge of {folder} ended", self.text())
+        self.assertNotIn("the run ended", self.text())
+        self.assertEqual(self.docker.commands, [])
+
+
 class JudgeCommandTests(Base):
     """`orchestrate.py judge`: the judge is loaded for its own step after a finished full-pipeline run, and unloaded."""
 
@@ -1132,6 +1142,36 @@ class JudgeCommandTests(Base):
         self.assertEqual(self.run_command("judge", str(folder), judge_asker=interrupted), orchestrate.EXIT_STOPPED)
         self.assertEqual(self.lm.loaded_ids(), set())
         self.assertFalse((folder / "judge.json").exists())
+
+    def test_stop_asks_a_running_judge_to_stop_between_two_findings_and_it_unloads_and_writes_nothing(self):
+        folder = self.full_run()
+        lock = control.MachineLock(self.root / "harness.lock")
+        seen: list = []
+        asked: list = []
+
+        def stopping(url, model, timeout, context_length, max_reply_tokens):
+            def ask(system, content):
+                asked.append(content)
+                seen.append((lock.active_run(), lock.active_kind()))
+                control.request_stop(folder)  # what `stop` writes
+                return "MATCH: none\nREASON: nothing like it"
+            return ask
+
+        self.assertEqual(self.run_command("judge", str(folder), judge_asker=stopping), orchestrate.EXIT_STOPPED, self.text())
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(seen, [(folder.resolve(), control.JUDGE_KIND)])
+        self.assertIn("asked to stop: nothing was written", self.text())
+        self.assertEqual(self.lm.loaded_ids(), set())
+        self.assertFalse((folder / "judge.json").exists())
+        self.assertFalse(control.stop_requested(folder))
+        self.assertFalse(lock.held())
+
+    def test_a_stop_request_left_in_the_folder_does_not_stop_the_next_judge(self):
+        folder = self.full_run()
+        control.request_stop(folder)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertTrue((folder / "judge.json").exists())
+        self.assertFalse(control.stop_requested(folder))
 
     def test_a_model_that_will_not_load_is_said_not_a_traceback(self):
         folder = self.full_run()
