@@ -12,6 +12,9 @@ these without its docs entry fails:
 - a SQLite table created under `libs/`, `mcpservers/`, `hooks/` or `tools/`:
   a table row in `storage.md`.
 
+`flows.md` and `design-decisions.md` are checked for shape: every flow section
+holds a Mermaid sequence diagram, and every decision names its source.
+
 Stdlib only, no network.
 """
 
@@ -31,6 +34,8 @@ _CREATE_TABLE = re.compile(r"CREATE TABLE(?:\s+IF NOT EXISTS)?\s+(\{\w*\}|\w+)\s
 _FORMATTED_NAME = re.compile(r"\.format\(name=[\"'](\w+)[\"']\)")
 # A migration builds `<table>_v<n>` beside a table and then renames it over it.
 _SIDE_TABLE = re.compile(r"_v\d+$")
+_SEQUENCE_DIAGRAM = re.compile(r"^```mermaid\nsequenceDiagram\n.*?^```$", re.MULTILINE | re.DOTALL)
+_SOURCE_LINE = re.compile(r"^Source: \[", re.MULTILINE)
 
 
 def _prose(path: Path) -> str:
@@ -96,6 +101,11 @@ def missing_rows(names, text: str) -> list[str]:
     return sorted(n for n in names if not re.search(rf"^\| `{re.escape(n)}` \|", text, re.MULTILINE))
 
 
+def sections_without(pattern: re.Pattern[str], text: str) -> list[str]:
+    """The `## ` headings whose section holds no match for `pattern`."""
+    return [heading for heading, body in sections(text).items() if not pattern.search(body)]
+
+
 def _page(name: str) -> str:
     return (PAGES_DIR / name).read_text(encoding="utf-8")
 
@@ -113,6 +123,7 @@ class ArchitectureDocs(unittest.TestCase):
         names = {p.name for p in self.pages}
         expected = {"overview.md", "python-primer.md", "glossary.md"}
         expected |= {"servers.md", "libraries.md", "hooks.md", "storage.md"}
+        expected |= {"flows.md", "design-decisions.md"}
         self.assertLessEqual(expected, names)
 
     def test_every_relative_link_resolves(self):
@@ -159,6 +170,18 @@ class ReferencePagesCoverTheCode(unittest.TestCase):
         )
 
 
+class FlowsAndDecisions(unittest.TestCase):
+    def test_every_flow_has_a_sequence_diagram(self):
+        page = _page("flows.md")
+        self.assertTrue(sections(page))
+        self.assertEqual(sections_without(_SEQUENCE_DIAGRAM, page), [], "flows without a sequence diagram")
+
+    def test_every_decision_links_its_source(self):
+        page = _page("design-decisions.md")
+        self.assertTrue(sections(page))
+        self.assertEqual(sections_without(_SOURCE_LINE, page), [], "decisions without a `Source:` link")
+
+
 class CoverageCheckersThemselves(unittest.TestCase):
     """As below: show that each reader finds things and reports what is missing."""
 
@@ -180,6 +203,14 @@ class CoverageCheckersThemselves(unittest.TestCase):
         page = "## one.py\n\n| `a` | x |\n\nmentions `b` in prose\n\n## two.py\n"
         self.assertEqual(missing_rows(["a", "b"], page), ["b"])
         self.assertEqual(sorted(sections(page)), ["one.py", "two.py"])
+
+    def test_sections_without_a_diagram_or_a_source_are_reported(self):
+        page = (
+            "## drawn\n\n```mermaid\nsequenceDiagram\n    A->>B: x\n```\n\nSource: [a](a.md)\n\n"
+            "## other\n\n```mermaid\nflowchart LR\n```\n\nSource: none\n"
+        )
+        self.assertEqual(sections_without(_SEQUENCE_DIAGRAM, page), ["other"])
+        self.assertEqual(sections_without(_SOURCE_LINE, page), ["other"])
 
 
 class LinkCheckerItself(unittest.TestCase):
