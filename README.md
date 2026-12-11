@@ -14,6 +14,9 @@ Pieces 1 and 2 are independent: you don't need LM Studio to use the Qdrant memor
 
 ## Table of contents
 
+- [Architecture overview](docs/architecture/overview.md)
+  - [Python primer](docs/architecture/python-primer.md)
+  - [Glossary](docs/architecture/glossary.md)
 - [Known limitations](docs/known-limitations.md)
 - [Prerequisites](docs/prerequisites.md)
   - [Windows GPU setup for LM Studio](docs/windows-setup.md)
