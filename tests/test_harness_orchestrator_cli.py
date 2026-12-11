@@ -1152,7 +1152,7 @@ class JudgeCommandTests(Base):
         def stopping(url, model, timeout, context_length, max_reply_tokens):
             def ask(system, content):
                 asked.append(content)
-                seen.append((lock.active_run(), lock.active_kind()))
+                seen.append(lock.active())
                 control.request_stop(folder)  # what `stop` writes
                 return "MATCH: none\nREASON: nothing like it"
             return ask

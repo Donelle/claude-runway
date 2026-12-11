@@ -223,16 +223,18 @@ class MachineLock:
         finally:
             os.close(fd)
 
+    def active(self) -> tuple[Optional[Path], str]:
+        """The folder the sidecar names, if it names one, and what holds the lock: `RUN_KIND` or `JUDGE_KIND` (a sidecar
+        with no kind is a run's). Both come from one read, so they are always the same holder's. Only means something while
+        the lock is held."""
+        data = _read_json(self.sidecar) or {}
+        folder = data.get("run_folder")
+        kind = JUDGE_KIND if data.get("kind") == JUDGE_KIND else RUN_KIND
+        return Path(folder) if isinstance(folder, str) and folder else None, kind
+
     def active_run(self) -> Optional[Path]:
         """The folder the sidecar names, if it names one. Only means something while the lock is held."""
-        data = _read_json(self.sidecar)
-        folder = data.get("run_folder") if data else None
-        return Path(folder) if isinstance(folder, str) and folder else None
-
-    def active_kind(self) -> str:
-        """What the sidecar says holds the lock: `RUN_KIND` or `JUDGE_KIND` (a sidecar with no kind is a run's)."""
-        data = _read_json(self.sidecar)
-        return JUDGE_KIND if data and data.get("kind") == JUDGE_KIND else RUN_KIND
+        return self.active()[0]
 
 
 # ---------------------------------------------------------------------------
@@ -778,7 +780,7 @@ def stop_run(lock: MachineLock, tell: Callable[[str], None], *, poll: float = 0.
     nothing to ask yet."""
     if not lock.held():
         return StopReport(NO_RUN)
-    target = lock.active_run()
+    target, kind = lock.active()  # before the request: a judge can end, and its name go, as soon as it is asked
     if target is None:
         return StopReport(IN_PRECHECK)
 
@@ -786,7 +788,6 @@ def stop_run(lock: MachineLock, tell: Callable[[str], None], *, poll: float = 0.
         request_stop(target)
     except OSError as exc:
         raise ControlError(f"cannot write the stop request into {target} ({exc})") from exc
-    kind = lock.active_kind()
     tell(f"asked the {kind} in {target} to stop; waiting for it to finish up")
     reminded = clock()
     another = None
