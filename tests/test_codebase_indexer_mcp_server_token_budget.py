@@ -350,6 +350,24 @@ class SyncRepoTokenBudget(unittest.TestCase):
     def test_the_result_names_the_largest_files(self):
         self.assertIn("Largest files by chunk count: big.txt (5), small.txt (1).", self._sync())
 
+    def test_an_emptied_file_loses_its_old_chunks_and_one_that_fails_to_chunk_keeps_them(self):
+        # Chunking to nothing is not a failure: the old chunks no longer
+        # describe the file, so they go even though nothing replaces them.
+        _ims._save_manifest(self.repo, {"big.txt": "old", "small.txt": "old"})
+        (self.repo / "small.txt").write_text("")
+        real_chunk_file = _ims.chunk_file
+
+        def _chunk(path, rel, *args):
+            if rel == "big.txt":
+                raise OSError("boom")
+            return real_chunk_file(path, rel, *args)
+
+        with patch.object(_ims, "chunk_file", side_effect=_chunk):
+            self._sync()
+        deleted = [c.match.value for call in self.client.delete.call_args_list for c in call.kwargs["points_selector"].should]
+        self.assertEqual(deleted, ["small.txt"])
+        self.assertEqual(self.stored, [])
+
     def test_progress_names_each_file_and_its_chunk_count(self):
         # The order files are chunked in is the order the repo scan yields them
         # (a directory walk), which differs between filesystems: CI chunked

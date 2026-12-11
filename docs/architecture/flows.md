@@ -124,7 +124,7 @@ sequenceDiagram
             S->>F: chunk the changed files
             opt the collection exists
                 S->>Q: check the collection and its embedding model
-                S->>Q: delete the chunks of changed and removed files
+                S->>Q: delete old chunks, except for files that failed to chunk
             end
             S->>S: embed the new chunks
             S->>Q: store them in batches

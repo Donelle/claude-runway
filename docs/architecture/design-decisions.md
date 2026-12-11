@@ -64,7 +64,7 @@ Source: [sync_manifest_lib.py](../../libs/sync_manifest_lib.py).
 
 ## Sync chunks files before it deletes anything
 
-If old chunks were deleted first and a file then failed to chunk, that file would have nothing searchable. Chunking first means that only files with replacement chunks have their old ones deleted.
+If old chunks were deleted first and a file then failed to chunk, that file would have nothing searchable. Chunking first means that a file which fails to chunk keeps its old chunks. A file which chunks without error to nothing, such as an emptied one, has its old chunks deleted and none stored.
 
 Source: [codebase_indexer_mcp_server.py](../../mcpservers/codebase_indexer_mcp_server.py).
 
