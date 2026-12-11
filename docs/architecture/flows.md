@@ -242,9 +242,10 @@ sequenceDiagram
     S->>S: read the settings and the reviewers file
     S->>G: resolve head_ref to one commit and diff against base_ref
     G-->>S: diff
-    opt verifier or classifier type
-        S->>M: are the models not loaded on demand there?
+    opt verifier or classifier type, without a findings file
+        S->>M: before any stage, are their resident models loaded?
     end
+    Note over S,M: every type, each stage first checks that its resident models are loaded
     loop each reasoning reviewer
         S->>M: review the diff chunk by chunk
         M-->>S: findings
@@ -274,6 +275,7 @@ sequenceDiagram
     S-->>C: the findings as text
 ```
 
+- A resident model is one whose reviewers are not `loadOnDemand`. If it is not loaded in LM Studio, the review ends with an `Error:` before that stage sends a request.
 - Within a stage, up to `MAX_REVIEWERS` reviewers run at once. A `loadOnDemand` model is loaded before its group runs and unloaded afterwards, unless the next stage uses it.
 - A verifier with `tools` can ask for lookups the same way a reasoning reviewer does.
 - With a findings file the stages before the type's own are skipped, and no savings event is written.
