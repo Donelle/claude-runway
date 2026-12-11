@@ -4,6 +4,14 @@ so a renamed file or heading silently breaks them.
 Checks that every relative link (and `#anchor`) in `docs/architecture/*.md`
 resolves, and that the README links each page.
 
+The reference pages are also checked against the code, so that adding one of
+these without its docs entry fails:
+- a server in `mcpservers/`: a section in `servers.md` naming its script;
+- a module in `libs/`: a table row in `libraries.md`;
+- a script in `hooks/`: a section in `hooks.md` headed with its file name;
+- a SQLite table created under `libs/`, `mcpservers/`, `hooks/` or `tools/`:
+  a table row in `storage.md`.
+
 Stdlib only, no network.
 """
 
@@ -18,6 +26,11 @@ PAGES_DIR = ROOT / "docs" / "architecture"
 _FENCE = re.compile(r"^(```|~~~).*?^\1\s*$", re.MULTILINE | re.DOTALL)
 _LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 _HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*$", re.MULTILINE)
+# The "(" is what tells a statement from prose that mentions CREATE TABLE.
+_CREATE_TABLE = re.compile(r"CREATE TABLE(?:\s+IF NOT EXISTS)?\s+(\{\w*\}|\w+)\s*\(")
+_FORMATTED_NAME = re.compile(r"\.format\(name=[\"'](\w+)[\"']\)")
+# A migration builds `<table>_v<n>` beside a table and then renames it over it.
+_SIDE_TABLE = re.compile(r"_v\d+$")
 
 
 def _prose(path: Path) -> str:
@@ -59,6 +72,38 @@ def broken_links(page: Path) -> list[str]:
     return broken
 
 
+def created_tables(source: str) -> set[str]:
+    """The names of the tables one Python source creates. A DDL template spelled
+    `{name}` takes its names from the literal `.format(name=...)` calls beside
+    it; any other placeholder is returned as written, so that it shows up as
+    undocumented instead of being skipped."""
+    names = set(_CREATE_TABLE.findall(source))
+    if "{name}" in names:
+        formatted = set(_FORMATTED_NAME.findall(source))
+        if formatted:
+            names = (names - {"{name}"}) | formatted
+    return {n for n in names if not _SIDE_TABLE.search(n)}
+
+
+def sections(text: str) -> dict[str, str]:
+    """`## heading` -> the text under it, up to the next `## ` heading."""
+    parts = re.split(r"^## +(.+?)\s*$", text, flags=re.MULTILINE)
+    return dict(zip(parts[1::2], parts[2::2], strict=True))
+
+
+def missing_rows(names, text: str) -> list[str]:
+    """The names with no table row whose first cell is that name in backticks."""
+    return sorted(n for n in names if not re.search(rf"^\| `{re.escape(n)}` \|", text, re.MULTILINE))
+
+
+def _page(name: str) -> str:
+    return (PAGES_DIR / name).read_text(encoding="utf-8")
+
+
+def _scripts(folder: str) -> list[str]:
+    return sorted(p.name for p in (ROOT / folder).glob("*.py") if p.name != "__init__.py")
+
+
 class ArchitectureDocs(unittest.TestCase):
     def setUp(self):
         self.pages = sorted(PAGES_DIR.glob("*.md"))
@@ -66,7 +111,9 @@ class ArchitectureDocs(unittest.TestCase):
     def test_the_pages_exist(self):
         # Guards the two tests below against passing on an empty list.
         names = {p.name for p in self.pages}
-        self.assertLessEqual({"overview.md", "python-primer.md", "glossary.md"}, names)
+        expected = {"overview.md", "python-primer.md", "glossary.md"}
+        expected |= {"servers.md", "libraries.md", "hooks.md", "storage.md"}
+        self.assertLessEqual(expected, names)
 
     def test_every_relative_link_resolves(self):
         self.assertEqual([b for page in self.pages for b in broken_links(page)], [])
@@ -76,6 +123,63 @@ class ArchitectureDocs(unittest.TestCase):
         linked = {target.partition("#")[0] for target in _LINK.findall(readme)}
         missing = [p.name for p in self.pages if p.relative_to(ROOT).as_posix() not in linked]
         self.assertEqual(missing, [], "architecture pages not linked from README.md")
+
+
+class ReferencePagesCoverTheCode(unittest.TestCase):
+    def test_every_server_has_a_section(self):
+        servers = _scripts("mcpservers")
+        self.assertTrue(servers)
+        bodies = sections(_page("servers.md")).values()
+        missing = [s for s in servers if not any(f"mcpservers/{s}" in body for body in bodies)]
+        self.assertEqual(missing, [], "servers without a section in docs/architecture/servers.md")
+
+    def test_every_library_has_a_row(self):
+        libs = [Path(name).stem for name in _scripts("libs")]
+        self.assertTrue(libs)
+        self.assertEqual(
+            missing_rows(libs, _page("libraries.md")), [], "libs without a row in docs/architecture/libraries.md"
+        )
+
+    def test_every_hook_has_a_section(self):
+        hooks = _scripts("hooks")
+        self.assertTrue(hooks)
+        headings = sections(_page("hooks.md"))
+        missing = [h for h in hooks if h not in headings]
+        self.assertEqual(missing, [], "hooks without a section in docs/architecture/hooks.md")
+
+    def test_every_sqlite_table_has_a_row(self):
+        tables: set[str] = set()
+        for folder in ("libs", "mcpservers", "hooks", "tools"):
+            for path in (ROOT / folder).glob("*.py"):
+                tables |= created_tables(path.read_text(encoding="utf-8"))
+        # Guards the scan: a literal DDL, a `{name}` template and one in a hook.
+        self.assertLessEqual({"metrics", "session_models", "webfetch_denied_urls"}, tables)
+        self.assertEqual(
+            missing_rows(tables, _page("storage.md")), [], "tables without a row in docs/architecture/storage.md"
+        )
+
+
+class CoverageCheckersThemselves(unittest.TestCase):
+    """As below: show that each reader finds things and reports what is missing."""
+
+    def test_created_tables(self):
+        source = (
+            '"""Callers run their own CREATE TABLE IF NOT EXISTS against it."""\n'
+            'A = "CREATE TABLE IF NOT EXISTS plain (id INTEGER)"\n'
+            'B = "CREATE TABLE IF NOT EXISTS {name} (id INTEGER)"\n'
+            'B.format(name="templated")\n'
+            'B.format(name="templated_v8")\n'
+        )
+        self.assertEqual(created_tables(source), {"plain", "templated"})
+
+    def test_a_placeholder_with_no_known_name_is_not_dropped(self):
+        self.assertEqual(created_tables('"CREATE TABLE {table} (id INTEGER)"'), {"{table}"})
+        self.assertEqual(created_tables('"CREATE TABLE {name} (id INTEGER)"'), {"{name}"})
+
+    def test_missing_rows_and_sections(self):
+        page = "## one.py\n\n| `a` | x |\n\nmentions `b` in prose\n\n## two.py\n"
+        self.assertEqual(missing_rows(["a", "b"], page), ["b"])
+        self.assertEqual(sorted(sections(page)), ["one.py", "two.py"])
 
 
 class LinkCheckerItself(unittest.TestCase):
