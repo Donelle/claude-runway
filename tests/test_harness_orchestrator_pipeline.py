@@ -415,6 +415,28 @@ class WhatIsSaved(Base):
         broken = self.saved("reasoning-03-r3.json")
         self.assertEqual((broken["result"], broken["error"]), (None, "RuntimeError: no container"))
 
+    def test_pis_events_are_saved_for_a_session_that_did_not_pass_and_left_out_for_one_that_did(self):
+        events = [{"type": "turn_start"}, {"type": "turn_end"}]
+        reviewers = doc(("r1", "reasoning"), ("r2", "reasoning"))
+
+        def before(request, stop):
+            if request.reviewer == "r2":
+                return RunResult(stopped_by="timeout", events=events)
+
+        original = Sessions.review
+
+        def review_with_events(sessions, request):
+            result = original(sessions, request)
+            result.events = list(events)
+            return result
+
+        with mock.patch.object(Sessions, "review", review_with_events):
+            self.run_it(reviewers, world=ONE_FINDING, before=before)
+        good, bad = self.saved("reasoning-01-r1.json"), self.saved("reasoning-02-r2.json")
+        self.assertEqual((good["verdict"]["status"], bad["verdict"]["status"]), ("usable", "failed"))
+        self.assertNotIn("events", good["result"])
+        self.assertEqual(bad["result"]["events"], events)
+
     def test_when_nothing_can_be_saved_the_run_ends_and_says_so(self):
         not_a_folder = self.root / "taken"
         not_a_folder.write_text("a file", encoding="utf-8")

@@ -14,7 +14,7 @@ docker build -t claude-runway-pi:dev harness/pi                         # once
 
 | Where | What it holds |
 | :--- | :--- |
-| [`live-tests/`](live-tests/README.md) | the tests (one config each), the answer key (`live_scoring_lib.py`) and the command line, `orchestrate.py` |
+| [`live-tests/`](live-tests/README.md) | the tests (one config each), the answer key (`libs/live_scoring_lib.py`) and the command line, `orchestrate.py` |
 | [`orchestrator/`](orchestrator/README.md) | model loading, running each review's sessions, combining results, run control |
 | [`pi/`](pi/README.md) | one review session in a container, driven by Pi |
 | [`live-tests/prompts/`](live-tests/prompts/README.md) | ready-made reviewer prompt files and the model builds the tests run |
@@ -30,6 +30,22 @@ An orchestrator that runs every reviewer in its own Pi session. It plans which L
 ## The live tests: `live-tests/`
 
 Each config in `live-tests/configs/` is a test, run by the orchestrator above through `live-tests/orchestrate.py`; `/cr-gh-run-harness` does the choosing and running from Claude Code. See [live-tests/README.md](live-tests/README.md).
+
+## The judge: is the rubric right?
+
+A run with a reasoning stage and a classifier stage (the shipped `pipeline-*-all-*` configs, which also verify; a verifier is not needed to judge) scores each finding with the rubric in its config: a small classifier answers a yes/no question per finding and entry. Nothing in the run checks that. The judge is a second, independent reading of the same findings, so that a person can see where the rubric is right and wrong. It belongs to the harness: it is not part of a review, and the review tool never sees it.
+
+- **Settings.** The `testing.judge` object of the run's config, next to `callerModel`, because each machine and format has models of its own. It holds `model`, `contextLength` (what the model is loaded with) and `promptFile`, all required, and the optional `maxReplyTokens`. The most tokens one reply may take is worked out for each request as the room `contextLength` has left after it (the reviewers' rule, `output_limit_for`), because a model that thinks before it answers spends most of a reply thinking and a fixed number cuts off whichever finding it thinks longest about; `maxReplyTokens` replaces that limit. A reply still cut off at the limit is "unjudged", and says how many of its tokens were thinking. The optional `timeoutSeconds` is how long one request may take (`--timeout` replaces it; with neither, 120): a model that loops while it thinks is ended by it, and that finding is "unjudged" too, never read as "matches nothing". `--judge-model` replaces the model for one command. A run never loads it. The command refuses a model that is one of the run's reviewers (reasoning, verifier or classifier), since it wrote, checked or scored the findings and would grade its own work; `--allow-same-model` overrides that. The calling model is not refused: it only sends the call to the review tool and writes no finding.
+- **Prompt.** The file named by `testing.judge.promptFile` (relative to the config's folder, under `live-tests/prompts/`), with no wording kept in code. Each shipped full-pipeline config names its own: `pipeline-mlx-all-01` and `pipeline-gguf-all-01` both judge with `google/gemma-4-12b` and `judge-gemma-4-12b.md` (on the gguf pipeline it is also the calling model, which is allowed: the caller writes no finding). `judge-model-example.md` is the starting point for a new one. The result names the file and a hash of its text. For each finding the judge is given the finding (file, lines, class, claim, failing input, quoted code) and the answer key's items of the change the finding was made on (that change's B bugs and D decoys, or `change-5` as having no defect), never those of another change. **It is never given the rubric's answer or what the verifiers said,** so it cannot be led by them. It replies `MATCH: <id or none>` and `REASON: <one sentence>`; any other reply is "unjudged", never read as "none": text besides the two lines (a `<think>` block aside), or an item of another change, makes it so.
+- **What it reads.** Every finding the run's report lists: those the classifier answered, and also those grounding dropped or the verifiers rejected, which the rubric never saw. For those the report shows what the pipeline did with the finding, and says when the judge matches one of them to a seeded item.
+- **Run it** after a run has ended (it loads the judge model, so it takes the machine's lock and cannot overlap a run):
+
+  ```
+  .venv/bin/python harness/live-tests/orchestrate.py judge <run folder, or its name under live-tests/logs/> [--judge-model M] [--allow-same-model] [--timeout S]
+  ```
+
+  It writes `judge.json` and `judge.md` in the run's folder and leaves `report.json` and `report.md` as they are. **A second judge of the same run replaces the first one's files** (a line says which model's result it replaced), so copy them first to keep both; the last line of the output, however the command ends, starts `judge ended` (an argument the parser refuses stops it before that). Exit code 0: every finding judged; 1: some were not (the file says why); 2: it could not start; 3: it was stopped with Ctrl+C or `orchestrate.py stop` (nothing is written and the model is unloaded). `stop` asks the judge between two findings, so a request already sent is waited for (at most the timeout).
+- **Read the result as a lead.** `judge.md` counts the findings where the two agree, differ, or have no rubric answer, and lists the differences with the judge's reason; the first few are marked "read this". The judge is a small local model too and is not itself checked, so a person reads those rows. Both entry by entry and, more coarsely, bug against decoy are shown. Nothing here is a baselines bar.
 
 ## A real repository with seeded bugs: the `harness-live-tests` branch
 

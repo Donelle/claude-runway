@@ -14,7 +14,7 @@ from unittest import mock
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "live-tests"):
+                   REPO_ROOT / "harness" / "live-tests", REPO_ROOT / "harness" / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -26,8 +26,8 @@ from reasoning_reviewer_lib import Finding, collect_findings  # noqa: E402
 from reviewer_files_lib import finding_to_dict  # noqa: E402
 from verifier_reviewer_lib import CONFIRMED, REJECTED, UNCHECKED, Verified, ground_findings  # noqa: E402
 
-BUG = scoring.LiveBug("B1", "a.py", 10, "logic", "wrong", "diff")
-DECOY = scoring.LiveDecoy("D1", "a.py", 50, "looks wrong", "diff")
+BUG = scoring.LiveBug("B1", "a.py", "wrong")
+DECOY = scoring.LiveDecoy("D1", "a.py", "looks wrong")
 TAG = scoring.LiveTag("change-1", (BUG,), (DECOY,))
 CLEAN = scoring.LiveTag("change-5", clean=True)
 
@@ -326,10 +326,8 @@ class TotalsTests(unittest.TestCase):
 
 def tag_data(tag):
     return {"tagId": tag.tag_id, "clean": tag.clean,
-            "bugs": [{"id": b.id, "file": b.file, "line": b.line, "class": b.cls, "claim": b.claim,
-                      "evidence": b.evidence} for b in tag.bugs],
-            "decoys": [{"id": d.id, "file": d.file, "line": d.line, "claim": d.claim, "evidence": d.evidence}
-                       for d in tag.decoys]}
+            "bugs": [{"id": b.id, "file": b.file, "claim": b.claim} for b in tag.bugs],
+            "decoys": [{"id": d.id, "file": d.file, "claim": d.claim} for d in tag.decoys]}
 
 
 class BaselineTests(unittest.TestCase):
@@ -380,7 +378,7 @@ class BaselineTests(unittest.TestCase):
         self.assertIn(words, got["why"])
 
     def test_each_reason_not_to_compare(self):
-        other = scoring.LiveTag("change-5", (scoring.LiveBug("B1", "a.py", 99, "logic", "moved", "diff"),), ())
+        other = scoring.LiveTag("change-5", (scoring.LiveBug("B1", "a.py", "moved"),), ())
         cases = [
             ("not for a live run", {"runType": "synthetic"}),
             ("no measured date", {"measured": "not yet measured"}),

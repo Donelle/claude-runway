@@ -6,6 +6,8 @@
     .venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N]
                                                        [--timeout S]
     .venv/bin/python harness/live-tests/orchestrate.py stop                  # from another terminal
+    .venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M]
+                                                       [--allow-same-model] [--timeout S]
 
 (.venv/Scripts/python.exe on Windows.)
 
@@ -19,13 +21,23 @@
             LM Studio and nothing else, and creates nothing. `--timeout` is the limit of one session, in seconds. Ctrl+C
             stops the run. HOWEVER IT ENDS, its last line starts `run ended`, which is what a watcher of the output waits for
             (an argument the parser refuses stops it before that).
-  stop      asks the active run to stop, waits for it, and says what it unloaded and what may be left. It asks only the
-            run it finds first, and names any other it then sees.
+  stop      asks the active run (or the judge of one) to stop, waits for it, and says what it unloaded and what may be
+            left. It asks only the one it finds first, and names any other it then sees. A judge stops between two
+            findings (a request already sent is waited for), writes nothing and unloads its model.
+  judge     after a full-pipeline run (reasoning and classifier stages): loads the judge model, has it place every finding
+            the run's report lists against the bugs and decoys of the change it was made on, and writes `judge.json` and `judge.md` in the
+            run's folder, with the rubric's answer and the judge's side by side. The model is the config's
+            `testing.judge.model`; `--judge-model` replaces it. A model that is one of the run's reviewers is
+            refused unless `--allow-same-model` (the calling model is not: it writes no finding). It unloads what it loaded. The run's own report is not changed. A judge result already
+            in the folder is replaced, and a line says which model made it. Ctrl+C or `stop` stops it: nothing is
+            written and the model is unloaded. HOWEVER IT ENDS, its last line starts `judge ended`, which is what a watcher of the output
+            waits for (an argument the parser refuses stops it before that).
 
 EXIT CODE of `run`: 0 complete; 1 incomplete (a failed check of a run with no reasoning stage included); 2 could not
 start (nothing ran); 3 stopped. `list` gives 0 when it could list. `precheck` gives 0 when a run could start, else 2.
+`judge` gives 0 when every finding was judged, 1 when some could not be, 2 when it could not start, 3 when it was stopped.
 `stop` gives 0 when no run is active or the stopped one ended with nothing left, else 1; 2 means it could not do its
-job.
+job. For a judge it gives 0 once the judge has ended (the judge's own output says whether its model was unloaded).
 
 A development tool, not product code; `tests/test_harness_orchestrator_cli.py` covers it with fakes. See
 `harness/orchestrator/README.md`.
@@ -46,12 +58,13 @@ from typing import Callable, Mapping, Optional
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "orchestrator", HERE):
+                   REPO_ROOT / "harness" / "orchestrator", HERE, HERE / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import live_scoring_lib as scoring  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
+import orchestrator_judge as judging  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
 # These five are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
 import orchestrator_control as control  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -59,12 +72,14 @@ import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMiss
 import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
 import plan_check  # noqa: E402  # pyright: ignore[reportMissingImports]
-from reasoning_reviewer_lib import split_diff  # noqa: E402
+from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
+from reasoning_reviewer_lib import output_limit_for, split_diff  # noqa: E402
 from runway_defaults import LMSTUDIO_URL  # noqa: E402
 from verifier_reviewer_lib import git_file_reader  # noqa: E402
 
 EXIT_OK, EXIT_NOT_CLEAN, EXIT_CANNOT_RUN, EXIT_STOPPED = 0, 1, 2, 3
 RUN_ENDED = "run ended"  # how the last line of every `run` starts
+JUDGE_ENDED = "judge ended"  # and of every `judge`
 # Only the tags of the live branch, and no other tag that comes with them.
 TAG_REFSPEC = f"refs/tags/{scoring.PREFIX}*:refs/tags/{scoring.PREFIX}*"
 # A fetch of a few small commits; this only ends one that is stuck.
@@ -73,6 +88,41 @@ FETCH_TIMEOUT_SECONDS = 180
 
 def _print(line: str) -> None:
     print(line, flush=True)
+
+
+def make_judge_ask(setup_url: str, model: str, timeout: float, context_length: int, max_reply_tokens: int = 0) -> Callable:
+    """The real `ask(system, content) -> text` of the judge: one request to `model` in LM Studio. A request that failed, or a
+    reply that was cut off at the limit (such a reply is not an answer), raises `judging.AskFailed`.
+
+    THE LIMIT is worked out for each request, as the reviewers' is (`reasoning_reviewer_lib.output_limit_for`): the room the
+    `context_length` has left after the request. A model that thinks before it answers spends most of a reply on thinking, and
+    LM Studio counts that against the limit, so a fixed number cuts off whichever finding it thinks longest about, while the
+    answer itself is two lines. `max_reply_tokens`, when not 0, replaces the computed limit."""
+    import openai_lib  # imported here: only a judge needs the `openai` package
+    from lmstudio_client import build_client
+
+    client = build_client(setup_url, timeout=timeout)
+
+    def ask(system: str, content: str) -> str:
+        limit = max_reply_tokens or output_limit_for(context_length, len(system) + len(content))
+        text = openai_lib.complete(client, model, system, content, max_tokens=limit)
+        if text is None:
+            kind, detail = openai_lib.take_failure()
+            if kind == "timeout":
+                # Said on its own: a model that loops while it thinks gets here, and the limit is a setting.
+                raise judging.AskFailed(f"the request ran past the {timeout:g}-second limit (the model may be looping while it "
+                                        "thinks; raise testing.judge.timeoutSeconds or pass --timeout)")
+            raise judging.AskFailed(f"the request failed: {kind or 'unknown'}" + (f" ({reports.one_line(detail, 200)})" if detail else ""))
+        cut = openai_lib.take_cut_off()
+        if cut:
+            thinking = cut[1]
+            raise judging.AskFailed(
+                f"the reply ran into the {limit}-token limit before it ended"
+                + (f" ({thinking} of those tokens were thinking)" if thinking is not None else "")
+                + ("; raise testing.judge.maxReplyTokens" if max_reply_tokens else "; raise testing.judge.contextLength"))
+        return text
+
+    return ask
 
 
 @dataclass
@@ -93,6 +143,8 @@ class Setup:
     run_command: Callable = memory.run_command  # `lms` and `nvidia-smi`
     process: Callable = subprocess.run  # `docker` and `git`
     session: Callable = pi_driver.run_session
+    # `(LM Studio URL, model, timeout, context length, max reply tokens or 0)` -> the judge's `ask`
+    judge_asker: Callable = make_judge_ask
     checker: Optional[Callable] = None  # None: the model driver's own checks
     system: Optional[str] = None
     machine: Optional[str] = None
@@ -155,7 +207,10 @@ def command_list(setup: Setup) -> int:
             setup.out(f"runnable      {path.stem}" + (" (models not checked)" if listed is None else ""))
             setup.out(f"    stages: {', '.join(test.stages)}; changes: {', '.join(test.changes)}; runs: {test.runs}; "
                       f"caller: {test.caller}"
-                      + (f"; caller prompt: {test.caller_prompt_file}" if test.caller_prompt_file else ""))
+                      + (f"; caller prompt: {test.caller_prompt_file}" if test.caller_prompt_file else "")
+                      + (f"; judge: {test.judge.model}" + (" (NOT DOWNLOADED: `judge` cannot use it)"
+                                                           if listed is not None and test.judge.model not in listed else "")
+                         if test.judge.model else ""))
     setup.out(f"{runnable} of {len(found)} config(s) runnable")
     return EXIT_OK
 
@@ -311,7 +366,7 @@ def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, 
             model=test.caller, reviewers=request.reviewers, lmstudio_url=url, review_type=request.stage,
             change=request.review.key.split("/")[0], checkout=setup.checkout, findings_file=request.findings_file,
             review_id=request.review.review_id, context_length=demand.needs[test.caller].context, timeout=timeout,
-            image=setup.image, docker=setup.docker,
+            image=setup.image, docker=setup.docker, keep_events=True,
             prompt=pi_driver.caller_prompt(test.caller_prompt, request.stage) if test.caller_prompt else None)
         # Isolated: a Ctrl+C here must reach only this process, or the `docker` client ends before the stop is seen.
         return setup.session(spec, stop=stop, spawn=pi_driver.spawn_isolated)
@@ -438,6 +493,84 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
 
 
 # ---------------------------------------------------------------------------
+# judge
+# ---------------------------------------------------------------------------
+
+
+def _run_folder(setup: Setup, given: str) -> Path:
+    """The folder of a finished run: `given` as a path, else as a name under `logs/`."""
+    for path in (Path(given), setup.logs_dir / given):
+        if os.path.isdir(path):
+            return path
+    raise CannotRun(f"there is no run folder {given!r}: give its path, or its name under {setup.logs_dir}")
+
+
+def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow_same: bool,
+                  timeout: Optional[int] = None) -> int:
+    folder = _run_folder(setup, given)
+    try:
+        report = judging.read_report(folder)
+    except judging.NotJudgeable as exc:
+        raise CannotRun(str(exc)) from exc
+    settings, why = configs.judge_settings(Path(report["run"]["config_path"]))
+    if why:
+        raise CannotRun("; ".join(why))
+    if not settings.prompt:
+        raise CannotRun(f"no judge settings: {report['run']['config']} has no testing.judge (or its file {report['run']['config_path']} "
+                        "cannot be read). Add one to the config: model, contextLength and promptFile")
+    model = judge_model or settings.model
+    problem = judging.own_model_problem(model, report)
+    if problem and not allow_same:
+        raise CannotRun(problem)
+    tags = scoring.load_answer_key(setup.answer_key)
+    if not judging.findings_of(report):
+        raise CannotRun("the run's report lists no finding, so there is nothing to judge")
+    try:
+        with control.MachineLock(setup.lock_path) as lock:  # no run is active, so none is using the memory or the models
+            # Named, so that `stop` can ask it to stop. A request left in the folder (by a stopped run, or an earlier judge)
+            # is cleared first, or it would stop this one at once.
+            control.clear_stop_request(folder)
+            lock.name_run(folder, control.JUDGE_KIND)
+            if model not in setup.listed():
+                raise CannotRun(f"the judge model {model} is not downloaded (LM Studio does not list it)")
+            loader = ModelLoader(setup.lmstudio_url, http=setup.http)
+            setup.out(f"loading the judge model {model}. `stop` or Ctrl+C ends it")
+            try:
+                loader.acquire(model, load_on_demand=True, context_length=settings.context_length)
+            except ModelLoadError as exc:
+                raise CannotRun(f"the judge model could not be loaded: {exc}") from exc
+            try:
+                # The command line's, else the config's, else the command's own limit for one request.
+                seconds = timeout or settings.timeout_seconds or judging.REQUEST_TIMEOUT_SECONDS
+                asker = setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens)
+                result = judging.build(report, tags, model, asker, settings.prompt, settings.prompt_file,
+                                       stop=lambda: control.stop_requested(folder))
+            finally:
+                # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
+                try:
+                    if loader.release(model):
+                        setup.out(f"unloaded {model}")
+                except ModelLoadError as exc:
+                    setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(exc, 600)}")
+                control.clear_stop_request(folder)
+            # Still holding the lock: another judge of this folder cannot start between the two files, and `stop` cannot say
+            # the judge ended before they are there.
+            earlier = judging.earlier_model(folder)
+            if earlier is not None:
+                setup.out(f"this run's earlier judge result (judged by {earlier}) is replaced: judge.json and judge.md hold "
+                          "only the latest")
+            _json, markdown = judging.write(folder, result)
+    except judging.Stopped:
+        setup.out("the judge was asked to stop: nothing was written")
+        return EXIT_STOPPED
+    found = result["counts"]
+    setup.out(f"judged {found['findings']} finding(s): {found['agree']} agree, {found['differ']} differ, "
+              f"{found['no_rubric_answer']} with no rubric answer, {found['not_judged']} not judged")
+    setup.out(f"judge: {markdown}")
+    return EXIT_OK if not found["not_judged"] else EXIT_NOT_CLEAN
+
+
+# ---------------------------------------------------------------------------
 # stop
 # ---------------------------------------------------------------------------
 
@@ -451,6 +584,14 @@ def command_stop(setup: Setup) -> int:
         setup.out("a precheck is under way (or a run that is still in its own): nothing was asked to stop. "
                   "Run `stop` again once the run has started")
         return EXIT_NOT_CLEAN
+    if found.kind == control.JUDGE_KIND:
+        # The judge of a run that had ended: that run's state says nothing about it, and it starts no container. It unloads its
+        # own model before it lets the lock go, and says in its own output if that failed (`MAY BE LEFT LOADED`).
+        setup.out(f"the judge of {found.folder} ended. Its own output says whether it unloaded its model")
+        if found.another is not None:
+            setup.out(f"another run holds the lock now ({found.another}): it was NOT asked to stop. Run `stop` again to stop it")
+            return EXIT_NOT_CLEAN
+        return EXIT_OK
     state = found.state or {}
     clean = control.is_final(found.state)
     if clean:
@@ -507,6 +648,14 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--timeout", type=_from_one, default=pi_driver.DEFAULT_TIMEOUT_SECONDS,
                      help=f"seconds one session may take (default {pi_driver.DEFAULT_TIMEOUT_SECONDS})")
     commands.add_parser("stop", help="stop the active run and wait for it")
+    judge = commands.add_parser("judge", help="have a judge model place the findings of a finished full-pipeline run")
+    judge.add_argument("run", help="the run's folder, or its name under logs/")
+    judge.add_argument("--judge-model", help="the judge model (default: the config's testing.judge.model)")
+    judge.add_argument("--allow-same-model", action="store_true",
+                       help="let one of the run's reviewers' models judge it (it would grade its own work)")
+    judge.add_argument("--timeout", type=_from_one,
+                       help="seconds one request may take (default: the config's testing.judge.timeoutSeconds, else "
+                            f"{judging.REQUEST_TIMEOUT_SECONDS})")
     return parser
 
 
@@ -518,8 +667,10 @@ def main(argv: Optional[list] = None, setup: Optional[Setup] = None) -> int:
         code = _command(args, setup)
         return code
     finally:
-        if args.command == "run":
-            setup.out(f"{RUN_ENDED} (exit {code})" if code is not None else f"{RUN_ENDED} on an unexpected error")
+        # What a watcher of the output of a background `run` or `judge` waits for, so it never depends on anything else.
+        ended = {"run": RUN_ENDED, "judge": JUDGE_ENDED}.get(args.command)
+        if ended:
+            setup.out(f"{ended} (exit {code})" if code is not None else f"{ended} on an unexpected error")
 
 
 def _command(args: argparse.Namespace, setup: Setup) -> int:
@@ -530,6 +681,9 @@ def _command(args: argparse.Namespace, setup: Setup) -> int:
             return command_precheck(setup, args.memory_gb)
         if args.command == "stop":
             return command_stop(setup)
+        if args.command == "judge":
+            return command_judge(setup, args.run, judge_model=args.judge_model, allow_same=args.allow_same_model,
+                                 timeout=args.timeout)
         return command_run(setup, args.config, only_plan=args.plan_only, memory_gb=args.memory_gb, timeout=args.timeout,
                            runs=args.runs)
     except CannotRun as exc:

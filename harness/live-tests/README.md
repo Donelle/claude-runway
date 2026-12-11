@@ -17,6 +17,7 @@ and the config's models downloaded. A run takes minutes, so run them by hand.
 .venv/bin/python harness/live-tests/orchestrate.py precheck
 .venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N] [--timeout S]
 .venv/bin/python harness/live-tests/orchestrate.py stop
+.venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M] [--allow-same-model] [--timeout S]
 ```
 
 On Windows use `.venv\Scripts\python.exe`.
@@ -27,6 +28,7 @@ On Windows use `.venv\Scripts\python.exe`.
 | `precheck` | Takes the machine's lock, then checks that no harness container is left, Docker, the image, LM Studio, the memory budget and the branch's tags. Creates the database when it is missing, without opening one that is there. Fetches missing tags (`git fetch --no-tags`, those of the live branch only). Names models a killed run may have left. Removes and unloads nothing |
 | `run` | The precheck, then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`. `--timeout` is one session's limit in seconds (default 600). **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
 | `stop` | Run it from another terminal. Asks the active run to stop, waits for it, and says what it unloaded, what may be left and whether any harness container remains. While a run is still in its precheck there is nothing to ask yet: run it again. **It asks only the run it finds first.** If it then sees another one holding the lock, it says so, leaves it running and does not check containers, which may be that run's: run `stop` again to stop it |
+| `judge` | After a full-pipeline run has ended: loads the judge model, has it place every finding the run's report lists against the bugs and decoys of the change it was made on, and writes `judge.json` and `judge.md` beside the report, with the rubric's answer and the judge's side by side. How it runs is the config's `testing.judge` (`--judge-model` replaces its model); one of the run's reviewers' models is refused unless `--allow-same-model` (the calling model is not). It unloads what it loaded and does not change the run's report. A judge result already in the folder is replaced (a line says which model's), and the last line, however it ends, starts `judge ended` (an argument the parser refuses stops it before that). Ctrl+C, or `stop` (which asks it between two findings), stops it with exit code 3: nothing is written and the model is unloaded. See [the judge](../README.md#the-judge-is-the-rubric-right) |
 
 Ctrl+C in the run's own terminal stops it too. Exit codes of `run`: **0** complete and clean; **1** incomplete (a
 reviewer failed or reported a problem, a check failed, a model may be left loaded, or the database could not be read or
@@ -53,6 +55,7 @@ A config is a reviewers file (`reviewers`, `rubric`) with `stages` (left out: ev
 | `changes` | The changes of the `harness-live-tests` branch to review | every change in `answer_key.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
+| `judge` | How `orchestrate.py judge` judges a finished full-pipeline run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120). A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
 
 The memory budget belongs to the machine, so it is not a config setting (see `../orchestrator/README.md`). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
@@ -180,7 +183,12 @@ is relative to the config's folder). The report's `Readable` column says how man
 That folder is outside everything a container can see, and Git ignores it. It is written for every run that got as far
 as having a folder. Every session runs on the **calling model**, which calls the review tool; the tool then asks the
 reviewer's own model. A session can therefore fail on the calling model's tool call before its reviewer is asked
-anything: the error is listed under the reviewer, and that reviewer shows 0 requests.
+anything: the error is listed under the reviewer, and that reviewer shows 0 requests. To see what the calling model sent
+instead of a call, read the session's file, `findings/<change>/run-<n>/sessions/<stage>-<position>-<reviewer>.json`: a
+session that did not pass keeps Pi's events in its `result.events` (the calling model's whole messages, the tool's start and
+end, the turn records; not the streamed updates, and cut at 200,000 characters: from the first event that does not fit
+nothing more is kept, so there are no gaps, and a closing `events_left_out` record counts what was cut). A session that
+passed keeps none.
 
 The report lists every finding of every review, whole: the file, lines and claim; what the verifiers made of it; and, when a
 classifier ran, the rubric entry, level and average probability it got. It counts the findings raised, before and after
@@ -188,8 +196,7 @@ verification, and the ones on the clean change (`change-5`), which has no defect
 seeded bug**: a finding's lines say where a model looked, not what it claimed. What was not counted is "not counted", never
 zero, and a count from a stage that lost a reviewer is marked partial.
 
-[`answer_key.json`](answer_key.json) holds each change's bugs and decoys (file, line, claim and the kind of evidence it
-takes: `diff`, `same-file` or `other-file`), and which change is the clean control. A full pipeline run's config
+[`answer_key.json`](answer_key.json) holds each change's bugs and decoys (file and claim), and which change is the clean control. A full pipeline run's config
 (`pipeline-*-all-01`) holds a rubric with one entry for each bug (level `high`) and decoy (level `low`), taken from the key.
 Only a classifier session is given the rubric; reasoning and verifier sessions get an empty one, since its entries describe the seeded bugs.
 The table of the branch is in [../README.md](../README.md). The key file is never on the branch and never mounted

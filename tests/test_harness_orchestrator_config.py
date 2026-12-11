@@ -16,7 +16,7 @@ from unittest import mock
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "live-tests"):
+                   REPO_ROOT / "harness" / "live-tests", REPO_ROOT / "harness" / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -41,6 +41,13 @@ def a_config(testing=None, **over):
     data["testing"] = {"callerModel": fake.CALLER} if testing is None else testing
     data.update(over)
     return data
+
+
+def judge_node(**over):
+    """A `testing.judge` that is complete (its prompt is `j.md` beside the config), with `over` replacing keys."""
+    node = {"model": "seed-coder", "contextLength": 8192, "promptFile": "j.md"}
+    node.update(over)
+    return node
 
 
 class Base(unittest.TestCase):
@@ -82,6 +89,29 @@ class LoadTests(Base):
                                    "callerModel": "  gemma "}))
         self.assertEqual((test.changes, test.runs, test.max_running, test.caller),
                          (("change-6", "change-1"), 3, 2, "gemma"))
+
+    def test_the_judge_is_read_from_testing_and_is_empty_when_there_is_none(self):
+        self.assertEqual(self.load(a_config()).judge, configs.JudgeSettings())
+        self.write("Say which item it is.\nMATCH: <id>\n", "j.md")
+        test = self.load(a_config({"callerModel": "gemma", "judge": judge_node(model="  seed-coder ")}))
+        self.assertEqual((test.judge.model, test.judge.context_length, test.judge.max_reply_tokens, test.judge.prompt_file),
+                         ("seed-coder", 8192, 0, "j.md"))  # 0: no maxReplyTokens, so each reply's limit is worked out
+        replaced = self.load(a_config({"callerModel": "gemma", "judge": judge_node(maxReplyTokens=600)}), "other.json")
+        self.assertEqual(replaced.judge.max_reply_tokens, 600)
+
+    def test_a_judge_is_not_part_of_what_a_run_needs_loaded(self):
+        # A run never loads it: it is for `orchestrate.py judge`, run afterwards.
+        self.write("Say which item it is.\n", "j.md")
+        test = self.load(a_config({"callerModel": "gemma", "judge": judge_node()}))
+        self.assertEqual(sorted(test.demand().needs), ["deepseek", "gemma", "llama"])
+
+    def test_the_judge_helper_reads_only_that_node_and_is_quiet_about_a_file_it_cannot_read(self):
+        self.write("Say which item it is.\n", "j.md")
+        path = self.write(a_config({"callerModel": "gemma", "judge": judge_node()}))
+        settings, problems = configs.judge_settings(path)
+        self.assertEqual((settings.model, settings.context_length, settings.max_reply_tokens, problems), ("seed-coder", 8192, 0, []))
+        for unreadable in (self.write(a_config()), self.write("{", "broken.json"), self.root / "none.json"):
+            self.assertEqual(configs.judge_settings(unreadable), (configs.JudgeSettings(), []))
 
     def test_neither_testing_nor_stages_reaches_a_sessions_reviewers_file(self):
         self.assertEqual(sorted(self.load(a_config()).reviewers_doc), ["reviewers", "rubric"])
@@ -285,6 +315,89 @@ class NotRunnableTests(Base):
         self.assertIn("answer key", caught.exception.problems[0])
 
 
+class JudgePromptTests(Base):
+    TEXT = "Say which item it is.\nMATCH: <id>\n"
+
+    def with_prompt(self, value):
+        return a_config({"callerModel": fake.CALLER, "judge": judge_node(promptFile=value)})
+
+    def test_the_file_is_read_from_the_configs_folder_and_needs_no_placeholder(self):
+        self.write(self.TEXT, "prompts/j.md")
+        test = self.load(self.with_prompt("../prompts/j.md"), "configs/mine.json")
+        self.assertEqual((test.judge.prompt_file, test.judge.prompt), ("../prompts/j.md", self.TEXT))
+
+    def test_crlf_line_ends_are_read_as_lf(self):
+        (self.root / "j.md").write_bytes(b"one\r\ntwo\r\n")
+        self.assertEqual(self.load(self.with_prompt("j.md")).judge.prompt, "one\ntwo\n")
+
+    def test_what_is_not_a_usable_file_is_refused_naming_the_key(self):
+        self.write(self.TEXT, "j.txt")
+        self.write(self.TEXT + "x" * configs.MAX_CALLER_PROMPT_BYTES, "long.md")
+        for value, words in ((7, "must be a file name"), (" ", "must be a file name"), ("none.md", "cannot be read"),
+                             ("j.txt", "is not a .md file"), ("long.md", "is longer than")):
+            with self.subTest(value=value):
+                self.assert_one_problem(self.with_prompt(value), "testing.judge.promptFile", words)
+
+    def test_a_file_in_the_checkout_but_outside_the_prompt_folder_is_refused(self):
+        self.assert_one_problem(self.with_prompt(str(configs.REPO_ROOT / "README.md")), "testing.judge.promptFile",
+                                "is in the checkout")
+
+    def test_the_judge_command_is_told_why_a_named_file_cannot_be_used(self):
+        settings, problems = configs.judge_settings(self.write(self.with_prompt("none.md")))
+        self.assertEqual((settings.prompt_file, settings.prompt), ("", ""))
+        self.assertIn("cannot be read", problems[0])
+
+
+class JudgeNodeProblemTests(Base):
+    def test_a_judge_without_a_prompt_file_is_refused(self):
+        node = judge_node()
+        del node["promptFile"]
+        self.assert_one_problem(a_config({"callerModel": "gemma", "judge": node}), "testing.judge.promptFile", "required")
+
+    def test_a_judge_model_that_is_not_a_model_id_is_refused(self):
+        self.write("x\n", "j.md")
+        for bad in ("", "  ", 7, ["seed-coder"], None):
+            with self.subTest(model=bad):
+                self.assert_one_problem(a_config({"callerModel": "gemma", "judge": judge_node(model=bad)}), "testing.judge.model")
+
+    def test_a_number_that_is_not_a_whole_number_from_one_is_refused_naming_its_key(self):
+        self.write("x\n", "j.md")
+        for key in ("contextLength", "maxReplyTokens", "timeoutSeconds"):
+            for bad in (0, -1, 1.5, "300", True, None):
+                with self.subTest(key=key, value=bad):
+                    self.assert_one_problem(a_config({"callerModel": "gemma", "judge": judge_node(**{key: bad})}),
+                                            f"testing.judge.{key}", "whole number")
+
+    def test_a_missing_context_length_is_refused_and_not_defaulted(self):
+        self.write("x\n", "j.md")
+        node = judge_node()
+        del node["contextLength"]
+        self.assert_one_problem(a_config({"callerModel": "gemma", "judge": node}), "testing.judge.contextLength")
+
+    def test_a_missing_max_reply_tokens_is_allowed_because_the_limit_is_worked_out_from_the_context(self):
+        self.write("x\n", "j.md")
+        node = judge_node()
+        self.assertNotIn("maxReplyTokens", node)
+        self.assertEqual(self.load(a_config({"callerModel": "gemma", "judge": node})).judge.max_reply_tokens, 0)
+
+    def test_timeout_seconds_is_optional_and_is_read_when_it_is_there(self):
+        self.write("x\n", "j.md")
+        self.assertEqual(self.load(a_config({"callerModel": "gemma", "judge": judge_node()})).judge.timeout_seconds, 0)
+        node = judge_node(timeoutSeconds=90)
+        self.assertEqual(self.load(a_config({"callerModel": "gemma", "judge": node}), "other.json").judge.timeout_seconds, 90)
+
+    def test_a_judge_that_is_not_an_object_is_refused(self):
+        self.assert_one_problem(a_config({"callerModel": "gemma", "judge": "seed-coder"}), "testing.judge must be an object")
+
+    def test_the_judge_has_no_key_of_its_own_anywhere_else_in_a_config(self):
+        # The judge is `testing.judge`. A top-level key, the old flat keys or a misspelling inside it are refused.
+        self.write("x\n", "j.md")
+        self.assert_one_problem(a_config(judge="seed-coder"), "unknown key", "judge")
+        for old in ("judgeModel", "judgePromptFile", "judgePrompt"):
+            self.assert_one_problem(a_config({"callerModel": "gemma", old: "x"}), "unknown key", old)
+        self.assert_one_problem(a_config({"callerModel": "gemma", "judge": judge_node(maxTokens=5)}), "testing.judge", "maxTokens")
+
+
 class ConfigLibraryErrorTests(Base):
     def test_the_config_librarys_own_error_is_a_reason_and_not_a_crash(self):
         with mock.patch.object(configs, "validate_reviewers", side_effect=configs.ConfigError("refused late")):
@@ -485,6 +598,25 @@ class RepositoryConfigTests(unittest.TestCase):
                     self.assertGreaterEqual(test.runs, 2)
 
 
+class RepositoryJudgeModelTests(unittest.TestCase):
+    def test_a_full_pipeline_config_names_a_judge_that_is_none_of_its_reviewers_models(self):
+        full = [path for path in configs.discover() if path.stem.startswith("pipeline-") and path.stem.endswith("-all-01")]
+        self.assertEqual(sorted(path.stem for path in full), ["pipeline-gguf-all-01", "pipeline-mlx-all-01"])
+        for path in full:
+            with self.subTest(config=path.name):
+                test = configs.load(path)
+                self.assertTrue(test.judge.model)
+                self.assertGreater(test.judge.context_length, 0)
+                # No fixed reply limit: a thinking model spends most of a reply thinking, and a number written here is the one
+                # that cuts off whichever finding it thinks longest about. The limit is worked out from the context.
+                self.assertEqual(test.judge.max_reply_tokens, 0)
+                self.assertIn("MATCH:", test.judge.prompt)  # the prompt the config names, whatever its file is called
+                self.assertIn("REASON:", test.judge.prompt)
+                # The calling model is left out on purpose: it only sends the call to the review tool and writes no finding.
+                own = {model for stage in test.demand().stages for _name, model in stage.reviewers}
+                self.assertNotIn(test.judge.model, own)
+
+
 class RepositoryRubricTests(unittest.TestCase):
     """A full pipeline run is judged by the rubric in its config, which holds one entry for each seeded bug and
     decoy of the answer key; every other config keeps the generic rubric its fixtures were written for."""
@@ -541,19 +673,21 @@ class RepositoryFindingsTests(unittest.TestCase):
                     if stage == "classifier":
                         self.assertEqual(set(given.statuses), {"unchecked"})
 
-    def test_the_verifier_findings_hold_every_bug_and_decoy_of_their_change(self):
+    def test_the_verifier_findings_hold_a_finding_in_the_file_of_every_bug_and_decoy_of_their_change(self):
         given = self.files("verifier")
         self.assertEqual(sorted(given), [tag.tag_id for tag in self.TAGS if not tag.clean])
         for tag in self.TAGS:
             if tag.clean:
                 continue
             findings = list(given[tag.tag_id].findings)
-            # A fixture check, not a score: each seeded bug and decoy has a finding whose own lines hold its line, so the file
-            # gives a verifier something to judge for every entry of the key. Nothing is credited to a bug by it.
+            # A fixture check, not a score (the key has no lines any more): each file the key names for the change has at least as
+            # many findings as the key has items in it, so a verifier is given something to judge for every entry of the key.
+            wanted: dict = {}
             for item in (*tag.bugs, *tag.decoys):
-                with self.subTest(change=tag.tag_id, id=item.id):
-                    self.assertTrue(any(finding.file == item.file and finding.line_start <= item.line <= finding.line_end
-                                        for finding in findings))
+                wanted[item.file] = wanted.get(item.file, 0) + 1
+            for file, items in wanted.items():
+                with self.subTest(change=tag.tag_id, file=file):
+                    self.assertGreaterEqual(sum(1 for finding in findings if finding.file == file), items)
 
     def test_one_verifier_finding_is_expected_to_be_dropped(self):
         listed = json.loads((configs.FINDINGS / configs.EXPECTED_FILE).read_text(encoding="utf-8"))["verifier"]

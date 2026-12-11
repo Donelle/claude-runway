@@ -21,7 +21,7 @@ from unittest import mock
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "live-tests"):
+                   REPO_ROOT / "harness" / "live-tests", REPO_ROOT / "harness" / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -40,6 +40,8 @@ WAIT_SECONDS = 20
 TAGS = scoring.load_answer_key()
 CHANGE = next(tag for tag in TAGS if tag.tag_id == "change-6")
 BUG, DECOY = CHANGE.bugs[0], CHANGE.decoys[0]
+# Where the fixture file puts each seeded item's finding (the key no longer holds a line).
+BUG_LINE, DECOY_LINE = 35, 30
 FILE_LINES = 600
 
 
@@ -74,16 +76,16 @@ def make_checkout(repo: Path) -> None:
     git(repo, "checkout", "-q", "main")
 
 
-def raised(anchor, claim: str) -> Finding:
-    """A finding at an answer key entry's place, quoting a line that is in the file."""
-    return Finding(file=anchor.file, line_start=anchor.line, line_end=anchor.line, cls="logic", claim=claim,
-                   failing_input="any", reviewers=("general",), quote=f"line {anchor.line} {CHANGE.tag_id}")
+def raised(anchor, line: int, claim: str) -> Finding:
+    """A finding in an answer key entry's file, quoting a line that is in the file."""
+    return Finding(file=anchor.file, line_start=line, line_end=line, cls="logic", claim=claim,
+                   failing_input="any", reviewers=("general",), quote=f"line {line} {CHANGE.tag_id}")
 
 
-HIT = raised(BUG, "the real bug")
-ALARM = raised(DECOY, "the decoy")
+HIT = raised(BUG, BUG_LINE, "the real bug")
+ALARM = raised(DECOY, DECOY_LINE, "the decoy")
 # A fixed finding whose quoted code is in no file, which grounding has to drop.
-WRONG = Finding(file=BUG.file, line_start=BUG.line, line_end=BUG.line, cls="logic", claim="the wrong quote",
+WRONG = Finding(file=BUG.file, line_start=BUG_LINE, line_end=BUG_LINE, cls="logic", claim="the wrong quote",
                 failing_input="any", reviewers=("general",), quote="no such line anywhere")
 
 
@@ -304,6 +306,7 @@ class CompleteRunTests(Base):
             self.assertEqual(spec.review_id, f"{folder.name}-change-6-r1")
             self.assertEqual(spec.lmstudio_url, pi_driver.container_url(fake.URL))
             self.assertEqual(spec.context_length, 16384)
+            self.assertTrue(spec.keep_events)  # so a session that fails can be explained
             self.assertEqual(len(spec.reviewers["reviewers"]), 1)
             self.assertFalse(spec.reviewers["reviewers"][0]["loadOnDemand"])
         self.assertIsNone(self.sessions.specs[0].findings_file)
@@ -361,18 +364,15 @@ class CompleteRunTests(Base):
     def test_a_baselines_file_beside_the_config_is_read_and_a_bar_that_counted_found_bugs_is_refused(self):
         metadata = {"tags": [{
             "tagId": CHANGE.tag_id, "clean": False,
-            "bugs": [{"id": b.id, "file": b.file, "line": b.line, "class": b.cls, "claim": b.claim,
-                      "evidence": b.evidence} for b in CHANGE.bugs],
-            "decoys": [{"id": d.id, "file": d.file, "line": d.line, "claim": d.claim, "evidence": d.evidence}
-                       for d in CHANGE.decoys]}]}
-        kind = BUG.evidence.replace("-", "_")
+            "bugs": [{"id": b.id, "file": b.file, "claim": b.claim} for b in CHANGE.bugs],
+            "decoys": [{"id": d.id, "file": d.file, "claim": d.claim} for d in CHANGE.decoys]}]}
         (self.root / "configs" / "three.baselines.json").write_text(json.dumps(
             {"measured": "2026-11-28", "model": "m", "runType": "live", "metadata": metadata,
-             "expect": {f"min_{kind}_found": 2}}), encoding="utf-8")
+             "expect": {"min_diff_found": 2}}), encoding="utf-8")
         self.assertEqual(self.run_config(), 0, self.text())  # a baselines file never changes how the run ended
         baselines = self.report()["baselines"]
         self.assertFalse(baselines["compared"])
-        self.assertIn(f"min_{kind}_found", baselines["why"])
+        self.assertIn("min_diff_found", baselines["why"])
         self.assertIn("not a live bar", baselines["why"])
 
 
@@ -861,6 +861,348 @@ class StopCommandTests(Base):
         self.assertIn(f"another run holds the lock now ({another}): it was NOT asked to stop", self.text())
         self.assertNotIn("claude-runway-pi-of-the-other-run", self.text())
         self.assertEqual(self.docker.commands, [])
+
+
+    def test_a_judge_that_was_asked_to_stop_is_said_to_have_ended_and_no_run_state_or_container_is_looked_at(self):
+        folder = self.root / "judged"
+        found = control.StopReport(control.ENDED, folder, {"status": "complete"}, None, control.JUDGE_KIND)
+        with mock.patch.object(control, "stop_run", return_value=found):
+            self.assertEqual(self.run_command("stop"), 0)
+        self.assertIn(f"the judge of {folder} ended", self.text())
+        self.assertNotIn("the run ended", self.text())
+        self.assertEqual(self.docker.commands, [])
+
+
+class JudgeCommandTests(Base):
+    """`orchestrate.py judge`: the judge is loaded for its own step after a finished full-pipeline run, and unloaded."""
+
+    def setUp(self):
+        super().setUp()
+        self.lm.sizes["judge"] = fake.gib(6)
+        self.asked: list = []
+        self.limits: list = []  # `(context length, max reply tokens or 0)` each asker was made with
+        self.replies: dict = {}  # a claim's words -> the reply; anything else is "none"
+
+    def asker(self, url, model, timeout, context_length, max_reply_tokens):
+        self.limits.append((context_length, max_reply_tokens))
+
+        def ask(system, content):
+            self.asked.append((model, timeout, content))
+            for words, reply in self.replies.items():
+                if words in content:
+                    return reply
+            return "MATCH: none\nREASON: nothing like it"
+        return ask
+
+    def judge_node(self, model="judge", prompt="the judge prompt\n", **over):
+        """A complete `testing.judge`, with its prompt file written."""
+        (self.root / "prompts").mkdir(exist_ok=True)
+        (self.root / "prompts" / "judge.md").write_text(prompt, encoding="utf-8")
+        node = {"model": model, "contextLength": CONTEXT, "promptFile": "../prompts/judge.md"}
+        node.update(over)
+        return node
+
+    def full_run(self, judge="judge", stages=("reasoning", "verifier", "classifier"), prompt="the judge prompt\n", **over):
+        testing = {"judge": self.judge_node(judge, prompt, **over)} if judge else None
+        self.config("three", testing=testing, stages=stages)
+        self.assertEqual(self.run_config(), 0, self.text())
+        self.said.clear()
+        return self.run_folder()
+
+    def judge(self, folder, *argv, **over):
+        return self.run_command("judge", str(folder), *argv, judge_asker=self.asker, **over)
+
+    def judged(self, folder):
+        return json.loads((folder / "judge.json").read_text(encoding="utf-8"))
+
+    def test_the_config_names_the_model_which_is_loaded_for_the_step_and_unloaded_after_it(self):
+        folder = self.full_run()
+        before = (folder / "report.json").read_bytes()
+        self.replies = {"the real bug": "MATCH: B7\nREASON: it is the inverted test"}
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual([(model, content.count("Claim: ")) for model, _timeout, content in self.asked],
+                         [("judge", 1)] * 2)
+        self.assertIn(("load", "judge", CONTEXT), self.lm.history)  # the config's contextLength
+        self.assertEqual(self.limits, [(CONTEXT, 0)])  # and no maxReplyTokens: each reply's limit is worked out
+        self.assertEqual(self.lm.history[-1], ("unload", "judge"))
+        self.assertEqual(self.lm.loaded_ids(), set())
+        result = self.judged(folder)
+        self.assertEqual((result["model"], result["counts"]["findings"], result["counts"]["not_judged"]), ("judge", 2, 0))
+        outcomes = {row["finding"]["claim"]: (row["outcome"], row["judge"]["match"]) for row in result["findings"]}
+        self.assertEqual(outcomes["the real bug"], ("classified", "B7"))
+        self.assertEqual([row["outcome"] for row in result["findings"]].count("rejected by verification"), 1)
+        self.assertTrue((folder / "judge.md").is_file())
+        self.assertEqual((folder / "report.json").read_bytes(), before)  # the run's own report is not touched
+        self.assertIn("judged 2 finding(s)", self.text())
+        self.assertIn("judge: ", self.text())
+        self.assert_ran_cleanly()
+
+    def test_the_last_line_says_how_it_ended_whatever_happened_and_is_printed_once(self):
+        folder = self.full_run()
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.said[-1], "judge ended (exit 0)")
+        self.said.clear()
+        self.assertEqual(self.run_command("judge", "no-such-run", judge_asker=self.asker), 2)  # it could not start
+        self.assertEqual(self.said[-1], "judge ended (exit 2)")
+        self.said.clear()
+        with mock.patch.object(orchestrate.judging, "read_report", side_effect=RuntimeError("boom")), \
+                self.assertRaises(RuntimeError):
+            self.judge(folder)
+        self.assertEqual(self.said[-1], "judge ended on an unexpected error")
+        self.assertEqual(sum(line.startswith("judge ended ") for line in self.said), 1)
+
+    def test_a_run_prints_no_judge_line_and_the_other_commands_neither(self):
+        self.assertEqual(self.run_config(), 0, self.text())
+        for command in ("list", "precheck", "stop"):
+            self.run_command(command)
+        self.assertFalse(any(line.startswith("judge ended ") for line in self.said), self.text())
+
+    def test_a_second_judge_of_the_same_run_says_it_replaces_the_first_and_names_its_model(self):
+        folder = self.full_run(judge="seed-coder")
+        self.lm.sizes["seed-coder"] = fake.gib(6)
+        self.lm.sizes["other"] = fake.gib(6)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertNotIn("is replaced", self.text())  # nothing was there
+        self.said.clear()
+        self.assertEqual(self.judge(folder, "--judge-model", "other"), 0, self.text())
+        self.assertIn("earlier judge result (judged by seed-coder) is replaced", self.text())
+        self.assertEqual(self.judged(folder)["model"], "other")
+
+    def test_the_run_can_be_named_by_its_folder_name_and_a_wrong_name_is_said(self):
+        folder = self.full_run()
+        self.assertEqual(self.run_command("judge", folder.name, judge_asker=self.asker), 0, self.text())
+        self.said.clear()
+        self.assertEqual(self.run_command("judge", "no-such-run", judge_asker=self.asker), 2)
+        self.assertIn("there is no run folder 'no-such-run'", self.text())
+
+    def test_judge_model_on_the_command_line_replaces_the_configs(self):
+        folder = self.full_run(judge="seed-coder")
+        self.lm.sizes["other"] = fake.gib(6)
+        self.assertEqual(self.judge(folder, "--judge-model", "other"), 0, self.text())
+        self.assertEqual({model for model, _t, _c in self.asked}, {"other"})
+        self.assertEqual(self.judged(folder)["model"], "other")
+
+    def test_the_model_is_given_the_prompt_file_as_its_system_text_and_the_result_names_the_file(self):
+        systems: list = []
+
+        def asker(url, model, timeout, context_length, max_reply_tokens):
+            return lambda system, content: systems.append(system) or "MATCH: none\nREASON: x"
+        folder = self.full_run(prompt="Reply with MATCH and REASON.\n")
+        self.assertEqual(self.run_command("judge", str(folder), judge_asker=asker), 0, self.text())
+        self.assertEqual(set(systems), {"Reply with MATCH and REASON.\n"})
+        self.assertEqual(self.judged(folder)["prompt"]["file"], "../prompts/judge.md")
+        self.assertIn("`../prompts/judge.md` (sha256 ", (folder / "judge.md").read_text(encoding="utf-8"))
+
+    def test_a_config_with_no_judge_is_refused_even_with_a_model_on_the_command_line_and_nothing_is_loaded(self):
+        folder = self.full_run(judge=None)
+        for argv in ((), ("--judge-model", "judge")):
+            with self.subTest(argv=argv):
+                self.said.clear()
+                self.assertEqual(self.judge(folder, *argv), 2)
+                self.assertIn("no judge settings", self.text())
+                self.assertNotIn(("load", "judge", CONTEXT), self.lm.history)
+                self.assertFalse((folder / "judge.json").exists())
+
+    def test_each_configs_own_numbers_are_used(self):
+        folder = self.full_run(contextLength=3000, maxReplyTokens=REPLY_TOKENS)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertIn(("load", "judge", 3000), self.lm.history)
+        self.assertEqual(self.limits, [(3000, REPLY_TOKENS)])
+
+    def test_the_time_one_request_may_take_is_the_command_lines_else_the_configs_else_the_commands_own(self):
+        import shutil
+        default = orchestrate.judging.REQUEST_TIMEOUT_SECONDS
+        # `(timeoutSeconds in the config, --timeout, the seconds a request is given)`. `full_run` wants one run folder.
+        for config_says, line_says, expected in ((None, None, default), (90, None, 90), (90, 30, 30), (None, 30, 30)):
+            with self.subTest(config=config_says, command_line=line_says):
+                self.asked.clear()
+                folder = self.full_run(**({"timeoutSeconds": config_says} if config_says else {}))
+                self.assertEqual(self.judge(folder, *(("--timeout", str(line_says)) if line_says else ())), 0, self.text())
+                self.assertEqual({timeout for _model, timeout, _content in self.asked}, {expected})
+                shutil.rmtree(folder)
+
+    def test_a_request_that_ran_out_of_time_says_the_limit_and_which_settings_change_it(self):
+        import openai_lib
+        with mock.patch.object(openai_lib, "complete", mock.Mock(return_value=None)), \
+                mock.patch.object(openai_lib, "take_failure", return_value=("timeout", "read timed out")):
+            ask = orchestrate.make_judge_ask("http://x", "judge", 90, 8192)
+            with self.assertRaises(orchestrate.judging.AskFailed) as caught:
+                ask("system", "content")
+        self.assertIn("90-second limit", str(caught.exception))
+        self.assertIn("testing.judge.timeoutSeconds", str(caught.exception))
+        self.assertIn("--timeout", str(caught.exception))
+
+    def test_a_reply_limit_is_the_rooms_the_context_has_left_so_that_a_thinking_model_is_not_cut_off_early(self):
+        import openai_lib
+        from reasoning_reviewer_lib import output_limit_for
+        context, system, content = 8192, "s" * 700, "c" * 2300
+        done = mock.Mock(return_value="MATCH: none\nREASON: x")
+        with mock.patch.object(openai_lib, "complete", done), mock.patch.object(openai_lib, "take_cut_off", return_value=None):
+            orchestrate.make_judge_ask("http://x", "judge", 5, context)(system, content)
+        limit = done.call_args.kwargs["max_tokens"]
+        self.assertEqual(limit, output_limit_for(context, len(system) + len(content)))
+        # A thinking model spent about 3000 tokens on one finding: that must fit, with the room the request leaves to spare.
+        self.assertGreater(limit, 3000)
+        self.assertLessEqual(limit, context)
+
+    def test_the_limit_follows_each_request_and_never_falls_under_a_quarter_of_the_context(self):
+        import openai_lib
+        done = mock.Mock(return_value="MATCH: none\nREASON: x")
+        with mock.patch.object(openai_lib, "complete", done), mock.patch.object(openai_lib, "take_cut_off", return_value=None):
+            ask = orchestrate.make_judge_ask("http://x", "judge", 5, 4096)
+            ask("s", "c" * 400)
+            ask("s", "c" * 4000)
+            ask("s", "c" * 100000)  # more than the context holds
+        short, long, huge = (call.kwargs["max_tokens"] for call in done.call_args_list)
+        self.assertGreater(short, long)
+        self.assertEqual(huge, 4096 // 4)
+
+    def test_a_reply_cut_off_at_the_limit_is_unjudged_and_the_message_says_how_much_was_thinking_and_what_to_raise(self):
+        import openai_lib
+        cut = mock.Mock(return_value="MATCH: B7\nREASON: partial")
+        with mock.patch.object(openai_lib, "complete", cut), \
+                mock.patch.object(openai_lib, "take_cut_off", return_value=(7000, 6990)):
+            ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192)
+            with self.assertRaises(orchestrate.judging.AskFailed) as caught:
+                ask("system", "content")
+        limit = cut.call_args.kwargs["max_tokens"]
+        self.assertIn(f"{limit}-token limit", str(caught.exception))
+        self.assertIn("6990 of those tokens were thinking", str(caught.exception))
+        self.assertIn("testing.judge.contextLength", str(caught.exception))
+        self.assertNotIn("maxReplyTokens", str(caught.exception))
+
+    def test_a_maxreplytokens_in_the_config_replaces_the_limit_and_the_message_names_it(self):
+        import openai_lib
+        cut = mock.Mock(return_value="MATCH: B7\nREASON: partial")
+        with mock.patch.object(openai_lib, "complete", cut), \
+                mock.patch.object(openai_lib, "take_cut_off", return_value=(900, None)):
+            ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192, 900)
+            with self.assertRaises(orchestrate.judging.AskFailed) as caught:
+                ask("system", "content")
+        self.assertEqual(cut.call_args.kwargs["max_tokens"], 900)
+        self.assertIn("900-token limit", str(caught.exception))
+        self.assertIn("testing.judge.maxReplyTokens", str(caught.exception))
+        self.assertNotIn("thinking", str(caught.exception))
+
+    def test_a_model_that_made_the_run_is_refused_unless_it_is_allowed(self):
+        folder = self.full_run()
+        self.assertEqual(self.judge(folder, "--judge-model", "llama"), 2)
+        self.assertIn("grade its own work", self.text())
+        self.assertEqual(self.asked, [])
+        self.said.clear()
+        self.assertEqual(self.judge(folder, "--judge-model", "llama", "--allow-same-model"), 0, self.text())
+        self.assertEqual({model for model, _t, _c in self.asked}, {"llama"})
+
+    def test_the_calling_model_is_not_refused_as_judge_because_it_writes_no_finding(self):
+        self.lm.sizes["caller-only"] = fake.gib(6)
+        testing = {"callerModel": "caller-only", "judge": self.judge_node("caller-only")}
+        self.config("three", testing=testing, stages=("reasoning", "verifier", "classifier"))
+        self.assertEqual(self.run_config(), 0, self.text())
+        folder = self.run_folder()
+        self.assertEqual(json.loads((folder / "report.json").read_text(encoding="utf-8"))["run"]["caller"], "caller-only")
+        self.said.clear()
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertNotIn("grade its own work", self.text())
+        self.assertEqual({model for model, _t, _c in self.asked}, {"caller-only"})
+
+    def test_a_model_that_is_not_downloaded_is_said_and_nothing_is_asked(self):
+        folder = self.full_run(judge="not-here")
+        self.assertEqual(self.judge(folder), 2)
+        self.assertIn("not-here is not downloaded", self.text())
+        self.assertEqual(self.asked, [])
+
+    def test_a_run_that_is_not_a_full_pipeline_is_refused_and_says_which_stage_is_missing(self):
+        folder = self.full_run(stages=("reasoning", "verifier"))
+        self.assertEqual(self.judge(folder), 2)
+        self.assertIn("classifier", self.text())
+        self.assertEqual(self.asked, [])
+
+    def test_a_finding_the_judge_cannot_be_read_for_makes_the_exit_code_1_and_the_model_is_still_unloaded(self):
+        folder = self.full_run()
+        self.replies = {"the real bug": "I think it is B7"}
+        self.assertEqual(self.judge(folder), 1, self.text())
+        self.assertEqual(self.judged(folder)["counts"]["not_judged"], 1)
+        self.assertEqual(self.lm.loaded_ids(), set())
+
+    def test_a_model_someone_loaded_is_used_and_left_loaded(self):
+        folder = self.full_run()
+        self.lm.load_by_hand("judge")
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.lm.loaded_ids(), {"judge"})
+        self.assertNotIn(("unload", "judge"), self.lm.history)
+
+    def test_ctrl_c_during_the_step_stops_it_and_unloads_the_model(self):
+        folder = self.full_run()
+
+        def interrupted(url, model, timeout, context_length, max_reply_tokens):
+            def ask(system, content):
+                raise KeyboardInterrupt
+            return ask
+
+        self.assertEqual(self.run_command("judge", str(folder), judge_asker=interrupted), orchestrate.EXIT_STOPPED)
+        self.assertEqual(self.lm.loaded_ids(), set())
+        self.assertFalse((folder / "judge.json").exists())
+
+    def test_stop_asks_a_running_judge_to_stop_between_two_findings_and_it_unloads_and_writes_nothing(self):
+        folder = self.full_run()
+        lock = control.MachineLock(self.root / "harness.lock")
+        seen: list = []
+        asked: list = []
+
+        def stopping(url, model, timeout, context_length, max_reply_tokens):
+            def ask(system, content):
+                asked.append(content)
+                seen.append(lock.active())
+                control.request_stop(folder)  # what `stop` writes
+                return "MATCH: none\nREASON: nothing like it"
+            return ask
+
+        self.assertEqual(self.run_command("judge", str(folder), judge_asker=stopping), orchestrate.EXIT_STOPPED, self.text())
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(seen, [(folder.resolve(), control.JUDGE_KIND)])
+        self.assertIn("asked to stop: nothing was written", self.text())
+        self.assertEqual(self.lm.loaded_ids(), set())
+        self.assertFalse((folder / "judge.json").exists())
+        self.assertFalse(control.stop_requested(folder))
+        self.assertFalse(lock.held())
+
+    def test_the_result_is_written_while_the_judge_still_holds_the_lock(self):
+        folder = self.full_run()
+        held: list = []
+        real = orchestrate.judging.write
+
+        def spy(where, result):
+            held.append(control.MachineLock(self.root / "harness.lock").held())
+            return real(where, result)
+
+        with mock.patch.object(orchestrate.judging, "write", spy):
+            self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(held, [True])
+
+    def test_a_stop_request_left_in_the_folder_does_not_stop_the_next_judge(self):
+        folder = self.full_run()
+        control.request_stop(folder)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertTrue((folder / "judge.json").exists())
+        self.assertFalse(control.stop_requested(folder))
+
+    def test_a_model_that_will_not_load_is_said_not_a_traceback(self):
+        folder = self.full_run()
+        self.lm.load_faults["judge"] = ["refuse"]
+        self.assertEqual(self.judge(folder), 2)
+        self.assertIn("could not be loaded", self.text())
+
+    def test_list_shows_each_configs_judge_model_and_warns_when_it_is_not_downloaded(self):
+        self.config("three", testing={"judge": self.judge_node("judge")})
+        self.config("gone", testing={"judge": self.judge_node("not-here")})
+        self.assertEqual(self.run_command("list"), 0)
+        text = self.text()
+        self.assertIn("judge: judge\n", text + "\n")
+        self.assertIn("judge: not-here (NOT DOWNLOADED", text)
+
+
+CONTEXT = 4096  # what the judge tests' configs give as `testing.judge.contextLength`
+REPLY_TOKENS = 777  # what a test gives as `testing.judge.maxReplyTokens`, which the configs of these tests leave out
 
 
 class WhatAContainerCanSeeTests(Base):

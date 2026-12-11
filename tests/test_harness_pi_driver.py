@@ -32,7 +32,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PI_DIR = REPO_ROOT / "harness" / "pi"
-for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests"):
+for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -1726,6 +1726,38 @@ class CallCheckTests(unittest.TestCase):
         self.assertEqual(d.RunResult(stopped_by="timeout", review_calls=1, failures=["x"]).exit_status(), 3)
 
 
+class EventKeeperTests(unittest.TestCase):
+    def test_streamed_updates_are_left_out_and_the_rest_is_kept_in_order(self):
+        keeper = d.EventKeeper()
+        for item in ({"type": "turn_start"}, {"type": "message_update", "delta": "a"}, {"type": "message_end", "n": 1},
+                     {"type": "message_update", "delta": "b"}, {"type": "turn_end"}):
+            keeper.add(item)
+        self.assertEqual([e["type"] for e in keeper.kept()], ["turn_start", "message_end", "turn_end"])
+
+    def test_past_the_limit_events_are_counted_and_the_list_ends_by_saying_how_many(self):
+        sample = {"type": "message_end", "text": "x" * 40}
+        keeper = d.EventKeeper(limit=2 * len(json.dumps(sample)))
+        for _ in range(5):
+            keeper.add(sample)
+        kept = keeper.kept()
+        self.assertEqual([e["type"] for e in kept], ["message_end", "message_end", "events_left_out"])
+        self.assertEqual(kept[-1]["count"], 3)
+
+    def test_a_small_event_after_one_that_did_not_fit_is_left_out_too_so_the_list_has_no_holes(self):
+        keeper = d.EventKeeper(limit=300)
+        for item in ({"type": "turn_start"}, {"type": "message_end", "text": "x" * 400}, {"type": "tool_execution_start"},
+                     {"type": "turn_end"}):
+            keeper.add(item)
+        kept = keeper.kept()
+        self.assertEqual([e["type"] for e in kept], ["turn_start", "events_left_out"])
+        self.assertEqual(kept[-1]["count"], 3)
+
+    def test_nothing_is_added_when_nothing_was_left_out(self):
+        keeper = d.EventKeeper(limit=10_000)
+        keeper.add({"type": "turn_start"})
+        self.assertEqual(keeper.kept(), [{"type": "turn_start"}])
+
+
 class SessionTests(unittest.TestCase):
     """A whole session through `run_session`, with a fake in place of the container."""
 
@@ -1796,6 +1828,21 @@ class SessionTests(unittest.TestCase):
         self.assertEqual((result.stopped_by, result.exit_status()), ("completed", 1))
         self.assertIn("type was 'reasoning'", result.call_errors[0])
         self.assertTrue(any("another review type" in f for f in result.failures), result.failures)
+
+    def test_pis_events_are_kept_only_when_asked_and_without_the_streamed_updates(self):
+        calls = [event("message_update", delta="a"), review_call(review_args()), event("message_update", delta="b")]
+        kept = d.run_session(self.spec(keep_events=True), spawn=self.container_for(calls=calls))
+        self.assertEqual([e["type"] for e in kept.events],
+                         ["turn_start", "tool_execution_start", "tool_execution_end", "turn_end", "agent_settled"])
+        self.assertEqual(kept.events[1]["args"], review_args())  # what the caller sent is in it
+        plain = d.run_session(self.spec(), spawn=self.container_for(calls=calls))
+        self.assertEqual(plain.events, [])
+
+    def test_a_session_that_did_not_pass_keeps_its_events_too(self):
+        calls = [review_call(review_args("verifier"), ran=False, text="Validation failed")]
+        result = d.run_session(self.spec(keep_events=True), spawn=self.container_for(calls=calls, results=()))
+        self.assertEqual(result.exit_status(), 1)
+        self.assertEqual([e["type"] for e in result.events][:2], ["turn_start", "tool_execution_start"])
 
     def test_a_wrong_findings_file_fails_the_session(self):
         calls = [review_call(review_args("verifier", findings="/findings/else.json"))]

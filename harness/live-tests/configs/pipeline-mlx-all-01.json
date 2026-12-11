@@ -74,7 +74,7 @@
   ],
   "reviewers": [
     {
-      "name": "general",
+      "name": "reviewer",
       "model": "qwen2.5-coder-7b-instruct-mlx",
       "prompt": "You review Python changes for defects that would crash, lose data, or return a wrong result, and for security problems such as shell, SQL or path injection. Be specific and skip style remarks.",
       "active": true,
@@ -118,6 +118,12 @@
     ],
     "runs": 1,
     "callerModel": "qwen2.5-coder-7b-instruct-mlx",
-    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md"
+    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md",
+    "judge": {
+      "model": "google/gemma-4-12b",
+      "contextLength": 8192,
+      "timeoutSeconds": 90,
+      "promptFile": "../prompts/judge-gemma-4-12b.md"
+    }
   }
 }

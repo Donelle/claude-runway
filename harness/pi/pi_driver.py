@@ -61,10 +61,10 @@ from typing import Callable, Optional
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PI_DIR = Path(__file__).resolve().parent
 
-# `libs/` (the reviewer's config validator, `runway_defaults`, the LM Studio helpers) and `harness/live-tests/` (the live scoring module) are
+# `libs/` (the reviewer's config validator, `runway_defaults`, the LM Studio helpers) and `harness/live-tests/libs/` (the live scoring module) are
 # imported by bare name, as everywhere in this repository. The only harness module used is `live_scoring_lib`, which depends on
 # nothing else there.
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests"):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -410,6 +410,9 @@ class RunResult:
     container_unconfirmed: bool = False
     results: list = field(default_factory=list)  # the review tool's results files, as parsed JSON
     stderr_tail: list = field(default_factory=list)
+    # Pi's events of the session, when the spec asked for them (`keep_events`): all but the streamed updates, up to a size limit
+    # (see `EventKeeper`). Empty otherwise. It is how to see what the calling model sent when a session did not pass.
+    events: list = field(default_factory=list)
 
     def exit_status(self) -> int:
         """The driver's own exit code: see the module docstring."""
@@ -419,6 +422,45 @@ class RunResult:
             # Every call to the reviewer errored: the run worked and the review did not, which must not read as a pass.
             return 1 if self.review_errors >= self.review_calls else 0
         return 1
+
+
+# The events of one session that are worth keeping are the whole messages (the calling model's reply, with the call it made),
+# the tool's start and end and the turn and agent records. The streamed updates repeat each message piece by piece, which was
+# about 60% of the bytes of a session, so they are left out. What is kept is cut at this many characters of JSON, since a
+# session that ran for minutes can say a lot.
+STREAMED_EVENTS = ("message_update",)
+KEPT_EVENT_CHARS = 200_000
+
+
+class EventKeeper:
+    """Collects a session's events for `RunResult.events`: all but the streamed updates, until the first one that would take
+    the JSON past `limit` characters. From that event on it keeps nothing and only counts, so what is held is the start of the
+    session with no gaps, and `kept()` ends the list with a record that says how many were left out."""
+
+    def __init__(self, limit: int = KEPT_EVENT_CHARS) -> None:
+        self.limit = limit
+        self._events: list = []
+        self._size = 0
+        self._left_out = 0
+
+    def add(self, event: dict) -> None:
+        if event.get("type") in STREAMED_EVENTS:
+            return
+        if not self._left_out:
+            size = len(json.dumps(event))
+            if self._size + size <= self.limit:
+                self._events.append(event)
+                self._size += size
+                return
+        # Once one event did not fit, a later smaller one is not kept either: a list with holes in it would look whole.
+        self._left_out += 1
+
+    def kept(self) -> list:
+        if not self._left_out:
+            return list(self._events)
+        return [*self._events, {"type": "events_left_out", "count": self._left_out,
+                                "reason": f"the events before these came to {self._size} characters, and the next one would have "
+                                          f"passed the {self.limit} kept; this and every event after it are left out"}]
 
 
 # ---------------------------------------------------------------------------
@@ -1237,6 +1279,7 @@ class SessionSpec:
     timeout: int = DEFAULT_TIMEOUT_SECONDS
     mcp_timeout: Optional[int] = None  # None is `timeout`
     lmstudio_timeout: Optional[int] = None  # None is `timeout`
+    keep_events: bool = False  # put Pi's events in the result (`RunResult.events`)
     image: str = DEFAULT_IMAGE
     docker: str = "docker"
     memory: str = "4g"
@@ -1313,11 +1356,20 @@ def run_session(spec: SessionSpec, *, stop: Optional[threading.Event] = None,
     with prepared_session(spec) as session:
         ensure_harness_db(session.mounts.db)
         tracker = CapTracker(spec.max_turns, spec.max_tool_calls, spec.timeout, expected=session.expected)
+        keeper = EventKeeper() if spec.keep_events else None
+
+        def seen(event: dict) -> None:
+            if keeper is not None:
+                keeper.add(event)
+            on_event(event, tracker)
+
         result = run_capped(
             session.command, tracker, spawn=spawn or _spawn, stop=stop,
             kill_container=lambda: kill_container(spec.docker, session.name),
             remove_container=lambda: remove_container(spec.docker, session.name),
-            stderr_path=session.scratch / "pi-stderr.log", on_event=lambda event: on_event(event, tracker))
+            stderr_path=session.scratch / "pi-stderr.log", on_event=seen)
+        if keeper is not None:
+            result.events = keeper.kept()
         result.change, result.review_type, result.review_id = spec.change, spec.review_type, spec.review_id
         # Read before the scratch folder goes.
         result.results, unreadable = read_results(session.mounts.results)

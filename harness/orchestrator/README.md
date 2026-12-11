@@ -2,7 +2,7 @@
 
 The code that runs every reviewer of a codebase-reviewer config in its own Pi session and combines the results. It has
 three parts: planning and loading the models, running a review's sessions and combining their results, and controlling a
-run. **The commands that use it are `../live-tests/orchestrate.py`** (`list`, `precheck`, `run`, `stop`; see
+run. **The commands that use it are `../live-tests/orchestrate.py`** (`list`, `precheck`, `run`, `stop`, `judge`; see
 `../live-tests/README.md`). What knows about tests (configs, the branch's changes, the answer key and the report) is under
 `../live-tests/`; nothing in this folder does.
 
@@ -92,8 +92,8 @@ saved. If the driver's checks before the first session fail, nothing runs.
 
 Under the findings folder the caller gives, in a folder per review:
 
-- `sessions/<stage>-<position>-<reviewer>.json`: what the session was asked, its whole result and the verdict on it,
-  written as soon as it ends. When an unexpected error ends the run, the sessions still running are stopped, waited for
+- `sessions/<stage>-<position>-<reviewer>.json`: what the session was asked, its result and the verdict on it,
+  written as soon as it ends. The result holds Pi's events (`result.events`) only when the session did not pass. When an unexpected error ends the run, the sessions still running are stopped, waited for
   and saved too. A reviewer whose model could not be had ran no session, so it has no file.
 - `verifier-input.json` and `classifier-input.json`: what each of those stages was given.
 
@@ -110,7 +110,9 @@ The pipeline's tests use the review tool itself with only the model calls stubbe
 - **A run's folder** (`<date-time>-<name>`) holds `state.json`, `models.jsonl` (the model record), `findings/` and a stop
   request when there is one.
 - **Stopping.** `stop_run` writes the request into the active run's folder and waits for the lock to be freed. It
-  asks only the run it finds first: if it then sees another one holding the lock, it stops waiting and names it without
+  asks only the run it finds first (a `judge` of a finished run names itself in the lock's sidecar with `kind: judge`, so
+  `stop` asks it the same way and says it is the judge; it polls the request between two findings): if it then sees another
+  one holding the lock, it stops waiting and names it without
   asking it to stop. (Nothing tells a run that started afterwards from one whose name a killed run left behind, so in
   the second case `stop` has to be run again.)
   `run_controlled` runs the work in a worker thread while the main thread watches for the request. Ctrl+C, `SIGTERM` and

@@ -150,6 +150,21 @@ class MachineLockTests(Base):
             self.assertEqual(control.MachineLock(self.path).active_run(), self.root / "run-1")
         self.assertIsNone(lock.active_run())
 
+    def test_the_kind_that_holds_the_lock_is_a_run_unless_it_says_it_is_a_judge(self):
+        lock = control.MachineLock(self.path)
+        with lock:
+            lock.name_run(self.root / "run-1")
+            self.assertEqual(lock.active()[1], control.RUN_KIND)
+            lock.name_run(self.root / "run-1", control.JUDGE_KIND)
+            self.assertEqual(control.MachineLock(self.path).active()[1], control.JUDGE_KIND)
+        self.assertEqual(lock.active(), (None, control.RUN_KIND))
+
+    def test_a_stop_request_can_be_cleared_and_clearing_none_is_fine(self):
+        control.request_stop(self.root)
+        control.clear_stop_request(self.root)
+        self.assertFalse(control.stop_requested(self.root))
+        control.clear_stop_request(self.root)
+
     def test_asking_whether_it_is_held_leaves_the_runs_name_alone(self):
         self.path.parent.mkdir(parents=True)
         lock = control.MachineLock(self.path)
@@ -829,6 +844,62 @@ class StopRunTests(Base):
         self.assertEqual((report.result, report.folder), (control.ENDED, folder))
         assert report.state is not None
         self.assertEqual((report.state["status"], report.state["unloaded"]), ("stopped", ["m"]))
+
+    def test_it_asks_the_judge_of_a_finished_run_and_says_it_was_the_judge(self):
+        folder = self.folder("run")
+        control.write_state(folder, "complete")
+        self.lock.acquire()
+        self.lock.name_run(folder, control.JUDGE_KIND)
+        self.addCleanup(self.lock.release)
+
+        def during(number):
+            self.assertTrue(control.stop_requested(folder))
+            if number == 2:
+                self.lock.release()
+
+        report = self.stop_it(during)
+        self.assertEqual((report.result, report.folder, report.kind), (control.ENDED, folder, control.JUDGE_KIND))
+        self.assertTrue(self.heard("asked the judge in"))
+
+    def test_a_judge_that_ends_as_soon_as_it_is_asked_is_still_reported_as_the_judge(self):
+        folder = self.folder("run")
+        self.lock.acquire()
+        self.lock.name_run(folder, control.JUDGE_KIND)
+        self.addCleanup(self.lock.release)
+        ask = control.request_stop
+
+        def ask_and_end(target):
+            ask(target)
+            self.lock.release()  # the judge's name is gone before `stop` looks again
+
+        with mock.patch.object(control, "request_stop", ask_and_end):
+            report = self.stop_it(lambda n: None)
+
+        self.assertEqual((report.result, report.folder, report.kind), (control.ENDED, folder, control.JUDGE_KIND))
+        self.assertTrue(self.heard("asked the judge in"))
+
+    def test_the_folder_and_the_kind_are_those_of_one_holder(self):
+        run, judged = self.folder("run"), self.folder("judged")
+        first = self.lock
+        first.acquire()
+        first.name_run(run)
+        self.addCleanup(first.release)
+        second = control.MachineLock(self.lock.path)
+        self.addCleanup(second.release)
+        read = control._read_json
+
+        def read_then_hand_over(path):
+            data = read(path)
+            if first._fd is not None:  # the run ends and a judge takes the lock right after `stop`'s first read
+                first.release()
+                second.acquire()
+                second.name_run(judged, control.JUDGE_KIND)
+            return data
+
+        with mock.patch.object(control, "_read_json", read_then_hand_over):
+            report = self.stop_it(lambda n: None)
+
+        self.assertEqual((report.folder, report.kind, report.another), (run, control.RUN_KIND, judged.resolve()))
 
     def test_a_run_that_started_after_the_asked_one_ended_is_not_stopped(self):
         first, second = self.folder("first"), self.folder("second")

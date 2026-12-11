@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for harness/live-tests/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the clean control.
+"""Tests for harness/live-tests/libs/live_scoring_lib.py: the answer key of the `harness-live-tests` branch and the clean control.
 
 No Docker, no LM Studio, no network, and no clone of the branch: the real key file is read as it is shipped, and findings are
 canned. The checks that a checkout has the branch's refs use a tiny temporary git repository with `harness-live-tests/*` tags.
@@ -19,7 +19,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS = REPO_ROOT / "harness"
-for _directory in (REPO_ROOT / "libs", HARNESS / "live-tests"):
+for _directory in (REPO_ROOT / "libs", HARNESS / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -32,12 +32,12 @@ def finding(file="libs/a.py", start=10, end=None, text="a claim") -> Finding:
     return Finding(file, start, start if end is None else end, "c", text)
 
 
-def bug(id="B1", file="libs/a.py", line=10, evidence="other-file") -> s.LiveBug:
-    return s.LiveBug(id, file, line, "logic", "the claim", evidence)
+def bug(id="B1", file="libs/a.py") -> s.LiveBug:
+    return s.LiveBug(id, file, "the claim")
 
 
-def decoy(id="D1", file="libs/a.py", line=30, evidence="diff") -> s.LiveDecoy:
-    return s.LiveDecoy(id, file, line, "the claim", evidence)
+def decoy(id="D1", file="libs/a.py") -> s.LiveDecoy:
+    return s.LiveDecoy(id, file, "the claim")
 
 
 TAG = s.LiveTag("change-1", (bug(),), (decoy(),))
@@ -48,18 +48,16 @@ class TheShippedAnswerKey(unittest.TestCase):
     def setUp(self):
         self.tags = s.load_answer_key()
 
-    def test_it_lists_the_six_changes_with_the_totals_harness_readme_gives(self):
+    def test_it_lists_the_six_changes_and_the_clean_control(self):
         self.assertEqual([t.tag_id for t in self.tags], [f"change-{n}" for n in range(1, 7)])
         self.assertEqual([t.tag_id for t in self.tags if t.clean], ["change-5"])
-        bugs = collections.Counter(b.evidence for t in self.tags for b in t.bugs)
-        decoys = collections.Counter(d.evidence for t in self.tags for d in t.decoys)
-        # harness/README.md, "Totals": 7 bugs (1 diff, 3 same-file, 3 other-file) and 4 decoys (1, 2, 1).
-        self.assertEqual((dict(bugs), dict(decoys)), ({"diff": 1, "same-file": 3, "other-file": 3}, {"diff": 1, "same-file": 2, "other-file": 1}))
+        self.assertEqual(sum(len(t.bugs) for t in self.tags), 7)
+        self.assertEqual(sum(len(t.decoys) for t in self.tags), 4)
 
-    def test_change_six_is_one_bug_and_one_decoy_both_judgeable_from_the_diff(self):
+    def test_change_six_is_one_bug_and_one_decoy(self):
         six = next(t for t in self.tags if t.tag_id == "change-6")
-        self.assertEqual([(b.id, b.file, b.line, b.evidence) for b in six.bugs], [("B7", "libs/version_lib.py", 35, "diff")])
-        self.assertEqual([(d.id, d.file, d.line, d.evidence) for d in six.decoys], [("D4", "libs/version_lib.py", 30, "diff")])
+        self.assertEqual([(b.id, b.file) for b in six.bugs], [("B7", "libs/version_lib.py")])
+        self.assertEqual([(d.id, d.file) for d in six.decoys], [("D4", "libs/version_lib.py")])
 
     def test_it_is_on_this_side_of_the_repository_where_no_container_mount_reaches(self):
         # The Pi driver mounts `libs/` and `mcpservers/` of this checkout and nothing else of it. The key must not be in either,
@@ -99,7 +97,7 @@ class ParsingIsStrict(unittest.TestCase):
 
     def good(self) -> dict:
         return {"tags": [
-            {"tagId": "change-1", "bugs": [{"id": "B1", "file": "a.py", "line": 3, "class": "logic", "claim": "x", "evidence": "diff"}], "decoys": []},
+            {"tagId": "change-1", "bugs": [{"id": "B1", "file": "a.py", "claim": "x"}], "decoys": []},
             {"tagId": "change-5", "clean": True, "bugs": [], "decoys": []},
         ]}
 
@@ -135,22 +133,10 @@ class ParsingIsStrict(unittest.TestCase):
         data["tags"][0]["tagId"] = "base"
         self.assertIn("not a tag to review", self.refused(data))
 
-    def test_a_line_is_a_whole_number_from_one_and_never_a_bool(self):
-        for bad in (0, -1, 2.5, "3", True):
-            data = self.good()
-            data["tags"][0]["bugs"][0]["line"] = bad
-            with self.subTest(line=bad):
-                self.assertIn("'line'", self.refused(data))
-
     def test_a_tag_listed_twice_is_refused(self):
         data = self.good()
         data["tags"].append(dict(data["tags"][1]))
         self.assertIn("listed twice", self.refused(data))
-
-    def test_an_evidence_kind_it_does_not_know_is_refused_naming_the_key(self):
-        data = self.good()
-        data["tags"][0]["bugs"][0]["evidence"] = "elsewhere"
-        self.assertIn("'evidence'", self.refused(data))
 
     def test_an_unknown_top_level_key_is_refused(self):
         data = self.good()
@@ -194,7 +180,7 @@ class NothingIsCreditedByLine(unittest.TestCase):
 
 class StandsAlone(unittest.TestCase):
     def test_the_module_imports_nothing_but_the_standard_library(self):
-        tree = ast.parse((HARNESS / "live-tests" / "live_scoring_lib.py").read_text(encoding="utf-8"))
+        tree = ast.parse((HARNESS / "live-tests" / "libs" / "live_scoring_lib.py").read_text(encoding="utf-8"))
         imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
         self.assertEqual(sorted(imported - set(sys.stdlib_module_names)), [])

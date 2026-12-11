@@ -40,7 +40,7 @@ from typing import Mapping, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", HERE):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", HERE, HERE / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -602,7 +602,7 @@ _UNIT_FIELDS = ("file", "line_start", "line_end", "class", "claim", "failing_inp
 _ALTERNATE_FIELDS = ("line_start", "line_end", "claim", "failing_input", "quote", "reviewers")
 
 
-def _claims_of(finding: Mapping) -> list:
+def claims_of(finding: Mapping) -> list:
     """One finding for each claim, the way grounding takes them: the merged finding's own claim, then each alternate, which
     shares the merged finding's file and class. A merged finding can hold several claims, and each is a finding."""
     own = {key: finding.get(key) for key in _UNIT_FIELDS}
@@ -610,13 +610,13 @@ def _claims_of(finding: Mapping) -> list:
                    for alternate in finding.get("alternates") or ())]
 
 
-def _identity(unit: Mapping) -> tuple:
+def identity(unit: Mapping) -> tuple:
     """Which claim this is: every field a claim is written with. Two claims at the same file, lines and wording can differ
     in the code they quote or the input they fail on, and one can stand while the other was dropped."""
     return tuple(json.dumps(unit.get(key), sort_keys=True) for key in _UNIT_FIELDS)
 
 
-def _where(finding: Mapping) -> str:
+def where(finding: Mapping) -> str:
     start, end = finding.get("line_start") or 0, finding.get("line_end") or 0
     lines = "" if start <= 0 else f":{start}" + (f"-{end}" if end > start else "")
     return one_line(f"{finding.get('file') or '(no file)'}{lines}")
@@ -667,31 +667,31 @@ def _feedback_lines(result: dict, fixed: bool) -> list:
             else:
                 outcome = row["status"] + (f": {row['note']}" if row["note"] else "")
             said = f" ({row['verification']})" if row["verification"] else ""
-            lines.append(f"- {_where(row['finding'])}{said} {one_line(row['finding']['claim'])} -> {one_line(outcome)}")
+            lines.append(f"- {where(row['finding'])}{said} {one_line(row['finding']['claim'])} -> {one_line(outcome)}")
     elif result["verification"] is not None:
         lines = ["After verification:"]
-        lines += [f"- {_where(row['finding'])} ({row['status']}) {one_line(row['finding']['claim'])}"
+        lines += [f"- {where(row['finding'])} ({row['status']}) {one_line(row['finding']['claim'])}"
                   for row in result["verification"] if row["status"] != REJECTED]
     else:
         lines = ["Fixed findings, as given:" if fixed else "Findings, as the reasoning stage combined them:"]
         # What grounding dropped is listed once, below, so it is left out of this list. Every claim of a merged finding is
         # listed, and a dropped claim takes out one claim that is the same in every field and no other.
-        dropped = Counter(_identity(row["finding"]) for row in result["ungrounded"])
+        dropped = Counter(identity(row["finding"]) for row in result["ungrounded"])
         for finding in result["findings"]:
-            for unit in _claims_of(finding):
-                if dropped[_identity(unit)] > 0:
-                    dropped[_identity(unit)] -= 1
+            for unit in claims_of(finding):
+                if dropped[identity(unit)] > 0:
+                    dropped[identity(unit)] -= 1
                 else:
-                    lines.append(f"- {_where(unit)} {one_line(unit['claim'])}")
+                    lines.append(f"- {where(unit)} {one_line(unit['claim'])}")
     if len(lines) == 1:
         lines.append("- none")
     rejected = [row for row in result["verification"] or () if row["status"] == REJECTED]
     if rejected:
         lines += ["Rejected by verification:"]
-        lines += [f"- {_where(row['finding'])} {one_line(row['finding']['claim'])}" for row in rejected]
+        lines += [f"- {where(row['finding'])} {one_line(row['finding']['claim'])}" for row in rejected]
     if result["ungrounded"]:
         lines += ["Dropped as ungrounded:"]
-        lines += [f"- {_where(row['finding'])} {one_line(row['finding']['claim'])} ({one_line(row['reason'], 200)})"
+        lines += [f"- {where(row['finding'])} {one_line(row['finding']['claim'])} ({one_line(row['reason'], 200)})"
                   for row in result["ungrounded"]]
     return lines
 

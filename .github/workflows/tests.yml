@@ -97,7 +97,7 @@ jobs:
   # Windows, text files are written with CRLF, an open file cannot be
   # deleted), but a Windows unit-test job took far too long to run, so
   # contributors on Windows run `python -m unittest discover -s tests`
-  # themselves (see #230). Replaces the single ubuntu-only
+  # themselves. Replaces the single ubuntu-only
   # "Build & smoke-test pip packaging" step this job used to be inline in
   # `test` -- same checks, now run on all 3 platforms instead
   # of just one; tests/test_pyproject.py's BuiltWheelHasExpectedDataLayout
