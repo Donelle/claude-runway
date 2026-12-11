@@ -1166,6 +1166,19 @@ class JudgeCommandTests(Base):
         self.assertFalse(control.stop_requested(folder))
         self.assertFalse(lock.held())
 
+    def test_the_result_is_written_while_the_judge_still_holds_the_lock(self):
+        folder = self.full_run()
+        held: list = []
+        real = orchestrate.judging.write
+
+        def spy(where, result):
+            held.append(control.MachineLock(self.root / "harness.lock").held())
+            return real(where, result)
+
+        with mock.patch.object(orchestrate.judging, "write", spy):
+            self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(held, [True])
+
     def test_a_stop_request_left_in_the_folder_does_not_stop_the_next_judge(self):
         folder = self.full_run()
         control.request_stop(folder)

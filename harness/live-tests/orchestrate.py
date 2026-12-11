@@ -553,13 +553,16 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
                 except ModelLoadError as exc:
                     setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(exc, 600)}")
                 control.clear_stop_request(folder)
+            # Still holding the lock: another judge of this folder cannot start between the two files, and `stop` cannot say
+            # the judge ended before they are there.
+            earlier = judging.earlier_model(folder)
+            if earlier is not None:
+                setup.out(f"this run's earlier judge result (judged by {earlier}) is replaced: judge.json and judge.md hold "
+                          "only the latest")
+            _json, markdown = judging.write(folder, result)
     except judging.Stopped:
         setup.out("the judge was asked to stop: nothing was written")
         return EXIT_STOPPED
-    earlier = judging.earlier_model(folder)
-    if earlier is not None:
-        setup.out(f"this run's earlier judge result (judged by {earlier}) is replaced: judge.json and judge.md hold only the latest")
-    _json, markdown = judging.write(folder, result)
     found = result["counts"]
     setup.out(f"judged {found['findings']} finding(s): {found['agree']} agree, {found['differ']} differ, "
               f"{found['no_rubric_answer']} with no rubric answer, {found['not_judged']} not judged")
