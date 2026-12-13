@@ -6,7 +6,7 @@ review run one reviewer at a time gives what the all-in-one review gives. The on
 failed must never read as a reviewer that found nothing.
 
 It starts no session, loads no model, reads and writes no file (grounding reads through a function the caller gives) and
-knows nothing about tests, branches or the answer key. `orchestrator_pipeline` does the ordering and the saving.
+knows nothing about tests or the change list. `orchestrator_pipeline` does the ordering and the saving.
 
 ORDER MATTERS. `collect_findings` merges in the order it is given findings, so the caller passes the usable sessions in
 the review tool's own reviewer order (`orchestrator_memory.StageNeed.reviewers`), not in config order, and not in the

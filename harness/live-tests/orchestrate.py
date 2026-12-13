@@ -14,7 +14,8 @@
   list      every config in `configs/`: runnable (with its stages, changes and runs), or every reason it is not. Loads
             nothing.
   precheck  what a run needs: no other run and no leftover harness container, Docker, the image, the database (created
-            when missing), LM Studio, the memory budget and the branch's tags (fetched when missing). It names models a
+            when missing), LM Studio, the memory budget and the commits of the change set (fetched from their public
+            repositories into `logs/changes/` when missing; a `run` needs only its own). It names models a
             killed run may have left. It removes and unloads nothing.
   run       the precheck again, then the test, with a line for each event and a report in the run's folder under
             `logs/`. `--runs` replaces the config's `testing.runs`. `--plan-only` only shows the model load plan: it needs
@@ -24,9 +25,10 @@
   stop      asks the active run (or the judge of one) to stop, waits for it, and says what it unloaded and what may be
             left. It asks only the one it finds first, and names any other it then sees. A judge stops between two
             findings (a request already sent is waited for), writes nothing and unloads its model.
-  judge     after a full-pipeline run (reasoning and classifier stages): loads the judge model, has it place every finding
-            the run's report lists against the bugs and decoys of the change it was made on, and writes `judge.json` and `judge.md` in the
-            run's folder, with the rubric's answer and the judge's side by side. The model is the config's
+  judge     after a run with a reasoning stage: loads the judge model, has it say for every
+            finding the run's report lists whether it states a known defect of its change, and writes `judge.json` and
+            `judge.md` in the run's folder: which defects were found, and the rubric's answer beside the judge's when the run
+            had a classifier. The model is the config's
             `testing.judge.model`; `--judge-model` replaces it. A model that is one of the run's reviewers is
             refused unless `--allow-same-model` (the calling model is not: it writes no finding). It unloads what it loaded. The run's own report is not changed. A judge result already
             in the folder is replaced, and a line says which model made it. Ctrl+C or `stop` stops it: nothing is
@@ -53,7 +55,7 @@ import time
 import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Optional
+from typing import Callable, Mapping, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
@@ -62,7 +64,7 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi",
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-import live_scoring_lib as scoring  # noqa: E402
+import change_set_lib as changesets  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
 import orchestrator_judge as judging  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
@@ -80,10 +82,6 @@ from verifier_reviewer_lib import git_file_reader  # noqa: E402
 EXIT_OK, EXIT_NOT_CLEAN, EXIT_CANNOT_RUN, EXIT_STOPPED = 0, 1, 2, 3
 RUN_ENDED = "run ended"  # how the last line of every `run` starts
 JUDGE_ENDED = "judge ended"  # and of every `judge`
-# Only the tags of the live branch, and no other tag that comes with them.
-TAG_REFSPEC = f"refs/tags/{scoring.PREFIX}*:refs/tags/{scoring.PREFIX}*"
-# A fetch of a few small commits; this only ends one that is stuck.
-FETCH_TIMEOUT_SECONDS = 180
 
 
 def _print(line: str) -> None:
@@ -130,11 +128,11 @@ class Setup:
     """Everything the commands reach outside themselves for. The defaults are the real ones; a test gives fakes."""
 
     configs_dir: Path = configs.CONFIGS
-    answer_key: Optional[Path] = None  # None: `harness/live-tests/answer_key.json`
+    change_list: Optional[Path] = None  # None: `harness/live-tests/change_set.json`
     findings_dir: Optional[Path] = None  # None: `harness/live-tests/findings/`
     logs_dir: Path = HERE / "logs"
     database: Path = field(default_factory=lambda: pi_driver.harness_db_dir(REPO_ROOT) / pi_driver.DB_FILE_NAME)
-    checkout: Path = REPO_ROOT
+    cache: Path = pi_driver.CHANGE_CACHE  # the fetched commits of the change set
     lock_path: Optional[Path] = None  # None: the machine's one lock
     lmstudio_url: str = LMSTUDIO_URL
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
@@ -193,7 +191,7 @@ def command_list(setup: Setup) -> int:
     for path in found:
         test = None
         try:
-            test = configs.load(path, answer_key=setup.answer_key, findings_dir=setup.findings_dir)
+            test = configs.load(path, change_list=setup.change_list, findings_dir=setup.findings_dir)
             problems = [] if listed is None else configs.model_problems(test, listed, budget, estimator)
         except configs.NotRunnable as exc:
             problems = exc.problems
@@ -238,28 +236,29 @@ def _asked(setup: Setup, command: list, *, timeout: float = pi_driver.DOCKER_COM
     return done.returncode == 0, said[0] if said else ""
 
 
-def _check_tags(setup: Setup, ok: Callable, failed: Callable) -> None:
-    tags = scoring.load_answer_key(setup.answer_key)
-    try:
-        missing = scoring.missing_refs(setup.checkout, tags)
-        if not missing:
-            ok(f"the {len(tags) + 1} tags of the live branch are there")
-            return
-        fetched, said = _asked(setup, ["git", "-C", str(setup.checkout), "fetch", "--no-tags", "origin", TAG_REFSPEC],
-                               timeout=FETCH_TIMEOUT_SECONDS, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-        still = scoring.missing_refs(setup.checkout, tags)
-    except (OSError, subprocess.SubprocessError) as exc:
-        failed(f"the branch's tags cannot be checked ({type(exc).__name__}: {exc})")
-        return
-    if still:
-        why = "" if fetched else f" The fetch failed: {said}."
-        failed(f"missing tag(s): {', '.join(still)}.{why} Run in {setup.checkout}: git fetch --no-tags origin '{TAG_REFSPEC}'")
+def _check_changes(setup: Setup, wanted: Optional[Sequence[str]], ok: Callable, failed: Callable) -> None:
+    """Fetches the wanted changes the cache lacks. The only place of a run that uses the network: a session's repository is
+    built from the cache."""
+    changes = [change for change in changesets.load_change_set(setup.change_list) if wanted is None or change.change_id in wanted]
+    fetched, problems = 0, []
+    for change in changes:
+        try:
+            if not changesets.is_cached(setup.cache, change, run=setup.process):
+                changesets.fetch_change(setup.cache, change, run=setup.process)
+                fetched += 1
+        except changesets.FetchError as exc:
+            problems.append(str(exc))
+        except (OSError, subprocess.SubprocessError) as exc:  # no git: every other change would say the same
+            problems.append(f"the cached changes cannot be checked ({type(exc).__name__}: {exc})")
+            break
+    if problems:
+        failed("; ".join(problems))
     else:
-        ok(f"fetched {len(missing)} missing tag(s) of the live branch")
+        ok(f"{len(changes)} change(s) of the change set are in the cache" + (f" ({fetched} fetched now)" if fetched else ""))
 
 
-def precheck(setup: Setup, memory_gb: Optional[float]) -> Precheck:
-    """Every check, each said as it is made. THE CALLER HOLDS THE MACHINE'S LOCK, so no run is alive and none can start:
+def precheck(setup: Setup, memory_gb: Optional[float], wanted: Optional[Sequence[str]] = None) -> Precheck:
+    """Every check, each said as it is made. `wanted` names the changes the run needs (None: every one). THE CALLER HOLDS THE MACHINE'S LOCK, so no run is alive and none can start:
     that is what lets it touch the database and call a run that never ended dead."""
     result = Precheck()
 
@@ -313,8 +312,8 @@ def precheck(setup: Setup, memory_gb: Optional[float]) -> Precheck:
             what = dead.problem or f"may have left loaded: {', '.join(dead.models)}"
             setup.out(f"  note  the run in {dead.folder.name} never ended; {what}. Nothing was unloaded")
     try:
-        _check_tags(setup, ok, failed)
-    except scoring.LiveMetadataError as exc:
+        _check_changes(setup, wanted, ok, failed)
+    except changesets.ChangeSetError as exc:
         failed(str(exc))
     return result
 
@@ -334,7 +333,7 @@ def command_precheck(setup: Setup, memory_gb: Optional[float]) -> int:
 
 def _load_test(setup: Setup, wanted: str, runs: Optional[int] = None) -> configs.LiveTest:
     try:
-        return configs.load(configs.find(wanted, setup.configs_dir), answer_key=setup.answer_key,
+        return configs.load(configs.find(wanted, setup.configs_dir), change_list=setup.change_list,
                             findings_dir=setup.findings_dir, runs=runs)
     except configs.NotRunnable as exc:
         raise CannotRun(f"{wanted} cannot be run:", *(f"  - {line}" for line in exc.problems)) from exc
@@ -364,7 +363,7 @@ def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, 
     def run_session(request, stop: threading.Event) -> object:
         spec = pi_driver.SessionSpec(
             model=test.caller, reviewers=request.reviewers, lmstudio_url=url, review_type=request.stage,
-            change=request.review.key.split("/")[0], checkout=setup.checkout, findings_file=request.findings_file,
+            change=request.review.key.split("/")[0], cache=setup.cache, findings_file=request.findings_file,
             review_id=request.review.review_id, context_length=demand.needs[test.caller].context, timeout=timeout,
             image=setup.image, docker=setup.docker, keep_events=True,
             prompt=pi_driver.caller_prompt(test.caller_prompt, request.stage) if test.caller_prompt else None)
@@ -381,11 +380,13 @@ def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
     if "reasoning" not in test.stages or "classifier" not in test.stages or "verifier" in test.stages:
         return None
     made = {}
+    by_id = {change.change_id: change for change in changesets.load_change_set(setup.change_list)}
+    base, head = f"refs/tags/{changesets.BASE_REF}", f"refs/tags/{changesets.HEAD_REF}"
     for change in test.changes:
-        base, head = f"refs/tags/{scoring.BASE_REF}", f"refs/tags/{scoring.PREFIX}{change}"
+        repo = changesets.cached_repo(setup.cache, by_id[change])
         try:
             done = setup.process(
-                ["git", "-C", str(setup.checkout), "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+                ["git", "-C", str(repo), "diff", "--no-color", "--no-ext-diff", "--no-textconv",
                  "--src-prefix=a/", "--dst-prefix=b/", f"{base}...{head}", "--"],
                 capture_output=True, timeout=pi_driver.GIT_TIMEOUT_SECONDS, check=False)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -393,7 +394,7 @@ def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
         if done.returncode != 0:
             raise CannotRun(f"git diff of {change} failed: {done.stderr.decode('utf-8', 'replace').strip()}")
         paths = [section.path for section in split_diff(done.stdout.decode("utf-8", "replace"))]
-        made[change] = git_file_reader(setup.checkout, head, paths)
+        made[change] = git_file_reader(repo, head, paths)
     return lambda review: made[review.key.split("/")[0]]
 
 
@@ -460,14 +461,14 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
         return plan_only(setup, test, memory_gb)
     with control.MachineLock(setup.lock_path) as lock:
         setup.out("precheck:")
-        checked = precheck(setup, memory_gb)
+        checked = precheck(setup, memory_gb, test.changes)
         if checked.failures or checked.listed is None or checked.budget is None:
             raise CannotRun("the run cannot start; nothing was loaded")
         estimator = setup.estimator()
         inventory, preview = _survey(setup, test, checked.listed, checked.budget, estimator)
         reader_for = readers(setup, test)
         run_session = session_runner(setup, test, inventory.demand, timeout)
-        tags = scoring.load_answer_key(setup.answer_key)
+        change_set = changesets.load_change_set(setup.change_list)
         folder = control.make_run_folder(setup.logs_dir, test.name)
         reviews = test.reviews(folder.name)
         control.write_state(folder, control.RUNNING, config=str(test.path))
@@ -488,7 +489,7 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
         assert isinstance(result, control.ReviewRun)
         # Still holding the lock, so `stop` returns only once the report is there; and a late Ctrl+C must not lose it.
         with control.caught_signals([]):
-            return _report(setup, test, result, folder, inventory=inventory, preview=preview, tags=tags,
+            return _report(setup, test, result, folder, inventory=inventory, preview=preview, change_set=change_set,
                            reviews=reviews, started=started, ended=time.time())
 
 
@@ -522,7 +523,7 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
     problem = judging.own_model_problem(model, report)
     if problem and not allow_same:
         raise CannotRun(problem)
-    tags = scoring.load_answer_key(setup.answer_key)
+    change_set = changesets.load_change_set(setup.change_list)
     if not judging.findings_of(report):
         raise CannotRun("the run's report lists no finding, so there is nothing to judge")
     try:
@@ -543,7 +544,7 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
                 # The command line's, else the config's, else the command's own limit for one request.
                 seconds = timeout or settings.timeout_seconds or judging.REQUEST_TIMEOUT_SECONDS
                 asker = setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens)
-                result = judging.build(report, tags, model, asker, settings.prompt, settings.prompt_file,
+                result = judging.build(report, change_set, model, asker, settings.prompt, settings.prompt_file,
                                        stop=lambda: control.stop_requested(folder))
             finally:
                 # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
@@ -564,8 +565,10 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
         setup.out("the judge was asked to stop: nothing was written")
         return EXIT_STOPPED
     found = result["counts"]
-    setup.out(f"judged {found['findings']} finding(s): {found['agree']} agree, {found['differ']} differ, "
-              f"{found['no_rubric_answer']} with no rubric answer, {found['not_judged']} not judged")
+    setup.out(f"judged {found['findings']} finding(s): {judging.readings_text(found)}")
+    setup.out(f"defects: {judging.defects_text(result['defects'])}")
+    if result["rubric"] is not None:
+        setup.out(f"the rubric: {judging.rubric_counts_text(result['rubric'])}")
     setup.out(f"judge: {markdown}")
     return EXIT_OK if not found["not_judged"] else EXIT_NOT_CLEAN
 
@@ -648,7 +651,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--timeout", type=_from_one, default=pi_driver.DEFAULT_TIMEOUT_SECONDS,
                      help=f"seconds one session may take (default {pi_driver.DEFAULT_TIMEOUT_SECONDS})")
     commands.add_parser("stop", help="stop the active run and wait for it")
-    judge = commands.add_parser("judge", help="have a judge model place the findings of a finished full-pipeline run")
+    judge = commands.add_parser("judge", help="have a judge model read the findings of a finished run with a reasoning stage")
     judge.add_argument("run", help="the run's folder, or its name under logs/")
     judge.add_argument("--judge-model", help="the judge model (default: the config's testing.judge.model)")
     judge.add_argument("--allow-same-model", action="store_true",
@@ -689,8 +692,8 @@ def _command(args: argparse.Namespace, setup: Setup) -> int:
     except CannotRun as exc:
         for line in exc.lines:
             setup.out(line)
-    except (control.ControlError, memory.InventoryError, scoring.LiveMetadataError, ValueError) as exc:
-        # ValueError: a budget that is not a number, an LM Studio URL with no usable port, a review ID that is refused.
+    except (control.ControlError, memory.InventoryError, ValueError) as exc:
+        # ValueError: a change list that cannot be used, a budget that is not a number, an LM Studio URL with no usable port, a review ID that is refused.
         setup.out(f"error: {exc}")
     except KeyboardInterrupt:  # before or after the run itself, which handles Ctrl+C on its own
         setup.out("interrupted")

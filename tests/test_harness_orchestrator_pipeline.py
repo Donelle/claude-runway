@@ -351,7 +351,7 @@ class WhatASessionIsGiven(Base):
         by_name = {entry["name"]: entry for entry in written["reviewers"]}
         for request in self.sessions.requests:
             with self.subTest(request.reviewer):
-                # Only a classifier session holds the rubric (its entries can describe the seeded bugs); the others get an
+                # Only a classifier session holds the rubric (its entries can describe the known defects); the others get an
                 # empty one, which the review tool accepts until a classifier is active.
                 self.assertEqual(request.reviewers, {
                     "rubric": RUBRIC if request.stage == "classifier" else [],

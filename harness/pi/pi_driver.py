@@ -9,12 +9,13 @@ it deletes, that database when it is missing, and the `--log` file, which is ref
 overwrites a file. Pi has no turn or tool-call limit of its own, so the driver enforces them: it reads Pi's JSON event stream
 and runs `docker kill` when a cap is reached.
 
-What Pi is asked to review is a change from the `harness-live-tests` branch (`--change`, default `change-6`; see harness/README.md,
-"A real repository with seeded bugs"): real code with a seeded bug and a decoy, not a made-up case. The container is given a
-scratch repository that holds only the branch's base and that change, fetched from a checkout that has the tags (`--repo`,
-default this one). The checkout is not mounted (of this one, only the reviewer's own `libs/` and `mcpservers/` are, read-only,
-and the harness database folder, writable), and neither is the answer key, which sits in it under `harness/live-tests/`. The JSON
-summary names the change, so `score_run.py` can score it against the key without being told.
+What Pi is asked to review is a change of the harness's change set (`--change`, default `change-02`; see harness/README.md, "The
+change set"): a real commit of a public repository, with a known defect or none. The container is given a scratch repository
+that holds only that commit and its parent, built from a cache of the fetched commits (`--cache`, default
+`harness/live-tests/logs/changes/`; the command line fetches a change that is not there). The commit that fixed the defect is
+in neither. This checkout is not mounted (only the reviewer's own `libs/` and `mcpservers/` are, read-only, and the harness
+database folder, writable), so neither is the change list, which sits in it under `harness/live-tests/`. The JSON summary names
+the change, so `score_run.py` can read it against the list without being told.
 
 One session runs one review of one type (`--type`: reasoning, verifier or classifier) in one container. A verifier or classifier
 session starts from a findings file (`--findings-file`), of which the container gets a checked copy. The driver does that one job:
@@ -31,7 +32,7 @@ A development tool, not product code (CI does not lint or type-check `harness/`;
 
 Standard library only. Exit code: 0 = Pi finished, its review call was this session's and the results came back; 1 = it finished
 without that (no review call ran, every call errored, a call that ran was another review, no results file), Pi aborted, or the
-container failed; 2 = a bad argument, a failed preflight, a checkout without the branch's tags or docker could not be started
+container failed; 2 = a bad argument, a failed preflight, a change that could not be fetched or docker could not be started
 (nothing was run); 3 = a cap, the time limit or a stop request stopped the run.
 """
 
@@ -61,14 +62,14 @@ from typing import Callable, Optional
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PI_DIR = Path(__file__).resolve().parent
 
-# `libs/` (the reviewer's config validator, `runway_defaults`, the LM Studio helpers) and `harness/live-tests/libs/` (the live scoring module) are
-# imported by bare name, as everywhere in this repository. The only harness module used is `live_scoring_lib`, which depends on
+# `libs/` (the reviewer's config validator, `runway_defaults`, the LM Studio helpers) and `harness/live-tests/libs/` (the change set) are
+# imported by bare name, as everywhere in this repository. The only harness module used is `change_set_lib`, which depends on
 # nothing else there.
 for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-import live_scoring_lib as scoring  # noqa: E402
+import change_set_lib as changesets  # noqa: E402
 from codebase_reviewer_config_lib import ROLES, ConfigError, read_settings, validate_reviewers  # noqa: E402
 
 DEFAULT_IMAGE = "claude-runway-pi:dev"
@@ -84,12 +85,12 @@ DEFAULT_MAX_TURNS = 10
 DEFAULT_MAX_TOOL_CALLS = 30
 DEFAULT_TIMEOUT_SECONDS = 600
 
-# The change to review when `--change` is not given: two lines added and two removed in one file, one bug and one decoy, both
-# judgeable from the diff alone (see harness/README.md), so a run measures whether the CALLER can drive the review tool, with
-# a result small enough to read by eye. A bigger change from the branch is one `--change` away.
-DEFAULT_CHANGE = "change-6"
+# The change to review when `--change` is not given: two lines replaced in one file, with a defect that can be judged from the
+# diff alone, so a run measures whether the CALLER can drive the review tool, with a result small enough to read by eye. A
+# bigger change is one `--change` away.
+DEFAULT_CHANGE = "change-02"
 DEFAULT_CONTEXT_LENGTH = 16384
-# The most one `git` call on the checkout or the scratch repository may take. A local fetch of two small commits takes well under a
+# The most one `git` call on the cache or the scratch repository may take. A local fetch of two commits takes well under a
 # second, so this only ends a call that is stuck (a lock, a prompt); it is not a tuning knob.
 GIT_TIMEOUT_SECONDS = 120
 
@@ -112,9 +113,11 @@ KILL_AFTER_SECONDS = 10  # `timeout` sends SIGKILL this long after its SIGTERM, 
 TIMEOUT_EXIT_CODE = 124  # `timeout`'s own exit code for a command it had to end
 
 # Folders of a checkout, as path parts. The database folder is the ONE writable thing of the checkout a container may be given.
-# It is `db/` and never `logs/` above it: older logs can print the answer key.
+# It is `db/` and never `logs/` above it: older logs can print the change list's claims.
 HARNESS_DB_SUBDIR = ("harness", "live-tests", "logs", "db")
 DB_FILE_NAME = "codebase-reviewer.db"
+# The fetched commits of the change set, one bare repository each. Never mounted: a session gets a repository built from one.
+CHANGE_CACHE = REPO_ROOT / "harness" / "live-tests" / "logs" / "changes"
 # The only folders of a checkout a reviewer's `promptFile` may be copied from.
 PROMPT_SUBDIRS = (("harness", "live-tests", "prompts"),)
 
@@ -165,13 +168,13 @@ def caller_prompt(template: str, review_type: str) -> str:
 
 
 def fill_prompt(prompt: str, head_ref: str, findings_file: Optional[str]) -> str:
-    return (prompt.replace("{repo}", C_REPO).replace("{base}", scoring.BASE_REF).replace("{head}", head_ref)
+    return (prompt.replace("{repo}", C_REPO).replace("{base}", changesets.BASE_REF).replace("{head}", head_ref)
             .replace("{findings}", findings_file or ""))
 
 
 class SessionError(Exception):
     """A session could not be set up, so nothing ran: a bad argument, a file the container must not be given, a checkout without
-    the branch's tags, or no `docker`. The command line reports it as a usage error (exit 2)."""
+    the change, or no `docker`. The command line reports it as a usage error (exit 2)."""
 
 
 def _shown(value: object, limit: int = 120) -> str:
@@ -188,7 +191,7 @@ class ExpectedCall:
     head_ref: str
     findings_file: Optional[str] = None
     repo_path: str = C_REPO
-    base_ref: str = scoring.BASE_REF
+    base_ref: str = changesets.BASE_REF
 
     def mismatches(self, args: object) -> list:
         """What is wrong with the arguments of a `review` call; empty when it is this session's call.
@@ -391,7 +394,7 @@ class CapTracker:
 
 @dataclass
 class RunResult:
-    change: str = ""  # the branch change that was reviewed (`change-6`): what score_run.py reads the answers for
+    change: str = ""  # the change that was reviewed (`change-02`): what score_run.py reads the answers for
     review_type: str = ""
     review_id: str = ""
     stopped_by: str = "completed"  # completed | turns | tool_calls | timeout | stopped | aborted | error
@@ -530,8 +533,8 @@ def prompt_file_problem(source: Path, home: Path, checkouts: tuple) -> Optional[
     """Why a reviewer's `promptFile` must not be copied into the container; None when it may be.
 
     The copy can be read inside the container, so this guards as much as `unsafe_mounts` does. A prompt is a `.md` file (which
-    the answer key, a JSON file, is not). It may not come from `~/.claude` or `~/.pi`, and inside a checkout only from the
-    prompt folder: elsewhere there are old logs and notes on the seeded bugs. Symlinks and `..` are resolved first."""
+    the change list, a JSON file, is not). It may not come from `~/.claude` or `~/.pi`, and inside a checkout only from the
+    prompt folder: elsewhere there are old logs and notes on the known defects. Symlinks and `..` are resolved first."""
     resolved = source.resolve()
     if resolved.suffix.lower() != ".md":
         return "is not a .md file"
@@ -617,7 +620,7 @@ def reviewers_from_config(path: Path, review_type: str = "reasoning") -> dict:
 def session_reviewers(reviewers: dict, review_type: str) -> dict:
     """The reviewers file one session of `review_type` is given, from a whole config's (`reviewers_from_config`). A classifier
     session gets it as it is. Any other session gets no rubric and no classifier role: a config's rubric can describe the
-    seeded bugs, and only a classifier session may hold them. The review tool refuses an active classifier with no rubric, so
+    known defects, and only a classifier session may hold them. The review tool refuses an active classifier with no rubric, so
     the role is taken out of every reviewer, and a reviewer left with no role is dropped. The orchestrator makes each session's
     file itself; this is for a session started on its own."""
     if review_type == "classifier":
@@ -769,7 +772,7 @@ def unsafe_mounts(mounts: Mounts, home: Path, checkout: Path) -> list:
     folder, a folder above it (which contains it) or a folder inside it. There are two exceptions inside the checkout. The
     reviewer's own code, `libs/` and `mcpservers/`, read-only, because the MCP server cannot run without them. And the
     harness database folder, `harness/live-tests/logs/db/`, writable, as the database mount only: not `logs/` above it,
-    whose older logs can print the answer key, and not a folder inside it. All three must be the checkout's real folders: a
+    whose older logs can print the change list's claims, and not a folder inside it. All three must be the checkout's real folders: a
     symlink in their place (or above the database folder) could point anywhere outside the three roots, and Docker would
     mount whatever it points to."""
     checkout = checkout.resolve()
@@ -1025,7 +1028,7 @@ def _remove_tree(directory: Path) -> None:
 
 
 class ChangeRepoError(SessionError):
-    """The repository of a change could not be built: no such checkout, a tag it lacks, or a `git` that failed. Nothing ran, so it
+    """The repository of a change could not be built: it is not in the cache, or a `git` failed. Nothing ran, so it
     is a usage error (exit 2), not a failed run."""
 
 
@@ -1053,56 +1056,66 @@ def _first_line(done: subprocess.CompletedProcess) -> str:
     return lines[0] if lines else "no message"
 
 
-def change_tag(change: str, key_path: Optional[Path] = None):
-    """The answer key's `LiveTag` for `change` (`change-6`, written without the branch's prefix).
+def find_change(wanted: str, list_path: Optional[Path] = None) -> changesets.Change:
+    """The change list's entry for `wanted` (`change-02`).
 
-    The key is read here, on the host, only to learn which changes exist; it is never copied or mounted (see `unsafe_mounts` and
-    `build_change_repo`). Raises ValueError naming the known changes for one that is not listed, and `LiveMetadataError` (also a
-    ValueError) when the key itself cannot be read."""
-    tags = scoring.load_answer_key(key_path)
-    tag = next((t for t in tags if t.tag_id == change), None)
-    if tag is None:
-        raise ValueError(f"unknown change {change!r}; the answer key lists {', '.join(t.tag_id for t in tags)}")
-    return tag
+    The list is read here, on the host; it is never copied or mounted (see `unsafe_mounts` and `build_change_repo`). Raises
+    ValueError naming the known changes for one that is not listed, and `ChangeSetError` (also a ValueError) when the list
+    itself cannot be read."""
+    changes = changesets.load_change_set(list_path)
+    change = next((c for c in changes if c.change_id == wanted), None)
+    if change is None:
+        raise ValueError(f"unknown change {wanted!r}; the change list has {', '.join(c.change_id for c in changes)}")
+    return change
 
 
-def check_checkout(checkout: Path, tag) -> None:
-    """Raises ChangeRepoError unless `checkout` is a git repository that has the branch's base and `tag` as commits.
-
-    Run before anything slow (the model preflight, `--build`), so a clone that does not carry the live branch stops at once with
-    the exact `git fetch` that gets it, as the other harness runners do."""
-    probe = _git(checkout, "rev-parse", "--git-dir")
-    if probe.returncode != 0:
-        raise ChangeRepoError(f"{checkout} cannot be used as the checkout that has the {scoring.PREFIX}* tags (--repo): {_first_line(probe)}")
+def check_cached(cache: Path, change: changesets.Change) -> None:
+    """Raises ChangeRepoError unless the cache holds `change`. A session never fetches: it may start beside others, and the
+    network is for the one place that says so (the precheck, or this driver's command line)."""
     try:
-        missing = scoring.missing_refs(checkout, (tag,), **own_process_group())
+        cached = changesets.is_cached(cache, change, run=subprocess.run, **own_process_group())
     except (OSError, subprocess.SubprocessError) as exc:
         raise ChangeRepoError(f"could not run git ({type(exc).__name__}: {exc})") from exc
-    if missing:
-        raise ChangeRepoError(scoring.missing_refs_message(checkout, missing))
+    if not cached:
+        raise ChangeRepoError(f"{change.change_id} is not in the cache {cache}: run `harness/live-tests/orchestrate.py precheck`, "
+                              "which fetches what is missing")
 
 
-def build_change_repo(parent: Path, checkout: Path, tag) -> Path:
-    """A repository at `parent / "repo"` that holds the branch's base and `tag`'s change, and nothing else of `checkout`.
+def ensure_cached(cache: Path, change: changesets.Change) -> None:
+    """Fetches `change` into the cache when it is not there. Raises ChangeRepoError."""
+    try:
+        check_cached(cache, change)
+    except ChangeRepoError:
+        try:
+            changesets.fetch_change(cache, change, run=subprocess.run, **own_process_group())
+        except changesets.FetchError as exc:
+            raise ChangeRepoError(str(exc)) from exc
 
-    `git fetch` of just the two tags into an empty repository brings only the commits reachable from them (the base, and the one
-    commit on it) with their files. The rest of the checkout's history, its branches, its other tags and every file that is not on
-    the branch never reach the folder the container is given: the answer key, which sits in `harness/` and not on the branch,
-    least of all. The change is then checked out (detached), so the repository is a real checkout of that change: the reviewer
-    reads the repository's own review rules (`.github/instructions/`) from the working tree, as it does in any checkout it is
-    pointed at, and Pi's read-only tools see the files. Raises ChangeRepoError."""
-    check_checkout(checkout, tag)
+
+def build_change_repo(parent: Path, cache: Path, change: changesets.Change) -> Path:
+    """A repository at `parent / "repo"` that holds `change`'s commit and its parent, and nothing else.
+
+    It is fetched from the cache, which has only those two commits, so the commit that fixed the defect cannot reach the folder
+    the container is given, and neither can this checkout or the change list. The refs are the same for every change, and no
+    remote is recorded, so nothing in it says which change or whose repository it is. The commit is then checked out
+    (detached), so the repository is a real checkout: the reviewer reads the repository's own review rules
+    (`.github/instructions/`) from the working tree, as it does in any checkout it is pointed at, and Pi's read-only tools see
+    the files. Raises ChangeRepoError."""
+    check_cached(cache, change)
     repo = parent / "repo"
     repo.mkdir()
     for args in (
         ("init", "-q"),
-        # --no-tags: only the two refs named, not any other tag that happens to point at what they bring.
-        ("fetch", "-q", "--no-tags", str(checkout), *(f"refs/tags/{ref}:refs/tags/{ref}" for ref in (scoring.BASE_REF, tag.head))),
-        ("checkout", "-q", "--detach", f"refs/tags/{tag.head}"),
+        # --no-tags: only the two refs named. --update-shallow: the cache holds no history before the parent, and git refuses to
+        # fetch from such a repository unless told that this one may end there too.
+        ("fetch", "-q", "--no-tags", "--update-shallow", str(changesets.cached_repo(cache, change)),
+         *(f"refs/tags/{ref}:refs/tags/{ref}" for ref in (changesets.BASE_REF, changesets.HEAD_REF))),
+        ("checkout", "-q", "--detach", f"refs/tags/{changesets.HEAD_REF}"),
     ):
         done = _git(repo, *args)
         if done.returncode != 0:
-            raise ChangeRepoError(f"git {args[0]} failed while building the repository of {tag.head} from {checkout}: {_first_line(done)}")
+            raise ChangeRepoError(f"git {args[0]} failed while building the repository of {change.change_id}: {_first_line(done)}")
+    (repo / ".git" / "FETCH_HEAD").unlink(missing_ok=True)  # it names the cache's folder, and so the change
     return repo
 
 
@@ -1145,7 +1158,7 @@ def copy_findings_file(source: Path, review_type: str, folder: Path) -> None:
 
     A copy, because the source may sit under `harness/live-tests/logs/`, which no mount may reach, and because the container
     then gets this one file and nothing beside it. The reader refuses any key it does not know, so a file that is not a
-    findings file (the answer key, say) never gets in, and it never repeats a value from the file."""
+    findings file (the change list, say) never gets in, and it never repeats a value from the file."""
     # libs/ is on sys.path since this module was imported; imported here to keep the driver's own imports light.
     from reasoning_reviewer_lib import ReviewError
     from reviewer_files_lib import MAX_FINDINGS_FILE_BYTES, read_findings_file
@@ -1164,17 +1177,17 @@ def copy_findings_file(source: Path, review_type: str, folder: Path) -> None:
         raise SessionError(str(exc).replace(repr(str(target)), repr(str(source))).replace(str(target), str(source))) from exc
 
 
-def prepare_scratch(scratch: Path, checkout: Path, tag, model: str, reviewers: dict, context_length: int, lmstudio_url: str,
+def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model: str, reviewers: dict, context_length: int, lmstudio_url: str,
                     mcp_timeout: Optional[int] = None, lmstudio_timeout: Optional[int] = None, *, review_type: str = "reasoning",
                     findings_file: Optional[Path] = None, review_id: str = "") -> Mounts:
     """Fills `scratch` with everything the container mounts and returns the Mounts. Raises SessionError (ChangeRepoError for
     the repository). The one mount that is not in `scratch` or this checkout's code is the harness database folder, which is
     only named here: `ensure_harness_db` creates it, just before a container starts."""
-    repo = build_change_repo(scratch, checkout, tag)
+    repo = build_change_repo(scratch, cache, change)
     config, agent, results = scratch / "config", scratch / "agent", scratch / "results"
     for directory in (config, agent, results):
         directory.mkdir()
-    in_container = copy_prompt_files(reviewers, config, (REPO_ROOT, checkout))
+    in_container = copy_prompt_files(reviewers, config, (REPO_ROOT,))
     try:
         # The server's own validator, on the file as it will see it, so a problem is found before a container starts.
         validate_reviewers(in_container, base_dir=config, path="the session's reviewers")
@@ -1269,7 +1282,7 @@ class SessionSpec:
     lmstudio_url: str  # LM Studio as the CONTAINER sees it (see `container_url`)
     review_type: str = "reasoning"
     change: str = DEFAULT_CHANGE
-    checkout: Optional[Path] = None  # a checkout with the branch's tags; None is this one
+    cache: Optional[Path] = None  # the folder of the fetched changes; None is `CHANGE_CACHE`
     findings_file: Optional[Path] = None  # required for a verifier or classifier session, refused for a reasoning one
     review_id: str = ""  # groups the run records of one review; stored by the review tool itself
     context_length: int = DEFAULT_CONTEXT_LENGTH  # Pi's own model entry; the reviewers carry theirs
@@ -1320,14 +1333,14 @@ def prepared_session(spec: SessionSpec):
     the harness database is not touched. Raises SessionError."""
     _check_spec(spec)
     try:
-        tag = change_tag(spec.change)
+        change = find_change(spec.change)
     except ValueError as exc:
         raise SessionError(str(exc)) from exc
-    checkout = Path(spec.checkout).expanduser().resolve() if spec.checkout else REPO_ROOT
+    cache = Path(spec.cache).expanduser().resolve() if spec.cache else CHANGE_CACHE
     scratch = Path(tempfile.mkdtemp(prefix="claude-runway-pi-"))
     try:
         mounts = prepare_scratch(
-            scratch, checkout, tag, spec.model, spec.reviewers, spec.context_length, spec.lmstudio_url,
+            scratch, cache, change, spec.model, spec.reviewers, spec.context_length, spec.lmstudio_url,
             spec.timeout if spec.mcp_timeout is None else spec.mcp_timeout,
             spec.timeout if spec.lmstudio_timeout is None else spec.lmstudio_timeout,
             review_type=spec.review_type, findings_file=spec.findings_file, review_id=spec.review_id)
@@ -1335,14 +1348,14 @@ def prepared_session(spec: SessionSpec):
         if problems:
             raise SessionError("refusing to start, a mount would expose the host:\n  " + "\n  ".join(problems))
         findings = C_FINDINGS_FILE if spec.findings_file is not None else None
-        prompt = fill_prompt(spec.prompt or default_prompt(spec.review_type), tag.head, findings)
+        prompt = fill_prompt(spec.prompt or default_prompt(spec.review_type), changesets.HEAD_REF, findings)
         # The random part: one caller may start several sessions in the same second, from the same process.
         name = f"claude-runway-pi-{os.getpid()}-{int(time.time())}-{uuid.uuid4().hex[:8]}"
         command = docker_run_command(
             docker=spec.docker, image=spec.image, name=name, mounts=mounts, model=spec.model, prompt=prompt,
             memory=spec.memory, cpus=spec.cpus, pids_limit=spec.pids_limit,
             time_limit_seconds=spec.timeout + BACKSTOP_MARGIN_SECONDS)
-        yield PreparedSession(name, command, mounts, scratch, ExpectedCall(spec.review_type, tag.head, findings))
+        yield PreparedSession(name, command, mounts, scratch, ExpectedCall(spec.review_type, changesets.HEAD_REF, findings))
     finally:
         _remove_tree(scratch)
 
@@ -1418,14 +1431,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--load-on-demand", action="store_true",
                    help="the reviewer built from the arguments may ask LM Studio to load its model (default: it must already be loaded)")
     p.add_argument("--change", default=DEFAULT_CHANGE,
-                   help="the change of the harness-live-tests branch the reviewer is asked to review, named as in the answer key "
-                   f"(default {DEFAULT_CHANGE}: two lines added, two removed; one bug and one decoy, both judgeable from the diff)")
-    p.add_argument("--repo", type=Path, metavar="PATH",
-                   help="a checkout that has the harness-live-tests tags (default: this one). Only the base and the change are fetched "
-                   "from it into a scratch repository, and that repository is what the container sees, not the checkout. One without the "
-                   "tags is refused with the `git fetch` that gets them")
+                   help="the change the reviewer is asked to review, named as in harness/live-tests/change_set.json "
+                   f"(default {DEFAULT_CHANGE}: two lines replaced, with a defect that can be judged from the diff)")
+    p.add_argument("--cache", type=Path, metavar="PATH",
+                   help="the folder of the fetched changes (default: harness/live-tests/logs/changes). A change that is not there is "
+                   "fetched into it from its public repository. The container sees a scratch repository built from it, not the folder")
     p.add_argument("--prompt", help="what Pi is asked; {repo} is replaced by the repository's path in the container, "
-                   "{base} and {head} by the two tags it holds (the branch's base and the change), {findings} by the findings file's "
+                   "{base} and {head} by the two tags it holds (the change's parent and the change), {findings} by the findings file's "
                    "path (nothing in a reasoning session). The review call is checked against the session whatever the prompt says")
     p.add_argument("--host-lmstudio-url", help="LM Studio as this machine sees it, for the preflight check "
                    "(default: CLAUDE_RUNWAY_LMSTUDIO_URL, else LM Studio's own default)")
@@ -1489,18 +1501,17 @@ def main(argv: Optional[list] = None) -> int:
     except ValueError as exc:  # a port that is not a number
         print(f"error: LM Studio URL: {exc}", file=sys.stderr)
         return 2
-    # The change and the checkout that has it are settled before anything slow (the model preflight, `--build`): a clone without the
-    # branch's tags is told so, with the `git fetch` that gets them, in the first second and not after an image build.
+    # The change is settled before anything slow (the model preflight, `--build`): one that is unknown or cannot be fetched is
+    # said in the first seconds and not after an image build.
+    cache = args.cache.expanduser().resolve() if args.cache else CHANGE_CACHE
     try:
-        tag = change_tag(args.change)
-        checkout = args.repo.expanduser().resolve() if args.repo else REPO_ROOT
-        check_checkout(checkout, tag)
-    except (ValueError, ChangeRepoError) as exc:  # a change the answer key lacks, an unreadable key (LiveMetadataError), a bad checkout
+        ensure_cached(cache, find_change(args.change))
+    except (ValueError, ChangeRepoError) as exc:  # an unknown change, an unreadable list (ChangeSetError), a failed fetch
         print(f"error: {exc}", file=sys.stderr)
         return 2
     spec = SessionSpec(
         model=args.model, reviewers=reviewers, lmstudio_url=lmstudio_in_container, review_type=args.type, change=args.change,
-        checkout=checkout, findings_file=args.findings_file.expanduser() if args.findings_file else None, review_id=args.review_id,
+        cache=cache, findings_file=args.findings_file.expanduser() if args.findings_file else None, review_id=args.review_id,
         context_length=args.context_length, prompt=args.prompt, max_turns=args.max_turns, max_tool_calls=args.max_tool_calls,
         timeout=args.timeout, mcp_timeout=args.mcp_timeout, lmstudio_timeout=args.lmstudio_timeout, image=args.image,
         docker=args.docker, memory=args.memory, cpus=args.cpus, pids_limit=args.pids_limit)

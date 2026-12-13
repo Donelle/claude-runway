@@ -3,7 +3,7 @@
 The code that runs every reviewer of a codebase-reviewer config in its own Pi session and combines the results. It has
 three parts: planning and loading the models, running a review's sessions and combining their results, and controlling a
 run. **The commands that use it are `../live-tests/orchestrate.py`** (`list`, `precheck`, `run`, `stop`, `judge`; see
-`../live-tests/README.md`). What knows about tests (configs, the branch's changes, the answer key and the report) is under
+`../live-tests/README.md`). What knows about tests (configs, the change set and the report) is under
 `../live-tests/`; nothing in this folder does.
 
 A development tool, not product code: CI does not lint or type-check `harness/`. The tests for this folder
@@ -173,7 +173,7 @@ $LASTEXITCODE
 ```
 
 **Pass:** every line is `ok` or `note`, `loaded now: nothing`, it ends `a run could start`, and the exit code is 0. It
-fetches the `harness-live-tests` tags if they are missing and creates the harness database if there is none.
+fetches the commits of the change set that are missing and creates the harness database if there is none.
 
 ### 1. Budget and plan preview
 

@@ -20,16 +20,17 @@ for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orche
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
+import change_set_lib as changesets  # noqa: E402
 import fake_lmstudio_harness as fake  # noqa: E402
-import live_scoring_lib as scoring  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
 import orchestrator_control as control  # noqa: E402
 import orchestrator_memory as memory  # noqa: E402
 import orchestrator_pipeline as pipeline  # noqa: E402
+import pi_driver  # noqa: E402
 import reviewer_files_lib as reviewer_files  # noqa: E402
 from verifier_reviewer_lib import git_file_reader, ground_findings  # noqa: E402
 
-EVERY_CHANGE = ("change-1", "change-2", "change-3", "change-4", "change-5", "change-6")
+EVERY_CHANGE = tuple(f"change-{number:02}" for number in range(1, 16))
 STAGES = ("reasoning", "verifier", "classifier")
 NO_CALLER = "no testing.callerModel"
 
@@ -85,10 +86,10 @@ class LoadTests(Base):
         self.assertEqual(test.stages, STAGES)
 
     def test_what_is_written_is_taken_and_the_callers_name_is_trimmed(self):
-        test = self.load(a_config({"changes": ["change-6", "change-1"], "runs": 3, "maxRunning": 2,
+        test = self.load(a_config({"changes": ["change-06", "change-01"], "runs": 3, "maxRunning": 2,
                                    "callerModel": "  gemma "}))
         self.assertEqual((test.changes, test.runs, test.max_running, test.caller),
-                         (("change-6", "change-1"), 3, 2, "gemma"))
+                         (("change-06", "change-01"), 3, 2, "gemma"))
 
     def test_the_judge_is_read_from_testing_and_is_empty_when_there_is_none(self):
         self.assertEqual(self.load(a_config()).judge, configs.JudgeSettings())
@@ -187,11 +188,11 @@ class CallerPromptTests(Base):
 
 class ReviewTests(Base):
     def test_one_review_for_each_change_and_run_with_its_own_id(self):
-        test = self.load(a_config({"changes": ["change-6", "change-1"], "runs": 2, "callerModel": "gemma"}))
+        test = self.load(a_config({"changes": ["change-06", "change-01"], "runs": 2, "callerModel": "gemma"}))
         self.assertEqual(
             [(review.key, review.review_id) for review in test.reviews("20261128-1-mine")],
-            [("change-6/run-1", "20261128-1-mine-change-6-r1"), ("change-6/run-2", "20261128-1-mine-change-6-r2"),
-             ("change-1/run-1", "20261128-1-mine-change-1-r1"), ("change-1/run-2", "20261128-1-mine-change-1-r2")])
+            [("change-06/run-1", "20261128-1-mine-change-06-r1"), ("change-06/run-2", "20261128-1-mine-change-06-r2"),
+             ("change-01/run-1", "20261128-1-mine-change-01-r1"), ("change-01/run-2", "20261128-1-mine-change-01-r2")])
 
     def test_the_longest_run_folder_there_is_gives_ids_that_are_taken(self):
         test = self.load(a_config({"runs": 999, "callerModel": "gemma"}))
@@ -260,7 +261,7 @@ class NotRunnableTests(Base):
 
     def test_a_prompt_file_that_must_not_reach_a_container(self):
         data = a_config()
-        data["reviewers"][0]["promptFile"] = str(REPO_ROOT / "harness" / "live-tests" / "answer_key.json")
+        data["reviewers"][0]["promptFile"] = str(REPO_ROOT / "harness" / "live-tests" / "change_set.json")
         self.assert_one_problem(data, "promptFile", "not a .md file")
 
     def test_no_caller_model(self):
@@ -272,12 +273,12 @@ class NotRunnableTests(Base):
         self.assert_one_problem(data, NO_CALLER)
 
     def test_an_unknown_change(self):
-        self.assert_one_problem(a_config({"callerModel": "gemma", "changes": ["change-9"]}), "unknown change", "change-9")
+        self.assert_one_problem(a_config({"callerModel": "gemma", "changes": ["change-99"]}), "unknown change", "change-99")
 
     def test_testing_values_of_the_wrong_kind(self):
         for key, value in (("runs", 0), ("runs", True), ("runs", "2"), ("maxRunning", 0), ("maxRunning", 1.5),
-                           ("changes", []), ("changes", "change-6"), ("changes", [1]),
-                           ("changes", ["change-6", "change-6"])):
+                           ("changes", []), ("changes", "change-06"), ("changes", [1]),
+                           ("changes", ["change-06", "change-06"])):
             with self.subTest(key=key, value=value):
                 self.assert_one_problem(a_config({"callerModel": "gemma", key: value}), f"testing.{key}")
 
@@ -309,10 +310,10 @@ class NotRunnableTests(Base):
         for words in ("'extra'", NO_CALLER, "unknown change", "testing.runs", "translator"):
             self.assertIn(words, text)
 
-    def test_an_answer_key_that_cannot_be_read(self):
+    def test_a_change_list_that_cannot_be_read(self):
         with self.assertRaises(configs.NotRunnable) as caught:
-            configs.load(self.write(a_config()), answer_key=self.root / "no-key.json")
-        self.assertIn("answer key", caught.exception.problems[0])
+            configs.load(self.write(a_config()), change_list=self.root / "no-list.json")
+        self.assertIn("change list", caught.exception.problems[0])
 
 
 class JudgePromptTests(Base):
@@ -487,10 +488,10 @@ class FixedFindingsTests(Base):
     def setUp(self):
         super().setUp()
         self.findings = self.root / "fixed"
-        for change in ("change-1", "change-6"):
+        for change in ("change-01", "change-06"):
             self.give("verifier", change, ["one", "two"])
             self.give("classifier", change, ["one"])
-        self.expect({"change-6": ["two"]})
+        self.expect({"change-06": ["two"]})
 
     def give(self, stage, change, claims, raw=None):
         items = [{"file": "a.py", "line_start": 1, "line_end": 1, "class": "uncategorized", "claim": claim,
@@ -514,58 +515,58 @@ class FixedFindingsTests(Base):
 
     def test_the_changes_default_to_those_that_have_findings(self):
         test = self.load_fixed()
-        self.assertEqual((test.stages, test.changes), (("verifier",), ("change-1", "change-6")))
-        self.assertEqual([finding.claim for finding in test.supplied["change-1"].findings], ["one", "two"])
-        self.assertEqual(test.must_drop, {"change-1": (), "change-6": ("two",)})
+        self.assertEqual((test.stages, test.changes), (("verifier",), ("change-01", "change-06")))
+        self.assertEqual([finding.claim for finding in test.supplied["change-01"].findings], ["one", "two"])
+        self.assertEqual(test.must_drop, {"change-01": (), "change-06": ("two",)})
 
     def test_only_the_changes_asked_for_are_read(self):
-        self.give("verifier", "change-1", [], raw="not read")
-        test = self.load_fixed(testing={"changes": ["change-6"]})
-        self.assertEqual((test.changes, sorted(test.supplied)), (("change-6",), ["change-6"]))
+        self.give("verifier", "change-01", [], raw="not read")
+        test = self.load_fixed(testing={"changes": ["change-06"]})
+        self.assertEqual((test.changes, sorted(test.supplied)), (("change-06",), ["change-06"]))
 
     def test_a_classifier_run_reads_its_own_files_with_their_statuses(self):
         test = self.load_fixed(stages=("classifier",))
-        self.assertEqual(test.supplied["change-6"].statuses, ("unchecked",))
+        self.assertEqual(test.supplied["change-06"].statuses, ("unchecked",))
         self.assertEqual(test.must_drop, {})
 
     def test_a_classifier_after_a_verifier_starts_from_the_verifiers_files(self):
         test = self.load_fixed(stages=("classifier", "verifier"))
         self.assertEqual(test.stages, ("verifier", "classifier"))
-        self.assertEqual(len(test.supplied["change-1"].findings), 2)
+        self.assertEqual(len(test.supplied["change-01"].findings), 2)
 
     def test_a_run_with_a_reasoning_stage_reads_none(self):
         test = self.load_fixed(stages=("reasoning", "verifier"))
         self.assertEqual((test.supplied, test.must_drop), ({}, {}))
 
     def test_a_change_with_no_file(self):
-        self.refused("fixed findings for change-2", "is not a file", testing={"changes": ["change-2"]})
+        self.refused("fixed findings for change-02", "is not a file", testing={"changes": ["change-02"]})
 
     def test_a_file_the_review_tool_would_refuse(self):
-        self.give("verifier", "change-6", [], raw={"findings": [{"claim": "no file or quote"}]})
-        self.refused("fixed findings for change-6", testing={"changes": ["change-6"]})
+        self.give("verifier", "change-06", [], raw={"findings": [{"claim": "no file or quote"}]})
+        self.refused("fixed findings for change-06", testing={"changes": ["change-06"]})
 
     def test_a_file_that_holds_no_findings(self):
-        self.give("verifier", "change-6", [])
-        self.refused("holds no findings", testing={"changes": ["change-6"]})
+        self.give("verifier", "change-06", [])
+        self.refused("holds no findings", testing={"changes": ["change-06"]})
 
     def test_no_files_at_all(self):
         shutil.rmtree(self.findings / "classifier")
         self.refused("no fixed findings for a classifier run", stages=("classifier",))
 
     def test_expectations_that_cannot_be_read(self):
-        for raw in ("{", {"other": {}}, {"verifier": {"change-6": "two"}}):
+        for raw in ("{", {"other": {}}, {"verifier": {"change-06": "two"}}):
             with self.subTest(raw=raw):
                 self.write(raw, "fixed/expected.json")
                 self.refused("cannot read", "expected.json")
 
     def test_an_expectation_for_a_claim_the_findings_do_not_hold(self):
-        self.expect({"change-6": ["three"]})
+        self.expect({"change-06": ["three"]})
         self.refused("hold no claim 'three'")
 
     def test_runs_given_to_the_loader_replace_the_configs(self):
         self.assertEqual(self.load_fixed(testing={"runs": 2}).runs, 2)
         self.assertEqual(self.load_fixed(testing={"runs": 2}, runs=5).runs, 5)
-        self.assertEqual(self.load_fixed(testing={"runs": 2}, runs=5).reviews("r")[-1].key, "change-6/run-5")
+        self.assertEqual(self.load_fixed(testing={"runs": 2}, runs=5).reviews("r")[-1].key, "change-06/run-5")
 
 
 class RepositoryConfigTests(unittest.TestCase):
@@ -618,30 +619,22 @@ class RepositoryJudgeModelTests(unittest.TestCase):
 
 
 class RepositoryRubricTests(unittest.TestCase):
-    """A full pipeline run is judged by the rubric in its config, which holds one entry for each seeded bug and
-    decoy of the answer key; every other config keeps the generic rubric its fixtures were written for."""
+    """A full pipeline config's rubric holds one entry for each known defect of the change list; every other config keeps the
+    generic rubric its fixtures were written for."""
 
     GENERIC = ["injection-or-traversal", "crash-on-input", "wrong-result", "style-only"]
 
     def rubric(self, path):
         return json.loads(path.read_text(encoding="utf-8")).get("rubric", [])
 
-    def test_a_full_pipeline_config_has_one_entry_for_each_bug_and_decoy_of_the_key(self):
-        key = scoring.load_answer_key()
-        wanted = {item.id: (level, item.claim) for tag in key
-                  for level, items in (("high", tag.bugs), ("low", tag.decoys)) for item in items}
+    def test_a_full_pipeline_config_has_one_entry_for_each_known_defect(self):
+        wanted = [{"name": defect.id, "level": "high", "score": 0.5, "definition": defect.claim}
+                  for change in changesets.load_change_set() for defect in change.defects]
         full = [path for path in configs.discover() if configs.load(path).stages == STAGES]
         self.assertEqual(sorted(path.name for path in full), ["pipeline-gguf-all-01.json", "pipeline-mlx-all-01.json"])
         for path in full:
             with self.subTest(config=path.name):
-                rubric = self.rubric(path)
-                self.assertEqual(sorted(entry["name"] for entry in rubric), sorted(wanted))
-                self.assertEqual(len(wanted), 11)
-                for entry in rubric:
-                    self.assertEqual((entry["level"], entry["definition"], entry["score"]),
-                                     (wanted[entry["name"]][0], wanted[entry["name"]][1], 0.5), entry["name"])
-                    self.assertEqual(sorted(entry), sorted(("name", "level", "score", "definition")))
-                configs.load(path)  # and the reviewers file's own checks accept it
+                self.assertEqual(self.rubric(path), wanted)
 
     def test_no_other_config_changes_its_rubric(self):
         for path in configs.discover():
@@ -655,7 +648,7 @@ class RepositoryRubricTests(unittest.TestCase):
 class RepositoryFindingsTests(unittest.TestCase):
     """`harness/live-tests/findings/`: what a session is given, which must not say which finding is right."""
 
-    TAGS = scoring.load_answer_key()
+    CHANGES = {change.change_id: change for change in changesets.load_change_set()}
 
     def files(self, stage):
         found = sorted((configs.FINDINGS / stage).glob("*.json"))
@@ -673,37 +666,33 @@ class RepositoryFindingsTests(unittest.TestCase):
                     if stage == "classifier":
                         self.assertEqual(set(given.statuses), {"unchecked"})
 
-    def test_the_verifier_findings_hold_a_finding_in_the_file_of_every_bug_and_decoy_of_their_change(self):
-        given = self.files("verifier")
-        self.assertEqual(sorted(given), [tag.tag_id for tag in self.TAGS if not tag.clean])
-        for tag in self.TAGS:
-            if tag.clean:
-                continue
-            findings = list(given[tag.tag_id].findings)
-            # A fixture check, not a score (the key has no lines any more): each file the key names for the change has at least as
-            # many findings as the key has items in it, so a verifier is given something to judge for every entry of the key.
-            wanted: dict = {}
-            for item in (*tag.bugs, *tag.decoys):
-                wanted[item.file] = wanted.get(item.file, 0) + 1
-            for file, items in wanted.items():
-                with self.subTest(change=tag.tag_id, file=file):
-                    self.assertGreaterEqual(sum(1 for finding in findings if finding.file == file), items)
+    def test_they_hold_a_finding_on_the_fixed_lines_of_every_defect_of_their_change_and_one_elsewhere(self):
+        # A check of the fixtures: a verifier or classifier is given something to accept and something to turn down.
+        for stage in ("verifier", "classifier"):
+            for change, given in self.files(stage).items():
+                with self.subTest(stage=stage, change=change):
+                    places = [changesets.defects_at(self.CHANGES[change], reviewer_files.finding_to_dict(finding))
+                              for finding in given.findings]
+                    self.assertEqual({id for found in places for id in found}, {defect.id for defect in self.CHANGES[change].defects})
+                    self.assertIn([], places)
 
     def test_one_verifier_finding_is_expected_to_be_dropped(self):
         listed = json.loads((configs.FINDINGS / configs.EXPECTED_FILE).read_text(encoding="utf-8"))["verifier"]
-        self.assertEqual({change: len(claims) for change, claims in listed.items()}, {"change-6": 1})
+        self.assertEqual({change: len(claims) for change, claims in listed.items()}, {"change-05": 1})
 
     def test_grounding_drops_exactly_the_findings_expected_to_be_dropped(self):
         # The review tool's own grounding, on the files as they are at each change.
-        if scoring.missing_refs(REPO_ROOT, self.TAGS):
-            self.skipTest("this checkout does not have the tags of the live branch")
         listed = json.loads((configs.FINDINGS / configs.EXPECTED_FILE).read_text(encoding="utf-8"))["verifier"]
-        for change, given in self.files("verifier").items():
-            head = f"refs/tags/{scoring.PREFIX}{change}"
-            paths = sorted({finding.file for finding in given.findings})
-            _grounded, ungrounded = ground_findings(given.findings, git_file_reader(REPO_ROOT, head, paths))
-            with self.subTest(change=change):
-                self.assertEqual([item.finding.claim for item in ungrounded], listed.get(change, []))
+        for stage in ("verifier", "classifier"):
+            for change, given in self.files(stage).items():
+                if not changesets.is_cached(pi_driver.CHANGE_CACHE, self.CHANGES[change]):
+                    self.skipTest("the changes are not in the cache (`orchestrate.py precheck` fetches them)")
+                repo = changesets.cached_repo(pi_driver.CHANGE_CACHE, self.CHANGES[change])
+                paths = sorted({finding.file for finding in given.findings})
+                _grounded, ungrounded = ground_findings(given.findings, git_file_reader(repo, f"refs/tags/{changesets.HEAD_REF}", paths))
+                with self.subTest(stage=stage, change=change):
+                    self.assertEqual([item.finding.claim for item in ungrounded],
+                                     listed.get(change, []) if stage == "verifier" else [])
 
 
 if __name__ == "__main__":

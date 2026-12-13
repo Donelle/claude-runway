@@ -1,7 +1,7 @@
 """The harness orchestrator's commands (`harness/live-tests/orchestrate.py`) from end to end.
 
-REAL: the config loader, run control, the model driver, the pipeline, the report, the reviewer database, the answer key,
-and `git` against a temporary checkout that holds the live branch's tags. FAKE: LM Studio, `docker`, and the Pi session,
+REAL: the config loader, run control, the model driver, the pipeline, the report, the reviewer database, the cache
+and `git`, with a temporary repository in place of the public ones. FAKE: LM Studio, `docker`, and the Pi session,
 which reads the findings file it is given as a container would, writes its record into the database and returns results
 in the review tool's shape. No network, Docker or LM Studio.
 """
@@ -25,8 +25,8 @@ for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orche
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
+import change_set_lib as changesets  # noqa: E402
 import fake_lmstudio_harness as fake  # noqa: E402
-import live_scoring_lib as scoring  # noqa: E402
 import orchestrate  # noqa: E402
 import orchestrator_control as control  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
@@ -37,62 +37,63 @@ from reviewer_files_lib import finding_to_dict, findings_document, read_findings
 
 # How long a test waits for another thread before it fails rather than hang.
 WAIT_SECONDS = 20
-TAGS = scoring.load_answer_key()
-CHANGE = next(tag for tag in TAGS if tag.tag_id == "change-6")
-BUG, DECOY = CHANGE.bugs[0], CHANGE.decoys[0]
-# Where the fixture file puts each seeded item's finding (the key no longer holds a line).
-BUG_LINE, DECOY_LINE = 35, 30
+# The file every change of the fixture edits, the line its defect is on and one it is not on.
+FILE, BUG_LINE, OTHER_LINE = "src/version.py", 35, 30
 FILE_LINES = 600
+ADDRESS = "https://example.invalid/public"  # what the fixture's change list names; `Docker` sends git to the folder instead
+CLAIM = "The success test is inverted, so a real result is thrown away."
 
 
 def file_text(changed: str = "") -> str:
     return "".join(f"line {number}{changed}\n" for number in range(1, FILE_LINES + 1))
 
 
-def git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t",
-                    "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
-                   check=True, capture_output=True, timeout=60)
+def git(repo: Path, *args: str) -> str:
+    done = subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t",
+                    "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
+                          check=True, capture_output=True, text=True, timeout=60)
+    return done.stdout.strip()
 
 
-def make_checkout(repo: Path) -> None:
-    """A repository with the live branch's base and six changes as tags. Each change edits every file the answer key
-    names, so a quoted line is in each."""
-    repo.mkdir(parents=True)
-    git(repo, "init", "-q", "-b", "main")
-    files = sorted({item.file for tag in TAGS for item in (*tag.bugs, *tag.decoys)})
-    for name in files:
-        (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_text(file_text(), encoding="utf-8")
-    git(repo, "add", "-A")
-    git(repo, "commit", "-qm", "base")
-    git(repo, "tag", scoring.BASE_REF)
-    for tag in TAGS:
-        git(repo, "checkout", "-q", "--detach", scoring.BASE_REF)
-        for name in files:
-            (repo / name).write_text(file_text(f" {tag.tag_id}"), encoding="utf-8")
-        git(repo, "commit", "-qam", tag.tag_id)
-        git(repo, "tag", tag.head)
-    git(repo, "checkout", "-q", "main")
+def make_public(repo: Path) -> dict:
+    """A repository in place of the public ones: a base, and on it `change-02` (with a defect, which the next commit fixes) and
+    `change-06` (clean). Returns its change list, as the file holds it."""
+    (repo / FILE).parent.mkdir(parents=True)
+    git(repo, "init", "-q")
+
+    def commit(message: str) -> str:
+        (repo / FILE).write_text(file_text(f" {message}"), encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", message)
+        return git(repo, "rev-parse", "HEAD")
+
+    base, bug, fix = commit("base"), commit("change-02"), commit("fix")
+    git(repo, "checkout", "-q", "--detach", base)
+    clean = commit("change-06")
+    defect = {"id": "F1", "claim": CLAIM, "fix": fix, "message": "Keep the result", "lines": {FILE: [str(BUG_LINE)]}}
+    entry = {"repository": ADDRESS, "licence": "MIT"}
+    return {"changes": [{"id": "change-02", **entry, "commit": bug, "defects": [defect]},
+                        {"id": "change-06", **entry, "commit": clean, "clean": True, "defects": []}]}
 
 
-def raised(anchor, line: int, claim: str) -> Finding:
-    """A finding in an answer key entry's file, quoting a line that is in the file."""
-    return Finding(file=anchor.file, line_start=line, line_end=line, cls="logic", claim=claim,
-                   failing_input="any", reviewers=("general",), quote=f"line {line} {CHANGE.tag_id}")
+def raised(line: int, claim: str) -> Finding:
+    """A finding on `change-02`, quoting a line that is in the file."""
+    return Finding(file=FILE, line_start=line, line_end=line, cls="logic", claim=claim,
+                   failing_input="any", reviewers=("general",), quote=f"line {line} change-02")
 
 
-HIT = raised(BUG, BUG_LINE, "the real bug")
-ALARM = raised(DECOY, DECOY_LINE, "the decoy")
+HIT = raised(BUG_LINE, "the real bug")
+ALARM = raised(OTHER_LINE, "the false alarm")
 # A fixed finding whose quoted code is in no file, which grounding has to drop.
-WRONG = Finding(file=BUG.file, line_start=BUG_LINE, line_end=BUG_LINE, cls="logic", claim="the wrong quote",
+WRONG = Finding(file=FILE, line_start=BUG_LINE, line_end=BUG_LINE, cls="logic", claim="the wrong quote",
                 failing_input="any", reviewers=("general",), quote="no such line anywhere")
 
 
 class Docker:
-    """`docker`, as a `subprocess.run`; `git` is really run."""
+    """`docker`, as a `subprocess.run`; `git` is really run, with `public` in place of the address a change list names."""
 
-    def __init__(self):
+    def __init__(self, public: Path):
+        self.public = public
         self.containers: list = []
         self.down = False
         self.has_image = True
@@ -100,6 +101,7 @@ class Docker:
 
     def __call__(self, command, **kwargs):
         if command[0] != "docker":
+            command = [str(self.public) if part == ADDRESS else part for part in command]
             return subprocess.run(command, **kwargs)  # noqa: PLW1510  (the caller says whether to check)
         self.commands.append(command[1:])
 
@@ -124,7 +126,7 @@ class Sessions:
     def __init__(self, database: Path):
         self.database = database
         self.findings = {"general": [HIT, ALARM], "second": []}
-        self.rejected = {"the decoy"}
+        self.rejected = {"the false alarm"}
         self.ungrounded: set = set()  # the claims a verifier session drops as ungrounded
         self.probability = lambda spec: 0.9  # what a classifier session answers for every finding and entry
         self.during = None
@@ -190,18 +192,19 @@ class Base(unittest.TestCase):
     def setUpClass(cls):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
-        cls.origin = Path(folder.name).resolve() / "origin"
-        make_checkout(cls.origin)
+        cls.public = Path(folder.name).resolve() / "public"
+        cls.change_list = cls.public.with_name("change_set.json")
+        cls.change_list.write_text(json.dumps(make_public(cls.public)), encoding="utf-8")
+        cls.cache = cls.public.with_name("cache")
+        for change in changesets.load_change_set(cls.change_list):
+            changesets.fetch_change(cls.cache, change, run=Docker(cls.public))
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
-        self.checkout = self.root / "checkout"
-        subprocess.run(["git", "clone", "-q", str(self.origin), str(self.checkout)], check=True, capture_output=True,
-                       timeout=60)
         self.lm = fake.FakeLMStudio(fake.EXAMPLE_SIZES)
-        self.docker = Docker()
+        self.docker = Docker(self.public)
         self.database = self.root / "logs" / "db" / pi_driver.DB_FILE_NAME
         self.sessions = Sessions(self.database)
         self.said: list = []
@@ -212,7 +215,7 @@ class Base(unittest.TestCase):
     def config(self, name, testing=None, stages=("reasoning", "verifier", "classifier"), reviewers=REVIEWERS):
         data = fake.reviewers_data(reviewers)
         data["stages"] = list(stages)
-        data["testing"] = {"callerModel": "gemma", "changes": ["change-6"], **(testing or {})}
+        data["testing"] = {"callerModel": "gemma", "changes": ["change-02"], **(testing or {})}
         path = self.root / "configs" / f"{name}.json"
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
@@ -220,7 +223,7 @@ class Base(unittest.TestCase):
     def setup(self, **over):
         values = dict(
             configs_dir=self.root / "configs", logs_dir=self.root / "logs", database=self.database,
-            checkout=self.checkout, lock_path=self.root / "harness.lock", lmstudio_url=fake.URL, env={}, http=self.lm,
+            cache=self.cache, change_list=self.change_list, lock_path=self.root / "harness.lock", lmstudio_url=fake.URL, env={}, http=self.lm,
             findings_dir=self.root / "findings",
             which=lambda name: None, system="Darwin", machine="arm64", process=self.docker, session=self.sessions,
             checker=lambda model, need: self.checked_models.append(model), out=self.said.append)
@@ -261,12 +264,12 @@ class CompleteRunTests(Base):
         self.assertEqual([spec.review_type for spec in self.sessions.specs],
                          ["reasoning", "reasoning", "verifier", "classifier"])
         scores = report["reviews"][0]["scores"]
-        # What each stage raised and kept, as counts: nothing says a finding found the bug or alarmed the decoy.
+        # What each stage raised and kept, as counts: nothing says what a finding found.
         self.assertEqual((scores["before"]["claims"], scores["after"]["claims"]), (2, 1))
         self.assertEqual(scores["reviewers"]["general"]["claims"], 2)
         self.assertEqual(scores["reviewers"]["second"]["claims"], 0)
         for count in (scores["before"], scores["after"], *scores["reviewers"].values()):
-            for gone in ("found", "missed", "on_decoys", "unscored"):
+            for gone in ("found", "missed"):
                 self.assertNotIn(gone, count)
         self.assertTrue(report["totals"]["after"]["scored"])
         result = report["reviews"][0]["result"]
@@ -301,9 +304,9 @@ class CompleteRunTests(Base):
         folder = self.run_folder()
         for spec, spawn in zip(self.sessions.specs, self.sessions.spawns, strict=True):
             self.assertIs(spawn, pi_driver.spawn_isolated)
-            self.assertEqual((spec.model, spec.change, spec.timeout, spec.checkout),
-                             ("gemma", "change-6", 45, self.checkout))
-            self.assertEqual(spec.review_id, f"{folder.name}-change-6-r1")
+            self.assertEqual((spec.model, spec.change, spec.timeout, spec.cache),
+                             ("gemma", "change-02", 45, self.cache))
+            self.assertEqual(spec.review_id, f"{folder.name}-change-02-r1")
             self.assertEqual(spec.lmstudio_url, pi_driver.container_url(fake.URL))
             self.assertEqual(spec.context_length, 16384)
             self.assertTrue(spec.keep_events)  # so a session that fails can be explained
@@ -328,13 +331,13 @@ class CompleteRunTests(Base):
         self.assertNotIn("Caller prompt:", self.markdown())
 
     def test_several_changes_and_runs_with_a_budget_that_does_not_hold_every_model(self):
-        self.config("three", {"changes": ["change-6", "change-5"], "runs": 2})
+        self.config("three", {"changes": ["change-02", "change-06"], "runs": 2})
         self.sessions.findings["general"] = []
         self.assertEqual(self.run_command("run", "three", "--memory-gb", "30"), 0, self.text())
         report = self.report()
         self.assertFalse(report["models"]["planned"]["all_fit"])
         self.assertEqual([item["key"] for item in report["reviews"]],
-                         ["change-6/run-1", "change-6/run-2", "change-5/run-1", "change-5/run-2"])
+                         ["change-02/run-1", "change-02/run-2", "change-06/run-1", "change-06/run-2"])
         self.assertEqual(report["totals"]["before"]["runs"], 2)
         self.assert_ran_cleanly()
 
@@ -362,10 +365,8 @@ class CompleteRunTests(Base):
         self.assertEqual(len(self.sessions.specs), 2)
 
     def test_a_baselines_file_beside_the_config_is_read_and_a_bar_that_counted_found_bugs_is_refused(self):
-        metadata = {"tags": [{
-            "tagId": CHANGE.tag_id, "clean": False,
-            "bugs": [{"id": b.id, "file": b.file, "claim": b.claim} for b in CHANGE.bugs],
-            "decoys": [{"id": d.id, "file": d.file, "claim": d.claim} for d in CHANGE.decoys]}]}
+        listed = json.loads(self.change_list.read_text(encoding="utf-8"))["changes"]
+        metadata = {"changes": [change for change in listed if change["id"] == "change-02"]}
         (self.root / "configs" / "three.baselines.json").write_text(json.dumps(
             {"measured": "2026-11-28", "model": "m", "runType": "live", "metadata": metadata,
              "expect": {"min_diff_found": 2}}), encoding="utf-8")
@@ -547,13 +548,13 @@ class StandaloneRunTests(Base):
         self.findings_file("verifier", findings_document([HIT, ALARM, WRONG]))
         self.findings_file("classifier", findings_document([HIT, ALARM], ["confirmed", "unchecked"]))
         (self.root / "findings" / "expected.json").write_text(
-            json.dumps({"verifier": {"change-6": [WRONG.claim]}}), encoding="utf-8")
+            json.dumps({"verifier": {"change-02": [WRONG.claim]}}), encoding="utf-8")
         self.config("verify", stages=("verifier",), reviewers=[("verifier", "deepseek", "verifier")])
         self.config("classify", testing={"runs": 2}, stages=("classifier",),
                     reviewers=[("classifier", "llama", "classifier")])
 
     def findings_file(self, stage, data):
-        path = self.root / "findings" / stage / "change-6.json"
+        path = self.root / "findings" / stage / "change-02.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data), encoding="utf-8")
 
@@ -673,7 +674,7 @@ class RunsOverrideTests(Base):
         self.assertEqual(self.run_config("three", "--runs", "2"), 0, self.text())
         report = self.report()
         self.assertEqual((report["run"]["runs"], [item["key"] for item in report["reviews"]]),
-                         (2, ["change-6/run-1", "change-6/run-2"]))
+                         (2, ["change-02/run-1", "change-02/run-2"]))
         self.assertEqual(report["checks"], [])  # a run with a reasoning stage has none
 
     def test_runs_must_be_1_or_more(self):
@@ -693,7 +694,7 @@ class CouldNotStartTests(Base):
 
     def test_a_config_that_cannot_run(self):
         self.config("bad", stages=("verifier",))  # no fixed findings are there for it
-        self.assert_nothing_ran(self.run_config("bad"), "fixed findings for change-6")
+        self.assert_nothing_ran(self.run_config("bad"), "fixed findings for change-02")
 
     def test_no_such_config(self):
         self.assert_nothing_ran(self.run_config("nope"), "no config named")
@@ -758,7 +759,7 @@ class ListTests(Base):
         self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB": "64"}), 0)
         text = self.text()
         self.assertIn("runnable      three", text)
-        self.assertIn("    stages: reasoning, verifier, classifier; changes: change-6; runs: 1; caller: gemma", text)
+        self.assertIn("    stages: reasoning, verifier, classifier; changes: change-02; runs: 1; caller: gemma", text)
         self.assertIn("not runnable  no-reasoning", text)
         self.assertIn("nobody is not downloaded", text)
         self.assertIn("1 of 3 config(s) runnable", text)
@@ -794,25 +795,32 @@ class PrecheckTests(Base):
         self.assertEqual(self.check(), 0, self.text())
         self.assertEqual(self.database.read_bytes(), b"untouched")
 
-    def test_missing_tags_are_fetched_and_only_the_live_branchs(self):
-        git(self.origin, "tag", "-f", "unrelated", scoring.BASE_REF)
-        self.addCleanup(git, self.origin, "tag", "-d", "unrelated")
-        subprocess.run(["git", "-C", str(self.checkout), "tag", "-d", CHANGE.head, "unrelated"], capture_output=True,
-                       check=False, timeout=60)
-        self.assertEqual(self.check(), 0, self.text())
-        self.assertIn("fetched 1 missing tag(s)", self.text())
-        tags = subprocess.run(["git", "-C", str(self.checkout), "tag"], capture_output=True, text=True, check=True,
-                              timeout=60).stdout.split()
-        self.assertIn(CHANGE.head, tags)
-        self.assertNotIn("unrelated", tags)
+    def test_missing_changes_are_fetched_once(self):
+        cache = self.root / "cache"
+        self.assertEqual(self.check(cache=cache), 0, self.text())
+        self.assertIn("2 change(s) of the change set are in the cache (2 fetched now)", self.text())
+        self.assertEqual(len(list(cache.iterdir())), 2)
+        self.said.clear()
+        self.assertEqual(self.check(cache=cache), 0, self.text())
+        self.assertIn("2 change(s) of the change set are in the cache\n", self.text())
 
-    def test_tags_that_cannot_be_fetched(self):
-        subprocess.run(["git", "-C", str(self.checkout), "tag", "-d", CHANGE.head], capture_output=True, check=True,
-                       timeout=60)
-        git(self.checkout, "remote", "set-url", "origin", str(self.root / "gone"))
-        self.assertEqual(self.check(), 2)
-        self.assertIn("missing tag(s)", self.text())
-        self.assertIn("git fetch --no-tags origin", self.text())
+    def test_a_run_fetches_only_the_changes_it_reviews(self):
+        cache = self.root / "cache"
+        self.assertEqual(self.run_config("three", cache=cache), 0, self.text())
+        self.assertEqual([path.name.rsplit("-", 1)[0] for path in cache.iterdir()], ["change-02"])
+
+    def test_changes_that_cannot_be_fetched_are_each_named_and_nothing_runs(self):
+        self.docker.public = self.root / "gone"
+        self.assertEqual(self.check(cache=self.root / "cache"), 2)
+        self.assertIn("git fetch failed for change-02", self.text())
+        self.assertIn("git fetch failed for change-06", self.text())
+        self.assertIn("1 check(s) failed", self.text())
+        self.assertEqual(self.run_config("three", cache=self.root / "cache"), 2)
+        self.assertEqual(self.sessions.specs, [])
+
+    def test_a_change_list_that_cannot_be_read_fails_the_check(self):
+        self.assertEqual(self.check(change_list=self.root / "no-list.json"), 2)
+        self.assertIn("no-list.json", self.text())
 
     def test_every_failure_is_reported_at_once(self):
         self.docker.has_image = False
@@ -918,7 +926,7 @@ class JudgeCommandTests(Base):
     def test_the_config_names_the_model_which_is_loaded_for_the_step_and_unloaded_after_it(self):
         folder = self.full_run()
         before = (folder / "report.json").read_bytes()
-        self.replies = {"the real bug": "MATCH: B7\nREASON: it is the inverted test"}
+        self.replies = {"the real bug": "MATCH: F1\nREASON: it is the inverted test"}
         self.assertEqual(self.judge(folder), 0, self.text())
         self.assertEqual([(model, content.count("Claim: ")) for model, _timeout, content in self.asked],
                          [("judge", 1)] * 2)
@@ -929,11 +937,13 @@ class JudgeCommandTests(Base):
         result = self.judged(folder)
         self.assertEqual((result["model"], result["counts"]["findings"], result["counts"]["not_judged"]), ("judge", 2, 0))
         outcomes = {row["finding"]["claim"]: (row["outcome"], row["judge"]["match"]) for row in result["findings"]}
-        self.assertEqual(outcomes["the real bug"], ("classified", "B7"))
+        self.assertEqual(outcomes["the real bug"], ("classified", "F1"))
         self.assertEqual([row["outcome"] for row in result["findings"]].count("rejected by verification"), 1)
         self.assertTrue((folder / "judge.md").is_file())
         self.assertEqual((folder / "report.json").read_bytes(), before)  # the run's own report is not touched
-        self.assertIn("judged 2 finding(s)", self.text())
+        self.assertIn("judged 2 finding(s): 1 give the fix's reason, 0 a different reason on a changed line, 1 unrelated", self.text())
+        self.assertIn("defects: 1 of 1 found (F1)", self.text())
+        self.assertIn("the rubric: ", self.text())
         self.assertIn("judge: ", self.text())
         self.assert_ran_cleanly()
 
@@ -1059,7 +1069,7 @@ class JudgeCommandTests(Base):
 
     def test_a_reply_cut_off_at_the_limit_is_unjudged_and_the_message_says_how_much_was_thinking_and_what_to_raise(self):
         import openai_lib
-        cut = mock.Mock(return_value="MATCH: B7\nREASON: partial")
+        cut = mock.Mock(return_value="MATCH: F1\nREASON: partial")
         with mock.patch.object(openai_lib, "complete", cut), \
                 mock.patch.object(openai_lib, "take_cut_off", return_value=(7000, 6990)):
             ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192)
@@ -1073,7 +1083,7 @@ class JudgeCommandTests(Base):
 
     def test_a_maxreplytokens_in_the_config_replaces_the_limit_and_the_message_names_it(self):
         import openai_lib
-        cut = mock.Mock(return_value="MATCH: B7\nREASON: partial")
+        cut = mock.Mock(return_value="MATCH: F1\nREASON: partial")
         with mock.patch.object(openai_lib, "complete", cut), \
                 mock.patch.object(openai_lib, "take_cut_off", return_value=(900, None)):
             ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192, 900)
@@ -1111,15 +1121,25 @@ class JudgeCommandTests(Base):
         self.assertIn("not-here is not downloaded", self.text())
         self.assertEqual(self.asked, [])
 
-    def test_a_run_that_is_not_a_full_pipeline_is_refused_and_says_which_stage_is_missing(self):
+    def test_a_run_with_no_classifier_stage_is_judged_and_nothing_is_said_of_a_rubric(self):
         folder = self.full_run(stages=("reasoning", "verifier"))
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(sorted(row["outcome"] for row in self.judged(folder)["findings"]), ["kept", "rejected by verification"])
+        self.assertIn("defects: 0 of 1 found", self.text())
+        self.assertNotIn("the rubric", self.text())
+
+    def test_a_run_with_no_reasoning_stage_is_refused_and_says_so(self):
+        path = self.root / "findings" / "classifier" / "change-02.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(findings_document([HIT], ["confirmed"])), encoding="utf-8")
+        folder = self.full_run(stages=("classifier",))
         self.assertEqual(self.judge(folder), 2)
-        self.assertIn("classifier", self.text())
+        self.assertIn("only a run with a reasoning stage", self.text())
         self.assertEqual(self.asked, [])
 
     def test_a_finding_the_judge_cannot_be_read_for_makes_the_exit_code_1_and_the_model_is_still_unloaded(self):
         folder = self.full_run()
-        self.replies = {"the real bug": "I think it is B7"}
+        self.replies = {"the real bug": "I think it is F1"}
         self.assertEqual(self.judge(folder), 1, self.text())
         self.assertEqual(self.judged(folder)["counts"]["not_judged"], 1)
         self.assertEqual(self.lm.loaded_ids(), set())
@@ -1206,7 +1226,7 @@ REPLY_TOKENS = 777  # what a test gives as `testing.judge.maxReplyTokens`, which
 
 
 class WhatAContainerCanSeeTests(Base):
-    """No file a container can see holds the answer key or a report."""
+    """No file a container can see holds the change list or a report."""
 
     def test_the_default_run_folders_are_outside_the_one_folder_a_session_can_write(self):
         setup = orchestrate.Setup()
@@ -1218,14 +1238,12 @@ class WhatAContainerCanSeeTests(Base):
 
     def test_nothing_given_to_a_session_holds_an_answer(self):
         self.assertEqual(self.run_config(), 0, self.text())
-        answers = [text for tag in TAGS for item in (*tag.bugs, *tag.decoys) for text in (item.claim,)]
+        self.assertIn(CLAIM, self.change_list.read_text(encoding="utf-8"))
         given = [*self.sessions.given, *(json.dumps(spec.reviewers) for spec in self.sessions.specs),
                  *(str(spec.prompt) for spec in self.sessions.specs)]
         self.assertTrue(self.sessions.given)
         for text in given:
-            for answer in answers:
-                self.assertNotIn(answer, text)
-            for word in ('"bugs"', '"decoys"', '"found"', '"missed"'):
+            for word in (CLAIM, '"defects"', '"found"', '"missed"'):
                 self.assertNotIn(word, text)
         # The database folder, which every container can write, holds no report either.
         self.assertEqual(sorted(p.name for p in self.database.parent.glob("report*")), [])

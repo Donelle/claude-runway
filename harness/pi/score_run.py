@@ -2,7 +2,7 @@
 """Read one `pi_driver.py` run, to compare callers: did a review run, and what findings does its text list.
 
 The driver prints a JSON summary whose `review_text` is the reviewer tool's own result and whose `change` names the change of
-the `harness-live-tests` branch that was reviewed (`change-6`). It does not say whether that text is a review at all (a caller's
+the harness's change set that was reviewed (`change-02`). It does not say whether that text is a review at all (a caller's
 malformed call or a timeout produces text that is not); this does, and lists the findings it holds, so a comparison of callers
 records the same facts for every run:
 
@@ -11,14 +11,14 @@ records the same facts for every run:
 
 A development tool, not product code (CI does not lint or type-check `harness/`; `tests/test_harness_pi_score_run.py` covers
 it, no Docker or LM Studio needed). It reads the finding lines the reasoning review prints (`format_review` in
-libs/reasoning_reviewer_lib.py: `- file:start[-end] [reviewers] claim`). It credits no bug to any finding: where a finding's lines
-sit says where the model looked, not what it claimed. It counts the findings, and the ones on the clean change (`change-5`),
-which is a control with no defect, so each is a false alarm. Standard library only.
+libs/reasoning_reviewer_lib.py: `- file:start[-end] [reviewers] claim`). It credits no defect to any finding: where a finding's lines
+sit says where the model looked, not what it claimed. It counts the findings, and the ones on a clean change, which
+has no known defect, so each is counted as a false alarm. Standard library only.
 
 A run the driver says did not pass (`call_errors`: a `review` call that ran was not the session's, so its text may review
 another diff; or `failures`) is still scored, but its row says `readable=NO` and `FAILED SESSION:` with the first reason.
 
-Exit code: 0 = read; 2 = the input could not be read, names no change or one the answer key does not list, or the key
+Exit code: 0 = read; 2 = the input could not be read, names no change or one the change list does not have, or the list
 itself could not be read.
 """
 
@@ -32,11 +32,11 @@ from pathlib import Path
 from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# `live_scoring_lib` (in harness/live-tests/libs/) is the only harness module this uses, and it depends on nothing else there.
+# `change_set_lib` (in harness/live-tests/libs/) is the only harness module this uses, and it depends on nothing else there.
 if str(REPO_ROOT / "harness" / "live-tests" / "libs") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "harness" / "live-tests" / "libs"))
 
-import live_scoring_lib as scoring  # noqa: E402
+import change_set_lib as changesets  # noqa: E402
 
 # "- backup.py:6-8 [general] claim", or "- backup.py [general] claim" when the reviewer gave no line, or "(unknown file)".
 FINDING_LINE = re.compile(r"^- (?P<file>\(unknown file\)|[^\s:\[]+)(?::(?P<start>\d+)(?:-(?P<end>\d+))?)? \[(?P<who>[^\]]*)\] (?P<claim>.*)$")
@@ -49,7 +49,7 @@ REVIEW_HEADER = "Reasoning review:"
 
 @dataclass
 class ParsedFinding:
-    """What `live_scoring_lib.clean_findings` reads from a finding: where it points, its class and its claim."""
+    """What `change_set_lib.clean_findings` reads from a finding: where it points, its class and its claim."""
 
     file: str
     line_start: int
@@ -88,7 +88,7 @@ def parse_review_text(text: str) -> list:
 class RunScore:
     readable: bool  # the review can be taken as it stands; when False, `note` says why
     change: str = ""  # the change the run reviewed, as the driver named it
-    clean_false_alarms: list = field(default_factory=list)  # findings on the clean change (`change-5`): each is a false alarm
+    clean_false_alarms: list = field(default_factory=list)  # findings on a clean change: each is counted as a false alarm
     listed: list = field(default_factory=list)  # every finding the review text holds, one line each (file:lines [class] claim)
     findings: int = 0
     # How many of the review's `file:line` places the caller's final message repeats (the caller's summary can drop most of it).
@@ -115,21 +115,21 @@ def session_problem(summary: dict) -> str:
     return f"FAILED SESSION: {reasons[0]}{more}"
 
 
-def score_summary(summary: dict, tags: Optional[tuple] = None) -> RunScore:
-    """Reads one driver summary: its findings, and the ones on the clean change, using the answer key's entry for the change it names.
+def score_summary(summary: dict, changes: Optional[tuple] = None) -> RunScore:
+    """Reads one driver summary: its findings, and the ones on a clean change, using the change list's entry for the change it names.
 
-    `tags` is the key as `live_scoring_lib.load_answer_key` returns it; left out, the key file is read. Raises ValueError when
-    the summary names no change or one the key does not list, and `LiveMetadataError` (also a ValueError) when the key cannot be
+    `changes` is the list as `change_set_lib.load_change_set` returns it; left out, the file is read. Raises ValueError when
+    the summary names no change or one the list does not have, and `ChangeSetError` (also a ValueError) when the list cannot be
     read; each message says which."""
     change = summary.get("change")
     if not isinstance(change, str) or not change:
-        raise ValueError("the summary names no change, so there is no answer key entry to read it against: it is not the output of a "
-                         "pi_driver.py that reviews the harness-live-tests branch (an older driver reviewed made-up code). Run the driver again")
-    if tags is None:
-        tags = scoring.load_answer_key()
-    tag = next((t for t in tags if t.tag_id == change), None)
-    if tag is None:
-        raise ValueError(f"the summary's change {change!r} is not in the answer key, which lists {', '.join(t.tag_id for t in tags)}")
+        raise ValueError("the summary names no change, so there is no entry of the change list to read it against: it is not the output of "
+                         "this pi_driver.py. Run the driver again")
+    if changes is None:
+        changes = changesets.load_change_set()
+    entry = next((c for c in changes if c.change_id == change), None)
+    if entry is None:
+        raise ValueError(f"the summary's change {change!r} is not in the change list, which has {', '.join(c.change_id for c in changes)}")
     # A hand-edited file can hold anything here; a number or null reads as no text, not as a crash.
     text = summary.get("review_text")
     text = text if isinstance(text, str) else ""
@@ -149,8 +149,8 @@ def score_summary(summary: dict, tags: Optional[tuple] = None) -> RunScore:
     incomplete = "INCOMPLETE REVIEW: a reviewer reported a problem, so a finding may be missing because of a failed reply" if stripped.startswith(INCOMPLETE_PREFIX) else ""
     note = "; ".join(part for part in (incomplete, session_problem(summary)) if part)
     return RunScore(
-        readable=not note, change=change, clean_false_alarms=scoring.clean_findings(findings, tag),
-        listed=[scoring.finding_text(finding) for finding in findings], findings=len(findings),
+        readable=not note, change=change, clean_false_alarms=changesets.clean_findings(findings, entry),
+        listed=[changesets.finding_text(finding) for finding in findings], findings=len(findings),
         final_repeats=final_repeats(final_text, findings), note=note,
     )
 
@@ -199,7 +199,7 @@ def main(argv: Optional[list] = None) -> int:
         return 2
     try:
         score = score_summary(summary)
-    except ValueError as exc:  # no change, an unknown one, or a key that cannot be read (LiveMetadataError): the message says which
+    except ValueError as exc:  # no change, an unknown one, or a list that cannot be read (ChangeSetError): the message says which
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(json.dumps(asdict(score), indent=2) if args.json else one_line(summary, score))

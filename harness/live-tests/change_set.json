@@ -1,0 +1,273 @@
+{
+  "changes": [
+    {
+      "id": "change-01",
+      "repository": "https://github.com/mongodb-labs/mongo-connector",
+      "licence": "Apache-2.0",
+      "commit": "2e1948ad127860ad80e19e3b158e4e6572bcd383",
+      "defects": [
+        {
+          "id": "F1",
+          "claim": "An empty namespace_set is not None, so the oplog is queried with ns in an empty list and matches nothing, where an empty set is meant to select every namespace.",
+          "fix": "204e2eec740d32b98a39cae80282f7605a2cf6d2",
+          "message": "fix namespace_set when empty",
+          "lines": {
+            "mongo_connector/oplog_manager.py": [
+              "317",
+              "501"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-02",
+      "repository": "https://github.com/psf/requests",
+      "licence": "Apache-2.0",
+      "commit": "4677ba5cd9ba5a1aed98b9b60d3e1431a0ca2cb9",
+      "defects": [
+        {
+          "id": "F2",
+          "claim": "The client certificate is set only when verify is true, so with verify=False a given cert is silently not sent, although verify is about the server's certificate.",
+          "fix": "74a4d06d58106ac0e258df1ede94c5ecfad33945",
+          "message": "fix a bug where client certificates never get set unless verify=True (which verifies server certs, so should be unrelated)",
+          "lines": {
+            "requests/models.py": [
+              "515"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-03",
+      "repository": "https://github.com/SergiusTheBest/plog",
+      "licence": "MIT",
+      "commit": "53e881cfe6ae79a7dfe77a59a150b1c1809c3e47",
+      "defects": [
+        {
+          "id": "F3",
+          "claim": "IF_LOG now expands to a ternary expression, so it cannot be followed by a block in curly braces: IF_LOG(severity) { ... } no longer compiles.",
+          "fix": "bff204164665742f5619caf476ce6c3e1e4521c0",
+          "message": "Fix IF_LOG macro (it didn't work for curly braces blocks).",
+          "lines": {
+            "include/plog/Log.h": [
+              "31",
+              "71"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-04",
+      "repository": "https://github.com/mongodb-labs/mongo-connector",
+      "licence": "Apache-2.0",
+      "commit": "177654d394485ae010077b985e8c3e28f6842561",
+      "defects": [
+        {
+          "id": "F4",
+          "claim": "next() in the list comprehension raises StopIteration when fewer documents than chunk_size are left, so the first batch raises it to the caller and a partly filled last batch is lost.",
+          "fix": "f2e94754df2d358a9a8f8ee18a5308d399e6cce4",
+          "message": "fix: avoid StopIteration in bulk_upsert in solr_doc_manager.py",
+          "lines": {
+            "mongo_connector/doc_managers/solr_doc_manager.py": [
+              "189-190",
+              "192-195"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-05",
+      "repository": "https://github.com/charmbracelet/freeze",
+      "licence": "MIT",
+      "commit": "587eff3d152ea1baf57b7319e60ba06df5a4f45a",
+      "defects": [
+        {
+          "id": "F5",
+          "claim": "reset() indexes p.lines[p.row] with no bounds check, so a reset sequence after the last line panics with index out of range.",
+          "fix": "28f55043dd2aba924177f5447ae28c724f65b4d6",
+          "message": "fix(ansi): CSI sequences giving index out of range (#189)\n\n* fix(ansi): fix index out of bounds when CSI sequences exist\n\n* chore(tests): remove unused test",
+          "lines": {
+            "ansi.go": [
+              "101"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-06",
+      "repository": "https://github.com/psf/requests",
+      "licence": "Apache-2.0",
+      "commit": "02618c8df5071d608a8c8341e4a44e26f58215d5",
+      "clean": true,
+      "defects": []
+    },
+    {
+      "id": "change-07",
+      "repository": "https://github.com/mongodb-labs/mongo-connector",
+      "licence": "Apache-2.0",
+      "commit": "5bfe85793a40125c008f2bd24f96c344b259ae25",
+      "defects": [
+        {
+          "id": "F6",
+          "claim": "The metadata document is written with the field names _ns and ts, but the names that are read are ns and _ts.",
+          "fix": "a7021d0a092aa35fe8065551db67fd7b2c1900b9",
+          "message": "Use correct field names for namespace and timestamp when indexing documents in Elasticsearch.",
+          "lines": {
+            "mongo_connector/doc_managers/elastic_doc_manager.py": [
+              "137-138"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-08",
+      "repository": "https://github.com/psf/requests",
+      "licence": "Apache-2.0",
+      "commit": "3a9d9f22791dfe8947d9b08ff83c80a5ed49bd95",
+      "defects": [
+        {
+          "id": "F7",
+          "claim": "When the body has no tell(), self.pos keeps the file position of an earlier request, so a reused HTTPDigestAuth treats a body that is not a file as one and calls seek on it.",
+          "fix": "67c505781cece96763b86c47967efb785f33b079",
+          "message": "Fix HTTPDigestAuth not to treat non-file as a file\n\nEnsure pos is set to None when the body is not a file\nso that HTTPDigestAuth detects the type of the body correctly.",
+          "lines": {
+            "requests/auth.py": [
+              "192"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-09",
+      "repository": "https://github.com/SergiusTheBest/plog",
+      "licence": "MIT",
+      "commit": "1515e2327161d0a027807cc0d4177c0b4414d6a6",
+      "defects": [
+        {
+          "id": "F8",
+          "claim": "Splitting on the quote with getline drops the empty part after a quote at the end of the message, so a trailing quote is not doubled and is lost from the CSV field.",
+          "fix": "77ed6d4367a25ba4aee8a5efe107c23f184cbbac",
+          "message": "Fixed double quoting at the end of a string.",
+          "lines": {
+            "include/plog/CsvFormatter.h": [
+              "27"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-10",
+      "repository": "https://github.com/mongodb-labs/mongo-connector",
+      "licence": "Apache-2.0",
+      "commit": "49933317954febc116412766f52bbe4911c5b87e",
+      "defects": [
+        {
+          "id": "F9",
+          "claim": "primary_conn is not a defined name in these methods (the connection is self.primary_connection), so authenticating raises NameError.",
+          "fix": "37206f33ad5da89c02533da8fdc81aee12108a0b",
+          "message": "Fixed bug in oplog_auth.",
+          "lines": {
+            "mongo-connector/oplog_manager.py": [
+              "91",
+              "150"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-11",
+      "repository": "https://github.com/SergiusTheBest/plog",
+      "licence": "MIT",
+      "commit": "7c1593c3a9c520d7a888c94876a6aacaae57b8ef",
+      "clean": true,
+      "defects": []
+    },
+    {
+      "id": "change-12",
+      "repository": "https://github.com/charmbracelet/freeze",
+      "licence": "MIT",
+      "commit": "168f49a3bb8a75f176bc1853d76b6dec625d206c",
+      "defects": [
+        {
+          "id": "F10",
+          "claim": "The output name is now always filled in and the choice between file and stdout depends only on istty, so --output is ignored when stdout is not a terminal, and reading from - names the file -.svg.",
+          "fix": "3a81364e3f306a4eb0818c464601c94998243134",
+          "message": "fix: do not name output -.svg (#15)\n\n* fix: do not name output -.svg\n\n* fix: do not print to stdout if --output is set\n\nfixes 8f857e6 again\n\n* fix: istty",
+          "lines": {
+            "main.go": [
+              "312-313",
+              "319"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-13",
+      "repository": "https://github.com/mongodb-labs/mongo-connector",
+      "licence": "Apache-2.0",
+      "commit": "b586127ac6ef48c6dac143d0bfd4d6e3dd3511c6",
+      "defects": [
+        {
+          "id": "F11",
+          "claim": "The list is extended only when its length is below the index, so an index equal to the length raises IndexError, and extending to index + 1 before appending puts the new sub-document one place too far.",
+          "fix": "8f62851396245a3068cee847a5884d73146750c0",
+          "message": "Fix update when setting an attribute of a sub-document beyond the end of an array. (#188)",
+          "lines": {
+            "mongo_connector/doc_managers/doc_manager_base.py": [
+              "46",
+              "48-49"
+            ]
+          }
+        },
+        {
+          "id": "F12",
+          "claim": "len(where) is taken before the path is checked, so when the path leads to None it raises TypeError instead of the intended error.",
+          "fix": "d6ef8b265b4e3b77e2d5e6b93d8abc12e8569989",
+          "message": "Bug fix: do not call len on None (#565)",
+          "lines": {
+            "mongo_connector/doc_managers/doc_manager_base.py": [
+              "70"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-14",
+      "repository": "https://github.com/psf/requests",
+      "licence": "Apache-2.0",
+      "commit": "5e94f38001fdaccda924aab9e5f0ffc064492129",
+      "defects": [
+        {
+          "id": "F13",
+          "claim": "The URL is lower-cased but the adapter's prefix is not, so an adapter mounted on a prefix with upper-case letters never matches.",
+          "fix": "d3f14af44d9460a17c79de19ebdb65b3eec2e534",
+          "message": "Fix case-insensitive comparison in get_adapter()\n\nWhile trying to get the prefix for an url, the url was lowered before comparing but the prefix not, so if it contains non-lowercase characters (eg. https://api.example.com/sOmE_WeiRD_pReFIX/), it won't match.",
+          "lines": {
+            "requests/sessions.py": [
+              "470"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "change-15",
+      "repository": "https://github.com/psf/requests",
+      "licence": "Apache-2.0",
+      "commit": "4947cd01ae4ebcfb1ce97345d1e9232c331331da",
+      "clean": true,
+      "defects": []
+    }
+  ]
+}

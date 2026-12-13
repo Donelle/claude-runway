@@ -1,0 +1,26 @@
+{
+  "findings": [
+    {
+      "file": "mongo_connector/doc_managers/solr_doc_manager.py",
+      "line_start": 192,
+      "line_end": 195,
+      "class": "uncategorized",
+      "claim": "next() in the list comprehension raises StopIteration when fewer documents than chunk_size are left, so the first batch raises it to the caller and a partly filled last batch is lost.",
+      "failing_input": "bulk_upsert of 3 documents with a chunk_size of 1000",
+      "quote": "try:\n                        batch = [next(cleaned) for i in range(self.chunk_size)]\n                    except StopIteration:",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    },
+    {
+      "file": "mongo_connector/doc_managers/solr_doc_manager.py",
+      "line_start": 187,
+      "line_end": 187,
+      "class": "uncategorized",
+      "claim": "The loop variable name d is too short to say that it is a document.",
+      "failing_input": "",
+      "quote": "cleaned = (self._clean_doc(d) for d in docs)",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    }
+  ]
+}

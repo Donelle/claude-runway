@@ -7,8 +7,8 @@ three models a live test can use:
   `promptFile`.
 - **Caller prompts** (`caller-*.md`) tell the calling model how to call the `review` tool. A config names one with
   `testing.callerPromptFile`.
-- **Judge prompts** (`judge-*.md`) tell the judge model how to place a finding against the items of the change it was made on and how to
-  reply. A config names one with `testing.judge.promptFile`.
+- **Judge prompts** (`judge-*.md`) tell the judge model how to compare a finding with the known defects of the change it was made on and
+  how to reply. A config names one with `testing.judge.promptFile`.
 
 ## Contents
 
@@ -128,10 +128,10 @@ The samples are small. The failures stopped, but calls that errored did not clea
 
 ## Judge prompt files
 
-The judge ([the judge](../../README.md#the-judge-is-the-rubric-right)) is given its whole system text from a file named by `testing.judge.promptFile`; no wording of it is kept in code. The file is plain text with no placeholders: each request after it is one finding and the items of the change it was made on. It has to ask for the two lines the judge's reader accepts, `MATCH: <id or none>` and `REASON: <one sentence>`; any other reply is "unjudged". It must not hold the answer key or the rubric's answers (the prompt folder rule above keeps files elsewhere out). The judge's result names the file and a hash of its text, so results from different wordings can be told apart.
+The judge ([the judge](../../README.md#the-judge-what-each-finding-states)) is given its whole system text from a file named by `testing.judge.promptFile`; no wording of it is kept in code. The file is plain text with no placeholders: each request after it is one finding and the known defects of the change it was made on. It has to ask for the two lines the judge's reader accepts, `MATCH: <id or none>` and `REASON: <one sentence>`; any other reply is "not judged". It must not hold the change list's claims or the rubric's answers (the prompt folder rule above keeps files elsewhere out). The judge's result names the file and a hash of its text, so results from different wordings can be told apart.
 
 | File | What it is |
 |---|---|
-| [`judge-model-example.md`](judge-model-example.md) | A starting point for any judge model, with no model's own format in it. Copy it to `judge-<model>.md` and name the copy in `testing.judge.promptFile`. It holds no id, claim or answer of the key. |
+| [`judge-model-example.md`](judge-model-example.md) | A starting point for any judge model, with no model's own format in it. Copy it to `judge-<model>.md` and name the copy in `testing.judge.promptFile`. It holds no id or claim of the change list. |
 | [`judge-gemma-4-12b.md`](judge-gemma-4-12b.md) | Judge prompt for gemma-4-12b model. |
 | [`judge-seed-coder-8b-reasoning.md`](judge-seed-coder-8b-reasoning.md) | Judge prompt for the seed-coder-8b-reasoning model. No shipped config names it now: on one live run that model left 3 of 6 findings unjudged (two timeouts, one unreadable reply). |

@@ -154,7 +154,7 @@ class SkillShape(unittest.TestCase):
         for words in ("report.md", "with Read", "**errors:**", "**findings raised:**", "**the combined feedback**",
                       '"Not counted" is never "nothing found"', "Rejected by verification", "MAY BE LEFT LOADED"):
             self.assertIn(words, self.text)
-        # The report credits no seeded bug and has no scores any more: the skill must not tell the agent to look for any.
+        # The report credits no known defect and has no scores any more: the skill must not tell the agent to look for any.
         for gone in ("**scores:**", '"Not scored"'):
             self.assertNotIn(gone, self.text)
 

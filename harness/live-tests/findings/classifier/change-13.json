@@ -1,0 +1,37 @@
+{
+  "findings": [
+    {
+      "file": "mongo_connector/doc_managers/doc_manager_base.py",
+      "line_start": 46,
+      "line_end": 50,
+      "class": "uncategorized",
+      "claim": "The list is extended only when its length is below the index, so an index equal to the length raises IndexError, and extending to index + 1 before appending puts the new sub-document one place too far.",
+      "failing_input": "$set of \"a.2.b\" on a document whose a holds 2 elements",
+      "quote": "if create and len(looking_at) < index:",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    },
+    {
+      "file": "mongo_connector/doc_managers/doc_manager_base.py",
+      "line_start": 70,
+      "line_end": 70,
+      "class": "uncategorized",
+      "claim": "len(where) is taken before the path is checked, so when the path leads to None it raises TypeError instead of the intended error.",
+      "failing_input": "$set of \"a.b.c\" on a document where a.b is None",
+      "quote": "wl = len(where)",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    },
+    {
+      "file": "mongo_connector/doc_managers/doc_manager_base.py",
+      "line_start": 41,
+      "line_end": 41,
+      "class": "uncategorized",
+      "claim": "\"not part in\" reads less well than \"part not in\".",
+      "failing_input": "",
+      "quote": "if create and not part in looking_at:",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    }
+  ]
+}

@@ -1,25 +1,29 @@
-"""A judge for a finished full-pipeline run: an independent reading of each finding, set beside what the rubric made of it.
+"""A judge for a finished run: for each finding, whether it states a known defect of the change it was made on.
 
-The rubric is answered by a small local classifier (a yes/no question for each finding and entry, averaged over classifiers).
-Nothing checks it. The judge is a second model that reads the same findings and says which seeded item of the answer key
-each one states (B1-B7 bugs, D1-D4 decoys), or none, so that a person can see where the two disagree. It is the harness's
-own tool: it is not part of a review, and the review tool never sees it. How it runs is `testing.judge` of the run's config,
-as `callerModel` is, because each machine and format has models of its own: its `model` (`--judge-model` replaces it), the
+A finding's lines say where a model looked, not what it claimed, so a finding on a line the fix changed can still be about
+something else. The judge is a second model that reads the finding beside each known defect (what was wrong, the message of the
+commit that fixed it and the lines that commit changed) and says which defect the finding states, or none. It is the harness's
+own tool: it is not part of a review, and the review tool never sees it. How it runs is `testing.judge` of the run's config, as
+`callerModel` is, because each machine and format has models of its own: its `model` (`--judge-model` replaces it), the
 `contextLength` it is loaded with and its prompt, the file `promptFile`, as the caller's is `callerPromptFile`: no wording is
 kept in code. A reply's token limit is the room the context has left after the request, worked out for each one (a model that
 thinks first spends most of its reply thinking, which counts against the limit; a fixed number left the longest thinker
 "unjudged"); `maxReplyTokens`, optional, replaces it.
 
-WHAT IT READS: every finding the run's report lists for each review, not only the classified ones. A finding that grounding
-dropped (its quote is not in the file) or that the verifiers rejected never reaches the classifier, so the rubric has no
-answer for it; the judge still places it, and the report says when the pipeline threw away something the judge matches to a
-seeded item.
+WHAT IT READS: every finding the run's report lists for each review, also one that grounding dropped (its quote is not in the
+file) or that the verifiers rejected, so the result says when the pipeline threw away a finding that states a known defect.
 
-WHAT IT IS NOT GIVEN: the rubric's entry, level or probability, and what the verifiers made of the finding. It sees the
-finding (file, lines, class, claim, failing input, quoted code) and the key's items, so it cannot be led by the rubric.
+WHAT COMES OUT, for each finding: THE FIX'S REASON (it states a known defect), A DIFFERENT REASON ON A CHANGED LINE (it states
+none, though it names a line the fix changed), UNRELATED (neither), or NOT JUDGED. A finding on a clean change is a FALSE ALARM
+without asking: there is no known defect to state. "Unrelated" is not "wrong": the code may hold a defect nobody has listed.
+For each known defect, the result then says in how many reviews a finding that the pipeline kept stated it.
 
-THE RULE THAT MATTERS MOST: a reply that cannot be read, or a request that failed, is "unjudged", with the reason. It is never
-read as "none", which is a real answer (the finding states no seeded item).
+THE RUBRIC. When the run had a classifier, its answer for each finding is set beside the judge's, so a person can see where the
+two disagree. The judge is not given the rubric's answer, nor what the verifiers made of the finding, so neither can lead it.
+
+THE RULE THAT MATTERS MOST: a reply that cannot be read, or a request that failed, is "not judged", with the reason. It is never
+read as "none", which is a real answer. A defect is in the same way "not known", and not "missed", for a review that gave no
+result, lost a reviewer or holds a finding that was not judged.
 
 Standard library only, apart from the harness's own modules and libs. The model call is `ask(system, content) -> text`,
 given by the caller, so the tests use a fake.
@@ -39,6 +43,7 @@ for _directory in (REPO_ROOT / "libs", HERE, HERE / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
+import change_set_lib as changesets  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
 from verifier_reviewer_lib import REJECTED  # noqa: E402
 
@@ -47,9 +52,9 @@ JUDGE_MD = "judge.md"
 # The most one request may take when neither the config's `timeoutSeconds` nor `--timeout` says. A model that answers at once
 # needs a few seconds; one that thinks before it answers can take the whole limit, and one that loops is ended by it.
 REQUEST_TIMEOUT_SECONDS = 120
-# How much of a finding's text goes into the request, so that one very long claim cannot crowd out the key's items.
+# How much of a finding's text goes into the request, so that one very long claim cannot crowd out the known defects.
 _FIELD_CHARS = 700
-# How many differing findings the report marks "to read": the judge is a model too, and a person checks a sample.
+# How many of the differing findings the report marks "read this": the judge is a model too, and a person checks a sample.
 READ_THESE = 5
 NONE = "none"
 
@@ -57,15 +62,26 @@ NONE = "none"
 CLASSIFIED = "classified"
 UNCLASSIFIED = "unclassified"
 NOT_CLASSIFIED = "not classified"
+KEPT = "kept"  # a run with no classifier stage: the finding stands at the end of the pipeline
 REJECTED_BY_VERIFIERS = "rejected by verification"
 UNGROUNDED = "dropped as ungrounded"
-# Findings the pipeline threw away before the classifier: the rubric has no answer for them.
+# Findings the pipeline threw away: they are not in the review's result, and the rubric has no answer for them.
 DROPPED = (REJECTED_BY_VERIFIERS, UNGROUNDED)
 
+# What a finding turned out to be.
+FIXS_REASON = "the fix's reason"
+DIFFERENT_REASON = "a different reason on a changed line"
+UNRELATED = "unrelated"
+FALSE_ALARM = "false alarm"  # on a clean change
+NOT_JUDGED = "not judged"
+_READING_KEYS = {FIXS_REASON: "fixs_reason", DIFFERENT_REASON: "different_reason", UNRELATED: "unrelated",
+                 FALSE_ALARM: "false_alarm", NOT_JUDGED: "not_judged"}
+
+# How the rubric's answer stands beside the judge's.
 AGREE = "agree"
 DIFFER = "differ"
 NO_RUBRIC_ANSWER = "no rubric answer"
-NOT_JUDGED = "not judged"
+
 
 class NotJudgeable(Exception):
     """A run that cannot be judged; the message says why."""
@@ -85,8 +101,8 @@ class AskFailed(Exception):
 
 
 def read_report(folder: Path) -> dict:
-    """The `report.json` of a run's folder. Raises `NotJudgeable` for one that is not there, cannot be read, or is not of a
-    full pipeline (a reasoning stage, and a classifier whose answers the judge is checking)."""
+    """The `report.json` of a run's folder. Raises `NotJudgeable` for one that is not there, cannot be read, or is of a run with
+    no reasoning stage, which raised no finding of its own."""
     path = Path(folder) / reports.REPORT_JSON
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
@@ -99,10 +115,9 @@ def read_report(folder: Path) -> dict:
         raise NotJudgeable(f"{path} is not there: the run has no report (was it stopped before the report was made?)") from None
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise NotJudgeable(f"{path} cannot be read as a run's report ({type(exc).__name__}: {exc})") from exc
-    missing = [stage for stage in ("reasoning", "classifier") if stage not in stages]
-    if missing:
-        raise NotJudgeable(f"{report['run'].get('config')} runs {', '.join(stages)}: only a run with a {' and a '.join(missing)} "
-                           "stage has findings and a rubric answer to compare (use a pipeline-*-all config)")
+    if "reasoning" not in stages:
+        raise NotJudgeable(f"{report['run'].get('config')} runs {', '.join(stages)}: only a run with a reasoning stage raises "
+                           "findings to judge")
     return report
 
 
@@ -111,6 +126,8 @@ def findings_of(report: Mapping) -> list:
     `{"entry", "level", "confidence"}` when the classifier answered (all None for "matched no entry"), and None for a
     finding it was never asked about. A review with no result lists none."""
     rows: list = []
+    # What a finding that stands at the end is called, when no classifier answered for it.
+    standing = (NOT_CLASSIFIED, "the classifier stage gave no result") if "classifier" in report["run"]["stages"] else (KEPT, "")
     for item in report["reviews"]:
         result = item["result"]
         if result is None:
@@ -131,7 +148,7 @@ def findings_of(report: Mapping) -> list:
                 else:  # the classifier could not answer for it
                     rows.append(row(found["finding"], NOT_CLASSIFIED, note=found.get("note") or found["status"]))
         elif result["verification"] is not None:
-            rows += [row(found["finding"], NOT_CLASSIFIED, note="the classifier stage gave no result")
+            rows += [row(found["finding"], standing[0], note=standing[1])
                      for found in result["verification"] if found["status"] != REJECTED]
         else:
             # No verifier and no classification: what grounding kept of what reasoning combined.
@@ -143,7 +160,7 @@ def findings_of(report: Mapping) -> list:
                     if dropped.get(reports.identity(unit), 0) > 0:
                         dropped[reports.identity(unit)] -= 1
                     else:
-                        rows.append(row(unit, NOT_CLASSIFIED, note="the classifier stage gave no result"))
+                        rows.append(row(unit, standing[0], note=standing[1]))
         rows += [row(found["finding"], REJECTED_BY_VERIFIERS) for found in result["verification"] or ()
                  if found["status"] == REJECTED]
         rows += [row(found["finding"], UNGROUNDED, note=found["reason"]) for found in result["ungrounded"]]
@@ -155,32 +172,30 @@ def findings_of(report: Mapping) -> list:
 # ---------------------------------------------------------------------------
 
 
-def key_text(tags: Sequence) -> str:
-    """The answer key as the judge reads it: each change, then its items. Nothing of the rubric."""
+def defects_known(change: changesets.Change) -> str:
+    """The known defects of `change` as the judge reads them. Nothing of the rubric."""
     lines: list = []
-    for tag in tags:
-        if tag.clean:
-            lines.append(f"{tag.tag_id}: no defect at all (a finding about it matches no item)")
-            continue
-        lines.append(f"{tag.tag_id}:")
-        lines += [f"  {bug.id} (a planted bug) in {bug.file}: {bug.claim}" for bug in tag.bugs]
-        lines += [f"  {decoy.id} (a false alarm: the code is fine) in {decoy.file}: {decoy.claim}" for decoy in tag.decoys]
+    for defect in change.defects:
+        where = ", ".join(f"{file}:{first}" + (f"-{last}" if last != first else "") for file, first, last in defect.lines)
+        lines += [f"{defect.id}: {defect.claim}",
+                  f"  The commit that fixed it says: {reports.one_line(defect.message, _FIELD_CHARS)}",
+                  f"  It changed these lines: {reports.one_line(where, _FIELD_CHARS)}"]
     return "\n".join(lines)
 
 
-def build_request(row: Mapping, tag) -> str:
-    """What the judge is asked for one finding: the items of the change it was made on (`tag`) and the finding. It holds
+def build_request(row: Mapping, change: changesets.Change) -> str:
+    """What the judge is asked for one finding: the known defects of the change it was made on and the finding. It holds
     nothing from the rubric's answer."""
     finding = row["finding"]
     shown = {name: reports.one_line(finding.get(name) or "", _FIELD_CHARS) for name in ("claim", "failing_input", "quote")}
-    return (f"Known items:\n{key_text([tag])}\n\n"
-            f"The finding below was made on {row['change']}.\n"
+    return (f"Known defects of the reviewed change:\n{defects_known(change)}\n\n"
+            "A reviewer's finding on that change:\n"
             f"Where: {reports.one_line(reports.where(finding), 200)}\n"
             f"Kind: {reports.one_line(finding.get('class') or '', 80)}\n"
             f"Claim: {shown['claim']}\n"
             f"Failing input: {shown['failing_input']}\n"
             f"Quoted code: {shown['quote']}\n\n"
-            "Which known item, if any, does this finding state?")
+            "Which known defect, if any, does this finding state?")
 
 
 _THINKING = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
@@ -189,7 +204,7 @@ _REASON = re.compile(r"^[ \t]*REASON:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE | re.M
 
 
 def parse_reply(text: str, ids: Sequence[str]) -> tuple:
-    """`(match, reason)` of a reply: `match` is one of `ids` (the items of the finding's change) or None for "none". Raises
+    """`(match, reason)` of a reply: `match` is one of `ids` (the known defects of the finding's change) or None for "none". Raises
     `ValueError` saying what is wrong with a reply that is not exactly one `MATCH:` line (one of `ids`, or none) and one
     `REASON:` line, with no other text (a `<think>` block aside). Never guesses."""
     text = _THINKING.sub("", text)
@@ -205,29 +220,31 @@ def parse_reply(text: str, ids: Sequence[str]) -> tuple:
         return None, reasons[0]
     by_name = {name.casefold(): name for name in ids}
     if said.casefold() not in by_name:
-        raise ValueError(f"MATCH is {reports.one_line(said, 40)!r}, which is neither an item of the finding's change nor none")
+        raise ValueError(f"MATCH is {reports.one_line(said, 40)!r}, which is neither a known defect of the finding's change nor none")
     return by_name[said.casefold()], reasons[0]
 
 
-def judge(rows: Sequence, tags: Sequence, ask: Callable[[str, str], str], system: str,
+def judge(rows: Sequence, changes: Sequence, ask: Callable[[str, str], str], system: str,
           stop: Callable[[], bool] = lambda: False) -> list:
-    """One judgment for each row, in order: `{"status": "judged", "match": id or None, "reason"}` or `{"status": "unjudged",
-    "why"}`. A finding is placed only among the items of the change it was made on: a reply naming an item of another change
-    cannot be read, so it is unjudged. A request that failed or a reply that cannot be read is unjudged; the other findings are
-    still judged. `stop()` is asked before each request: when it is true this raises `Stopped` (a request already sent is
-    waited for)."""
-    by_change = {tag.tag_id: tag for tag in tags}
+    """One judgment for each row, in order: `{"status": "judged", "match": id or None, "reason"}`, `{"status": "unjudged",
+    "why"}`, or `{"status": "not asked"}` for a finding on a clean change, which has nothing to match. A finding is placed only
+    among the defects of the change it was made on: a reply naming another cannot be read, so it is unjudged. A request that
+    failed or a reply that cannot be read is unjudged; the other findings are still judged. `stop()` is asked before each
+    request: when it is true this raises `Stopped` (a request already sent is waited for)."""
+    by_id = {change.change_id: change for change in changes}
     judgments: list = []
     for row in rows:
         if stop():
             raise Stopped("asked to stop")
-        tag = by_change.get(row["change"])
-        if tag is None:
-            judgments.append({"status": "unjudged", "why": f"the answer key has no change {row['change']}"})
+        change = by_id.get(row["change"])
+        if change is None:
+            judgments.append({"status": "unjudged", "why": f"the change list has no change {row['change']}"})
             continue
-        ids = [item.id for item in (*tag.bugs, *tag.decoys)]
+        if change.clean:
+            judgments.append({"status": "not asked"})
+            continue
         try:
-            match, reason = parse_reply(ask(system, build_request(row, tag)), ids)
+            match, reason = parse_reply(ask(system, build_request(row, change)), [defect.id for defect in change.defects])
         except AskFailed as exc:
             judgments.append({"status": "unjudged", "why": str(exc)})
         except ValueError as exc:
@@ -238,47 +255,92 @@ def judge(rows: Sequence, tags: Sequence, ask: Callable[[str, str], str], system
 
 
 # ---------------------------------------------------------------------------
-# Setting the two side by side
+# What it comes to
 # ---------------------------------------------------------------------------
 
 
-def _level_of(match: Optional[str], tags: Sequence) -> Optional[str]:
-    """The level the rubric gives an item: a bug is high, a decoy low. None for no match."""
-    for tag in tags:
-        if any(bug.id == match for bug in tag.bugs):
-            return "high"
-        if any(decoy.id == match for decoy in tag.decoys):
-            return "low"
-    return None
+def _reading(row: Mapping, judgment: Mapping, change: Optional[changesets.Change]) -> str:
+    if judgment["status"] == "unjudged" or change is None:
+        return NOT_JUDGED
+    if change.clean:
+        return FALSE_ALARM
+    if judgment["match"] is not None:
+        return FIXS_REASON
+    return DIFFERENT_REASON if changesets.defects_at(change, row["finding"]) else UNRELATED
 
 
-def compare(rows: Sequence, judgments: Sequence, tags: Sequence) -> list:
-    """Each row with its judgment and how they stand: `verdict` is agree, differ, no rubric answer (the finding was dropped
-    before the classifier, or the classifier could not answer it) or not judged. `same_level` compares only the level (bug or decoy), the coarser reading. `lost` is true for
-    a finding the pipeline threw away before the classifier that the judge matches to a seeded item."""
+def compare(rows: Sequence, judgments: Sequence, changes: Sequence) -> list:
+    """Each row with its judgment, its `reading` (what the finding turned out to be), and how the rubric's answer stands beside
+    it: `verdict` is agree, differ, no rubric answer (the finding never reached the classifier, or it could not answer) or not
+    judged. `lost` is true for a finding that states a known defect and that the pipeline threw away."""
+    by_id = {change.change_id: change for change in changes}
     compared: list = []
     for row, judgment in zip(rows, judgments, strict=True):
-        match = judgment.get("match")
-        rubric = row["rubric"]
-        if judgment["status"] != "judged":
-            verdict, same_level = NOT_JUDGED, None
-        elif rubric is None:
-            verdict, same_level = NO_RUBRIC_ANSWER, None
-        else:
-            verdict = AGREE if rubric["entry"] == match else DIFFER
-            same_level = rubric["level"] == _level_of(match, tags)
-        lost = judgment["status"] == "judged" and match is not None and row["outcome"] in DROPPED
-        compared.append({**row, "judge": judgment, "verdict": verdict, "same_level": same_level, "lost": lost})
+        reading = _reading(row, judgment, by_id.get(row["change"]))
+        if reading == NOT_JUDGED:
+            verdict = NOT_JUDGED
+        elif row["rubric"] is None:
+            verdict = NO_RUBRIC_ANSWER
+        else:  # a finding on a clean change states no defect, so the rubric is right to match none
+            verdict = AGREE if row["rubric"]["entry"] == judgment.get("match") else DIFFER
+        compared.append({**row, "judge": judgment, "reading": reading, "verdict": verdict,
+                         "lost": reading == FIXS_REASON and row["outcome"] in DROPPED})
     return compared
 
 
 def counts(compared: Sequence) -> dict:
-    total = {verdict: sum(1 for row in compared if row["verdict"] == verdict)
-             for verdict in (AGREE, DIFFER, NO_RUBRIC_ANSWER, NOT_JUDGED)}
-    with_both = [row for row in compared if row["same_level"] is not None]
-    return {"findings": len(compared), **{key.replace(" ", "_"): value for key, value in total.items()},
-            "same_level": sum(1 for row in with_both if row["same_level"]), "with_both_answers": len(with_both),
-            "lost_before_classifier": sum(1 for row in compared if row["lost"])}
+    return {"findings": len(compared),
+            **{key: sum(1 for row in compared if row["reading"] == reading) for reading, key in _READING_KEYS.items()},
+            "thrown_away": sum(1 for row in compared if row["lost"])}
+
+
+def rubric_counts(compared: Sequence) -> dict:
+    return {verdict.replace(" ", "_"): sum(1 for row in compared if row["verdict"] == verdict)
+            for verdict in (AGREE, DIFFER, NO_RUBRIC_ANSWER, NOT_JUDGED)}
+
+
+def defects_found(report: Mapping, compared: Sequence, changes: Sequence) -> list:
+    """For each known defect of the run's changes, in how many of its reviews it was `found` (a finding the pipeline kept
+    states it), `thrown_away` (only a finding it threw away does), `missed` (none does) or `not_known`: none does, but the
+    review gave no result, lost a reviewer or holds a finding that was not judged."""
+    by_id = {change.change_id: change for change in changes}
+    found: dict = {}
+    for item in report["reviews"]:
+        change = by_id.get(item["change"])
+        rows = [row for row in compared if row["review"] == item["key"]]
+        raised = item["scores"]["before"]
+        whole = (item["result"] is not None and raised is not None and raised["scored"] and not raised["partial"]
+                 and not any(row["reading"] == NOT_JUDGED for row in rows))
+        for defect in change.defects if change else ():
+            entry = found.setdefault(defect.id, {"id": defect.id, "change": item["change"], "claim": defect.claim,
+                                                 "reviews": 0, "found": 0, "thrown_away": 0, "missed": 0, "not_known": 0})
+            stating = [row for row in rows if row["judge"].get("match") == defect.id]
+            entry["reviews"] += 1
+            entry["found" if any(not row["lost"] for row in stating) else "thrown_away" if stating
+                  else "missed" if whole else "not_known"] += 1
+    return list(found.values())
+
+
+def readings_text(found: Mapping) -> str:
+    return (f"{found['fixs_reason']} give the fix's reason, {found['different_reason']} a different reason on a changed line, "
+            f"{found['unrelated']} unrelated, {found['false_alarm']} false alarm(s) on clean changes, "
+            f"{found['not_judged']} not judged")
+
+
+def defects_text(defects: Sequence) -> str:
+    """How many known defects were found in at least one review, and why the others were not."""
+    seen = [defect for defect in defects if defect["found"]]
+    others = [defect for defect in defects if not defect["found"]]
+    lost = [defect for defect in others if defect["thrown_away"]]
+    unknown = [defect for defect in others if not defect["thrown_away"] and defect["not_known"]]
+    return (f"{len(seen)} of {len(defects)} found" + (f" ({', '.join(defect['id'] for defect in seen)})" if seen else "")
+            + (f"; stated only by a finding the pipeline threw away: {', '.join(defect['id'] for defect in lost)}" if lost else "")
+            + (f"; not known: {', '.join(defect['id'] for defect in unknown)}" if unknown else ""))
+
+
+def rubric_counts_text(found: Mapping) -> str:
+    return (f"{found['agree']} agree with the judge, {found['differ']} differ, {found['no_rubric_answer']} with no rubric answer, "
+            f"{found['not_judged']} not judged")
 
 
 def own_model_problem(model: str, report: Mapping) -> Optional[str]:
@@ -292,14 +354,17 @@ def own_model_problem(model: str, report: Mapping) -> Optional[str]:
     return None
 
 
-def build(report: Mapping, tags: Sequence, model: str, ask: Callable[[str, str], str], system: str, prompt_file: str,
+def build(report: Mapping, changes: Sequence, model: str, ask: Callable[[str, str], str], system: str, prompt_file: str,
           stop: Callable[[], bool] = lambda: False) -> dict:
     """The judge's result for a run's report: its model, its prompt (the file, and a hash of the text so that results from
-    different wordings can be told apart), the counts and every finding with both answers."""
+    different wordings can be told apart), the counts, the known defects and every finding. `rubric` is None for a run with no
+    classifier stage: there is no answer to compare."""
     rows = findings_of(report)
-    compared = compare(rows, judge(rows, tags, ask, system, stop), tags)
+    compared = compare(rows, judge(rows, changes, ask, system, stop), changes)
     return {"model": model, "prompt": {"file": prompt_file, "sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()},
-            "run": report["run"]["folder"], "config": report["run"]["config"], "counts": counts(compared), "findings": compared}
+            "run": report["run"]["folder"], "config": report["run"]["config"], "counts": counts(compared),
+            "defects": defects_found(report, compared, changes),
+            "rubric": rubric_counts(compared) if "classifier" in report["run"]["stages"] else None, "findings": compared}
 
 
 # ---------------------------------------------------------------------------
@@ -322,8 +387,10 @@ def _rubric_text(row: Mapping) -> str:
 
 def _judge_text(row: Mapping) -> str:
     judgment = row["judge"]
-    if judgment["status"] != "judged":
+    if judgment["status"] == "unjudged":
         return f"NOT JUDGED: {judgment['why']}"
+    if judgment["status"] == "not asked":
+        return "not asked (clean change)"
     return judgment["match"] or NONE
 
 
@@ -332,38 +399,52 @@ def _judge_with_reason(row: Mapping) -> str:
     return _judge_text(row) + (f": {judgment['reason']}" if judgment["status"] == "judged" else "")
 
 
+def _listed(title: str, rows: Sequence, more: Callable[[Mapping], str]) -> list:
+    """A section with one line for each of `rows`; nothing when there are none."""
+    if not rows:
+        return []
+    return ["", f"## {title}", *(f"- {_cell(row['review'])}, {_cell(reports.where(row['finding']))}: {more(row)}" for row in rows)]
+
+
 def render(result: Mapping) -> str:
-    found = result["counts"]
-    differing = [row for row in result["findings"] if row["verdict"] == DIFFER]
-    lost = [row for row in result["findings"] if row["lost"]]
+    found, findings = result["counts"], result["findings"]
     lines = [f"# Judge of {_cell(result['config'])}", "",
              f"Run `{_cell(result['run'])}`, judged by `{_cell(result['model'])}` with the prompt "
-             f"`{_cell(result['prompt']['file'])}` (sha256 {result['prompt']['sha256'][:12]}). The judge is a model too, and it is not "
-             "checked: read the findings marked *read this* yourself. It was given each finding and the answer key's items, "
-             "and nothing of the rubric's answer.", "",
-             "## Where the rubric and the judge stand",
-             f"- {found['findings']} finding(s): {found['agree']} agree, {found['differ']} differ, {found['no_rubric_answer']} "
-             f"had no rubric answer (dropped before the classifier, or the classifier could not answer), "
-             f"{found['not_judged']} not judged.",
-             f"- Bug or decoy, ignoring which one: the same level for {found['same_level']} of {found['with_both_answers']} "
-             "finding(s) that have both answers.",
-             f"- Thrown away before the classifier, yet matched to a seeded item by the judge: {found['lost_before_classifier']}."]
-    if differing:
-        lines += ["", "## Where they differ", *(
-            f"- {'**read this** ' if number < READ_THESE else ''}{_cell(row['review'])}, "
-            f"{_cell(reports.where(row['finding']))}: rubric {_cell(_rubric_text(row))}; judge {_cell(_judge_text(row))}"
-            + (f" ({_cell(row['judge']['reason'], 300)})" if row["judge"]["status"] == "judged" else "")
-            for number, row in enumerate(differing))]
-    if lost:
-        lines += ["", "## Thrown away before the classifier, but the judge matches a seeded item", *(
-            f"- {_cell(row['review'])}, {_cell(reports.where(row['finding']))} ({row['outcome']}): judge "
-            f"{_cell(_judge_text(row))} ({_cell(row['judge']['reason'], 300)})" for row in lost)]
-    lines += ["", "## Every finding", "| Review | Where | Claim | Pipeline | Rubric | Judge | Verdict |",
-              "|---|---|---|---|---|---|---|"]
-    for row in result["findings"]:
-        lines.append("| " + " | ".join([_cell(row["review"], 60), _cell(reports.where(row["finding"]), 80),
-                                        _cell(row["finding"].get("claim") or ""), _cell(row["outcome"], 40),
-                                        _cell(_rubric_text(row), 60), _cell(_judge_with_reason(row), 240), row["verdict"]]) + " |")
+             f"`{_cell(result['prompt']['file'])}` (sha256 {result['prompt']['sha256'][:12]}). The judge is a model too, and nothing "
+             "checks it: read a sample of the findings yourself. It was given each finding and the known defects of its change, "
+             "and nothing of what the verifiers or the rubric made of it.", "",
+             "## What the findings are",
+             f"- {found['findings']} finding(s): {readings_text(found)}.",
+             f"- Give the fix's reason, but were thrown away by the pipeline: {found['thrown_away']}.", "",
+             "## The known defects", f"{defects_text(result['defects'])}.", "",
+             "| Defect | Change | Reviews | Found | Thrown away | Missed | Not known | What was wrong |", "|---|---|---|---|---|---|---|---|"]
+    lines += ["| " + " | ".join([defect["id"], defect["change"], *(str(defect[key]) for key in (
+        "reviews", "found", "thrown_away", "missed", "not_known")), _cell(defect["claim"], 240)]) + " |" for defect in result["defects"]]
+    lines += _listed("Thrown away by the pipeline, though they give the fix's reason", [row for row in findings if row["lost"]],
+                     lambda row: f"{row['outcome']}; judge {_cell(_judge_with_reason(row), 300)}")
+    lines += _listed("A different reason on a line the fix changed", [row for row in findings if row["reading"] == DIFFERENT_REASON],
+                     lambda row: f"{_cell(row['finding'].get('claim') or '')} (judge: {_cell(row['judge']['reason'], 300)})")
+    lines += _listed("On clean changes: check each one, the change may hold a defect nobody has listed",
+                     [row for row in findings if row["reading"] == FALSE_ALARM],
+                     lambda row: _cell(row["finding"].get("claim") or "", 300))
+    if result["rubric"] is not None:
+        lines += ["", "## Where the rubric and the judge stand",
+                  f"{rubric_counts_text(result['rubric'])}. A finding has no rubric answer when it was thrown away before the "
+                  "classifier, or the classifier could not answer."]
+        differing = [row for row in findings if row["verdict"] == DIFFER]
+        first = [id(row) for row in differing[:READ_THESE]]
+        lines += _listed("Where they differ", differing, lambda row: (
+            f"{'**read this** ' if id(row) in first else ''}rubric {_cell(_rubric_text(row))}; judge "
+            f"{_cell(_judge_with_reason(row), 300)}"))
+    rubric_column = result["rubric"] is not None
+    lines += ["", "## Every finding",
+              "| Review | Where | Claim | Pipeline |" + (" Rubric |" if rubric_column else "") + " Judge | What it is |",
+              "|---|---|---|---|---|---|" + ("---|" if rubric_column else "")]
+    for row in findings:
+        cells = [_cell(row["review"], 60), _cell(reports.where(row["finding"]), 80), _cell(row["finding"].get("claim") or ""),
+                 _cell(row["outcome"], 40), *([_cell(_rubric_text(row), 60)] if rubric_column else []),
+                 _cell(_judge_with_reason(row), 240), row["reading"]]
+        lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 
 

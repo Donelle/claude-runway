@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "file": "include/plog/Log.h",
+      "line_start": 31,
+      "line_end": 31,
+      "class": "uncategorized",
+      "claim": "IF_LOG now expands to a ternary expression, so it cannot be followed by a block in curly braces: IF_LOG(severity) { ... } no longer compiles.",
+      "failing_input": "IF_LOG(plog::debug) { int i = 0; }",
+      "quote": "#define IF_LOG_(instance, severity)     !(plog::get<instance>() && plog::get<instance>()->checkSeverity(severity)) ? (void)0 :",
+      "reviewers": ["fixture"]
+    },
+    {
+      "file": "include/plog/Log.h",
+      "line_start": 37,
+      "line_end": 37,
+      "class": "uncategorized",
+      "claim": "The record is built before the severity is checked, so a disabled message is still formatted.",
+      "failing_input": "LOGD << value with the logger at info",
+      "quote": "#define LOG_(instance, severity)        IF_LOG_(instance, severity) (*plog::get<instance>()) += plog::Record(severity, PLOG_GET_FUNC(), __LINE__, PLOG_GET_THIS())",
+      "reviewers": ["fixture"]
+    }
+  ]
+}

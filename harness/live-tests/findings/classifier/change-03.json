@@ -1,0 +1,26 @@
+{
+  "findings": [
+    {
+      "file": "include/plog/Log.h",
+      "line_start": 31,
+      "line_end": 31,
+      "class": "uncategorized",
+      "claim": "IF_LOG now expands to a ternary expression, so it cannot be followed by a block in curly braces: IF_LOG(severity) { ... } no longer compiles.",
+      "failing_input": "IF_LOG(plog::debug) { int i = 0; }",
+      "quote": "#define IF_LOG_(instance, severity)     !(plog::get<instance>() && plog::get<instance>()->checkSeverity(severity)) ? (void)0 :",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    },
+    {
+      "file": "include/plog/Log.h",
+      "line_start": 72,
+      "line_end": 72,
+      "class": "uncategorized",
+      "claim": "The macro's columns are not lined up with the ones above it.",
+      "failing_input": "",
+      "quote": "#define LOG_IF(severity, condition)             LOG_IF_(PLOG_DEFAULT_INSTANCE, severity, condition)",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    }
+  ]
+}

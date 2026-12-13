@@ -3,10 +3,10 @@
 `build` makes the report as data and `write` saves it in the run's folder as `report.json` and `report.md`. The folder is
 outside everything a container can see, which it must be: a model that could read earlier reports would see what earlier reviews found.
 
-NOTHING HERE SAYS WHICH SEEDED BUG A FINDING FOUND. A finding's line range says where a model looked, not what it claimed, so
-crediting by line gave a bug to any finding on nearby lines. The report keeps every finding whole, with what each
+NOTHING HERE SAYS WHICH KNOWN DEFECT A FINDING FOUND. A finding's line range says where a model looked, not what it claimed, so
+crediting by line would give a defect to any finding on nearby lines. The report keeps every finding whole, with what each
 stage made of it (verifier status, classified rubric entry, level and average probability), for whoever judges them; the one
-count that needs no judging is the findings on the clean control.
+count that needs no judging is the findings on the clean changes.
 
 THE RULE THAT MATTERS MOST: something that was not measured is NEVER shown as nothing found. A reviewer that failed, a
 stage with no usable reviewer, verifiers that disagreed and a stage that never ran are "not counted", with the reason. A
@@ -44,7 +44,7 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", H
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-import live_scoring_lib as scoring  # noqa: E402
+import change_set_lib as changesets  # noqa: E402
 # The four below are in `harness/orchestrator/`, which is put on sys.path just above.
 import orchestrator_combine as combining  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_control as control  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -57,7 +57,7 @@ from verifier_reviewer_lib import REJECTED, flatten  # noqa: E402
 REPORT_JSON = "report.json"
 REPORT_MD = "report.md"
 # The bars a live baselines file's `expect` may hold, by the key it is written with, and the figure of this run's totals it
-# limits. A `min_` bar is a floor, a `max_` bar a ceiling. Only what needs no judging: the findings on the clean control.
+# limits. A `min_` bar is a floor, a `max_` bar a ceiling. Only what needs no judging: the findings on the clean changes.
 BARS = {
     "max_clean_false_positives": "clean_false_positives",
 }
@@ -105,10 +105,10 @@ def not_scored(why: str) -> dict:
     return {"scored": False, "why": why}
 
 
-def _raised(findings: Sequence, tag, partial: bool) -> dict:
+def _raised(findings: Sequence, change: changesets.Change, partial: bool) -> dict:
     claims = without_repeats(findings)
     return {"scored": True, "partial": partial, "claims": len(claims),
-            "clean_false_positives": scoring.clean_findings(claims, tag)}
+            "clean_false_positives": changesets.clean_findings(claims, change)}
 
 
 def _lost_something(stage: combining.StageResult) -> bool:
@@ -116,22 +116,22 @@ def _lost_something(stage: combining.StageResult) -> bool:
     return bool(stage.problems) or any(verdict.status != combining.USABLE for verdict in stage.reviewers)
 
 
-def _reviewer_score(verdict: Optional[combining.SessionVerdict], tag) -> dict:
+def _reviewer_score(verdict: Optional[combining.SessionVerdict], change: changesets.Change) -> dict:
     if verdict is None:
         return not_scored("it did not run")
     if verdict.status != combining.USABLE:
         return not_scored(f"{verdict.status}: {verdict.reason}")
     partial = bool(verdict.section and verdict.section.get("errors"))
-    return _raised(reasoning_findings(verdict.entry or {}), tag, partial)
+    return _raised(reasoning_findings(verdict.entry or {}), change, partial)
 
 
-def score_review(review, tag, reasoning_reviewers: Sequence[str]) -> dict:
+def score_review(review, change: changesets.Change, reasoning_reviewers: Sequence[str]) -> dict:
     """`{"before": score, "after": score or None, "reviewers": {name: score}}` of one `ReviewResult`. `after` is None
     when the run has no verifier stage: findings that were only grounded for a classifier are not "after verification".
     `before` is None when the run has no reasoning stage: nothing was raised, so there is nothing to score there."""
     reasoning = review.stage("reasoning")
     verdicts = {verdict.reviewer: verdict for verdict in (reasoning.reviewers if reasoning else ())}
-    per_reviewer = {name: _reviewer_score(verdicts.get(name), tag) for name in reasoning_reviewers}
+    per_reviewer = {name: _reviewer_score(verdicts.get(name), change) for name in reasoning_reviewers}
     if reasoning is None:  # a stage of the run that did not run still has a result, so this one was never selected
         before = None
     elif reasoning.outcome != combining.COMBINED:
@@ -141,7 +141,7 @@ def score_review(review, tag, reasoning_reviewers: Sequence[str]) -> dict:
         for verdict in reasoning.reviewers:
             if verdict.status == combining.USABLE:
                 raised.extend(reasoning_findings(verdict.entry or {}))
-        before = _raised(raised, tag, _lost_something(reasoning))
+        before = _raised(raised, change, _lost_something(reasoning))
     verifier = review.stage("verifier")
     partial = before is not None and bool(before.get("partial"))
     if verifier is None:
@@ -150,18 +150,18 @@ def score_review(review, tag, reasoning_reviewers: Sequence[str]) -> dict:
         after = not_scored(before["why"])
     elif verifier.outcome == combining.COMBINED:
         standing = [item.finding for item in review.verification or () if item.status != REJECTED]
-        after = _raised(standing, tag, partial or _lost_something(verifier))
+        after = _raised(standing, change, partial or _lost_something(verifier))
     elif verifier.outcome == combining.NOTHING_TO_CHECK:
-        after = _raised([], tag, partial)
+        after = _raised([], change, partial)
     else:
         after = not_scored(f"the verifier stage: {verifier.outcome}")
     return {"before": before, "after": after, "reviewers": per_reviewer}
 
 
-def totals(tags: Sequence, scored_reviews: Sequence, runs: int) -> dict:
+def totals(changes: Sequence, scored_reviews: Sequence, runs: int) -> dict:
     """The per-run averages of `scored_reviews`, a `(change, count)` for each review that should have one. Not counted
     unless every change was counted `runs` times: an average over what happens to be there would pass for a result."""
-    by_change: dict = {tag.tag_id: [] for tag in tags}
+    by_change: dict = {change.change_id: [] for change in changes}
     missing = []
     partial = False
     for change, count in scored_reviews:
@@ -203,11 +203,11 @@ def _bar(name: str, limit: float, got: float) -> dict:
     return {"bar": name, "limit": limit, "got": got, "passed": got >= limit if name.startswith("min_") else got <= limit}
 
 
-def compare_baselines(config_path: Path, status: str, tags: Sequence, before: dict, after: Optional[dict]) -> dict:
+def compare_baselines(config_path: Path, status: str, changes: Sequence, before: dict, after: Optional[dict]) -> dict:
     """The bars of the config's baselines file against this run's totals, or why they are not compared. Bars apply to
     what stands after verification when a verifier ran, else to before it. They are compared only for a complete run of
-    exactly the changes, with exactly the bugs and decoys, that the file's bars were counted on, and a clean-control bar only
-    when one of those changes is the clean control. A missed bar is only
+    exactly the changes, with exactly the defects, that the file's bars were counted on, and a bar on clean changes only
+    when one of those changes is clean. A missed bar is only
     reported: it does not change how the run ended."""
     path = config_path.with_name(config_path.stem + BASELINES_SUFFIX)
     try:
@@ -230,20 +230,20 @@ def compare_baselines(config_path: Path, status: str, tags: Sequence, before: di
         # A key no live run reads would never be applied, and the run would pass without anything saying so.
         return _not_compared(f"{path.name}: 'expect' has {unknown}, which is not a live bar (they are {sorted(BARS)})")
     try:
-        counted_on = scoring.parse_live_metadata(data.get("metadata"))
-    except scoring.LiveMetadataError as exc:
+        counted_on = changesets.parse_change_set(data.get("metadata"))
+    except changesets.ChangeSetError as exc:
         return _not_compared(f"{path.name}: {exc}")
-    theirs, ours = {t.tag_id: t for t in counted_on}, {t.tag_id: t for t in tags}
+    theirs, ours = {c.change_id: c for c in counted_on}, {c.change_id: c for c in changes}
     if set(theirs) != set(ours):
         return _not_compared(f"its bars were counted on {', '.join(sorted(theirs))}, and this run scored "
                              f"{', '.join(sorted(ours))}")
     if theirs != ours:
-        return _not_compared("its bugs and decoys differ from the answer key's, so its bars were counted differently")
+        return _not_compared("its commits or defects differ from the change list's, so its bars were counted differently")
     if status != control.COMPLETE:
         return _not_compared(f"the run is {status}, not complete")
-    if "max_clean_false_positives" in expect and not any(tag.clean for tag in tags):
+    if "max_clean_false_positives" in expect and not any(change.clean for change in changes):
         # With no clean change reviewed the count is always 0, so the bar would pass without testing anything.
-        return _not_compared("its bar counts findings on the clean control, and this run reviews no clean change")
+        return _not_compared("its bar counts findings on clean changes, and this run reviews no clean change")
     on, measured_on = (after, "after verification") if after is not None else (before, "before verification")
     if on is None:
         return _not_compared("the run raises no findings and has no verifier stage, so nothing is counted")
@@ -521,13 +521,13 @@ def _model_data(inventory: memory.Inventory, stage_names: Sequence[str], plan, f
     }
 
 
-def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, preview: tuple, tags: Sequence,
+def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, preview: tuple, change_set: Sequence,
           reviews: Sequence, started: float, ended: float) -> dict:
     """The report of `run` (an `orchestrator_control.ReviewRun`). `preview` is `orchestrator_models.preview`'s answer,
-    `tags` the answer key's, and `reviews` the reviews the run was to make. A run that gave no outcome (it was refused at
+    `change_set` the change list's changes, and `reviews` the reviews the run was to make. A run that gave no outcome (it was refused at
     the model checks, or ended in an error) is reported from what was saved, and nothing of it is scored."""
     demand = inventory.demand
-    by_id = {tag.tag_id: tag for tag in tags}
+    by_id = {change.change_id: change for change in change_set}
     chosen = [by_id[change] for change in test.changes]
     reasoning = [name for stage in demand.stages if stage.role == "reasoning" for name, _model in stage.reviewers]
     results = {item.review.key: item for item in (run.outcome.reviews if run.outcome else ())}
