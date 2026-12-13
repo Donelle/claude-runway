@@ -44,10 +44,10 @@ model is told can change as we learn what suits it, with no code change: a `prom
 
 | File | What it is |
 |---|---|
-| `reasoning-lines.md` | The lens used in the first reply-format experiments, then the plain-lines reply instructions, verbatim. A reviewer using it behaves like one with no `promptFile` and `replyFormat: lines` (apart from where the reply text sits, above). Copy it to start a variant. |
-| `reasoning-lines-example.md` | The same, plus one worked example reply whose quote contains double quotes. |
+| [`reasoning-lines-example.md`](reasoning-lines-example.md) | The standard file: the lens used in the first reply-format experiments, the built-in plain-lines reply instructions, verbatim, and one worked example reply whose quote contains double quotes. No shipped config uses it. Copy it to `reasoning-<model>.md` to start a prompt for a model. |
+| [`reasoning-qwen2.5-coder-7b-instruct.md`](reasoning-qwen2.5-coder-7b-instruct.md) | What every shipped config with Qwen2.5-Coder-7B as its reasoning reviewer uses, GGUF and MLX. It asks only for defects with a concrete failing input, and tells the model that most changes have none. |
 
-A test keeps `reasoning-lines.md` equal to the built-in text, so the copy cannot drift.
+A test keeps the reply instructions in `reasoning-lines-example.md` equal to the built-in text, so the copy cannot drift. A file for one model may word them differently: the test checks that it names every field the reader looks for and that its worked example can be read.
 
 ## The model builds
 
@@ -60,7 +60,6 @@ The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF r
 | Config | LM Studio id | Source (`path`) | Format | Quant | Size |
 |---|---|---|---|---|---|
 | `reasoning-mlx-qwen-7b` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
-| `reasoning-mlx-qwen-7b-promptfile` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
 
 **Any platform (GGUF)**
 

@@ -141,11 +141,10 @@ The models behind the `codebase-reviewer` need to hold large contexts (e.g., git
 When you report or compare a result, name the build (format and quant, for example "Qwen2.5-Coder-7B 4-bit MLX"), not just the family: LM Studio ids do not carry the quant reliably, and an id can change when a second build of the same model is installed. `live-tests/prompts/README.md` has the LM Studio id, source repository and quant of the builds it names; [live-tests/README.md](live-tests/README.md) lists every config and its models.
 
 - **Qwen2.5-Coder-7B-Instruct**
-  - **MLX Repo (the build the live tests run):** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`, in `reasoning-mlx-qwen-7b`, `reasoning-mlx-qwen-7b-promptfile`, `pipeline-mlx-all-01` and `pipeline-mlx-reason-verifier-01`; `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` is a different conversion
-  - **GGUF build the live tests run on Windows:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` (`Q4_K_M` \~4.7 GB), in `reasoning-gguf-qwen-7b`, `reasoning-gguf-qwen-7b-promptfile`, `classifier-gguf-qwen-7b`, `pipeline-gguf-all-01` and `pipeline-gguf-reason-verifier-01`
+  - **MLX Repo (the build the live tests run):** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`, in `reasoning-mlx-qwen-7b`, `pipeline-mlx-all-01` and `pipeline-mlx-reason-verifier-01`; `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` is a different conversion
+  - **GGUF build the live tests run on Windows:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` (`Q4_K_M` \~4.7 GB), in `reasoning-gguf-qwen-7b`, `classifier-gguf-qwen-7b`, `pipeline-gguf-all-01` and `pipeline-gguf-reason-verifier-01`
   - **Embedded Template:** Native ChatML (`<|im_start|>`, `<|im_end|>`)
-  - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`, no `translator` (config `reasoning-mlx-qwen-7b`, which runs the 4-bit build). `json` is also a reply format; see `live-tests/prompts/README.md`.
-  - **Prompt files:** config `reasoning-mlx-qwen-7b-promptfile` runs the 4-bit build with `live-tests/prompts/reasoning-lines.md` as the whole prompt (a `promptFile` replaces the built-in reply instructions), so a real model is checked reading the lines format through a prompt file. No baselines. No live test uses a `translator`: no measured model needs one.
+  - **Reply format and prompt:** `lines`. As a reasoning reviewer it uses the prompt file [`reasoning-qwen2.5-coder-7b-instruct.md`](live-tests/prompts/reasoning-qwen2.5-coder-7b-instruct.md) in every config, which replaces the built-in reply instructions. No live test uses a `translator`: no measured model needs one. `json` is also a reply format; see `live-tests/prompts/README.md`.
   - **Why it works out of the box:** Unlike the Base variant, the `-Instruct` checkpoint contains pre-configured stop criteria in its tokenizer config. It handles multi-file diffs and refactoring without hallucinating follow-up text.
 
 - **Seed-Coder-8B-Instruct**
@@ -197,7 +196,7 @@ caller is the model that calls the `review` tool. A download is the size of the 
 
 | Role | Hugging Face repository | Parameters | Quant | Download | Template | Live tests that run it |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
-| **Reviewer** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B | 4-bit | \~4.3 GB | ChatML | `reasoning-mlx-qwen-7b`, `reasoning-mlx-qwen-7b-promptfile`, `pipeline-mlx-all-01`, `pipeline-mlx-reason-verifier-01` |
+| **Reviewer** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B | 4-bit | \~4.3 GB | ChatML | `reasoning-mlx-qwen-7b`, `pipeline-mlx-all-01`, `pipeline-mlx-reason-verifier-01` |
 | **Reviewer** | `mlx-community/Seed-Coder-8B-Instruct-6bit` | 8B | 6-bit | \~6.7 GB | not recorded | `reasoning-mlx-seed-coder-8b` |
 | **Classifier** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B | 4-bit | \~4.3 GB | ChatML | `classifier-mlx-qwen-7b-4bit`, `pipeline-mlx-all-01`, `pipeline-mlx-verifier-classifier-01` |
 | **Classifier** | `mlx-community/granite-3.3-8b-instruct-4bit` | 8B | 4-bit | \~4.6 GB | Granite | `classifier-mlx-granite-3.3-8b` |
@@ -209,7 +208,7 @@ caller is the model that calls the `review` tool. A download is the size of the 
 
 | Role | Hugging Face repository | Parameters | Quant | Download | Template | Live tests that run it |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
-| **Reviewer** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` | 7B | Q4_K_M | \~4.7 GB | ChatML | `reasoning-gguf-qwen-7b`, `reasoning-gguf-qwen-7b-promptfile`, `pipeline-gguf-all-01`, `pipeline-gguf-reason-verifier-01` |
+| **Reviewer** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` | 7B | Q4_K_M | \~4.7 GB | ChatML | `reasoning-gguf-qwen-7b`, `pipeline-gguf-all-01`, `pipeline-gguf-reason-verifier-01` |
 | **Reviewer** | `unsloth/Seed-Coder-8B-Instruct-GGUF` | 8B | Q4_K_S | \~4.8 GB | not recorded | `reasoning-gguf-seed-coder-8b` |
 | **Classifier** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` | 7B | Q4_K_M | \~4.7 GB | ChatML | `classifier-gguf-qwen-7b` |
 | **Classifier** | `lmstudio-community/granite-3.3-8b-instruct-GGUF` | 8B | Q4_K_M | \~4.9 GB | Granite | `classifier-gguf-granite-3.3-8b`, `pipeline-gguf-all-01`, `pipeline-gguf-verifier-classifier-01` |

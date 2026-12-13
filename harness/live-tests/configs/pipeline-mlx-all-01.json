@@ -88,7 +88,7 @@
     {
       "name": "reviewer",
       "model": "qwen2.5-coder-7b-instruct-mlx",
-      "prompt": "You review code changes for defects that would crash, lose data, or return a wrong result, and for security problems such as shell, SQL or path injection. Be specific and skip style remarks.",
+      "promptFile": "../prompts/reasoning-qwen2.5-coder-7b-instruct.md",
       "active": true,
       "type": [
         "reasoning"

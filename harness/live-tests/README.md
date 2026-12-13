@@ -104,10 +104,8 @@ sessions, and none of them made a tool call.
 | Config | Stages | Reviewer models | Changes | Runs on |
 | :--- | :--- | :--- | :--- | :--- |
 | `reasoning-gguf-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | all | any platform |
-| `reasoning-gguf-qwen-7b-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | all | any platform |
 | `reasoning-gguf-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (Q4_K_S GGUF) | all | any platform |
 | `reasoning-mlx-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct-mlx` | all | Apple Silicon |
-| `reasoning-mlx-qwen-7b-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | all | Apple Silicon |
 | `reasoning-mlx-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (6-bit MLX) | all | Apple Silicon |
 | `pipeline-gguf-all-01` | all three | `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` (all Q4_K_M GGUF) | all | any platform |
 | `pipeline-gguf-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct` and `deepseek-r1-distill-qwen-7b` | all | any platform |
@@ -175,7 +173,7 @@ A verifier run lists what stands after verification, and a classifier run lists 
 
 A reasoning reviewer's `replyFormat` is `lines` or `json`, and some models do better with one than the other. To compare
 them, run a reasoning config once with each: copy it, change `replyFormat`, and run the copy by its path (a `promptFile`
-is relative to the config's folder). The report's `Readable` column says how many replies could be read.
+is relative to the config's folder, and it says how to reply, so one written for `lines` cannot be used with `json`). The report's `Readable` column says how many replies could be read.
 
 ## The report and the change set
 
