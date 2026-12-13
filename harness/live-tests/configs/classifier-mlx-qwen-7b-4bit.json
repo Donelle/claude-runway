@@ -50,7 +50,7 @@
       "change-13"
     ],
     "runs": 2,
-    "callerModel": "qwen2.5-coder-7b-instruct-mlx",
-    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md"
+    "callerModel": "google/gemma-4-12b",
+    "callerPromptFile": "../prompts/caller-gemma-4-12b.md"
   }
 }

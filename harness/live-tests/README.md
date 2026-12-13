@@ -85,7 +85,7 @@ the next number.
 
 Every config names its changes and its calling model. One with a classifier and no reasoning stage reviews each change
 twice, the fewest that lets its averages be compared between runs; every other config reviews it once. The calling model is
-`qwen2.5-coder-7b-instruct-mlx` for the MLX configs and `google/gemma-4-12b` for the others, and each gives its caller a
+`google/gemma-4-12b` in all of them (the 4-bit MLX build on the Mac, the Q4_K_M GGUF build on Windows), with a
 prompt file of its own ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)). **Never load a model
 of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop.
 
@@ -95,10 +95,10 @@ with 8192.
 A config with a reasoning stage reviews all 15 changes and names a judge. One without reviews the five changes that have fixed
 findings to start from: `change-02`, `change-03`, `change-04`, `change-05` and `change-13`.
 
-In a screen on the Mac, under the driver's own prompt (before the caller prompt files),
-`qwen2.5-coder-7b-instruct-mlx` as the caller passed 36 of 38 sessions against 19 of 21 for
-`google/gemma-4-12b`; the second round was stopped early, so the two did not get the same cases. That does not carry
-over to the GGUF build: on the Windows desktop `qwen2.5-coder-7b-instruct` wrote the `review` call as text in 18 of 18
+The MLX configs used `qwen2.5-coder-7b-instruct-mlx` as the caller before. With it, 2 of the 32 sessions of a
+`pipeline-mlx-all-01` run on the change set ended with a made-up tool result and no `review` call. With
+`google/gemma-4-12b`, all 34 sessions of the same pipeline made the call, and so did 30 of 30 reasoning sessions. That is
+one run each, and the Gemma run took longer (17 minutes against 8). The GGUF build of Qwen was worse: on the Windows desktop `qwen2.5-coder-7b-instruct` wrote the `review` call as text in 18 of 18
 sessions, and none of them made a tool call.
 
 | Config | Stages | Reviewer models | Changes | Runs on |

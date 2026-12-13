@@ -46,8 +46,8 @@
       "change-15"
     ],
     "runs": 1,
-    "callerModel": "qwen2.5-coder-7b-instruct-mlx",
-    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md",
+    "callerModel": "google/gemma-4-12b",
+    "callerPromptFile": "../prompts/caller-gemma-4-12b.md",
     "judge": {
       "model": "google/gemma-4-12b",
       "contextLength": 8192,

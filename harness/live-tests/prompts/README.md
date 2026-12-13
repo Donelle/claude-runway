@@ -86,8 +86,8 @@ The config setting is described in [the live tests](../README.md#a-config).
 | File | What it is |
 |---|---|
 | [`caller-model-example.md`](caller-model-example.md) | A starting point for any model, with no model's own call format in it. Copy it to `caller-<model>.md`. It loads and fills in for every stage. |
-| [`caller-gemma-4-12b.md`](caller-gemma-4-12b.md) | What the configs with `google/gemma-4-12b` as their caller use. An exact copy of the example; so far run in classifier sessions only. |
-| [`caller-qwen2.5-coder-7b.md`](caller-qwen2.5-coder-7b.md) | What the configs with `qwen2.5-coder-7b-instruct-mlx` as their caller use. It ends with the exact line Qwen has to reply with. |
+| [`caller-gemma-4-12b.md`](caller-gemma-4-12b.md) | What every shipped config uses, with `google/gemma-4-12b` as its caller. An exact copy of the example. |
+| [`caller-qwen2.5-coder-7b.md`](caller-qwen2.5-coder-7b.md) | For `qwen2.5-coder-7b-instruct-mlx` as the caller. No shipped config uses it now. It ends with the exact line Qwen has to reply with. |
 
 ### What the example does, and why
 
@@ -107,7 +107,7 @@ The config setting is described in [the live tests](../README.md#a-config).
 
 ### What was measured
 
-On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs `reasoning-mlx-qwen-7b` and `classifier-mlx-granite-3.3-8b`. A pass is a session whose `review` call ran. Verifier and pipeline configs were not run with these prompts, and the samples are small.
+On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs `reasoning-mlx-qwen-7b` and `classifier-mlx-granite-3.3-8b`. A pass is a session whose `review` call ran. The samples are small. In a later run of `pipeline-mlx-all-01` on the change set, with the prompt as it is, 30 of 32 sessions passed; the other two wrote a `[TOOL_RESULT]` block of their own.
 
 | Wording | Sessions passed |
 |---|---|
@@ -117,7 +117,14 @@ On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs
 | A line asking for reply type `toolCall`, against line 3 | 8 of 18 |
 | An example that described the call instead of showing its format | 0 of 18 |
 
-On Windows, caller `google/gemma-4-12b` (Q4_K_M GGUF), classifier sessions only. Reasoning, verifier and pipeline sessions have not been run with its file. Here a pass is a session the harness accepts, which a `review` call that ran with wrong arguments prevents even when a later call is right.
+On the Mac, caller `google/gemma-4-12b` (4-bit MLX) with its file, on the change set. A pass is a session whose `review` call ran.
+
+| Run | Sessions passed |
+|---|---|
+| Reasoning sessions, reviewer `qwen2.5-coder-7b-instruct-mlx` | 30 of 30 |
+| `pipeline-mlx-all-01` (15 reasoning, 15 verifier, 4 classifier) | 34 of 34 |
+
+On Windows, caller `google/gemma-4-12b` (Q4_K_M GGUF), classifier sessions only. Reasoning, verifier and pipeline sessions have not been run there with its file. Here a pass is a session the harness accepts, which a `review` call that ran with wrong arguments prevents even when a later call is right.
 
 | Wording | Sessions passed | Sessions with a call that errored |
 |---|---|---|
