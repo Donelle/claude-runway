@@ -48,7 +48,7 @@ A finding's lines say where a model looked, not what it claimed, so a finding on
 - **What became of each known defect,** per review: found (a finding the pipeline kept states it), thrown away (only a finding that grounding dropped or the verifiers rejected does), missed, or not known (the review gave no result, lost a reviewer, or holds a finding that was not judged).
 - **Settings.** The `testing.judge` object of the run's config, next to `callerModel`, because each machine and format has models of its own. It holds `model`, `contextLength` (what the model is loaded with) and `promptFile`, all required, and the optional `maxReplyTokens`. The most tokens one reply may take is worked out for each request as the room `contextLength` has left after it (the reviewers' rule, `output_limit_for`), because a model that thinks before it answers spends most of a reply thinking and a fixed number cuts off whichever finding it thinks longest about; `maxReplyTokens` replaces that limit. A reply still cut off at the limit is "not judged", and says how many of its tokens were thinking. The optional `timeoutSeconds` is how long one request may take (`--timeout` replaces it; with neither, 120): a model that loops while it thinks is ended by it, and that finding is "not judged" too, never read as "matches nothing". `--judge-model` replaces the model for one command. A run never loads it. The command refuses a model that is one of the run's reviewers (reasoning, verifier or classifier), since it wrote, checked or scored the findings and would grade its own work; `--allow-same-model` overrides that. The calling model is not refused: it only sends the call to the review tool and writes no finding.
 - **Prompt.** The file named by `testing.judge.promptFile` (relative to the config's folder, under `live-tests/prompts/`), with no wording kept in code. Every shipped config with a reasoning stage judges with `google/gemma-4-12b` and `judge-gemma-4-12b.md` (it is also every config's calling model, which is allowed: the caller writes no finding). `judge-model-example.md` is the starting point for a new one. The result names the file and a hash of its text. For each finding the judge is given the finding (file, lines, class, claim, failing input, quoted code) and, for each known defect of its change, what was wrong, the message of the commit that fixed it and the lines that commit changed; never those of another change. **It is never given the rubric's answer or what the verifiers said,** so it cannot be led by them. It replies `MATCH: <id or none>` and `REASON: <one sentence>`; any other reply is "not judged", never read as "none": text besides the two lines (a `<think>` block aside), or a defect of another change, makes it so.
-- **What it reads.** Every finding the run's report lists, also those grounding dropped or the verifiers rejected. The result says when one of those gives the fix's reason.
+- **What it reads.** Every finding the run's report lists, also those grounding dropped or the verifiers rejected. The result says when one of those gives the fix's reason, and how many of the false alarms are among them.
 - **Run it** after a run has ended (it loads the judge model, so it takes the machine's lock and cannot overlap a run):
 
   ```
@@ -76,7 +76,6 @@ person to check. Clean does not mean proven correct.
 | `change-04` | mongodb-labs/mongo-connector | `177654d39448` | F4 | `mongo_connector/doc_managers/solr_doc_manager.py` |
 | `change-05` | charmbracelet/freeze | `587eff3d152e` | F5 | `ansi.go` |
 | `change-06` | psf/requests | `02618c8df507` | none (clean) |  |
-| `change-07` | mongodb-labs/mongo-connector | `5bfe85793a40` | F6 | `mongo_connector/doc_managers/elastic_doc_manager.py` |
 | `change-08` | psf/requests | `3a9d9f22791d` | F7 | `requests/auth.py` |
 | `change-09` | SergiusTheBest/plog | `1515e2327161` | F8 | `include/plog/CsvFormatter.h` |
 | `change-10` | mongodb-labs/mongo-connector | `49933317954f` | F9 | `mongo-connector/oplog_manager.py` |
@@ -100,12 +99,13 @@ count that needs no judging is the findings on clean changes.
 
 **The list is never mounted in a container.** Its sentences do reach classifier sessions, through the rubric above.
 
-**Adding a change.** Choose the commit by reading the fix: the defect must be in the reviewed commit's diff, and the fix must be
-about it. Then:
+**Adding a change.** Choose the commit by reading the fix: the defect must be in the reviewed commit's diff and not already
+in its parent, and the fix must be about it. Then:
 
 1. Clone the repository in full and run `change_set_lib.py lines <clone> <reviewed commit> <fix commit> [file ...]` (in
    `live-tests/libs/`), which prints the `lines` of the entry. Name the code files to leave out tests and docs.
-2. Add the entry with the next `change-NN`, an unused `F` id, and the repository's licence.
+2. Add the entry with the next `change-NN`, an unused `F` id, and the repository's licence. Do not use `change-07` or `F6`
+   again: that entry was removed because its defect was already in the parent commit.
 3. Add a rubric entry to both `pipeline-*-all-01` configs, and the change to the configs that should review it.
 4. Run the unit tests: they hold the list and the configs to each other.
 
@@ -128,7 +128,7 @@ A model ships in more than one file format, and the format decides which machine
 
 | Format | Runs on | Builds the live tests run |
 | :-- | :-- | :-- |
-| **MLX** | Apple Silicon (M-series Macs) only | Reviewer: Qwen2.5-Coder-7B 4-bit, Seed-Coder-8B 6-bit. Classifier: Qwen2.5-Coder-7B 4-bit, Granite-3.3-8B 4-bit. Verifier: DeepSeek-R1-Distill-Qwen-7B 4-bit, Seed-Coder-8B-Reasoning 6-bit |
+| **MLX** | Apple Silicon (M-series Macs) only | Reviewer: Qwen2.5-Coder-7B 4-bit, Seed-Coder-8B 6-bit. Classifier: Qwen2.5-Coder-7B 4-bit, Granite-3.3-8B 4-bit. Verifier: Mellum2.1-12B-A2.5B-Thinking 6-bit, DeepSeek-R1-Distill-Qwen-7B 4-bit, Seed-Coder-8B-Reasoning 6-bit |
 | **GGUF** | Any platform LM Studio runs on (Windows, Linux, macOS), Apple Silicon included | Reviewer: Qwen2.5-Coder-7B Q4_K_M, Seed-Coder-8B Q4_K_S. Classifier: Qwen2.5-Coder-7B Q4_K_M, Granite-3.3-8B Q4_K_M. Verifier: DeepSeek-R1-Distill-Qwen-7B Q4_K_M, DeepSeek-R1-Distill-Llama-8B Q4_K_S, Seed-Coder-8B-Reasoning Q4_K_S |
 
 - **On a machine without Apple Silicon only the GGUF builds run.** A result on an MLX build does not carry over to a GGUF build of the same model.
@@ -144,7 +144,7 @@ When you report or compare a result, name the build (format and quant, for examp
   - **MLX Repo (the build the live tests run):** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`, in `reasoning-mlx-qwen-7b`, `pipeline-mlx-all-01` and `pipeline-mlx-reason-verifier-01`; `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` is a different conversion
   - **GGUF build the live tests run on Windows:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` (`Q4_K_M` \~4.7 GB), in `reasoning-gguf-qwen-7b`, `classifier-gguf-qwen-7b`, `pipeline-gguf-all-01` and `pipeline-gguf-reason-verifier-01`
   - **Embedded Template:** Native ChatML (`<|im_start|>`, `<|im_end|>`)
-  - **Reply format and prompt:** `lines`. As a reasoning reviewer it uses the prompt file [`reasoning-qwen2.5-coder-7b-instruct.md`](live-tests/prompts/reasoning-qwen2.5-coder-7b-instruct.md) in every config, which replaces the built-in reply instructions. No live test uses a `translator`: no measured model needs one. `json` is also a reply format; see `live-tests/prompts/README.md`.
+  - **Reply format and prompt:** `lines`. As a reasoning reviewer it uses the prompt file [`reasoning-qwen2.5-coder-7b-instruct.md`](live-tests/prompts/reasoning-qwen2.5-coder-7b-instruct.md) in every config, which replaces the built-in reply instructions, and an inline `prompt` that says what that reviewer looks for. No live test uses a `translator`: no measured model needs one. `json` is also a reply format; see `live-tests/prompts/README.md`.
   - **Why it works out of the box:** Unlike the Base variant, the `-Instruct` checkpoint contains pre-configured stop criteria in its tokenizer config. It handles multi-file diffs and refactoring without hallucinating follow-up text.
 
 - **Seed-Coder-8B-Instruct**
@@ -167,6 +167,16 @@ For each finding the classifier answers, one rubric entry at a time, whether the
 ### 3. Code Verifier Models
 
 Code verification requires explicit logic-tracing to catch off-by-one errors, race conditions, or unhandled null branches. These reasoning-distilled models generate hidden thinking chains before issuing an assessment.
+
+- **Mellum2.1-12B-A2.5B-Thinking**
+  - **MLX Repo (the build the live tests run):** `mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit` (\~9.9 GB, above the range this section is for), LM Studio id `mellum2.1-12b-a2.5b-thinking`, in `pipeline-mlx-all-01`
+  - **Prompt:** the built-in verifier instructions, no `promptFile`
+  - **Measured on 2026-12-13,** on the Mac at temperature 0, with the same prompt for both models, on 43 hand-checked claims about the change set's commits and other commits of the same repositories (19 real defects, 24 wrong claims), one run each. The claims are not in the repository.
+
+    | Verifier | Real defects confirmed | Wrong claims rejected |
+    | :-- | :-- | :-- |
+    | Mellum2.1-12B-A2.5B-Thinking 6-bit | 16 of 19 | 24 of 24 |
+    | DeepSeek-R1-Distill-Qwen-7B 4-bit | 7 of 19 | 18 of 24 |
 
 - **DeepSeek-R1-Distill-Qwen-7B**
   - **MLX Repo:** `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` (\~4.3 GB)
@@ -200,7 +210,8 @@ caller is the model that calls the `review` tool. A download is the size of the 
 | **Reviewer** | `mlx-community/Seed-Coder-8B-Instruct-6bit` | 8B | 6-bit | \~6.7 GB | not recorded | `reasoning-mlx-seed-coder-8b` |
 | **Classifier** | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | 7B | 4-bit | \~4.3 GB | ChatML | `classifier-mlx-qwen-7b-4bit`, `pipeline-mlx-all-01`, `pipeline-mlx-verifier-classifier-01` |
 | **Classifier** | `mlx-community/granite-3.3-8b-instruct-4bit` | 8B | 4-bit | \~4.6 GB | Granite | `classifier-mlx-granite-3.3-8b` |
-| **Verifier** | `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` | 7B | 4-bit | \~4.3 GB | Reasoning ChatML | `verifier-mlx-deepseek-7b`, the `pipeline-mlx-*` configs |
+| **Verifier** | `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` | 7B | 4-bit | \~4.3 GB | Reasoning ChatML | `verifier-mlx-deepseek-7b`, `pipeline-mlx-reason-verifier-01`, `pipeline-mlx-verifier-classifier-01` |
+| **Verifier** | `mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit` | 12B | 6-bit | \~9.9 GB (as installed, 2026-12-13) | not recorded | `pipeline-mlx-all-01` |
 | **Verifier** | `mlx-community/Seed-Coder-8B-Reasoning-6bit` | 8B | 6-bit | \~6.7 GB | not recorded | `verifier-mlx-seed-coder-8b` |
 | **Caller** | `lmstudio-community/gemma-4-12B-it-MLX-4bit` | 12B | 4-bit | \~6.8 GB | not recorded | every `-mlx-` config |
 

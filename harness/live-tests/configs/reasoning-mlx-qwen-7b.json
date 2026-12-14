@@ -6,6 +6,7 @@
     {
       "name": "general",
       "model": "qwen2.5-coder-7b-instruct-mlx",
+      "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
       "promptFile": "../prompts/reasoning-qwen2.5-coder-7b-instruct.md",
       "active": true,
       "type": [
@@ -24,7 +25,6 @@
       "change-04",
       "change-05",
       "change-06",
-      "change-07",
       "change-08",
       "change-09",
       "change-10",

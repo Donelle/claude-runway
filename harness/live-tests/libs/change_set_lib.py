@@ -24,10 +24,12 @@ prints the `lines` of an entry, for adding one. Standard library only, and it im
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import uuid
@@ -213,6 +215,17 @@ def is_cached(cache: Path, change: Change, *, run: Callable = subprocess.run, **
             and found.stdout.strip() == change.commit and base.stdout.strip() == parent.stdout.strip())
 
 
+def remove_tree(directory: Path) -> None:
+    """Removes a folder with a git repository in it. Git's object files are read-only, which Windows will not delete without a
+    chmod. Raises OSError for what still cannot be deleted."""
+    def retry(function, path, error):
+        if function not in (os.unlink, os.rmdir):
+            raise error
+        os.chmod(path, stat.S_IWRITE)
+        function(path)
+    shutil.rmtree(directory, onexc=retry)
+
+
 def fetch_change(cache: Path, change: Change, *, run: Callable = subprocess.run, **more) -> Path:
     """Fetches `change`'s commit and its parent into the cache and returns the repository. THE FIX IS NOT FETCHED: `--depth=2`
     of the reviewed commit brings nothing that came after it, and `--no-tags` no other ref.
@@ -232,12 +245,14 @@ def fetch_change(cache: Path, change: Change, *, run: Callable = subprocess.run,
                 said = (done.stderr or done.stdout or "").strip().splitlines()
                 raise FetchError(f"git {args[0]} failed for {change.change_id} ({change.repository} {change.commit[:12]}): "
                                  f"{said[0] if said else 'no message'}")
-        shutil.rmtree(target, ignore_errors=True)  # one that is there is not complete, or it would not be fetched
+        if target.exists():  # it is not complete, or it would not be fetched
+            remove_tree(target)
         building.rename(target)
     except (OSError, subprocess.SubprocessError) as exc:
         raise FetchError(f"{change.change_id} could not be fetched from {change.repository} ({type(exc).__name__}: {exc})") from exc
     finally:
-        shutil.rmtree(building, ignore_errors=True)
+        with contextlib.suppress(OSError):  # gone after the rename; a leftover must not hide why the fetch failed
+            remove_tree(building)
     return target
 
 
@@ -273,10 +288,15 @@ def fixed_lines(repo: Path, commit: str, fix: str, paths: Sequence[str] = ()) ->
     commit = git("rev-parse", "--verify", f"{commit}^{{commit}}").strip()
     parent = git("rev-parse", "--verify", f"{fix}^1").strip()
     found: dict = {}
-    old_file = None
+    old_file, in_header = None, False
     for line in git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--unified=0",
                     "--src-prefix=a/", "--dst-prefix=b/", parent, fix, "--", *paths).splitlines():
-        if line.startswith("--- "):
+        # `--- ` names a file only above its first hunk: below, it is a removed line that starts with `-- `, a comment in SQL.
+        if line.startswith("diff --git "):
+            old_file, in_header = None, True
+        elif line.startswith("@@"):
+            in_header = False
+        elif in_header and line.startswith("--- "):
             old_file = line[6:].rstrip("\t") if line.startswith("--- a/") else None
         hunk = re.match(r"@@ -(\d+)(?:,(\d+))? \+", line)
         if not hunk or old_file is None:

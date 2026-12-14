@@ -33,13 +33,7 @@
       "name": "F5",
       "level": "high",
       "score": 0.5,
-      "definition": "reset() indexes p.lines[p.row] with no bounds check, so a reset sequence after the last line panics with index out of range."
-    },
-    {
-      "name": "F6",
-      "level": "high",
-      "score": 0.5,
-      "definition": "The metadata document is written with the field names _ns and ts, but the names that are read are ns and _ts."
+      "definition": "A sequence with no parameters (ESC[m) now calls reset(), which indexes p.lines[p.row] with no bounds check, so one after the last line panics with index out of range."
     },
     {
       "name": "F7",
@@ -57,7 +51,7 @@
       "name": "F9",
       "level": "high",
       "score": 0.5,
-      "definition": "primary_conn is not a defined name in these methods (the connection is self.primary_connection), so authenticating raises NameError."
+      "definition": "primary_conn is a parameter of __init__ and is not defined in run() (the connection is self.primary_connection), so authenticating again after a lost connection raises NameError."
     },
     {
       "name": "F10",
@@ -88,6 +82,19 @@
     {
       "name": "reviewer",
       "model": "qwen2.5-coder-7b-instruct-mlx",
+      "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
+      "promptFile": "../prompts/reasoning-qwen2.5-coder-7b-instruct.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384
+    },
+    {
+      "name": "reviewer-reuse",
+      "model": "qwen2.5-coder-7b-instruct-mlx",
+      "prompt": "You review a code change for one kind of mistake only: code that works the first time or in one place and fails on reuse or in another place. For each line marked \"+\" that stores a value, say what is left there when the code runs a second time, or when an error path is taken. For each function, macro, type or signature the change alters, say which ways of using it worked before and no longer do. Ignore every other kind of mistake.",
       "promptFile": "../prompts/reasoning-qwen2.5-coder-7b-instruct.md",
       "active": true,
       "type": [
@@ -98,7 +105,7 @@
     },
     {
       "name": "verifier",
-      "model": "deepseek-r1-distill-qwen-7b",
+      "model": "mellum2.1-12b-a2.5b-thinking",
       "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
       "active": true,
       "type": [
@@ -127,7 +134,6 @@
       "change-04",
       "change-05",
       "change-06",
-      "change-07",
       "change-08",
       "change-09",
       "change-10",

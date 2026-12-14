@@ -292,7 +292,7 @@ Same role as Track D's savings estimate — a cheap diagnostic number, not a pas
 
 This track asks a different question from A to E: not "does it use fewer tokens" but "do the local-model reviewers find what matters, without crying wolf". It is measured by the harness in `harness/` (see `harness/README.md`), which runs the codebase reviewer against a real LM Studio, every reviewer in a Pi session in a Docker container. Nothing in `harness/` is run by CI.
 
-- **The test code:** real commits of four public repositories (mongo-connector, requests, plog and freeze; Python, C++ and Go). 12 of them introduced 13 defects that a later commit fixed, and 3 are clean changes, with no known defect.
+- **The test code:** real commits of four public repositories (mongo-connector, requests, plog and freeze; Python, C++ and Go). 11 of them introduced 12 defects that a later commit fixed, and 3 are clean changes, with no known defect.
 - **The change set** (`harness/live-tests/change_set.json`): it holds each change's commit and known defects (what was wrong, the commit that fixed it, its message and the lines it changed), and which changes are clean. Nothing is credited to a finding by the lines it names, because that says where a model looked, not what it claimed. A run's report lists every finding whole, counts the findings raised (before and after verification) and the ones on clean changes, and, when a classifier ran, gives each finding's rubric entry, level and average probability.
 - **The judge** (`orchestrate.py judge`) is a second local model that says whether each finding gives the fix's reason, a different reason on a line the fix changed, or neither, and which known defects were found. Nothing checks the judge, so a person reads a sample.
 - **Tests** are the configs in `harness/live-tests/configs/`, run with `harness/live-tests/orchestrate.py`. A run with no reasoning stage starts from fixed findings: a verifier's result is listed and counted, a classifier's is only checked for working code.
@@ -303,7 +303,7 @@ How to run it so the result means something:
 
 - Compare changes on identical input: the same changes, the same model, with `--runs` greater than 1 once a reviewer's temperature is above 0.
 - A finding that is not one of the known defects is not automatically wrong: the code is real and may have defects nobody has listed, on a clean change too. Treat the counts as "to be judged", and judge a sample by hand.
-- Four repositories and 13 defects: treat results as directional, as with Track E.
+- Four repositories and 12 defects: treat results as directional, as with Track E.
 - The repositories are public, so a model may have seen a fix while it was trained.
 
 ## Track G: The cost of the review loop (Claude's tokens per review round, observed)

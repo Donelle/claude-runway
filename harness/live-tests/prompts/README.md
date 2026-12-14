@@ -45,7 +45,7 @@ model is told can change as we learn what suits it, with no code change: a `prom
 | File | What it is |
 |---|---|
 | [`reasoning-lines-example.md`](reasoning-lines-example.md) | The standard file: the lens used in the first reply-format experiments, the built-in plain-lines reply instructions, verbatim, and one worked example reply whose quote contains double quotes. No shipped config uses it. Copy it to `reasoning-<model>.md` to start a prompt for a model. |
-| [`reasoning-qwen2.5-coder-7b-instruct.md`](reasoning-qwen2.5-coder-7b-instruct.md) | What every shipped config with Qwen2.5-Coder-7B as its reasoning reviewer uses, GGUF and MLX. It asks only for defects with a concrete failing input, and tells the model that most changes have none. |
+| [`reasoning-qwen2.5-coder-7b-instruct.md`](reasoning-qwen2.5-coder-7b-instruct.md) | The base file for Qwen2.5-Coder-7B as a reasoning reviewer, GGUF and MLX: when to report a defect, the reply format and one worked example. It does not say what to look for: each reviewer that uses it says that in its inline `prompt`, which comes first. So two reviewers can share the file and look for different things, as `reviewer` and `reviewer-reuse` do in `pipeline-mlx-all-01`. |
 
 A test keeps the reply instructions in `reasoning-lines-example.md` equal to the built-in text, so the copy cannot drift. A file for one model may word them differently: the test checks that it names every field the reader looks for and that its worked example can be read.
 
@@ -67,12 +67,13 @@ The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF r
 |---|---|---|---|---|---|
 | `reasoning-gguf-seed-coder-8b` | `seed-coder-8b-instruct` | `unsloth/Seed-Coder-8B-Instruct-GGUF` (`Seed-Coder-8B-Instruct-Q4_K_S.gguf`) | GGUF | Q4_K_S | 4.84 GB |
 
-**Verifier builds.** The two DeepSeek-Qwen verifier builds are MLX builds (Apple Silicon only) and the DeepSeek-Llama one a GGUF build (any platform), as confirmed on 2026-11-22. `lms ls --json` paths and the GGUF quant were not recorded for them, so the table gives only the id and the format.
+**Verifier builds.** The two DeepSeek-Qwen verifier builds are MLX builds (Apple Silicon only) and the DeepSeek-Llama one a GGUF build (any platform), as confirmed on 2026-11-22. `lms ls --json` paths and the GGUF quant were not recorded for them, so the table gives only the id and the format. The Mellum build is `mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit` (MLX, 6-bit, 9.88 GB).
 
 | Config | LM Studio id | Format |
 |---|---|---|
 | `verifier-mlx-deepseek-7b` | `deepseek-r1-distill-qwen-7b` (the 4-bit build was `@4bit` with two builds installed) | MLX |
 | `verifier-gguf-deepseek-llama-8b` | `deepseek-r1-distill-llama-8b` | GGUF |
+| `pipeline-mlx-all-01` | `mellum2.1-12b-a2.5b-thinking` | MLX |
 
 To compare the two reply formats for a model, run a reasoning config once with each `replyFormat` (see "Reply formats" in [the live tests](../README.md#reply-formats-lines-and-json)). The report's `Readable` column says how many replies could be read.
 
@@ -106,7 +107,7 @@ The config setting is described in [the live tests](../README.md#a-config).
 
 ### What was measured
 
-On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs `reasoning-mlx-qwen-7b` and `classifier-mlx-granite-3.3-8b`. A pass is a session whose `review` call ran. The samples are small. In a later run of `pipeline-mlx-all-01` on the change set, with the prompt as it is, 30 of 32 sessions passed; the other two wrote a `[TOOL_RESULT]` block of their own.
+On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs `reasoning-mlx-qwen-7b` and `classifier-mlx-granite-3.3-8b`. A pass is a session whose `review` call ran. The samples are small. In a later run of `pipeline-mlx-all-01` on the change set (then with one reasoning reviewer and DeepSeek as the verifier), with the prompt as it is, 30 of 32 sessions passed; the other two wrote a `[TOOL_RESULT]` block of their own.
 
 | Wording | Sessions passed |
 |---|---|
@@ -121,7 +122,7 @@ On the Mac, caller `google/gemma-4-12b` (4-bit MLX) with its file, on the change
 | Run | Sessions passed |
 |---|---|
 | Reasoning sessions, reviewer `qwen2.5-coder-7b-instruct-mlx` | 30 of 30 |
-| `pipeline-mlx-all-01` (15 reasoning, 15 verifier, 4 classifier) | 34 of 34 |
+| `pipeline-mlx-all-01` as it was then, with one reasoning reviewer and DeepSeek as the verifier (15 reasoning, 15 verifier, 4 classifier) | 34 of 34 |
 
 On Windows, caller `google/gemma-4-12b` (Q4_K_M GGUF), classifier sessions only. Reasoning, verifier and pipeline sessions have not been run there with its file. Here a pass is a session the harness accepts, which a `review` call that ran with wrong arguments prevents even when a later call is right.
 

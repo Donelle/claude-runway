@@ -44,9 +44,7 @@ import os
 import posixpath
 import queue
 import shlex
-import shutil
 import sqlite3
-import stat
 import subprocess
 import sys
 import tempfile
@@ -96,7 +94,7 @@ GIT_TIMEOUT_SECONDS = 120
 
 # Where things are inside the container. Nothing here is a host path.
 C_REVIEWER = "/opt/reviewer"  # `libs/` and `mcpservers/` of this checkout, read-only
-C_REPO = "/work/repo"  # the scratch repository (the branch's base and one change), read-only
+C_REPO = "/work/repo"  # the scratch repository (the reviewed commit and its parent), read-only
 C_CONFIG = "/config"  # the reviewers file, read-only
 C_AGENT = "/agent"  # PI_CODING_AGENT_DIR: Pi's settings, models.json and mcp.json for this run only
 C_RESULTS = "/results"  # where the review tool saves its structured results (REVIEW_OUTPUT_DIR), for this run only
@@ -173,8 +171,8 @@ def fill_prompt(prompt: str, head_ref: str, findings_file: Optional[str]) -> str
 
 
 class SessionError(Exception):
-    """A session could not be set up, so nothing ran: a bad argument, a file the container must not be given, a checkout without
-    the change, or no `docker`. The command line reports it as a usage error (exit 2)."""
+    """A session could not be set up, so nothing ran: a bad argument, a file the container must not be given, a change
+    that is not in the cache, or no `docker`. The command line reports it as a usage error (exit 2)."""
 
 
 def _shown(value: object, limit: int = 120) -> str:
@@ -1020,11 +1018,8 @@ def spawn_isolated(command: list, stderr_file) -> subprocess.Popen:
 
 
 def _remove_tree(directory: Path) -> None:
-    """Removes the scratch directory. Git's object files are read-only, which Windows will not delete without a chmod."""
-    def retry(function, path, _error):
-        os.chmod(path, stat.S_IWRITE)
-        function(path)
-    shutil.rmtree(directory, onexc=retry)
+    """Removes the scratch directory, which holds a git repository."""
+    changesets.remove_tree(directory)
 
 
 class ChangeRepoError(SessionError):

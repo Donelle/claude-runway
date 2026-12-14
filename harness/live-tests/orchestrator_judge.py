@@ -291,7 +291,8 @@ def compare(rows: Sequence, judgments: Sequence, changes: Sequence) -> list:
 def counts(compared: Sequence) -> dict:
     return {"findings": len(compared),
             **{key: sum(1 for row in compared if row["reading"] == reading) for reading, key in _READING_KEYS.items()},
-            "thrown_away": sum(1 for row in compared if row["lost"])}
+            "thrown_away": sum(1 for row in compared if row["lost"]),
+            "false_alarm_thrown_away": sum(1 for row in compared if row["reading"] == FALSE_ALARM and row["outcome"] in DROPPED)}
 
 
 def rubric_counts(compared: Sequence) -> dict:
@@ -322,8 +323,9 @@ def defects_found(report: Mapping, compared: Sequence, changes: Sequence) -> lis
 
 
 def readings_text(found: Mapping) -> str:
+    alarms = f" ({found['false_alarm_thrown_away']} of them thrown away by the pipeline)" if found["false_alarm"] else ""
     return (f"{found['fixs_reason']} give the fix's reason, {found['different_reason']} a different reason on a changed line, "
-            f"{found['unrelated']} unrelated, {found['false_alarm']} false alarm(s) on clean changes, "
+            f"{found['unrelated']} unrelated, {found['false_alarm']} false alarm(s) on clean changes{alarms}, "
             f"{found['not_judged']} not judged")
 
 
@@ -426,7 +428,7 @@ def render(result: Mapping) -> str:
                      lambda row: f"{_cell(row['finding'].get('claim') or '')} (judge: {_cell(row['judge']['reason'], 300)})")
     lines += _listed("On clean changes: check each one, the change may hold a defect nobody has listed",
                      [row for row in findings if row["reading"] == FALSE_ALARM],
-                     lambda row: _cell(row["finding"].get("claim") or "", 300))
+                     lambda row: f"{row['outcome']}; {_cell(row['finding'].get('claim') or '', 300)}")
     if result["rubric"] is not None:
         lines += ["", "## Where the rubric and the judge stand",
                   f"{rubric_counts_text(result['rubric'])}. A finding has no rubric answer when it was thrown away before the "

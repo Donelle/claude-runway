@@ -87,7 +87,7 @@
       "defects": [
         {
           "id": "F5",
-          "claim": "reset() indexes p.lines[p.row] with no bounds check, so a reset sequence after the last line panics with index out of range.",
+          "claim": "A sequence with no parameters (ESC[m) now calls reset(), which indexes p.lines[p.row] with no bounds check, so one after the last line panics with index out of range.",
           "fix": "28f55043dd2aba924177f5447ae28c724f65b4d6",
           "message": "fix(ansi): CSI sequences giving index out of range (#189)\n\n* fix(ansi): fix index out of bounds when CSI sequences exist\n\n* chore(tests): remove unused test",
           "lines": {
@@ -105,25 +105,6 @@
       "commit": "02618c8df5071d608a8c8341e4a44e26f58215d5",
       "clean": true,
       "defects": []
-    },
-    {
-      "id": "change-07",
-      "repository": "https://github.com/mongodb-labs/mongo-connector",
-      "licence": "Apache-2.0",
-      "commit": "5bfe85793a40125c008f2bd24f96c344b259ae25",
-      "defects": [
-        {
-          "id": "F6",
-          "claim": "The metadata document is written with the field names _ns and ts, but the names that are read are ns and _ts.",
-          "fix": "a7021d0a092aa35fe8065551db67fd7b2c1900b9",
-          "message": "Use correct field names for namespace and timestamp when indexing documents in Elasticsearch.",
-          "lines": {
-            "mongo_connector/doc_managers/elastic_doc_manager.py": [
-              "137-138"
-            ]
-          }
-        }
-      ]
     },
     {
       "id": "change-08",
@@ -171,12 +152,11 @@
       "defects": [
         {
           "id": "F9",
-          "claim": "primary_conn is not a defined name in these methods (the connection is self.primary_connection), so authenticating raises NameError.",
+          "claim": "primary_conn is a parameter of __init__ and is not defined in run() (the connection is self.primary_connection), so authenticating again after a lost connection raises NameError.",
           "fix": "37206f33ad5da89c02533da8fdc81aee12108a0b",
           "message": "Fixed bug in oplog_auth.",
           "lines": {
             "mongo-connector/oplog_manager.py": [
-              "91",
               "150"
             ]
           }

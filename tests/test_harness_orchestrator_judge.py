@@ -301,6 +301,12 @@ class WhatAFindingIs(unittest.TestCase):
         got = judging.compare(rows, judging.judge(rows, CHANGES, replying(), SYSTEM), CHANGES)
         self.assertEqual(got[0]["reading"], judging.FALSE_ALARM)
 
+    def test_a_false_alarm_the_pipeline_threw_away_is_told_from_one_it_kept(self):
+        rows = [row(outcome, change="change-05") for outcome in (judging.REJECTED_BY_VERIFIERS, judging.UNGROUNDED, judging.KEPT)]
+        found = judging.counts(judging.compare(rows, judging.judge(rows, CHANGES, replying(), SYSTEM), CHANGES))
+        self.assertEqual((found["false_alarm"], found["false_alarm_thrown_away"], found["thrown_away"]), (3, 2, 0))
+        self.assertIn("3 false alarm(s) on clean changes (2 of them thrown away by the pipeline)", judging.readings_text(found))
+
     def test_one_that_gives_the_fixs_reason_and_was_thrown_away_is_flagged(self):
         got = compare([row(judging.UNGROUNDED), row(judging.REJECTED_BY_VERIFIERS), row(judging.UNGROUNDED), row(judging.KEPT)],
                       "F1", "F2", None, "F1")
@@ -309,7 +315,8 @@ class WhatAFindingIs(unittest.TestCase):
     def test_the_counts_add_up(self):
         got = compare([row(), row(), row(start=99, end=99), row(judging.UNGROUNDED), row()], "F1", None, None, "F2", "?")
         self.assertEqual(judging.counts(got), {"findings": 5, "fixs_reason": 2, "different_reason": 1, "unrelated": 1,
-                                               "false_alarm": 0, "not_judged": 1, "thrown_away": 1})
+                                               "false_alarm": 0, "not_judged": 1, "thrown_away": 1, "false_alarm_thrown_away": 0})
+        self.assertIn("0 false alarm(s) on clean changes, 1 not judged", judging.readings_text(judging.counts(got)))
 
 
 class SetBesideTheRubric(unittest.TestCase):
@@ -414,10 +421,10 @@ class TheWholeResult(unittest.TestCase):
     def test_the_markdown_says_what_each_finding_is_and_what_became_of_each_defect(self):
         text = judging.render(self.build())
         for words in ("judged by `seed-coder`", "3 give the fix's reason, 1 a different reason on a changed line, 1 unrelated, "
-                      "1 false alarm(s) on clean changes, 0 not judged", "1 of 3 found (F1)", "| F2 | change-01 | 1 | 0 | 0 | 1 | 0 |",
+                      "1 false alarm(s) on clean changes (0 of them thrown away by the pipeline), 0 not judged", "1 of 3 found (F1)", "| F2 | change-01 | 1 | 0 | 0 | 1 | 0 |",
                       "## Thrown away by the pipeline, though they give the fix's reason", "rejected by verification; judge F5",
                       "## A different reason on a line the fix changed", "a security worry (judge: none fits.)",
-                      "## On clean changes", "a comment is wrong", "## Where they differ", "**read this** rubric F2 [high] 0.71; judge F1",
+                      "## On clean changes", "unclassified; a comment is wrong", "## Where they differ", "**read this** rubric F2 [high] 0.71; judge F1",
                       "libs/b.py:108-479", "none (dropped as ungrounded)"):
             self.assertIn(words, text)
 

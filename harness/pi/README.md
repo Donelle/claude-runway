@@ -45,7 +45,7 @@ Output: one progress line per turn and tool call on stderr, then a JSON summary 
 | :-- | :-- |
 | 0 | Pi finished, its `review` call was this session's, and the results came back |
 | 1 | it finished without that: no `review` call ran, every call errored (an error result, or the tool's own `Error: ...` refusal, which it returns as plain text), a call that ran was not this session's (`call_errors`), or no results file of the session's type arrived (`failures`). Also: Pi aborted (`stopped_by: aborted`), or the container failed, including a nonzero exit after Pi had settled, or Pi's output ended without it settling, whatever the exit code (`stopped_by: error`) |
-| 2 | a bad argument (an unknown `--change` among them), a findings file or `promptFile` the container must not be given, a model the preflight could not find, a checkout without the branch's tags, or `docker` could not be started (nothing was run) |
+| 2 | a bad argument (an unknown `--change` among them), a findings file or `promptFile` the container must not be given, a model the preflight could not find, a change that is not in the cache and could not be fetched, or `docker` could not be started (nothing was run) |
 | 3 | a cap, the time limit or a stop request stopped it (`stopped_by` says `turns`, `tool_calls`, `timeout` or `stopped`) |
 
 ### When a session passes

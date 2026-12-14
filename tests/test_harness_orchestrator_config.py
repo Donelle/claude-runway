@@ -30,7 +30,7 @@ import pi_driver  # noqa: E402
 import reviewer_files_lib as reviewer_files  # noqa: E402
 from verifier_reviewer_lib import git_file_reader, ground_findings  # noqa: E402
 
-EVERY_CHANGE = tuple(f"change-{number:02}" for number in range(1, 16))
+EVERY_CHANGE = tuple(f"change-{number:02}" for number in range(1, 16) if number != 7)  # 07 was removed from the list
 STAGES = ("reasoning", "verifier", "classifier")
 NO_CALLER = "no testing.callerModel"
 

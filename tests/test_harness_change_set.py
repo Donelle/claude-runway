@@ -16,11 +16,13 @@ import contextlib
 import copy
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS = REPO_ROOT / "harness"
@@ -219,6 +221,21 @@ class TheCache(ARepository):
         s.fetch_change(self.cache, self.change())
         self.assertTrue(s.is_cached(self.cache, self.change()))
 
+    def test_a_copy_that_is_not_whole_is_replaced_where_read_only_files_cannot_be_deleted(self):
+        # Git's object files are read-only and Windows refuses to delete such a file; here `os.unlink` refuses it the same way.
+        repo = s.fetch_change(self.cache, self.change())
+        git(repo, "update-ref", "-d", f"refs/tags/{s.BASE_REF}")
+        real = os.unlink
+
+        def as_on_windows(path, *args, dir_fd=None, **more):
+            if not os.stat(path, dir_fd=dir_fd, follow_symlinks=False).st_mode & 0o200:
+                raise PermissionError(13, "Access is denied", str(path))
+            real(path, *args, dir_fd=dir_fd, **more)
+        with mock.patch.object(os, "unlink", as_on_windows):
+            s.fetch_change(self.cache, self.change())
+        self.assertTrue(s.is_cached(self.cache, self.change()))
+        self.assertEqual(list(self.cache.iterdir()), [repo])
+
     def test_an_entry_that_moves_to_another_commit_is_fetched_again(self):
         s.fetch_change(self.cache, self.change())
         moved = s.Change("change-01", str(self.repo), "MIT", self.fix)
@@ -274,6 +291,15 @@ class TheLinesAFixChanged(ARepository):
         git(self.repo, "commit", "-q", "-m", "move")
         fix = self.commit("the fix", [*self.BUG[:2], "good", *self.BUG[3:]], "moved.py")
         self.assertEqual(s.fixed_lines(self.repo, self.bug, fix), {"code.py": ["3"]})
+
+    def test_a_removed_line_that_looks_like_a_file_header_hides_nothing_after_it(self):
+        # A removed SQL comment `-- a/x` is `--- a/x` in the diff, which is also how a file's header starts.
+        for comment in ("-- old note", "-- a/other.sql"):
+            with self.subTest(comment=comment):
+                bug = self.commit("a query", [comment, "select 1;", "select 2;", "select 3;"], "q.sql")
+                self.commit("unrelated", ["x", comment], "notes.txt")
+                fix = self.commit("the fix", ["select 1;", "select 2;", "select 4;"], "q.sql")
+                self.assertEqual(s.fixed_lines(self.repo, bug, fix), {"q.sql": ["1", "4"]})
 
     def test_only_the_named_files_are_read(self):
         (self.repo / "notes.txt").write_text("a\n", encoding="utf-8")

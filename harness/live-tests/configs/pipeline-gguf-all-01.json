@@ -33,13 +33,7 @@
       "name": "F5",
       "level": "high",
       "score": 0.5,
-      "definition": "reset() indexes p.lines[p.row] with no bounds check, so a reset sequence after the last line panics with index out of range."
-    },
-    {
-      "name": "F6",
-      "level": "high",
-      "score": 0.5,
-      "definition": "The metadata document is written with the field names _ns and ts, but the names that are read are ns and _ts."
+      "definition": "A sequence with no parameters (ESC[m) now calls reset(), which indexes p.lines[p.row] with no bounds check, so one after the last line panics with index out of range."
     },
     {
       "name": "F7",
@@ -57,7 +51,7 @@
       "name": "F9",
       "level": "high",
       "score": 0.5,
-      "definition": "primary_conn is not a defined name in these methods (the connection is self.primary_connection), so authenticating raises NameError."
+      "definition": "primary_conn is a parameter of __init__ and is not defined in run() (the connection is self.primary_connection), so authenticating again after a lost connection raises NameError."
     },
     {
       "name": "F10",
@@ -88,6 +82,7 @@
     {
       "name": "general",
       "model": "qwen2.5-coder-7b-instruct",
+      "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
       "promptFile": "../prompts/reasoning-qwen2.5-coder-7b-instruct.md",
       "active": true,
       "type": [
@@ -127,7 +122,6 @@
       "change-04",
       "change-05",
       "change-06",
-      "change-07",
       "change-08",
       "change-09",
       "change-10",

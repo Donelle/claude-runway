@@ -92,13 +92,14 @@ of 14B or larger on the MacBook;** the limit does not apply to the Windows deskt
 The pipeline configs and `verifier-gguf-seed-coder-8b` load their reviewers with a `contextLength` of 16384, the others
 with 8192.
 
-A config with a reasoning stage reviews all 15 changes and names a judge. One without reviews the five changes that have fixed
+A config with a reasoning stage reviews all 14 changes and names a judge. One without reviews the five changes that have fixed
 findings to start from: `change-02`, `change-03`, `change-04`, `change-05` and `change-13`.
 
 The MLX configs used `qwen2.5-coder-7b-instruct-mlx` as the caller before. With it, 2 of the 32 sessions of a
 `pipeline-mlx-all-01` run on the change set ended with a made-up tool result and no `review` call. With
 `google/gemma-4-12b`, all 34 sessions of the same pipeline made the call, and so did 30 of 30 reasoning sessions. That is
-one run each, and the Gemma run took longer (17 minutes against 8). The GGUF build of Qwen was worse: on the Windows desktop `qwen2.5-coder-7b-instruct` wrote the `review` call as text in 18 of 18
+one run each, and the Gemma run took longer (17 minutes against 8). Both pipeline runs were made when that config had one
+reasoning reviewer and DeepSeek as its verifier, so they do not describe the setup in the table below. The GGUF build of Qwen was worse: on the Windows desktop `qwen2.5-coder-7b-instruct` wrote the `review` call as text in 18 of 18
 sessions, and none of them made a tool call.
 
 | Config | Stages | Reviewer models | Changes | Runs on |
@@ -110,9 +111,9 @@ sessions, and none of them made a tool call.
 | `pipeline-gguf-all-01` | all three | `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` (all Q4_K_M GGUF) | all | any platform |
 | `pipeline-gguf-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct` and `deepseek-r1-distill-qwen-7b` | all | any platform |
 | `pipeline-gguf-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` | the five | any platform |
-| `pipeline-mlx-all-01` | all three | `qwen2.5-coder-7b-instruct-mlx` and `deepseek-r1-distill-qwen-7b` | all | Apple Silicon |
-| `pipeline-mlx-reason-verifier-01` | reasoning, verifier | the same two | all | Apple Silicon |
-| `pipeline-mlx-verifier-classifier-01` | verifier, classifier | the same two | the five | Apple Silicon |
+| `pipeline-mlx-all-01` | all three | `qwen2.5-coder-7b-instruct-mlx` (two reasoning reviewers, `reviewer` and `reviewer-reuse`, and the classifier) and `mellum2.1-12b-a2.5b-thinking` (6-bit MLX, the verifier). `pipeline-gguf-all-01` has one reasoning reviewer, so the two are not one setup in two formats | all | Apple Silicon |
+| `pipeline-mlx-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct-mlx` and `deepseek-r1-distill-qwen-7b` | all | Apple Silicon |
+| `pipeline-mlx-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `qwen2.5-coder-7b-instruct-mlx` | the five | Apple Silicon |
 | `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | the five | Apple Silicon |
 | `verifier-mlx-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (6-bit MLX), no complete run yet | the five | Apple Silicon |
 | `verifier-gguf-deepseek-llama-8b` | verifier | `deepseek-r1-distill-llama-8b` (Q4_K_S GGUF) | the five | any platform |
@@ -129,14 +130,14 @@ config can test different builds on the two machines. The same goes for two conf
 `reasoning-gguf-seed-coder-8b` and `reasoning-mlx-seed-coder-8b` name one id, `seed-coder-8b-instruct`, so on a Mac
 that has only the 6-bit MLX build, the GGUF config runs that build too, and its result is not a GGUF result.
 `verifier-gguf-seed-coder-8b` and `verifier-mlx-seed-coder-8b` share `seed-coder-8b-reasoning` the same way, the GGUF
-and MLX Granite configs share `granite-3.3-8b-instruct`, and the GGUF and MLX pipelines share
-`deepseek-r1-distill-qwen-7b`. Check with `lms ls --json` before recording one. `prompts/README.md` maps the builds the live tests run to their
+and MLX Granite configs share `granite-3.3-8b-instruct`, and the GGUF pipelines share
+`deepseek-r1-distill-qwen-7b` with every MLX pipeline but `pipeline-mlx-all-01`. Check with `lms ls --json` before recording one. `prompts/README.md` maps the builds the live tests run to their
 source and quant. The models for each role are in `../README.md` ("Recommended models").
 
 On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only` shows all three models of `pipeline-gguf-all-01` fitting in the detected 29.84 GiB budget
 (estimates: 9.74 GiB for the calling model, 5.33 GiB for each Qwen-based model and 6.40 GiB for Granite).
 
-**Every pipeline config and `verifier-mlx-deepseek-7b` use the same verifier id**, so it means whichever build of that
+**Every pipeline config but `pipeline-mlx-all-01`, and `verifier-mlx-deepseek-7b`, use the same verifier id**, so it means whichever build of that
 model is installed. LM Studio
 lists it without a suffix such as `@4bit` when only one build is there; with a second one, change the id to what `lms ls`
 shows.
