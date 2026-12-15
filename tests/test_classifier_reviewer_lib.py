@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -98,11 +99,13 @@ class StubProbability:
     def __init__(self, values):
         self.values = values  # callable(model, system, content) -> float | None
         self.calls: list = []
+        self.options: list = []  # the keyword arguments of each call, beside `calls`
         self._lock = threading.Lock()
 
-    def __call__(self, client, model, system, content):
+    def __call__(self, client, model, system, content, **options):
         with self._lock:
             self.calls.append((model, system, content))
+            self.options.append(options)
         return self.values(model, system, content)
 
 
@@ -262,6 +265,12 @@ class ClassifyFindings(unittest.TestCase):
         asked = [entry_of(content) for _, _, content in stub.calls]
         self.assertEqual(asked, [e.name for e in RUBRIC] * 2)
 
+    def test_every_request_is_sent_with_the_classifiers_temperature(self):
+        _, stub, _ = self._run(cfg(replace(rv("c1"), temperature=0.7)), probs(), [fnd()])
+        self.assertEqual(stub.options, [{"temperature": 0.7}] * len(RUBRIC))
+        _, stub, _ = self._run(cfg(rv("c1")), probs(), [fnd()])
+        self.assertEqual(stub.options, [{"temperature": 0}] * len(RUBRIC))
+
     def test_an_average_below_the_score_drops_the_finding_as_unclassified_and_records_it(self):
         recorder = RecordingRecorder()
         review, _, _ = self._run(cfg(rv("c1")), probs(injection=0.3), [fnd()], recorder=recorder)
@@ -317,7 +326,7 @@ class ClassifyFindings(unittest.TestCase):
             seen.append(client)
             return NOT_A_FIT
 
-        stub = lambda client, model, system, content: values(client, model, system, content)  # noqa: E731
+        stub = lambda client, model, system, content, **options: values(client, model, system, content)  # noqa: E731
         reviewers_client, probability_client = object(), object()
         classify_findings(cfg(rv("c1")), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])), reviewers_client, [fnd()], 3,
                           probability=stub, probability_client=probability_client)

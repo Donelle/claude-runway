@@ -531,6 +531,7 @@ def _verify_one(
                 reply = complete(
                     client, reviewer.model, system, message,
                     max_tokens=output_limit_for(context_tokens, len(system) + len(message)),
+                    temperature=reviewer.temperature,
                 )
                 cut = openai_lib.take_cut_off()
                 finish_request(req, reply)

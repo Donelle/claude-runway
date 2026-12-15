@@ -99,7 +99,7 @@ class World:
             return "I cannot tell."
         return json.dumps({"verdict": verdict, "failing_input": "any", "wrong_result": "1", "reasoning": "because"})
 
-    def probability(self, client, model, system, content):
+    def probability(self, client, model, system, content, **options):
         entry = next(item["name"] for item in RUBRIC if item["definition"].split()[0] in system + content)
         return self.probabilities.get((model, entry), 0.9)
 

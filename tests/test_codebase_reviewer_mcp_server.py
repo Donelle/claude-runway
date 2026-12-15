@@ -536,7 +536,7 @@ class ReviewTool(unittest.TestCase):
         git("commit", "-q", "-am", "change")
         sorted_ = []
 
-        def probability(client, model, system, content):
+        def probability(client, model, system, content, **options):
             sorted_.append((system, content))
             return {"injection": 0.8, "crash": 0.9}[content.split("Category: ")[1].split(" (")[0]]
 
@@ -789,7 +789,7 @@ class ServerRunWithStubbedModels(unittest.TestCase):
         return json.dumps({"findings": [{"file": "app.py", "line_start": 2, "line_end": 2, "class": "injection", "claim": "shell injection",
                                          "failing_input": "cmd='a; b'", "quote": "os.system(cmd)"}]})
 
-    def probability(self, client, model, system, content):
+    def probability(self, client, model, system, content, **options):
         self.requests.append("classifier")
         return 0.8
 

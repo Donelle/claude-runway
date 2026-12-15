@@ -73,6 +73,14 @@ class CompleteSendsExactlyTheRequestItAlwaysSent(unittest.TestCase):
             "temperature": 0,
         }])
 
+    def test_a_temperature_given_is_the_one_sent(self):
+        client = RecordingClient()
+        openai_lib.complete(client, "m", "s", "c", temperature=0.7)
+        self.assertEqual(client.calls[0]["temperature"], 0.7)
+        client = RecordingClient(types.SimpleNamespace(choices=[]))
+        openai_lib.yes_probability(client, "m", "s", "q", temperature=0.7)
+        self.assertEqual(client.calls[0]["temperature"], 0.7)
+
     def test_a_reply_with_no_content_is_an_empty_string_not_a_failure(self):
         self.assertEqual(openai_lib.complete(RecordingClient(_response(None)), "m", "s", "c"), "")
         self.assertEqual(openai_lib.take_failure(), (None, None))

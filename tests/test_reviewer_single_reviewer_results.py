@@ -90,7 +90,7 @@ def complete(client, model, system, content, **options):
     return json.dumps({"findings": REASONING[model]})
 
 
-def probability(client, model, system, content):
+def probability(client, model, system, content, **options):
     by_entry = CLASSIFIERS[model][claim_of(content)]
     if by_entry is None:
         return None

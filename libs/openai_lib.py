@@ -241,7 +241,9 @@ def _cut_off_from(response, max_tokens: int, usage: Optional[dict]) -> Optional[
         return None
 
 
-def complete(oai_client, model: str, system: str, content: str, max_tokens: Optional[int] = None) -> Optional[str]:
+def complete(
+    oai_client, model: str, system: str, content: str, max_tokens: Optional[int] = None, temperature: float = 0
+) -> Optional[str]:
     """Returns the completion text, or None if the request failed for any reason
     (connection error, model not found, timeout, HTTP 400, etc.) -- callers must
     check for None rather than assume the server is up because an earlier step
@@ -257,7 +259,9 @@ def complete(oai_client, model: str, system: str, content: str, max_tokens: Opti
 
     `max_tokens` is the most the model may generate (LM Studio counts a reasoning
     model's thinking in it); left out, no limit is sent. A reply it stopped is
-    reported by take_cut_off()."""
+    reported by take_cut_off().
+
+    `temperature` is sent as given; 0, the default, makes the model repeat itself."""
     _failure_state.kind = None
     _failure_state.detail = None
     _usage_state.usage = None
@@ -270,7 +274,7 @@ def complete(oai_client, model: str, system: str, content: str, max_tokens: Opti
                 {"role": "system", "content": system},
                 {"role": "user", "content": content},
             ],
-            temperature=0,
+            temperature=temperature,
             **limit,
         )
     except CompletionTimeout:
@@ -303,13 +307,13 @@ MIN_ANSWER_MASS = 0.5
 _TOP_LOGPROBS = 10
 
 
-def yes_probability(oai_client, model: str, system: str, content: str) -> Optional[float]:
+def yes_probability(oai_client, model: str, system: str, content: str, temperature: float = 0) -> Optional[float]:
     """Asks one yes/no question and returns the model's probability of "yes", from 0 to 1, or None if there is none.
 
-    The request is made at temperature 0 and asks for one token and its token probabilities; the answer is
+    The request is made at `temperature` (default 0) and asks for one token and its token probabilities; the answer is
     p(yes) / (p(yes) + p(no)) over the first token's top candidates (case and a leading space ignored), so it is the model's
-    own split between the two answers, not a word it chose to write. The same question therefore gives the same number every
-    time. None means no number could be read, and the reason is recorded for take_failure() as in complete(), with two
+    own split between the two answers, not a word it chose to write. At temperature 0 the same question gives the same number
+    every time. None means no number could be read, and the reason is recorded for take_failure() as in complete(), with two
     kinds of its own: "no_probabilities" (the runtime or the model returned no token probabilities) and "no_answer"
     (the first token was something other than yes or no: less than MIN_ANSWER_MASS of its probability sat on them; the
     detail then names the likeliest first tokens and their shares)."""
@@ -323,7 +327,7 @@ def yes_probability(oai_client, model: str, system: str, content: str) -> Option
                 {"role": "system", "content": system},
                 {"role": "user", "content": content},
             ],
-            temperature=0,
+            temperature=temperature,
             # At least 3: LM Studio returns no token probabilities for a one-token reply.
             max_tokens=3,
             logprobs=True,
