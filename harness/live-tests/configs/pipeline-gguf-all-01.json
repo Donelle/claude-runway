@@ -80,19 +80,33 @@
   ],
   "reviewers": [
     {
-      "name": "general",
-      "model": "qwen2.5-coder-7b-instruct",
+      "name": "reviewer-general",
+      "model": "qwen3-coder-30b-a3b-instruct",
       "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
-      "promptFile": "../prompts/reasoning-qwen2.5-coder-7b-instruct.md",
+      "promptFile": "../prompts/reasoning-qwen3.md",
       "active": true,
       "type": [
         "reasoning"
       ],
       "loadOnDemand": true,
-      "contextLength": 16384
+      "contextLength": 8192,
+      "replyFormat": "lines"
     },
     {
-      "name": "verifier",
+      "name": "reviewer-reuse",
+      "model": "qwen/qwen3-4b-2507",
+      "prompt": "You review a code change for one kind of mistake only: code that works the first time or in one place and fails on reuse or in another place. For each line marked \"+\" that stores a value, say what is left there when the code runs a second time, or when an error path is taken. For each function, macro, type or signature the change alters, say which ways of using it worked before and no longer do. Ignore every other kind of mistake.",
+      "promptFile": "../prompts/reasoning-qwen3.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 8192,
+      "replyFormat": "lines"
+    },
+    {
+      "name": "verifier-2",
       "model": "deepseek-r1-distill-qwen-7b",
       "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
       "active": true,
@@ -100,7 +114,8 @@
         "verifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 16384
+      "contextLength": 8192,
+      "replyFormat": "lines"
     },
     {
       "name": "classifier",
@@ -111,7 +126,7 @@
         "classifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 16384
+      "contextLength": 8192
     }
   ],
   "testing": {
@@ -136,7 +151,7 @@
     "callerPromptFile": "../prompts/caller-gemma-4-12b.md",
     "judge": {
       "model": "google/gemma-4-12b",
-      "contextLength": 8192,
+      "contextLength": 16384,
       "timeoutSeconds": 90,
       "promptFile": "../prompts/judge-gemma-4-12b.md"
     }
