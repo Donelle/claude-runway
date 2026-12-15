@@ -49,8 +49,9 @@ import orchestrator_planner as planner  # noqa: E402
 GIB = 1024 ** 3
 
 CALLER = "caller"  # the role of the model Pi calls the review tool with
-# The context the calling model is loaded with. It is the driver's own default for Pi's model entry
-# (`pi_driver.DEFAULT_CONTEXT_LENGTH`; a test keeps the two equal, without this module importing the driver).
+# The context the calling model is loaded with when a config gives none (`testing.caller.contextLength`). It is the
+# driver's own default for Pi's model entry (`pi_driver.DEFAULT_CONTEXT_LENGTH`; a test keeps the two equal, without this
+# module importing the driver).
 CALLER_CONTEXT = 16384
 
 BUDGET_ENV_VAR = "CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB"
@@ -194,14 +195,16 @@ class Demand:
     stages: tuple  # the StageNeeds, in the order they must run; a stage nobody is active in is not listed
 
 
-def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLES) -> Demand:
+def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLES,
+                       caller_context: int = CALLER_CONTEXT) -> Demand:
     """What a run of `config`'s active reviewers in the stages of `roles`, called by `caller`, needs loaded. The grouping by
-    stage and model is the scheduler's own (`plan_stages`); how and when to load is not."""
+    stage and model is the scheduler's own (`plan_stages`); how and when to load is not. `caller_context` is what the
+    calling model is asked to be loaded with; a reviewer on the same model that asks for more wins."""
     if not caller or not caller.strip():
         raise ValueError("a calling model is required")
     stages = []
     uses: dict = {caller: [CALLER]}
-    contexts: dict = {caller: [CALLER_CONTEXT]}
+    contexts: dict = {caller: [caller_context]}
     on_demand: dict = {caller: True}
     for stage in plan_stages(config, roles):
         reviewers = []

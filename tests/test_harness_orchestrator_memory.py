@@ -317,6 +317,14 @@ class TheDemand(unittest.TestCase):
         self.assertEqual(large.needs["gemma"].context, 32768)
         self.assertEqual(small.needs["llama"].context, 8192)
 
+    def test_a_calling_context_that_is_given_replaces_the_default_unless_a_reviewer_on_the_model_asks_for_more(self):
+        alone = m.demand_from_config(config([("only", "llama", "reasoning")]), "caller-only", caller_context=4096)
+        self.assertEqual(alone.needs["caller-only"].context, 4096)
+        shared = config([("general", "gemma", "reasoning", {"contextLength": 8192})])
+        for asked, loaded in ((4096, 8192), (32768, 32768)):
+            with self.subTest(asked=asked):
+                self.assertEqual(m.demand_from_config(shared, CALLER, caller_context=asked).needs[CALLER].context, loaded)
+
     def test_the_calling_context_is_the_drivers_own_default(self):
         self.assertEqual(m.CALLER_CONTEXT, pi_driver.DEFAULT_CONTEXT_LENGTH)
 

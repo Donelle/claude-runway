@@ -32,14 +32,14 @@ from verifier_reviewer_lib import git_file_reader, ground_findings  # noqa: E402
 
 EVERY_CHANGE = tuple(f"change-{number:02}" for number in range(1, 16) if number != 7)  # 07 was removed from the list
 STAGES = ("reasoning", "verifier", "classifier")
-NO_CALLER = "no testing.callerModel"
+NO_CALLER = "no testing.caller.model"
 
 
 def a_config(testing=None, **over):
     """A three-stage config that runs, with `testing` replacing its block."""
     data = fake.reviewers_data(fake.EXAMPLE_REVIEWERS)
     data["stages"] = list(STAGES)
-    data["testing"] = {"callerModel": fake.CALLER} if testing is None else testing
+    data["testing"] = {"caller": {"model": fake.CALLER}} if testing is None else testing
     data.update(over)
     return data
 
@@ -87,28 +87,28 @@ class LoadTests(Base):
 
     def test_what_is_written_is_taken_and_the_callers_name_is_trimmed(self):
         test = self.load(a_config({"changes": ["change-06", "change-01"], "runs": 3, "maxRunning": 2,
-                                   "callerModel": "  gemma "}))
+                                   "caller": {"model": "  gemma "}}))
         self.assertEqual((test.changes, test.runs, test.max_running, test.caller),
                          (("change-06", "change-01"), 3, 2, "gemma"))
 
     def test_the_judge_is_read_from_testing_and_is_empty_when_there_is_none(self):
         self.assertEqual(self.load(a_config()).judge, configs.JudgeSettings())
         self.write("Say which item it is.\nMATCH: <id>\n", "j.md")
-        test = self.load(a_config({"callerModel": "gemma", "judge": judge_node(model="  seed-coder ")}))
+        test = self.load(a_config({"caller": {"model": "gemma"}, "judge": judge_node(model="  seed-coder ")}))
         self.assertEqual((test.judge.model, test.judge.context_length, test.judge.max_reply_tokens, test.judge.prompt_file),
                          ("seed-coder", 8192, 0, "j.md"))  # 0: no maxReplyTokens, so each reply's limit is worked out
-        replaced = self.load(a_config({"callerModel": "gemma", "judge": judge_node(maxReplyTokens=600)}), "other.json")
+        replaced = self.load(a_config({"caller": {"model": "gemma"}, "judge": judge_node(maxReplyTokens=600)}), "other.json")
         self.assertEqual(replaced.judge.max_reply_tokens, 600)
 
     def test_a_judge_is_not_part_of_what_a_run_needs_loaded(self):
         # A run never loads it: it is for `orchestrate.py judge`, run afterwards.
         self.write("Say which item it is.\n", "j.md")
-        test = self.load(a_config({"callerModel": "gemma", "judge": judge_node()}))
+        test = self.load(a_config({"caller": {"model": "gemma"}, "judge": judge_node()}))
         self.assertEqual(sorted(test.demand().needs), ["deepseek", "gemma", "llama"])
 
     def test_the_judge_helper_reads_only_that_node_and_is_quiet_about_a_file_it_cannot_read(self):
         self.write("Say which item it is.\n", "j.md")
-        path = self.write(a_config({"callerModel": "gemma", "judge": judge_node()}))
+        path = self.write(a_config({"caller": {"model": "gemma"}, "judge": judge_node()}))
         settings, problems = configs.judge_settings(path)
         self.assertEqual((settings.model, settings.context_length, settings.max_reply_tokens, problems), ("seed-coder", 8192, 0, []))
         for unreadable in (self.write(a_config()), self.write("{", "broken.json"), self.root / "none.json"):
@@ -144,11 +144,25 @@ class LoadTests(Base):
         self.assertEqual(len(test.demand().stages), 3)
 
 
+class CallerContextTests(Base):
+    def test_without_one_the_calling_model_gets_the_default(self):
+        test = self.load(a_config())
+        self.assertEqual(test.caller_context, memory.CALLER_CONTEXT)
+        self.assertEqual(test.demand().needs[fake.CALLER].context, memory.CALLER_CONTEXT)
+
+    def test_a_configured_one_is_what_the_run_needs_the_calling_model_loaded_with(self):
+        # A model of the caller's own, so that no reviewer's context is mixed in.
+        for wanted in (4096, 32768):
+            with self.subTest(wanted=wanted):
+                test = self.load(a_config({"caller": {"model": "caller-only", "contextLength": wanted}}), f"{wanted}.json")
+                self.assertEqual(test.demand().needs["caller-only"].context, wanted)
+
+
 class CallerPromptTests(Base):
     TEXT = "Call review with type {type} and params {params}."
 
     def with_prompt(self, value):
-        return a_config({"callerModel": fake.CALLER, "callerPromptFile": value})
+        return a_config({"caller": {"model": fake.CALLER, "promptFile": value}})
 
     def test_without_one_the_drivers_own_prompt_is_used(self):
         test = self.load(a_config())
@@ -176,7 +190,7 @@ class CallerPromptTests(Base):
         for value, words in ((7, "must be a file name"), (" ", "must be a file name"), ("none.md", "cannot be read"),
                              ("c.txt", "is not a .md file"), ("long.md", "is longer than"), ("nul.md", "NUL")):
             with self.subTest(value=value):
-                self.assert_one_problem(self.with_prompt(value), "callerPromptFile", words)
+                self.assert_one_problem(self.with_prompt(value), "testing.caller.promptFile", words)
 
     def test_a_file_in_the_checkout_but_outside_the_prompt_folder_is_refused(self):
         self.assert_one_problem(self.with_prompt(str(configs.REPO_ROOT / "README.md")), "is in the checkout")
@@ -188,14 +202,14 @@ class CallerPromptTests(Base):
 
 class ReviewTests(Base):
     def test_one_review_for_each_change_and_run_with_its_own_id(self):
-        test = self.load(a_config({"changes": ["change-06", "change-01"], "runs": 2, "callerModel": "gemma"}))
+        test = self.load(a_config({"changes": ["change-06", "change-01"], "runs": 2, "caller": {"model": "gemma"}}))
         self.assertEqual(
             [(review.key, review.review_id) for review in test.reviews("20261128-1-mine")],
             [("change-06/run-1", "20261128-1-mine-change-06-r1"), ("change-06/run-2", "20261128-1-mine-change-06-r2"),
              ("change-01/run-1", "20261128-1-mine-change-01-r1"), ("change-01/run-2", "20261128-1-mine-change-01-r2")])
 
     def test_the_longest_run_folder_there_is_gives_ids_that_are_taken(self):
-        test = self.load(a_config({"runs": 999, "callerModel": "gemma"}))
+        test = self.load(a_config({"runs": 999, "caller": {"model": "gemma"}}))
         folder = control.make_run_folder(self.root, "n" * 300)
         self.assertLessEqual(len(folder.name) + 4, configs.LONGEST_RUN_FOLDER_NAME)
         self.assertEqual(len(test.reviews(folder.name)), 999 * len(EVERY_CHANGE))
@@ -207,7 +221,7 @@ class ReviewTests(Base):
                 test.reviews(name)
 
     def test_a_run_count_that_would_make_ids_too_long_is_refused_when_the_config_is_loaded(self):
-        self.assert_one_problem(a_config({"runs": 10 ** 90, "callerModel": "gemma"}), "review IDs")
+        self.assert_one_problem(a_config({"runs": 10 ** 90, "caller": {"model": "gemma"}}), "review IDs")
 
 
 class NotRunnableTests(Base):
@@ -265,25 +279,44 @@ class NotRunnableTests(Base):
         self.assert_one_problem(data, "promptFile", "not a .md file")
 
     def test_no_caller_model(self):
-        for testing in ({}, {"callerModel": "  "}, {"callerModel": 3}):
-            with self.subTest(testing=testing):
-                self.assert_one_problem(a_config(testing), NO_CALLER)
+        self.assert_one_problem(a_config({}), NO_CALLER)
         data = a_config()
         del data["testing"]
         self.assert_one_problem(data, NO_CALLER)
+        for node in ({}, {"model": "  "}, {"model": 3}, {"contextLength": 4096}):
+            with self.subTest(node=node):
+                self.assert_one_problem(a_config({"caller": node}), "testing.caller.model")
+
+    def test_a_caller_node_of_the_wrong_kind_or_with_an_unknown_key(self):
+        for node in ("gemma", None, ["gemma"]):
+            with self.subTest(node=node):
+                self.assert_one_problem(a_config({"caller": node}), "testing.caller must be an object")
+        self.assert_one_problem(a_config({"caller": {"model": "gemma", "temperature": 0}}), "testing.caller",
+                                "unknown key", "temperature")
+
+    def test_a_callers_context_length_that_is_not_a_whole_number_from_1(self):
+        for bad in (0, -1, 1.5, True, "8192", None):
+            with self.subTest(value=bad):
+                self.assert_one_problem(a_config({"caller": {"model": "gemma", "contextLength": bad}}),
+                                        "testing.caller.contextLength")
+
+    def test_the_callers_old_flat_keys_are_refused(self):
+        for old in ("callerModel", "callerPromptFile"):
+            with self.subTest(key=old):
+                self.assert_one_problem(a_config({"caller": {"model": "gemma"}, old: "x"}), "unknown key", old)
 
     def test_an_unknown_change(self):
-        self.assert_one_problem(a_config({"callerModel": "gemma", "changes": ["change-99"]}), "unknown change", "change-99")
+        self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "changes": ["change-99"]}), "unknown change", "change-99")
 
     def test_testing_values_of_the_wrong_kind(self):
         for key, value in (("runs", 0), ("runs", True), ("runs", "2"), ("maxRunning", 0), ("maxRunning", 1.5),
                            ("changes", []), ("changes", "change-06"), ("changes", [1]),
                            ("changes", ["change-06", "change-06"])):
             with self.subTest(key=key, value=value):
-                self.assert_one_problem(a_config({"callerModel": "gemma", key: value}), f"testing.{key}")
+                self.assert_one_problem(a_config({"caller": {"model": "gemma"}, key: value}), f"testing.{key}")
 
     def test_an_unknown_testing_key_and_a_testing_that_is_no_object(self):
-        self.assert_one_problem(a_config({"callerModel": "gemma", "memoryGb": 8}), "unknown key", "memoryGb")
+        self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "memoryGb": 8}), "unknown key", "memoryGb")
         found = self.problems(a_config(["gemma"]))
         self.assertTrue(any("must be an object" in line for line in found), found)
 
@@ -320,7 +353,7 @@ class JudgePromptTests(Base):
     TEXT = "Say which item it is.\nMATCH: <id>\n"
 
     def with_prompt(self, value):
-        return a_config({"callerModel": fake.CALLER, "judge": judge_node(promptFile=value)})
+        return a_config({"caller": {"model": fake.CALLER}, "judge": judge_node(promptFile=value)})
 
     def test_the_file_is_read_from_the_configs_folder_and_needs_no_placeholder(self):
         self.write(self.TEXT, "prompts/j.md")
@@ -353,50 +386,50 @@ class JudgeNodeProblemTests(Base):
     def test_a_judge_without_a_prompt_file_is_refused(self):
         node = judge_node()
         del node["promptFile"]
-        self.assert_one_problem(a_config({"callerModel": "gemma", "judge": node}), "testing.judge.promptFile", "required")
+        self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": node}), "testing.judge.promptFile", "required")
 
     def test_a_judge_model_that_is_not_a_model_id_is_refused(self):
         self.write("x\n", "j.md")
         for bad in ("", "  ", 7, ["seed-coder"], None):
             with self.subTest(model=bad):
-                self.assert_one_problem(a_config({"callerModel": "gemma", "judge": judge_node(model=bad)}), "testing.judge.model")
+                self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": judge_node(model=bad)}), "testing.judge.model")
 
     def test_a_number_that_is_not_a_whole_number_from_one_is_refused_naming_its_key(self):
         self.write("x\n", "j.md")
         for key in ("contextLength", "maxReplyTokens", "timeoutSeconds"):
             for bad in (0, -1, 1.5, "300", True, None):
                 with self.subTest(key=key, value=bad):
-                    self.assert_one_problem(a_config({"callerModel": "gemma", "judge": judge_node(**{key: bad})}),
+                    self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": judge_node(**{key: bad})}),
                                             f"testing.judge.{key}", "whole number")
 
     def test_a_missing_context_length_is_refused_and_not_defaulted(self):
         self.write("x\n", "j.md")
         node = judge_node()
         del node["contextLength"]
-        self.assert_one_problem(a_config({"callerModel": "gemma", "judge": node}), "testing.judge.contextLength")
+        self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": node}), "testing.judge.contextLength")
 
     def test_a_missing_max_reply_tokens_is_allowed_because_the_limit_is_worked_out_from_the_context(self):
         self.write("x\n", "j.md")
         node = judge_node()
         self.assertNotIn("maxReplyTokens", node)
-        self.assertEqual(self.load(a_config({"callerModel": "gemma", "judge": node})).judge.max_reply_tokens, 0)
+        self.assertEqual(self.load(a_config({"caller": {"model": "gemma"}, "judge": node})).judge.max_reply_tokens, 0)
 
     def test_timeout_seconds_is_optional_and_is_read_when_it_is_there(self):
         self.write("x\n", "j.md")
-        self.assertEqual(self.load(a_config({"callerModel": "gemma", "judge": judge_node()})).judge.timeout_seconds, 0)
+        self.assertEqual(self.load(a_config({"caller": {"model": "gemma"}, "judge": judge_node()})).judge.timeout_seconds, 0)
         node = judge_node(timeoutSeconds=90)
-        self.assertEqual(self.load(a_config({"callerModel": "gemma", "judge": node}), "other.json").judge.timeout_seconds, 90)
+        self.assertEqual(self.load(a_config({"caller": {"model": "gemma"}, "judge": node}), "other.json").judge.timeout_seconds, 90)
 
     def test_a_judge_that_is_not_an_object_is_refused(self):
-        self.assert_one_problem(a_config({"callerModel": "gemma", "judge": "seed-coder"}), "testing.judge must be an object")
+        self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": "seed-coder"}), "testing.judge must be an object")
 
     def test_the_judge_has_no_key_of_its_own_anywhere_else_in_a_config(self):
         # The judge is `testing.judge`. A top-level key, the old flat keys or a misspelling inside it are refused.
         self.write("x\n", "j.md")
         self.assert_one_problem(a_config(judge="seed-coder"), "unknown key", "judge")
         for old in ("judgeModel", "judgePromptFile", "judgePrompt"):
-            self.assert_one_problem(a_config({"callerModel": "gemma", old: "x"}), "unknown key", old)
-        self.assert_one_problem(a_config({"callerModel": "gemma", "judge": judge_node(maxTokens=5)}), "testing.judge", "maxTokens")
+            self.assert_one_problem(a_config({"caller": {"model": "gemma"}, old: "x"}), "unknown key", old)
+        self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": judge_node(maxTokens=5)}), "testing.judge", "maxTokens")
 
 
 class ConfigLibraryErrorTests(Base):
@@ -503,7 +536,7 @@ class FixedFindingsTests(Base):
         self.write({"verifier": by_change}, "fixed/expected.json")
 
     def load_fixed(self, stages=("verifier",), testing=None, **over):
-        data = a_config({"callerModel": "gemma", **(testing or {})}, stages=list(stages))
+        data = a_config({"caller": {"model": "gemma"}, **(testing or {})}, stages=list(stages))
         return configs.load(self.write(data), findings_dir=self.findings, **over)
 
     def refused(self, *words, **how):
@@ -579,8 +612,8 @@ class RepositoryConfigTests(unittest.TestCase):
             with self.subTest(config=path.name):
                 testing = json.loads(path.read_text(encoding="utf-8"))["testing"]
                 self.assertTrue(testing["changes"])
-                self.assertTrue(testing["callerModel"])
                 test = configs.load(path)
+                self.assertEqual(test.caller, testing["caller"]["model"])
                 self.assertEqual(test.changes, tuple(testing["changes"]))
                 self.assertTrue(test.demand().stages)
                 self.assertEqual(bool(test.supplied), "reasoning" not in test.stages)

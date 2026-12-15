@@ -215,7 +215,7 @@ class Base(unittest.TestCase):
     def config(self, name, testing=None, stages=("reasoning", "verifier", "classifier"), reviewers=REVIEWERS):
         data = fake.reviewers_data(reviewers)
         data["stages"] = list(stages)
-        data["testing"] = {"callerModel": "gemma", "changes": ["change-02"], **(testing or {})}
+        data["testing"] = {"caller": {"model": "gemma"}, "changes": ["change-02"], **(testing or {})}
         path = self.root / "configs" / f"{name}.json"
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
@@ -315,9 +315,17 @@ class CompleteRunTests(Base):
         self.assertIsNone(self.sessions.specs[0].findings_file)
         self.assertTrue(Path(self.sessions.specs[2].findings_file).is_relative_to(folder))
 
+    def test_a_configs_caller_context_is_what_the_model_is_loaded_with_and_each_session_is_told(self):
+        # More than any reviewer on the same model asks for, so the number can only have come from `testing.caller`.
+        self.config("wide", {"caller": {"model": "gemma", "contextLength": 32768}})
+        self.assertEqual(self.run_config("wide"), 0, self.text())
+        self.assertEqual({context for kind, model, *rest in self.lm.history if kind == "load" and model == "gemma"
+                          for context in rest}, {32768})
+        self.assertEqual({spec.context_length for spec in self.sessions.specs}, {32768})
+
     def test_a_configs_caller_prompt_is_what_each_session_is_told_and_the_report_names_it(self):
         (self.root / "configs" / "caller.md").write_text("type={type} params={params}", encoding="utf-8")
-        self.config("prompted", {"callerPromptFile": "caller.md"})
+        self.config("prompted", {"caller": {"model": "gemma", "promptFile": "caller.md"}})
         self.assertEqual(self.run_config("prompted"), 0, self.text())
         for spec in self.sessions.specs:
             self.assertEqual(spec.prompt, pi_driver.caller_prompt("type={type} params={params}", spec.review_type))
@@ -1105,7 +1113,7 @@ class JudgeCommandTests(Base):
 
     def test_the_calling_model_is_not_refused_as_judge_because_it_writes_no_finding(self):
         self.lm.sizes["caller-only"] = fake.gib(6)
-        testing = {"callerModel": "caller-only", "judge": self.judge_node("caller-only")}
+        testing = {"caller": {"model": "caller-only"}, "judge": self.judge_node("caller-only")}
         self.config("three", testing=testing, stages=("reasoning", "verifier", "classifier"))
         self.assertEqual(self.run_config(), 0, self.text())
         folder = self.run_folder()
