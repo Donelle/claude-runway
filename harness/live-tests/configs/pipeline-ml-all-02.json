@@ -1,0 +1,187 @@
+{
+  "stages": [
+    "reasoning",
+    "verifier",
+    "classifier"
+  ],
+  "rubric": [
+    {
+      "name": "F1",
+      "level": "high",
+      "score": 0.5,
+      "definition": "An empty namespace_set is not None, so the oplog is queried with ns in an empty list and matches nothing, where an empty set is meant to select every namespace."
+    },
+    {
+      "name": "F2",
+      "level": "high",
+      "score": 0.5,
+      "definition": "The client certificate is set only when verify is true, so with verify=False a given cert is silently not sent, although verify is about the server's certificate."
+    },
+    {
+      "name": "F3",
+      "level": "high",
+      "score": 0.5,
+      "definition": "IF_LOG now expands to a ternary expression, so it cannot be followed by a block in curly braces: IF_LOG(severity) { ... } no longer compiles."
+    },
+    {
+      "name": "F4",
+      "level": "high",
+      "score": 0.5,
+      "definition": "next() in the list comprehension raises StopIteration when fewer documents than chunk_size are left, so the first batch raises it to the caller and a partly filled last batch is lost."
+    },
+    {
+      "name": "F5",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A sequence with no parameters (ESC[m) now calls reset(), which indexes p.lines[p.row] with no bounds check, so one after the last line panics with index out of range."
+    },
+    {
+      "name": "F7",
+      "level": "high",
+      "score": 0.5,
+      "definition": "When the body has no tell(), self.pos keeps the file position of an earlier request, so a reused HTTPDigestAuth treats a body that is not a file as one and calls seek on it."
+    },
+    {
+      "name": "F8",
+      "level": "high",
+      "score": 0.5,
+      "definition": "Splitting on the quote with getline drops the empty part after a quote at the end of the message, so a trailing quote is not doubled and is lost from the CSV field."
+    },
+    {
+      "name": "F9",
+      "level": "high",
+      "score": 0.5,
+      "definition": "primary_conn is a parameter of __init__ and is not defined in run() (the connection is self.primary_connection), so authenticating again after a lost connection raises NameError."
+    },
+    {
+      "name": "F10",
+      "level": "high",
+      "score": 0.5,
+      "definition": "The output name is now always filled in and the choice between file and stdout depends only on istty, so --output is ignored when stdout is not a terminal, and reading from - names the file -.svg."
+    },
+    {
+      "name": "F11",
+      "level": "high",
+      "score": 0.5,
+      "definition": "The list is extended only when its length is below the index, so an index equal to the length raises IndexError, and extending to index + 1 before appending puts the new sub-document one place too far."
+    },
+    {
+      "name": "F12",
+      "level": "high",
+      "score": 0.5,
+      "definition": "len(where) is taken before the path is checked, so when the path leads to None it raises TypeError instead of the intended error."
+    },
+    {
+      "name": "F13",
+      "level": "high",
+      "score": 0.5,
+      "definition": "The URL is lower-cased but the adapter's prefix is not, so an adapter mounted on a prefix with upper-case letters never matches."
+    }
+  ],
+  "reviewers": [
+    {
+      "name": "reviewer-general",
+      "model": "seed-coder-8b-instruct",
+      "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
+      "promptFile": "../prompts/reasoning-seed-coder.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "temperature": 0.7
+    },
+    {
+      "name": "reviewer-thinking",
+      "model": "qwen3-4b-instruct-2507-mlx",
+      "prompt": "You review a code change for mistakes it introduces. Look for any issues with variable usage, control flow, and edge cases.",
+      "promptFile": "../prompts/reasoning-qwen3.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "temperature": 0.5
+    },
+    {
+      "name": "reviewer-reuse",
+      "model": "qwen2.5-coder-7b-instruct-mlx",
+      "prompt": "You review a code change for one kind of mistake only: code that works the first time or in one place and fails on reuse or in another place. For each line marked \"+\" that stores a value, say what is left there when the code runs a second time, or when an error path is taken. For each function, macro, type or signature the change alters, say which ways of using it worked before and no longer do. Ignore every other kind of mistake.",
+      "promptFile": "../prompts/reasoning-qwen2.5-coder-7b-instruct.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "temperature": 0.7
+    },
+    {
+      "name": "verifier-mellum",
+      "model": "mellum2.1-12b-a2.5b-thinking",
+      "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "temperature": 0.7
+    },
+    {
+      "name": "verifier-deepseek",
+      "model": "deepseek-r1-distill-qwen-7b",
+      "prompt": "You confirm defects that are reproducible with a concrete failing input, or reject them.",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "temperature": 0.7
+    },
+    {
+      "name": "classifier",
+      "model": "granite-3.3-8b-instruct",
+      "prompt": "You check whether a reported defect falls under a category's definition.",
+      "active": true,
+      "type": [
+        "classifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384
+    }
+  ],
+  "testing": {
+    "changes": [
+      "change-01",
+      "change-02",
+      "change-03",
+      "change-04",
+      "change-05",
+      "change-06",
+      "change-08",
+      "change-09",
+      "change-10",
+      "change-11",
+      "change-12",
+      "change-13",
+      "change-14",
+      "change-15"
+    ],
+    "runs": 1,
+    "caller": {
+      "model": "gemma-4-12b-coder-fable5-composer2.5",
+      "promptFile": "../prompts/caller-gemma-4-12b.md",
+      "temperature": 0.1
+    },
+    "judge": {
+      "model": "google/gemma-4-12b",
+      "contextLength": 16384,
+      "timeoutSeconds": 90,
+      "promptFile": "../prompts/judge-gemma-4-12b.md"
+    }
+  }
+}
