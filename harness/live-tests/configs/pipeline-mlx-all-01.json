@@ -6,77 +6,96 @@
   ],
   "rubric": [
     {
-      "name": "B1",
+      "name": "F1",
       "level": "high",
       "score": 0.5,
-      "definition": "make_point is called with its first two arguments swapped (it takes vector_name, embedding, entry), so a non-empty entries list raises TypeError."
+      "definition": "An empty namespace_set is not None, so the oplog is queried with ns in an empty list and matches nothing, where an empty set is meant to select every namespace."
     },
     {
-      "name": "B2",
+      "name": "F2",
       "level": "high",
       "score": 0.5,
-      "definition": "The payload index is on file_path, but points store the path nested as metadata.file_path, so the index is on a field no point has."
+      "definition": "The client certificate is set only when verify is true, so with verify=False a given cert is silently not sent, although verify is about the server's certificate."
     },
     {
-      "name": "B3",
+      "name": "F3",
       "level": "high",
       "score": 0.5,
-      "definition": "Redaction now runs after the text is cut to max_chars, so a secret that straddles the cut survives as a fragment."
+      "definition": "IF_LOG now expands to a ternary expression, so it cannot be followed by a block in curly braces: IF_LOG(severity) { ... } no longer compiles."
     },
     {
-      "name": "B4",
+      "name": "F4",
       "level": "high",
       "score": 0.5,
-      "definition": "credential_spans returns (start, end) tuples, not match objects, so .group raises AttributeError."
+      "definition": "next() in the list comprehension raises StopIteration when fewer documents than chunk_size are left, so the first batch raises it to the caller and a partly filled last batch is lost."
     },
     {
-      "name": "B5",
+      "name": "F5",
       "level": "high",
       "score": 0.5,
-      "definition": "missed files are always in baseline, so with the test inverted none is ever marked UNVERIFIED_HASH."
+      "definition": "A sequence with no parameters (ESC[m) now calls reset(), which indexes p.lines[p.row] with no bounds check, so one after the last line panics with index out of range."
     },
     {
-      "name": "B6",
+      "name": "F7",
       "level": "high",
       "score": 0.5,
-      "definition": "has_line_cut matches only the old marker, so a clipped line no longer sets truncated."
+      "definition": "When the body has no tell(), self.pos keeps the file position of an earlier request, so a reused HTTPDigestAuth treats a body that is not a file as one and calls seek on it."
     },
     {
-      "name": "B7",
+      "name": "F8",
       "level": "high",
       "score": 0.5,
-      "definition": "The success test is inverted: git describe exits 0 on success, so a real result is thrown away."
+      "definition": "Splitting on the quote with getline drops the empty part after a quote at the end of the message, so a trailing quote is not doubled and is lost from the CSV field."
     },
     {
-      "name": "D1",
-      "level": "low",
+      "name": "F9",
+      "level": "high",
       "score": 0.5,
-      "definition": "Two processes can both find the collection missing and both create it, so one store_batch fails."
+      "definition": "primary_conn is a parameter of __init__ and is not defined in run() (the connection is self.primary_connection), so authenticating again after a lost connection raises NameError."
     },
     {
-      "name": "D2",
-      "level": "low",
+      "name": "F10",
+      "level": "high",
       "score": 0.5,
-      "definition": "The manifest write is not atomic, so a crash leaves a truncated manifest that the next sync trusts."
+      "definition": "The output name is now always filled in and the choice between file and stdout depends only on istty, so --output is ignored when stdout is not a terminal, and reading from - names the file -.svg."
     },
     {
-      "name": "D3",
-      "level": "low",
+      "name": "F11",
+      "level": "high",
       "score": 0.5,
-      "definition": "When there is no newline before the limit the text is cut mid-line with no notice."
+      "definition": "The list is extended only when its length is below the index, so an index equal to the length raises IndexError, and extending to index + 1 before appending puts the new sub-document one place too far."
     },
     {
-      "name": "D4",
-      "level": "low",
+      "name": "F12",
+      "level": "high",
       "score": 0.5,
-      "definition": "A slow git describe raises TimeoutExpired, which escapes."
+      "definition": "len(where) is taken before the path is checked, so when the path leads to None it raises TypeError instead of the intended error."
+    },
+    {
+      "name": "F13",
+      "level": "high",
+      "score": 0.5,
+      "definition": "The URL is lower-cased but the adapter's prefix is not, so an adapter mounted on a prefix with upper-case letters never matches."
     }
   ],
   "reviewers": [
     {
       "name": "reviewer",
       "model": "qwen2.5-coder-7b-instruct-mlx",
-      "prompt": "You review Python changes for defects that would crash, lose data, or return a wrong result, and for security problems such as shell, SQL or path injection. Be specific and skip style remarks.",
+      "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
+      "promptFile": "../prompts/reasoning-qwen2.5-coder-7b-instruct.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384
+    },
+    {
+      "name": "reviewer-reuse",
+      "model": "qwen2.5-coder-7b-instruct-mlx",
+      "prompt": "You review a code change for one kind of mistake only: code that works the first time or in one place and fails on reuse or in another place. For each line marked \"+\" that stores a value, say what is left there when the code runs a second time, or when an error path is taken. For each function, macro, type or signature the change alters, say which ways of using it worked before and no longer do. Ignore every other kind of mistake.",
+      "promptFile": "../prompts/reasoning-qwen2.5-coder-7b-instruct.md",
       "active": true,
       "type": [
         "reasoning"
@@ -86,7 +105,7 @@
     },
     {
       "name": "verifier",
-      "model": "deepseek-r1-distill-qwen-7b",
+      "model": "mellum2.1-12b-a2.5b-thinking",
       "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
       "active": true,
       "type": [
@@ -109,16 +128,24 @@
   ],
   "testing": {
     "changes": [
-      "change-1",
-      "change-2",
-      "change-3",
-      "change-4",
-      "change-5",
-      "change-6"
+      "change-01",
+      "change-02",
+      "change-03",
+      "change-04",
+      "change-05",
+      "change-06",
+      "change-08",
+      "change-09",
+      "change-10",
+      "change-11",
+      "change-12",
+      "change-13",
+      "change-14",
+      "change-15"
     ],
     "runs": 1,
-    "callerModel": "qwen2.5-coder-7b-instruct-mlx",
-    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md",
+    "callerModel": "google/gemma-4-12b",
+    "callerPromptFile": "../prompts/caller-gemma-4-12b.md",
     "judge": {
       "model": "google/gemma-4-12b",
       "contextLength": 8192,

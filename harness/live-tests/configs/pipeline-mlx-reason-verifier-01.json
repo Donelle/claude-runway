@@ -7,7 +7,8 @@
     {
       "name": "general",
       "model": "qwen2.5-coder-7b-instruct-mlx",
-      "prompt": "You review Python changes for defects that would crash, lose data, or return a wrong result, and for security problems such as shell, SQL or path injection. Be specific and skip style remarks.",
+      "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
+      "promptFile": "../prompts/reasoning-qwen2.5-coder-7b-instruct.md",
       "active": true,
       "type": [
         "reasoning"
@@ -29,15 +30,29 @@
   ],
   "testing": {
     "changes": [
-      "change-1",
-      "change-2",
-      "change-3",
-      "change-4",
-      "change-5",
-      "change-6"
+      "change-01",
+      "change-02",
+      "change-03",
+      "change-04",
+      "change-05",
+      "change-06",
+      "change-08",
+      "change-09",
+      "change-10",
+      "change-11",
+      "change-12",
+      "change-13",
+      "change-14",
+      "change-15"
     ],
     "runs": 1,
-    "callerModel": "qwen2.5-coder-7b-instruct-mlx",
-    "callerPromptFile": "../prompts/caller-qwen2.5-coder-7b.md"
+    "callerModel": "google/gemma-4-12b",
+    "callerPromptFile": "../prompts/caller-gemma-4-12b.md",
+    "judge": {
+      "model": "google/gemma-4-12b",
+      "contextLength": 8192,
+      "timeoutSeconds": 90,
+      "promptFile": "../prompts/judge-gemma-4-12b.md"
+    }
   }
 }

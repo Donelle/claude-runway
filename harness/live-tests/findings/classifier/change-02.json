@@ -1,0 +1,26 @@
+{
+  "findings": [
+    {
+      "file": "requests/models.py",
+      "line_start": 515,
+      "line_end": 515,
+      "class": "uncategorized",
+      "claim": "The client certificate is set only when verify is true, so with verify=False a given cert is silently not sent, although verify is about the server's certificate.",
+      "failing_input": "a request with cert=('client.crt', 'client.key') and verify=False",
+      "quote": "if self.cert and self.verify:",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    },
+    {
+      "file": "requests/models.py",
+      "line_start": 507,
+      "line_end": 507,
+      "class": "uncategorized",
+      "claim": "The import is written inline in an expression, where a normal import statement would be easier to read.",
+      "failing_input": "",
+      "quote": "cert_loc = __import__('certifi').where()",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    }
+  ]
+}

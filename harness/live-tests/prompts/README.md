@@ -7,8 +7,8 @@ three models a live test can use:
   `promptFile`.
 - **Caller prompts** (`caller-*.md`) tell the calling model how to call the `review` tool. A config names one with
   `testing.callerPromptFile`.
-- **Judge prompts** (`judge-*.md`) tell the judge model how to place a finding against the items of the change it was made on and how to
-  reply. A config names one with `testing.judge.promptFile`.
+- **Judge prompts** (`judge-*.md`) tell the judge model how to compare a finding with the known defects of the change it was made on and
+  how to reply. A config names one with `testing.judge.promptFile`.
 
 ## Contents
 
@@ -44,10 +44,10 @@ model is told can change as we learn what suits it, with no code change: a `prom
 
 | File | What it is |
 |---|---|
-| `reasoning-lines.md` | The lens used in the first reply-format experiments, then the plain-lines reply instructions, verbatim. A reviewer using it behaves like one with no `promptFile` and `replyFormat: lines` (apart from where the reply text sits, above). Copy it to start a variant. |
-| `reasoning-lines-example.md` | The same, plus one worked example reply whose quote contains double quotes. |
+| [`reasoning-lines-example.md`](reasoning-lines-example.md) | The standard file: the lens used in the first reply-format experiments, the built-in plain-lines reply instructions, verbatim, and one worked example reply whose quote contains double quotes. No shipped config uses it. Copy it to `reasoning-<model>.md` to start a prompt for a model. |
+| [`reasoning-qwen2.5-coder-7b-instruct.md`](reasoning-qwen2.5-coder-7b-instruct.md) | The base file for Qwen2.5-Coder-7B as a reasoning reviewer, GGUF and MLX: when to report a defect, the reply format and one worked example. It does not say what to look for: each reviewer that uses it says that in its inline `prompt`, which comes first. So two reviewers can share the file and look for different things, as `reviewer` and `reviewer-reuse` do in `pipeline-mlx-all-01`. |
 
-A test keeps `reasoning-lines.md` equal to the built-in text, so the copy cannot drift.
+A test keeps the reply instructions in `reasoning-lines-example.md` equal to the built-in text, so the copy cannot drift. A file for one model may word them differently: the test checks that it names every field the reader looks for and that its worked example can be read.
 
 ## The model builds
 
@@ -60,7 +60,6 @@ The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF r
 | Config | LM Studio id | Source (`path`) | Format | Quant | Size |
 |---|---|---|---|---|---|
 | `reasoning-mlx-qwen-7b` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
-| `reasoning-mlx-qwen-7b-promptfile` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
 
 **Any platform (GGUF)**
 
@@ -68,12 +67,13 @@ The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF r
 |---|---|---|---|---|---|
 | `reasoning-gguf-seed-coder-8b` | `seed-coder-8b-instruct` | `unsloth/Seed-Coder-8B-Instruct-GGUF` (`Seed-Coder-8B-Instruct-Q4_K_S.gguf`) | GGUF | Q4_K_S | 4.84 GB |
 
-**Verifier builds.** The two DeepSeek-Qwen verifier builds are MLX builds (Apple Silicon only) and the DeepSeek-Llama one a GGUF build (any platform), as confirmed on 2026-11-22. `lms ls --json` paths and the GGUF quant were not recorded for them, so the table gives only the id and the format.
+**Verifier builds.** The two DeepSeek-Qwen verifier builds are MLX builds (Apple Silicon only) and the DeepSeek-Llama one a GGUF build (any platform), as confirmed on 2026-11-22. `lms ls --json` paths and the GGUF quant were not recorded for them, so the table gives only the id and the format. The Mellum build is `mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit` (MLX, 6-bit, 9.88 GB).
 
 | Config | LM Studio id | Format |
 |---|---|---|
 | `verifier-mlx-deepseek-7b` | `deepseek-r1-distill-qwen-7b` (the 4-bit build was `@4bit` with two builds installed) | MLX |
 | `verifier-gguf-deepseek-llama-8b` | `deepseek-r1-distill-llama-8b` | GGUF |
+| `pipeline-mlx-all-01` | `mellum2.1-12b-a2.5b-thinking` | MLX |
 
 To compare the two reply formats for a model, run a reasoning config once with each `replyFormat` (see "Reply formats" in [the live tests](../README.md#reply-formats-lines-and-json)). The report's `Readable` column says how many replies could be read.
 
@@ -86,8 +86,8 @@ The config setting is described in [the live tests](../README.md#a-config).
 | File | What it is |
 |---|---|
 | [`caller-model-example.md`](caller-model-example.md) | A starting point for any model, with no model's own call format in it. Copy it to `caller-<model>.md`. It loads and fills in for every stage. |
-| [`caller-gemma-4-12b.md`](caller-gemma-4-12b.md) | What the configs with `google/gemma-4-12b` as their caller use. An exact copy of the example; so far run in classifier sessions only. |
-| [`caller-qwen2.5-coder-7b.md`](caller-qwen2.5-coder-7b.md) | What the configs with `qwen2.5-coder-7b-instruct-mlx` as their caller use. It ends with the exact line Qwen has to reply with. |
+| [`caller-gemma-4-12b.md`](caller-gemma-4-12b.md) | What every shipped config uses, with `google/gemma-4-12b` as its caller. An exact copy of the example. |
+| [`caller-qwen2.5-coder-7b.md`](caller-qwen2.5-coder-7b.md) | For `qwen2.5-coder-7b-instruct-mlx` as the caller. No shipped config uses it now. It ends with the exact line Qwen has to reply with. |
 
 ### What the example does, and why
 
@@ -107,7 +107,7 @@ The config setting is described in [the live tests](../README.md#a-config).
 
 ### What was measured
 
-On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs `reasoning-mlx-qwen-7b` and `classifier-mlx-granite-3.3-8b`. A pass is a session whose `review` call ran. Verifier and pipeline configs were not run with these prompts, and the samples are small.
+On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs `reasoning-mlx-qwen-7b` and `classifier-mlx-granite-3.3-8b`. A pass is a session whose `review` call ran. The samples are small. In a later run of `pipeline-mlx-all-01` on the change set (then with one reasoning reviewer and DeepSeek as the verifier), with the prompt as it is, 30 of 32 sessions passed; the other two wrote a `[TOOL_RESULT]` block of their own.
 
 | Wording | Sessions passed |
 |---|---|
@@ -117,7 +117,14 @@ On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs
 | A line asking for reply type `toolCall`, against line 3 | 8 of 18 |
 | An example that described the call instead of showing its format | 0 of 18 |
 
-On Windows, caller `google/gemma-4-12b` (Q4_K_M GGUF), classifier sessions only. Reasoning, verifier and pipeline sessions have not been run with its file. Here a pass is a session the harness accepts, which a `review` call that ran with wrong arguments prevents even when a later call is right.
+On the Mac, caller `google/gemma-4-12b` (4-bit MLX) with its file, on the change set. A pass is a session whose `review` call ran.
+
+| Run | Sessions passed |
+|---|---|
+| Reasoning sessions, reviewer `qwen2.5-coder-7b-instruct-mlx` | 30 of 30 |
+| `pipeline-mlx-all-01` as it was then, with one reasoning reviewer and DeepSeek as the verifier (15 reasoning, 15 verifier, 4 classifier) | 34 of 34 |
+
+On Windows, caller `google/gemma-4-12b` (Q4_K_M GGUF), classifier sessions only. Reasoning, verifier and pipeline sessions have not been run there with its file. Here a pass is a session the harness accepts, which a `review` call that ran with wrong arguments prevents even when a later call is right.
 
 | Wording | Sessions passed | Sessions with a call that errored |
 |---|---|---|
@@ -128,10 +135,10 @@ The samples are small. The failures stopped, but calls that errored did not clea
 
 ## Judge prompt files
 
-The judge ([the judge](../../README.md#the-judge-is-the-rubric-right)) is given its whole system text from a file named by `testing.judge.promptFile`; no wording of it is kept in code. The file is plain text with no placeholders: each request after it is one finding and the items of the change it was made on. It has to ask for the two lines the judge's reader accepts, `MATCH: <id or none>` and `REASON: <one sentence>`; any other reply is "unjudged". It must not hold the answer key or the rubric's answers (the prompt folder rule above keeps files elsewhere out). The judge's result names the file and a hash of its text, so results from different wordings can be told apart.
+The judge ([the judge](../../README.md#the-judge-what-each-finding-states)) is given its whole system text from a file named by `testing.judge.promptFile`; no wording of it is kept in code. The file is plain text with no placeholders: each request after it is one finding and the known defects of the change it was made on. It has to ask for the two lines the judge's reader accepts, `MATCH: <id or none>` and `REASON: <one sentence>`; any other reply is "not judged". It must not hold the change list's claims or the rubric's answers (the prompt folder rule above keeps files elsewhere out). The judge's result names the file and a hash of its text, so results from different wordings can be told apart.
 
 | File | What it is |
 |---|---|
-| [`judge-model-example.md`](judge-model-example.md) | A starting point for any judge model, with no model's own format in it. Copy it to `judge-<model>.md` and name the copy in `testing.judge.promptFile`. It holds no id, claim or answer of the key. |
+| [`judge-model-example.md`](judge-model-example.md) | A starting point for any judge model, with no model's own format in it. Copy it to `judge-<model>.md` and name the copy in `testing.judge.promptFile`. It holds no id or claim of the change list. |
 | [`judge-gemma-4-12b.md`](judge-gemma-4-12b.md) | Judge prompt for gemma-4-12b model. |
 | [`judge-seed-coder-8b-reasoning.md`](judge-seed-coder-8b-reasoning.md) | Judge prompt for the seed-coder-8b-reasoning model. No shipped config names it now: on one live run that model left 3 of 6 findings unjudged (two timeouts, one unreadable reply). |

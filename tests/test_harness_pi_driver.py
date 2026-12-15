@@ -27,7 +27,6 @@ import threading
 import unittest
 import urllib.error
 from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -36,21 +35,25 @@ for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tes
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-import live_scoring_lib as scoring  # noqa: E402
+import change_set_lib as changesets  # noqa: E402
 import pi_driver as d  # noqa: E402
 import reviewer_db_lib  # noqa: E402
 import score_run  # noqa: E402
 
-# What stands in for the answer key's text, and for another change's own text. Neither may ever reach the container's repository.
-KEY_MARKER = "ANSWER-KEY-MARKER-4f9d1c"
-OTHER_CHANGE_MARKER = "CHANGE-5-ONLY-8a2e7b"
+# What stands in for a claim of the change list, for the commit that fixed the defect and for another change's own text. None may
+# ever reach the container's repository.
+KEY_MARKER = "CHANGE-LIST-MARKER-4f9d1c"
+FIX_MARKER = "THE-FIX-71c0aa"
+OTHER_CHANGE_MARKER = "CHANGE-06-ONLY-8a2e7b"
+BASE, HEAD = changesets.BASE_REF, changesets.HEAD_REF
+REAL_LIST = changesets.CHANGE_SET_PATH
 BASE_FILES = {
     "libs/version_lib.py": "base\n",
     ".github/instructions/rules.instructions.md": '---\napplyTo: "**/*.py"\n---\nA rule.\n',
 }
 
 
-def checkout_git(repo: Path, *args: str) -> str:
+def fixture_git(repo: Path, *args: str) -> str:
     """git in a fixture repository, with the user's own configuration left out (a signing key or hook of theirs must not matter)."""
     env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
     done = subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
@@ -58,55 +61,65 @@ def checkout_git(repo: Path, *args: str) -> str:
     return done.stdout
 
 
-def make_checkout(parent: Path, change_ids=("change-5", "change-6")) -> Path:
-    """A throwaway checkout shaped like the real one. `main` holds a file where the answer key is
-    (`harness/live-tests/answer_key.json`, with a marker for its text). The branch's tags sit on a history that shares nothing with
-    `main`: an orphan base, then one commit per change on top of the base, each changing `libs/version_lib.py`, as the real branch
-    does. Back on `main` at the end, as a person's checkout is."""
-    repo = parent / "checkout"
-    repo.mkdir()
-    checkout_git(repo, "init", "-q", "-b", "main")
-    key = repo / "harness" / "live-tests" / "answer_key.json"
-    key.parent.mkdir(parents=True)
-    # newline="\n" on every file git commits here: write_text would turn each "\n" into "\r\n" on Windows, and `checkout_git` runs git
-    # with no configuration of the user's, so the CRLF would be committed and then read back by the tests.
-    key.write_text(KEY_MARKER + "\n", encoding="utf-8", newline="\n")
-    checkout_git(repo, "add", "-A")
-    checkout_git(repo, "commit", "-q", "-m", "main")
-    checkout_git(repo, "checkout", "-q", "--orphan", "snapshot")
-    checkout_git(repo, "rm", "-rfq", ".")
+def make_changes(parent: Path) -> dict:
+    """A stand-in for a public repository, its change list and the cache. The repository has an older commit, the base, then
+    `change-02` (with a defect), its fix on top, and `change-06` (clean) beside them, each changing `libs/version_lib.py`. Returns
+    `{"cache", "list", "public", "base", "change-02", "change-06", "fix"}`."""
+    public, cache, made = parent / "public", parent / "cache", {}
+    public.mkdir()
+
+    def commit(message: str, text: str) -> str:
+        # newline="\n" on every file git commits here: write_text would turn each "\n" into "\r\n" on Windows, and git runs with no
+        # configuration of the user's, so the CRLF would be committed and then read back by the tests.
+        (public / "libs" / "version_lib.py").write_text(text, encoding="utf-8", newline="\n")
+        fixture_git(public, "add", "-A")
+        fixture_git(public, "commit", "-q", "-m", message)
+        return fixture_git(public, "rev-parse", "HEAD").strip()
+
+    fixture_git(public, "init", "-q")
     for relative, text in BASE_FILES.items():
-        path = repo / relative
+        path = public / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8", newline="\n")
-    checkout_git(repo, "add", "-A")
-    checkout_git(repo, "commit", "-q", "-m", "base")
-    checkout_git(repo, "tag", scoring.BASE_REF)
-    for change in change_ids:
-        checkout_git(repo, "checkout", "-q", "--detach", scoring.BASE_REF)
-        (repo / "libs" / "version_lib.py").write_text(f"{change}\n" + (OTHER_CHANGE_MARKER + "\n" if change == "change-5" else ""), encoding="utf-8", newline="\n")
-        checkout_git(repo, "commit", "-q", "-am", change)
-        checkout_git(repo, "tag", scoring.PREFIX + change)
-    checkout_git(repo, "checkout", "-q", "main")
-    return repo
+    commit("older", "older\n")
+    made["base"] = commit("base", "base\n")
+    made["change-02"] = commit("the change", "change-02\n")
+    made["fix"] = commit(FIX_MARKER, FIX_MARKER + "\n")
+    fixture_git(public, "checkout", "-q", "--detach", made["base"])
+    made["change-06"] = commit("another change", f"change-06\n{OTHER_CHANGE_MARKER}\n")
+    defect = {"id": "F1", "claim": KEY_MARKER, "fix": made["fix"], "message": KEY_MARKER, "lines": {"libs/version_lib.py": ["1"]}}
+    entry = {"repository": "https://example.invalid/public", "licence": "MIT"}
+    listed = {"changes": [{"id": "change-02", **entry, "commit": made["change-02"], "defects": [defect]},
+                          {"id": "change-06", **entry, "commit": made["change-06"], "clean": True, "defects": []}]}
+    (parent / "list.json").write_text(json.dumps(listed), encoding="utf-8")
+    for name in ("change-02", "change-06"):
+        changesets.fetch_change(cache, changesets.Change(name, str(public), "MIT", made[name]))
+    return {**made, "public": public, "cache": cache, "list": parent / "list.json"}
 
 
-# One checkout for the whole module: the driver only reads from it, and building it takes a dozen git calls.
+# One for the whole module: the driver only reads from it, and building it takes a few dozen git calls.
 _FIXTURE: dict = {}
 
 
 def setUpModule():
     tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)  # git's object files are read-only, which Windows will not delete
     _FIXTURE["tmp"] = tmp
-    _FIXTURE["checkout"] = make_checkout(Path(tmp.name))
+    _FIXTURE["made"] = make_changes(Path(tmp.name))
+    _FIXTURE["patch"] = mock.patch.object(changesets, "CHANGE_SET_PATH", made()["list"])
+    _FIXTURE["patch"].start()
 
 
 def tearDownModule():
+    _FIXTURE.pop("patch").stop()
     _FIXTURE.pop("tmp").cleanup()
 
 
-def checkout() -> Path:
-    return _FIXTURE["checkout"]
+def made() -> dict:
+    return _FIXTURE["made"]
+
+
+def cache() -> Path:
+    return made()["cache"]
 
 
 def event(kind: str, **fields) -> bytes:
@@ -193,9 +206,9 @@ def reviewers_for(role: str) -> dict:
     return {"rubric": RUBRIC if role == "classifier" else [], "reviewers": [reviewer(role)]}
 
 
-def review_args(review_type: str = "reasoning", head: str = "harness-live-tests/change-6", findings=None, **params) -> dict:
+def review_args(review_type: str = "reasoning", head: str = HEAD, findings=None, **params) -> dict:
     """The arguments of the `review` call a session is for; `params` replaces or adds keys of its params."""
-    sent = {"repo_path": d.C_REPO, "base_ref": scoring.BASE_REF, "head_ref": head, **params}
+    sent = {"repo_path": d.C_REPO, "base_ref": BASE, "head_ref": head, **params}
     if findings is not None:
         sent.setdefault("findings_file", findings)
     return {"type": review_type, "params": sent}
@@ -926,8 +939,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(seen, {"reasoning", "verifier", "classifier"})
 
     def test_only_a_classifier_session_is_given_the_rubric_and_a_classifier(self):
-        # A full pipeline config's rubric holds the answer key's claims, so a reasoning or verifier session must not hold it.
-        rubric = [{"name": "B1", "level": "high", "score": 0.5, "definition": "the claim"}]
+        # A full pipeline config's rubric holds the change list's claims, so a reasoning or verifier session must not hold it.
+        rubric = [{"name": "F1", "level": "high", "score": 0.5, "definition": "the claim"}]
         classifier = {**self.REVIEWER, "name": "c", "model": "m3", "type": ["classifier"]}
         both = {**self.REVIEWER, "name": "vc", "model": "m2", "type": ["verifier", "classifier"]}
         path = self.write({"rubric": rubric, "reviewers": [self.REVIEWER, both, classifier]})
@@ -951,7 +964,7 @@ class ConfigTests(unittest.TestCase):
         for name in ("pipeline-gguf-all-01.json", "pipeline-mlx-all-01.json"):
             config = REPO_ROOT / "harness" / "live-tests" / "configs" / name
             claims = [entry["definition"] for entry in json.loads(config.read_text(encoding="utf-8"))["rubric"]]
-            self.assertEqual(len(claims), 11)
+            self.assertEqual(len(claims), sum(len(change.defects) for change in changesets.load_change_set(REAL_LIST)))
             for role in ("reasoning", "verifier"):
                 with self.subTest(config=name, role=role):
                     sent = json.dumps(d.session_reviewers(d.reviewers_from_config(config, role), role))
@@ -1042,7 +1055,7 @@ class LmStudioUrlTests(unittest.TestCase):
     def test_a_dry_run_follows_the_environment_variable(self):
         environment = {**os.environ, "CLAUDE_RUNWAY_LMSTUDIO_URL": "http://localhost:5555/v1"}
         completed = subprocess.run([sys.executable, "-I", str(PI_DIR / "pi_driver.py"), "--dry-run", "--model", "m",
-                                    "--repo", str(checkout())],
+                                    "--cache", str(cache())],
                                    capture_output=True, text=True, timeout=60, env=environment)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("http://host.docker.internal:5555/v1", completed.stderr)
@@ -1051,7 +1064,7 @@ class LmStudioUrlTests(unittest.TestCase):
         # The URL goes into files in the agent scratch folder; the command line is visible to `ps` and `docker inspect`.
         environment = {**os.environ, "CLAUDE_RUNWAY_LMSTUDIO_URL": "http://alice:s3cret@localhost:5555/v1"}
         completed = subprocess.run([sys.executable, "-I", str(PI_DIR / "pi_driver.py"), "--dry-run", "--model", "m",
-                                    "--repo", str(checkout())],
+                                    "--cache", str(cache())],
                                    capture_output=True, text=True, timeout=60, env=environment)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertNotIn("s3cret", completed.stdout + completed.stderr)
@@ -1068,7 +1081,7 @@ class LmStudioUrlTests(unittest.TestCase):
     def test_a_bad_port_in_the_environment_is_a_usage_error_not_a_traceback(self):
         environment = {**os.environ, "CLAUDE_RUNWAY_LMSTUDIO_URL": "http://localhost:abc/v1"}
         completed = subprocess.run([sys.executable, "-I", str(PI_DIR / "pi_driver.py"), "--dry-run", "--model", "m",
-                                    "--repo", str(checkout())],
+                                    "--cache", str(cache())],
                                    capture_output=True, text=True, timeout=60, env=environment)
         self.assertEqual(completed.returncode, 2)
         self.assertIn("LM Studio URL", completed.stderr)
@@ -1079,7 +1092,7 @@ class MainTests(unittest.TestCase):
     def test_a_dry_run_prints_the_command_and_leaves_no_scratch_directory(self):
         before = set(Path(tempfile.gettempdir()).glob("claude-runway-pi-*"))
         completed = subprocess.run(
-            [sys.executable, "-I", str(PI_DIR / "pi_driver.py"), "--dry-run", "--model", "m", "--repo", str(checkout())],
+            [sys.executable, "-I", str(PI_DIR / "pi_driver.py"), "--dry-run", "--model", "m", "--cache", str(cache())],
             capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
@@ -1091,7 +1104,7 @@ class MainTests(unittest.TestCase):
         for extra in (["--change", "nope"], ["--max-turns", "0"], ["--timeout", "0"], ["--mcp-timeout", "0"],
                       ["--lmstudio-timeout", "-1"]):
             completed = subprocess.run([sys.executable, "-I", str(PI_DIR / "pi_driver.py"), "--dry-run", "--model", "m",
-                                        "--repo", str(checkout()), *extra],
+                                        "--cache", str(cache()), *extra],
                                        capture_output=True, text=True, timeout=60)
             self.assertEqual(completed.returncode, 2, extra)
 
@@ -1105,7 +1118,7 @@ class MainTests(unittest.TestCase):
         remove = d._remove_tree
         with mock.patch.object(d, "_remove_tree", keep_then_remove), contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
-            code = d.main(["--dry-run", "--model", "m", "--repo", str(checkout()), "--mcp-timeout", "300", "--lmstudio-timeout", "120"])
+            code = d.main(["--dry-run", "--model", "m", "--cache", str(cache()), "--mcp-timeout", "300", "--lmstudio-timeout", "120"])
         self.assertEqual(code, 0)
         server = written["mcpServers"][d.MCP_SERVER_NAME]
         self.assertEqual((server["timeout"], server["env"]["CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS"]), (300, "120"))
@@ -1159,7 +1172,7 @@ class FailurePathTests(unittest.TestCase):
 
     def run_driver(self, *extra):
         return subprocess.run([sys.executable, "-I", str(PI_DIR / "pi_driver.py"), "--model", "m", "--no-preflight",
-                               "--repo", str(checkout()), *extra],
+                               "--cache", str(cache()), *extra],
                               capture_output=True, text=True, timeout=120)
 
     def scratch_dirs(self) -> set:
@@ -1170,7 +1183,7 @@ class FailurePathTests(unittest.TestCase):
         before = self.scratch_dirs()
         err = io.StringIO()
         with fake_root(), contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
-            code = d.main(["--model", "m", "--no-preflight", "--repo", str(checkout()), "--docker", "no-such-docker-xyz"])
+            code = d.main(["--model", "m", "--no-preflight", "--cache", str(cache()), "--docker", "no-such-docker-xyz"])
         self.assertEqual(code, 2, err.getvalue())
         self.assertIn("could not start", err.getvalue())
         self.assertEqual(self.scratch_dirs(), before)  # the scratch folder is removed on this path too
@@ -1179,7 +1192,7 @@ class FailurePathTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, fake_root(), contextlib.redirect_stderr(io.StringIO()), \
                 contextlib.redirect_stdout(io.StringIO()):
             log = Path(tmp) / "events.jsonl"
-            code = d.main(["--model", "m", "--no-preflight", "--repo", str(checkout()), "--log", str(log),
+            code = d.main(["--model", "m", "--no-preflight", "--cache", str(cache()), "--log", str(log),
                            "--docker", "no-such-docker-xyz"])
             self.assertEqual((code, log.exists()), (2, False))
 
@@ -1236,38 +1249,39 @@ class FailurePathTests(unittest.TestCase):
 
 
 class ChangeRepositoryTests(unittest.TestCase):
-    """The repository the container reviews: only the branch's base and the chosen change, fetched from a checkout."""
+    """The repository the container reviews: only the change and its parent, built from the cache."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.scratch = Path(self._tmp.name)
-        self.tag = d.change_tag("change-6")
-        self.repo = d.build_change_repo(self.scratch, checkout(), self.tag)
+        self.change = d.find_change("change-02")
+        self.repo = d.build_change_repo(self.scratch, cache(), self.change)
 
     def git(self, *args: str) -> str:
-        return checkout_git(self.repo, *args)
+        return fixture_git(self.repo, *args)
 
-    def commit_of(self, ref: str) -> str:
-        return checkout_git(checkout(), "rev-parse", f"{ref}^{{commit}}").strip()
-
-    def test_it_holds_the_base_and_the_change_and_nothing_else(self):
-        base, change = self.commit_of(scoring.BASE_REF), self.commit_of("harness-live-tests/change-6")
-        self.assertEqual(sorted(self.git("rev-list", "--all").split()), sorted([base, change]))
-        self.assertEqual(sorted(self.git("for-each-ref", "--format=%(refname)").split()),
-                         ["refs/tags/harness-live-tests/base", "refs/tags/harness-live-tests/change-6"])
+    def test_it_holds_the_change_and_its_parent_and_nothing_else(self):
+        self.assertEqual(sorted(self.git("rev-list", "--all").split()), sorted([made()["base"], made()["change-02"]]))
+        self.assertEqual(sorted(self.git("for-each-ref", "--format=%(refname)").split()), [f"refs/tags/{BASE}", f"refs/tags/{HEAD}"])
         # Every object in the store is reachable from those two tags: no stray history, no other change's files.
         stored = set(self.git("cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split())
         reachable = {line.split()[0] for line in self.git("rev-list", "--objects", "--all").splitlines() if line.strip()}
         self.assertEqual(stored, reachable)
-        # Copied, not borrowed: nothing in it points back at the checkout it came from.
+        # Copied, not borrowed: nothing in it points back at the cache it came from.
         self.assertFalse((self.repo / ".git" / "objects" / "info" / "alternates").exists())
 
+    def test_the_commit_that_fixed_the_defect_is_not_in_it(self):
+        fix = made()["fix"]
+        self.assertEqual(fixture_git(made()["public"], "cat-file", "-t", fix).strip(), "commit")  # it is in the public repository
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("cat-file", "-e", fix)
+
     def test_the_change_is_checked_out_so_the_working_tree_is_the_change(self):
-        self.assertEqual(self.git("rev-parse", "HEAD").strip(), self.commit_of("harness-live-tests/change-6"))
+        self.assertEqual(self.git("rev-parse", "HEAD").strip(), made()["change-02"])
         self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD").strip(), "HEAD")  # detached
         self.assertEqual(self.git("status", "--porcelain"), "")
-        self.assertEqual((self.repo / "libs" / "version_lib.py").read_text(encoding="utf-8"), "change-6\n")
+        self.assertEqual((self.repo / "libs" / "version_lib.py").read_text(encoding="utf-8"), "change-02\n")
         # The repository's own review rules are in the working tree, where the reviewer reads them from.
         self.assertTrue((self.repo / ".github" / "instructions" / "rules.instructions.md").is_file())
 
@@ -1278,76 +1292,50 @@ class ChangeRepositoryTests(unittest.TestCase):
         rules = reasoning_reviewer_lib.instruction_files_for(self.repo, ["libs/version_lib.py"])
         self.assertEqual([name for name, _text in rules], [".github/instructions/rules.instructions.md"])
 
-    def test_the_diff_to_review_is_the_base_against_the_change(self):
-        diff = self.git("diff", "--name-only", f"{scoring.BASE_REF}...harness-live-tests/change-6")
-        self.assertEqual(diff.split(), ["libs/version_lib.py"])
+    def test_the_diff_to_review_is_the_parent_against_the_change(self):
+        self.assertEqual(self.git("diff", "--name-only", f"{BASE}...{HEAD}").split(), ["libs/version_lib.py"])
 
-    def test_nothing_from_main_or_from_another_change_is_anywhere_in_it(self):
-        # The text that stands in for the answer key, and another change's own text, looked for in every object the repository
-        # has (loose or packed) and in every file of its working tree.
+    def test_nothing_of_the_list_the_fix_or_another_change_is_anywhere_in_it(self):
+        # Looked for in every object the repository has (loose or packed) and in every file of its working tree.
         everything = self.git("cat-file", "--batch-all-objects", "--batch")
         files = "".join(p.read_text(encoding="utf-8", errors="replace") for p in self.repo.rglob("*") if p.is_file() and ".git" not in p.parts)
-        for marker in (KEY_MARKER, OTHER_CHANGE_MARKER):
+        for marker in (KEY_MARKER, FIX_MARKER, OTHER_CHANGE_MARKER):
             with self.subTest(marker=marker):
                 self.assertNotIn(marker, everything)
                 self.assertNotIn(marker, files)
-        self.assertFalse((self.repo / "harness").exists())
-        for commit in (self.commit_of(scoring.BASE_REF), self.commit_of("harness-live-tests/change-6")):
-            self.assertNotIn("answer_key.json", self.git("ls-tree", "-r", "--name-only", commit))
 
-    def test_another_change_gets_its_own_repository(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            repo = d.build_change_repo(Path(tmp), checkout(), d.change_tag("change-5"))
-            self.assertEqual((repo / "libs" / "version_lib.py").read_text(encoding="utf-8"), f"change-5\n{OTHER_CHANGE_MARKER}\n")
-            refs = checkout_git(repo, "for-each-ref", "--format=%(refname)").split()
-            self.assertEqual(sorted(refs), ["refs/tags/harness-live-tests/base", "refs/tags/harness-live-tests/change-5"])
+    def test_gits_own_files_do_not_say_which_change_or_whose_repository_it_is(self):
+        # A model with Pi's read-only tools can read them.
+        text = "".join(p.read_text(encoding="utf-8", errors="replace") for p in (self.repo / ".git").rglob("*")
+                       if p.is_file() and "objects" not in p.parts)
+        for told in ("change-02", "example.invalid", cache().parent.name):
+            with self.subTest(told=told):
+                self.assertNotIn(told, text)
 
-    def test_a_tag_the_checkout_lacks_stops_with_the_exact_fetch_command_and_builds_nothing(self):
+    def test_another_change_gets_its_own_repository_with_the_same_two_names(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            short = make_checkout(Path(tmp), change_ids=("change-5",))  # has the base and change-5, not change-6
+            repo = d.build_change_repo(Path(tmp), cache(), d.find_change("change-06"))
+            self.assertEqual((repo / "libs" / "version_lib.py").read_text(encoding="utf-8"), f"change-06\n{OTHER_CHANGE_MARKER}\n")
+            refs = fixture_git(repo, "for-each-ref", "--format=%(refname)").split()
+            self.assertEqual(sorted(refs), [f"refs/tags/{BASE}", f"refs/tags/{HEAD}"])
+
+    def test_a_change_that_is_not_in_the_cache_stops_with_how_to_get_it_and_builds_nothing(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             scratch = Path(tmp) / "scratch"
             scratch.mkdir()
-            with self.assertRaises(d.ChangeRepoError) as caught:
-                d.build_change_repo(scratch, short, self.tag)
+            with mock.patch.object(changesets, "fetch_change", side_effect=AssertionError("a session never fetches")), \
+                    self.assertRaises(d.ChangeRepoError) as caught:
+                d.build_change_repo(scratch, Path(tmp) / "empty", self.change)
             self.assertEqual(list(scratch.iterdir()), [])
-        message = str(caught.exception)
-        self.assertIn("harness-live-tests/change-6", message)
-        self.assertNotIn("harness-live-tests/change-5", message)  # present, so not named as missing
-        self.assertIn(scoring.FETCH_COMMAND, message)
-        self.assertIn(str(short), message)
-
-    def test_a_checkout_with_no_branch_at_all_names_the_base_too(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            bare = Path(tmp) / "plain-clone"
-            bare.mkdir()
-            checkout_git(bare, "init", "-q")
-            with self.assertRaises(d.ChangeRepoError) as caught:
-                d.check_checkout(bare, self.tag)
-        self.assertIn("harness-live-tests/base, harness-live-tests/change-6", str(caught.exception))
-
-    def test_a_folder_that_is_not_a_repository_is_refused_with_gits_own_reason(self):
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            # Do not let git climb out of the temporary folder into some repository the machine happens to keep above it.
-            with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(Path(tmp).parent)}), self.assertRaises(d.ChangeRepoError) as caught:
-                d.check_checkout(Path(tmp), self.tag)
-        self.assertIn(f"{tmp} cannot be used as the checkout that has the harness-live-tests/* tags", str(caught.exception))
-        self.assertIn("not a git repository", str(caught.exception))
-
-    def test_a_path_that_does_not_exist_is_refused(self):
-        with self.assertRaises(d.ChangeRepoError) as caught:
-            d.check_checkout(self.scratch / "no-such-folder", self.tag)
-        self.assertIn("no-such-folder", str(caught.exception))
+        self.assertIn("change-02 is not in the cache", str(caught.exception))
+        self.assertIn("orchestrate.py precheck", str(caught.exception))
 
     def test_a_git_that_cannot_run_or_hangs_is_a_clean_error_not_a_traceback(self):
         for failure in (FileNotFoundError("git"), subprocess.TimeoutExpired("git", 1)):
             with self.subTest(failure=type(failure).__name__), mock.patch.object(d.subprocess, "run", side_effect=failure), \
                     self.assertRaises(d.ChangeRepoError) as caught:
-                d.check_checkout(checkout(), self.tag)
+                d.check_cached(cache(), self.change)
             self.assertIn("could not run git", str(caught.exception))
-        # The tag check goes through the scoring module's own git call.
-        with mock.patch.object(d.scoring, "missing_refs", side_effect=FileNotFoundError("git")), self.assertRaises(d.ChangeRepoError) as caught:
-            d.check_checkout(checkout(), self.tag)
-        self.assertIn("could not run git", str(caught.exception))
 
     def test_a_fetch_that_fails_says_which_step_and_what_git_said(self):
         real = d._git
@@ -1360,7 +1348,7 @@ class ChangeRepositoryTests(unittest.TestCase):
         parent = self.scratch / "again"
         parent.mkdir()
         with mock.patch.object(d, "_git", failing_fetch), self.assertRaises(d.ChangeRepoError) as caught:
-            d.build_change_repo(parent, checkout(), self.tag)
+            d.build_change_repo(parent, cache(), self.change)
         message = str(caught.exception)
         self.assertIn("git fetch failed", message)
         self.assertIn("fatal: the remote hung up", message)
@@ -1380,23 +1368,23 @@ class ChangeRepositoryTests(unittest.TestCase):
             target = Path(tmp) / "target"
             target.mkdir()
             with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(config)}):
-                repo = d.build_change_repo(target, checkout(), self.tag)
+                repo = d.build_change_repo(target, cache(), self.change)
             self.assertNotIn(b"\r", (repo / "libs" / "version_lib.py").read_bytes())
             self.assertFalse(ran.exists())
 
 
-class NoMountReachesTheAnswerKey(unittest.TestCase):
-    """The answer key is in this checkout under `harness/live-tests/`; the container may see `libs/`, `mcpservers/` and scratch folders."""
+class NoMountReachesTheChangeList(unittest.TestCase):
+    """The change list is in this checkout under `harness/live-tests/`; the container may see `libs/`, `mcpservers/` and scratch folders."""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        self.mounts = d.prepare_scratch(self.root, checkout(), d.change_tag("change-6"), "m", d.reviewers_file("m", 8192, False), 8192,
+        self.mounts = d.prepare_scratch(self.root, cache(), d.find_change("change-02"), "m", d.reviewers_file("m", 8192, False), 8192,
                                         "http://host.docker.internal:1234/v1")
 
-    def test_no_folder_the_container_is_given_holds_the_key(self):
-        key = scoring.ANSWER_KEY_PATH.resolve()
+    def test_no_folder_the_container_is_given_holds_the_list(self):
+        key = REAL_LIST.resolve()
         self.assertTrue(key.is_file())
         for host, inside, _writable in self.mounts.as_list():
             with self.subTest(mount=inside):
@@ -1408,22 +1396,22 @@ class NoMountReachesTheAnswerKey(unittest.TestCase):
         command = command_for(self.mounts)
         sources = [re.search(r"source=([^,]+)", command[i + 1]).group(1) for i, part in enumerate(command) if part == "--mount"]
         self.assertEqual(len(sources), 7)
-        key = scoring.ANSWER_KEY_PATH.resolve()
+        key = REAL_LIST.resolve()
         for source in sources:
             with self.subTest(source=source):
                 self.assertNotIn(Path(source).resolve(), [key, *key.parents])
 
-    def test_the_checkout_the_repository_came_from_is_not_mounted_either(self):
-        source = checkout().resolve()
+    def test_the_cache_the_repository_came_from_is_not_mounted_either(self):
+        source = cache().resolve()
         for host, inside, _writable in self.mounts.as_list():
             with self.subTest(mount=inside):
                 resolved = host.resolve()
-                self.assertNotIn(resolved, [source, *source.parents])  # not the checkout, and not a folder above it
+                self.assertNotIn(resolved, [source, *source.parents])  # not the cache, and not a folder above it
                 self.assertNotIn(source, resolved.parents)  # not something inside it
 
-    def test_a_mount_of_the_key_or_of_a_folder_it_is_in_is_refused(self):
+    def test_a_mount_of_the_list_or_of_a_folder_it_is_in_is_refused(self):
         home = self.root / "home"
-        key = scoring.ANSWER_KEY_PATH
+        key = REAL_LIST
         for folder in (key, key.parent, key.parent.parent, REPO_ROOT / "harness" / "pi"):
             for field_name in ("repo", "results", "db"):  # a read-only mount, a writable one and the database's
                 mounts = mounts_in(Path(tempfile.mkdtemp(dir=self.root)))
@@ -1431,15 +1419,15 @@ class NoMountReachesTheAnswerKey(unittest.TestCase):
                 with self.subTest(folder=str(folder), mount=field_name):
                     self.assertTrue(d.unsafe_mounts(mounts, home, d.REPO_ROOT))
 
-    def test_the_key_is_in_harness_and_neither_of_the_two_folders_of_this_checkout_that_are_mounted(self):
-        key = scoring.ANSWER_KEY_PATH.resolve()
+    def test_the_list_is_in_harness_and_neither_of_the_two_folders_of_this_checkout_that_are_mounted(self):
+        key = REAL_LIST.resolve()
         self.assertIn((REPO_ROOT / "harness").resolve(), key.parents)
         for mounted in (self.mounts.libs, self.mounts.mcpservers):
             self.assertNotIn(mounted.resolve(), key.parents)
 
 
 class ChangeOptionTests(unittest.TestCase):
-    """`--change` and `--repo` through `main`, in this process."""
+    """`--change` and `--cache` through `main`, in this process."""
 
     def run_main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -1450,120 +1438,113 @@ class ChangeOptionTests(unittest.TestCase):
     def scratch_dirs(self) -> set:
         return set(Path(tempfile.gettempdir()).glob("claude-runway-pi-*"))
 
-    def test_the_default_change_is_change_6_and_the_prompt_names_its_two_tags(self):
-        self.assertEqual(d.DEFAULT_CHANGE, "change-6")
-        code, out, _err = self.run_main("--dry-run", "--model", "m", "--repo", str(checkout()))
+    def test_the_default_change_is_in_the_real_list_and_the_prompt_names_its_two_tags(self):
+        self.assertEqual(len(d.find_change(d.DEFAULT_CHANGE, REAL_LIST).defects), 1)
+        code, out, _err = self.run_main("--dry-run", "--model", "m", "--cache", str(cache()))
         self.assertEqual(code, 0)
         prompt = shlex.split(out)[-1]
         self.assertIn('"repo_path": "/work/repo"', prompt)
-        self.assertIn('"base_ref": "harness-live-tests/base"', prompt)
-        self.assertIn('"head_ref": "harness-live-tests/change-6"', prompt)
+        self.assertIn('"base_ref": "harness/base"', prompt)
+        self.assertIn('"head_ref": "harness/change"', prompt)
         for placeholder in ("{repo}", "{base}", "{head}"):
             self.assertNotIn(placeholder, prompt)  # none is left unfilled
 
     def test_change_picks_the_change_and_a_custom_prompt_may_use_the_placeholders(self):
-        code, out, _err = self.run_main("--dry-run", "--model", "m", "--repo", str(checkout()), "--change", "change-5",
+        code, out, _err = self.run_main("--dry-run", "--model", "m", "--cache", str(cache()), "--change", "change-06",
                                         "--prompt", "review {base}..{head} in {repo}")
         self.assertEqual(code, 0)
-        self.assertEqual(shlex.split(out)[-1], "review harness-live-tests/base..harness-live-tests/change-5 in /work/repo")
+        self.assertEqual(shlex.split(out)[-1], "review harness/base..harness/change in /work/repo")
 
     def test_an_unknown_change_is_a_usage_error_that_names_the_known_ones_and_runs_nothing(self):
         before = self.scratch_dirs()
-        code, out, err = self.run_main("--dry-run", "--model", "m", "--repo", str(checkout()), "--change", "change-9")
+        code, out, err = self.run_main("--dry-run", "--model", "m", "--cache", str(cache()), "--change", "change-99")
         self.assertEqual((code, out), (2, ""))
-        self.assertIn("unknown change 'change-9'", err)
-        self.assertIn("change-1, change-2, change-3, change-4, change-5, change-6", err)
+        self.assertIn("unknown change 'change-99'", err)
+        self.assertIn("change-02, change-06", err)
         self.assertEqual(self.scratch_dirs(), before)
 
-    def test_a_change_written_with_the_branch_prefix_is_not_one(self):
-        code, _out, err = self.run_main("--dry-run", "--model", "m", "--repo", str(checkout()), "--change", "harness-live-tests/change-6")
-        self.assertEqual(code, 2)
-        self.assertIn("unknown change", err)
-
-    def test_a_checkout_without_the_tags_is_stopped_with_the_fetch_command_before_anything_slow(self):
+    def test_a_change_that_cannot_be_fetched_is_said_before_anything_slow(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            plain = Path(tmp) / "plain-clone"
-            plain.mkdir()
-            checkout_git(plain, "init", "-q")
             before = self.scratch_dirs()
             # Neither the model preflight nor the image build may run first: with `--build` and a `docker` that does not exist,
             # a late check would end with "could not start", and a late preflight would call the patched function.
-            with mock.patch.object(d, "host_model_check", side_effect=AssertionError("the preflight ran first")):
-                code, out, err = self.run_main("--model", "m", "--repo", str(plain), "--build", "--docker", "no-such-docker-xyz")
+            with mock.patch.object(d, "host_model_check", side_effect=AssertionError("the preflight ran first")), \
+                    mock.patch.object(changesets, "fetch_change", side_effect=changesets.FetchError("no network")):
+                code, out, err = self.run_main("--model", "m", "--cache", tmp, "--build", "--docker", "no-such-docker-xyz")
         self.assertEqual((code, out), (2, ""))
-        self.assertIn(scoring.FETCH_COMMAND, err)
+        self.assertIn("no network", err)
         self.assertNotIn("could not start", err)
         self.assertEqual(self.scratch_dirs(), before)
 
-    def test_a_bad_port_is_still_reported_when_the_checkout_would_be_refused_too(self):
-        # Arguments are checked before the checkout is: the cheaper check goes first.
-        code, _out, err = self.run_main("--dry-run", "--model", "m", "--repo", "/no/such/checkout", "--host-lmstudio-url", "http://localhost:abc/v1")
+    def test_a_change_that_is_not_in_the_cache_is_fetched_into_it(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            real = changesets.fetch_change
+
+            def from_the_fixture(folder, change, **more):
+                return real(folder, dataclasses.replace(change, repository=str(made()["public"])), **more)
+
+            with mock.patch.object(changesets, "fetch_change", side_effect=from_the_fixture) as fetched:
+                for _time in range(2):
+                    self.assertEqual(self.run_main("--dry-run", "--model", "m", "--cache", tmp)[0], 0)
+            self.assertEqual(fetched.call_count, 1)  # the second run finds it there
+
+    def test_a_bad_port_is_reported_before_anything_is_fetched(self):
+        with mock.patch.object(changesets, "fetch_change", side_effect=AssertionError("fetched")):
+            code, _out, err = self.run_main("--dry-run", "--model", "m", "--cache", "/no/such/cache", "--host-lmstudio-url", "http://localhost:abc/v1")
         self.assertEqual(code, 2)
         self.assertIn("LM Studio URL", err)
 
-    def test_a_missing_default_checkout_is_a_clean_message_naming_the_fetch(self):
-        # Without --repo the checkout is this one; stand in for a clone that lacks the tags by pointing the default somewhere without them.
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            plain = Path(tmp) / "clone"
-            plain.mkdir()
-            checkout_git(plain, "init", "-q")
-            with mock.patch.object(d, "REPO_ROOT", plain):
-                code, _out, err = self.run_main("--dry-run", "--model", "m")
-        self.assertEqual(code, 2)
-        self.assertIn(f"Run this in {plain}:", err)
-        self.assertIn(scoring.FETCH_COMMAND, err)
-
     def test_the_old_case_flag_is_gone(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
-            d.build_parser().parse_args(["--model", "m", "--case", "seeded-three"])
+            d.build_parser().parse_args(["--model", "m", "--case", "orders"])
         self.assertEqual(caught.exception.code, 2)
 
 
 class ChangeInTheSummaryTests(unittest.TestCase):
-    """A driver run on a change is scored by score_run.py against the key, with a fake Pi in place of the container."""
+    """A driver run on a change is read by score_run.py against the change list, with a fake Pi in place of the container."""
 
     REVIEW = ("Reasoning review: 1 finding(s) in 1 class(es) from 1 reviewer(s) (general), up to 1 diff chunk(s) each.\n"
               "These findings are not verified.\n\n## logic (1)\n- libs/version_lib.py:35 [general] the success test is inverted\n")
 
     def run_driver(self, *extra, review=REVIEW):
-        change = extra[extra.index("--change") + 1] if "--change" in extra else "change-6"
-        container = FakeContainer([review_call(review_args(head=f"harness-live-tests/{change}"), text=review)])
+        container = FakeContainer([review_call(review_args(), text=review)])
         out, err = io.StringIO(), io.StringIO()
         with fake_root(), mock.patch.object(d, "_spawn", container), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = d.main(["--model", "m", "--no-preflight", "--repo", str(checkout()), *extra])
+            code = d.main(["--model", "m", "--no-preflight", "--cache", str(cache()), *extra])
         return code, json.loads(out.getvalue())
 
     def test_the_summary_names_the_change_that_was_reviewed(self):
         code, summary = self.run_driver()
-        self.assertEqual((code, summary["change"], summary["stopped_by"]), (0, "change-6", "completed"))
-        self.assertEqual(self.run_driver("--change", "change-5")[1]["change"], "change-5")
+        self.assertEqual((code, summary["change"], summary["stopped_by"]), (0, "change-02", "completed"))
+        self.assertEqual(self.run_driver("--change", "change-06")[1]["change"], "change-06")
 
     def test_the_change_leads_the_json_so_a_person_reading_it_sees_what_was_reviewed(self):
         _code, summary = self.run_driver()
         self.assertEqual(next(iter(summary)), "change")
 
-    def test_score_run_reads_it_against_the_keys_change_with_no_flag(self):
+    def test_score_run_reads_it_against_the_lists_change_with_no_flag(self):
         _code, summary = self.run_driver()
         score = score_run.score_summary(summary)
-        self.assertEqual((score.change, score.readable, score.findings, score.clean_false_alarms), ("change-6", True, 1, []))
-        self.assertIn("change=change-6", score_run.one_line(summary, score))
+        self.assertEqual((score.change, score.readable, score.findings, score.clean_false_alarms), ("change-02", True, 1, []))
+        self.assertIn("change=change-02", score_run.one_line(summary, score))
 
     def test_the_same_run_on_the_clean_change_is_all_false_alarms(self):
-        _code, summary = self.run_driver("--change", "change-5", review=self.REVIEW.replace("libs/version_lib.py", "libs/qdrant_retry.py"))
+        _code, summary = self.run_driver("--change", "change-06", review=self.REVIEW.replace("libs/version_lib.py", "libs/qdrant_retry.py"))
         score = score_run.score_summary(summary)
-        self.assertEqual((score.change, len(score.clean_false_alarms)), ("change-5", 1))
+        self.assertEqual((score.change, len(score.clean_false_alarms)), ("change-06", 1))
 
 
 class FreshInterpreterTests(unittest.TestCase):
     def test_the_driver_and_the_scorer_run_in_a_new_interpreter(self):
         # In a new interpreter: nothing the other harness tests imported can hide a missing import. A dry run goes through every
-        # step before docker, including building the repository from the tags; scoring goes through the key.
+        # step before docker, including building the repository from the cache; scoring goes through the change list.
         program = (
             "import sys\n"
             f"sys.path.insert(0, {str(PI_DIR)!r})\n"
             "import pi_driver, score_run\n"
-            f"code = pi_driver.main(['--dry-run', '--model', 'm', '--no-preflight', '--repo', {str(checkout())!r}])\n"
-            "score_run.score_summary({'change': 'change-6', 'review_text': 'Reasoning review: 0 finding(s)\\n'})\n"
+            f"pi_driver.changesets.CHANGE_SET_PATH = pi_driver.Path({str(made()['list'])!r})\n"
+            f"code = pi_driver.main(['--dry-run', '--model', 'm', '--no-preflight', '--cache', {str(cache())!r}])\n"
+            "score_run.score_summary({'change': 'change-02', 'review_text': 'Reasoning review: 0 finding(s)\\n'})\n"
             "print('RESULT', code)\n"
         )
         completed = subprocess.run([sys.executable, "-I", "-c", program], capture_output=True, text=True, timeout=120)
@@ -1578,11 +1559,11 @@ class PromptTests(unittest.TestCase):
         for role in ("reasoning", "verifier", "classifier"):
             with self.subTest(role=role):
                 findings = None if role == "reasoning" else d.C_FINDINGS_FILE
-                prompt = d.fill_prompt(d.default_prompt(role), "harness-live-tests/change-6", findings)
+                prompt = d.fill_prompt(d.default_prompt(role), HEAD, findings)
                 self.assertIn(f'type "{role}"', prompt)
                 params = json.loads(re.search(r"params (\{.*?\})\. ", prompt).group(1))
                 # What the prompt asks for is exactly the call the session accepts.
-                expected = d.ExpectedCall(role, "harness-live-tests/change-6", findings)
+                expected = d.ExpectedCall(role, HEAD, findings)
                 self.assertEqual(expected.mismatches({"type": role, "params": params}), [])
                 self.assertNotRegex(prompt, r"\{(type|repo|base|head|findings)\}")
 
@@ -1591,10 +1572,10 @@ class PromptTests(unittest.TestCase):
             with self.subTest(role=role):
                 findings = None if role == "reasoning" else d.C_FINDINGS_FILE
                 made = d.caller_prompt("Use type {type} with params:\n{params}", role)
-                prompt = d.fill_prompt(made, "harness-live-tests/change-6", findings)
+                prompt = d.fill_prompt(made, HEAD, findings)
                 self.assertIn(f"Use type {role} with", prompt)
                 params = json.loads(prompt.split("params:\n", 1)[1])
-                expected = d.ExpectedCall(role, "harness-live-tests/change-6", findings)
+                expected = d.ExpectedCall(role, HEAD, findings)
                 self.assertEqual(expected.mismatches({"type": role, "params": params}), [])
                 self.assertNotRegex(prompt, r"\{(type|params|repo|base|head|findings)\}")
 
@@ -1603,10 +1584,9 @@ class PromptTests(unittest.TestCase):
 
 
 class ExpectedCallTests(unittest.TestCase):
-    HEAD = "harness-live-tests/change-6"
 
     def mismatches(self, args, role="reasoning", findings=None):
-        return d.ExpectedCall(role, self.HEAD, findings).mismatches(args)
+        return d.ExpectedCall(role, HEAD, findings).mismatches(args)
 
     def test_the_sessions_call_has_no_mismatch(self):
         self.assertEqual(self.mismatches(review_args()), [])
@@ -1617,7 +1597,7 @@ class ExpectedCallTests(unittest.TestCase):
         self.assertIn("type was 'verifier', not 'reasoning'", problem)
 
     def test_swapped_refs_are_caught(self):
-        problems = self.mismatches(review_args(base_ref=self.HEAD, head_ref=scoring.BASE_REF))
+        problems = self.mismatches(review_args(base_ref=HEAD, head_ref=BASE))
         self.assertEqual([p.split()[0] for p in problems], ["base_ref", "head_ref"])
 
     def test_another_repository_is_caught_and_a_trailing_slash_is_not_another(self):
@@ -1631,7 +1611,7 @@ class ExpectedCallTests(unittest.TestCase):
         self.assertEqual(self.mismatches(args), [])
         self.assertEqual(self.mismatches(review_args(head_ref="HEAD")), [])
         self.assertTrue(self.mismatches(review_args(head_ref=None)))
-        self.assertTrue(self.mismatches(review_args(head_ref="harness-live-tests/change-5")))
+        self.assertTrue(self.mismatches(review_args(head_ref="harness/other")))
 
     def test_the_findings_file_must_be_exactly_the_sessions(self):
         good = d.C_FINDINGS_FILE
@@ -1657,7 +1637,7 @@ class CallCheckTests(unittest.TestCase):
     """Which `review` calls are judged: the ones that RAN, which only the end record's `durationMs` tells."""
 
     def tracked(self, *chunks):
-        tracker = d.CapTracker(10, 30, 600, FakeClock(), d.ExpectedCall("reasoning", "harness-live-tests/change-6"))
+        tracker = d.CapTracker(10, 30, 600, FakeClock(), d.ExpectedCall("reasoning", HEAD))
         for line in b"".join(chunks).decode("utf-8").splitlines():
             tracker.observe(json.loads(line))
         return tracker
@@ -1761,7 +1741,6 @@ class EventKeeperTests(unittest.TestCase):
 class SessionTests(unittest.TestCase):
     """A whole session through `run_session`, with a fake in place of the container."""
 
-    HEAD = "harness-live-tests/change-6"
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -1778,7 +1757,7 @@ class SessionTests(unittest.TestCase):
 
     def spec(self, role="reasoning", **changes) -> "d.SessionSpec":
         values = {"model": "caller", "reviewers": reviewers_for(role), "lmstudio_url": "http://host.docker.internal:1234/v1",
-                  "review_type": role, "checkout": checkout()}
+                  "review_type": role, "cache": cache()}
         if role != "reasoning":
             data = FINDINGS
             if role == "classifier":
@@ -1799,7 +1778,7 @@ class SessionTests(unittest.TestCase):
                 spec, container = self.spec(role, review_id="review-1"), self.container_for(role)
                 result = d.run_session(spec, spawn=container)
                 self.assertEqual((result.stopped_by, result.exit_status()), ("completed", 0), result)
-                self.assertEqual((result.review_type, result.review_id, result.change), (role, "review-1", "change-6"))
+                self.assertEqual((result.review_type, result.review_id, result.change), (role, "review-1", "change-02"))
                 self.assertEqual([r["type"] for r in result.results], [role])
                 self.assertEqual(container.server["env"]["REVIEW_ID"], "review-1")
                 self.assertEqual(container.server["env"]["REVIEW_OUTPUT_DIR"], d.C_RESULTS)
@@ -1908,22 +1887,22 @@ class SessionTests(unittest.TestCase):
             ({"review_id": "a\nb"}, "REVIEW_ID"),
             ({"timeout": 0}, "1 or more"),
             ({"mcp_timeout": 0}, "1 or more"),
-            ({"change": "change-9"}, "unknown change"),
+            ({"change": "change-99"}, "unknown change"),
             ({"reviewers": reviewers_for("verifier")}, "no active reasoning reviewer"),
             ({"reviewers": {"rubric": [], "reviewers": [reviewer(translator="x.py")]}}, "translator"),
         )
         for changes, message in bad:
             with self.subTest(changes=list(changes)):
                 container = self.container_for()
-                values = {"model": "c", "reviewers": reviewers_for("reasoning"), "lmstudio_url": "http://h:1/v1", "checkout": checkout()}
+                values = {"model": "c", "reviewers": reviewers_for("reasoning"), "lmstudio_url": "http://h:1/v1", "cache": cache()}
                 values.update(changes)
                 with self.assertRaisesRegex(d.SessionError, message):
                     d.run_session(d.SessionSpec(**values), spawn=container)
                 self.assertEqual(container.runs, 0)
 
     def test_a_file_that_is_not_a_findings_file_never_reaches_a_container(self):
-        key_like = {"changes": [{"id": "change-6", "bugs": [KEY_MARKER]}]}
-        for data, name in ((key_like, "answer_key.json"), ({"findings": [{"labels": KEY_MARKER}]}, "labelled.json")):
+        list_like = {"changes": [{"id": "change-02", "defects": [KEY_MARKER]}]}
+        for data, name in ((list_like, "change_set.json"), ({"findings": [{"labels": KEY_MARKER}]}, "labelled.json")):
             with self.subTest(name=name):
                 container = self.container_for("verifier")
                 path = self.findings_file(data, name)
@@ -2009,13 +1988,14 @@ class ProcessGroupTests(unittest.TestCase):
 
     def test_every_git_that_sets_a_session_up_runs_outside_the_terminals_group(self):
         # A Ctrl+C that ends one of these makes the session read as failed instead of stopped.
-        done = subprocess.CompletedProcess([], 0, "", "")
-        tag = SimpleNamespace(head="harness-live-tests/change-6", tag_id="change-6")
+        done = subprocess.CompletedProcess([], 0, "c" * 40, "")
+        change = changesets.Change("change-02", commit="c" * 40)
         with tempfile.TemporaryDirectory() as parent, \
                 mock.patch.object(d.subprocess, "run", return_value=done) as ran:
-            d.build_change_repo(Path(parent), Path(parent), tag)
+            changesets.cached_repo(Path(parent), change).mkdir()
+            d.build_change_repo(Path(parent), Path(parent), change)
         commands = [call.args[0] for call in ran.call_args_list]
-        # The checkout's probe, one look for each of the two refs, then init, fetch and checkout.
+        # One look in the cache for each of the two refs and the commit's parent, then init, fetch and checkout.
         self.assertEqual(len(commands), 6, commands)
         for call in ran.call_args_list:
             for name, value in d.own_process_group().items():
@@ -2233,7 +2213,7 @@ class PromptFileTests(unittest.TestCase):
             source = root / "harness" / "live-tests" / "prompts" / "p.md"
             source.parent.mkdir(parents=True)
             source.write_text("You review.", encoding="utf-8")
-            spec = d.SessionSpec(model="c", lmstudio_url="http://h:1/v1", checkout=checkout(),
+            spec = d.SessionSpec(model="c", lmstudio_url="http://h:1/v1", cache=cache(),
                                  reviewers={"rubric": [], "reviewers": [reviewer(promptFile=str(source))]})
             container = FakeContainer([review_call(review_args())])
             result = d.run_session(spec, spawn=container)
@@ -2308,7 +2288,7 @@ class TypeOptionTests(unittest.TestCase):
     def run_main(self, *argv):
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = d.main(["--dry-run", "--model", "m", "--repo", str(checkout()), *argv])
+            code = d.main(["--dry-run", "--model", "m", "--cache", str(cache()), *argv])
         return code, out.getvalue(), err.getvalue()
 
     def setUp(self):
@@ -2337,7 +2317,7 @@ class TypeOptionTests(unittest.TestCase):
         self.findings.write_text('{"nope": 1}', encoding="utf-8")
         with mock.patch.object(d, "host_model_check", side_effect=AssertionError("the preflight ran first")), \
                 contextlib.redirect_stderr(io.StringIO()) as err:
-            code = d.main(["--model", "m", "--repo", str(checkout()), "--type", "verifier", "--findings-file", str(self.findings),
+            code = d.main(["--model", "m", "--cache", str(cache()), "--type", "verifier", "--findings-file", str(self.findings),
                            "--config", str(self.config)])
         self.assertEqual(code, 2)
         self.assertIn("not usable", err.getvalue())
@@ -2347,13 +2327,13 @@ class TypeOptionTests(unittest.TestCase):
         asked = []
         with mock.patch.object(d, "host_model_check", side_effect=lambda url, model: asked.append(model) or "stop here"), \
                 contextlib.redirect_stderr(io.StringIO()):
-            d.main(["--model", "m", "--repo", str(checkout()), "--type", "verifier", "--findings-file", str(self.findings),
+            d.main(["--model", "m", "--cache", str(cache()), "--type", "verifier", "--findings-file", str(self.findings),
                     "--config", str(self.config)])
         self.assertEqual(asked, ["m"])  # the first problem ends the run
         asked.clear()
         with mock.patch.object(d, "host_model_check", side_effect=lambda url, model: asked.append(model)), \
                 mock.patch.object(d, "run_session", side_effect=d.SessionError("not run")), contextlib.redirect_stderr(io.StringIO()):
-            d.main(["--model", "m", "--repo", str(checkout()), "--type", "verifier", "--findings-file", str(self.findings),
+            d.main(["--model", "m", "--cache", str(cache()), "--type", "verifier", "--findings-file", str(self.findings),
                     "--config", str(self.config)])
         self.assertEqual(asked, ["m", "verifier-model"])
 

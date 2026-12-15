@@ -25,10 +25,10 @@ On Windows use `.venv\Scripts\python.exe`.
 | Command | What it does |
 | :--- | :--- |
 | `list` | Every config in `configs/`: runnable (with its stages, changes, runs and calling model), or every reason it is not. With LM Studio not answering, it says the models were not checked. Loads nothing |
-| `precheck` | Takes the machine's lock, then checks that no harness container is left, Docker, the image, LM Studio, the memory budget and the branch's tags. Creates the database when it is missing, without opening one that is there. Fetches missing tags (`git fetch --no-tags`, those of the live branch only). Names models a killed run may have left. Removes and unloads nothing |
-| `run` | The precheck, then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`. `--timeout` is one session's limit in seconds (default 600). **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
+| `precheck` | Takes the machine's lock, then checks that no harness container is left, Docker, the image, LM Studio, the memory budget and the commits of the change set. Creates the database when it is missing, without opening one that is there. Fetches the commits that are missing from their public repositories into `logs/changes/`. Names models a killed run may have left. Removes and unloads nothing |
+| `run` | The precheck (fetching only the changes the config reviews), then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`. `--timeout` is one session's limit in seconds (default 600). **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
 | `stop` | Run it from another terminal. Asks the active run to stop, waits for it, and says what it unloaded, what may be left and whether any harness container remains. While a run is still in its precheck there is nothing to ask yet: run it again. **It asks only the run it finds first.** If it then sees another one holding the lock, it says so, leaves it running and does not check containers, which may be that run's: run `stop` again to stop it |
-| `judge` | After a full-pipeline run has ended: loads the judge model, has it place every finding the run's report lists against the bugs and decoys of the change it was made on, and writes `judge.json` and `judge.md` beside the report, with the rubric's answer and the judge's side by side. How it runs is the config's `testing.judge` (`--judge-model` replaces its model); one of the run's reviewers' models is refused unless `--allow-same-model` (the calling model is not). It unloads what it loaded and does not change the run's report. A judge result already in the folder is replaced (a line says which model's), and the last line, however it ends, starts `judge ended` (an argument the parser refuses stops it before that). Ctrl+C, or `stop` (which asks it between two findings), stops it with exit code 3: nothing is written and the model is unloaded. See [the judge](../README.md#the-judge-is-the-rubric-right) |
+| `judge` | After a run with a reasoning stage has ended: loads the judge model, has it say for every finding the run's report lists whether it states a known defect of its change, and writes `judge.json` and `judge.md` beside the report: what each finding is, which defects were found and, when the run had a classifier, the rubric's answer beside the judge's. How it runs is the config's `testing.judge` (`--judge-model` replaces its model); one of the run's reviewers' models is refused unless `--allow-same-model` (the calling model is not). It unloads what it loaded and does not change the run's report. A judge result already in the folder is replaced (a line says which model's), and the last line, however it ends, starts `judge ended` (an argument the parser refuses stops it before that). Ctrl+C, or `stop` (which asks it between two findings), stops it with exit code 3: nothing is written and the model is unloaded. See [the judge](../README.md#the-judge-what-each-finding-states) |
 
 Ctrl+C in the run's own terminal stops it too. Exit codes of `run`: **0** complete and clean; **1** incomplete (a
 reviewer failed or reported a problem, a check failed, a model may be left loaded, or the database could not be read or
@@ -45,17 +45,17 @@ A config is a reviewers file (`reviewers`, `rubric`) with `stages` (left out: ev
 `testing`:
 
 ```json
-"testing": {"changes": ["change-6"], "runs": 1, "callerModel": "<id from lms ls>", "maxRunning": 1}
+"testing": {"changes": ["change-02"], "runs": 1, "callerModel": "<id from lms ls>", "maxRunning": 1}
 ```
 
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
 | `callerModel` | The model Pi calls the review tool with | required |
 | `callerPromptFile` | A `.md` file, relative to the config's folder, with what the calling model is told ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)) | the driver's own prompt |
-| `changes` | The changes of the `harness-live-tests` branch to review | every change in `answer_key.json`; with no reasoning stage, every change that has fixed findings |
+| `changes` | The changes of [the change set](../README.md#the-change-set) to review | every change in `change_set.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
-| `judge` | How `orchestrate.py judge` judges a finished full-pipeline run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120). A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
+| `judge` | How `orchestrate.py judge` judges a finished run that has a reasoning stage, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120). A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
 
 The memory budget belongs to the machine, so it is not a config setting (see `../orchestrator/README.md`). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
@@ -85,44 +85,43 @@ the next number.
 
 Every config names its changes and its calling model. One with a classifier and no reasoning stage reviews each change
 twice, the fewest that lets its averages be compared between runs; every other config reviews it once. The calling model is
-`qwen2.5-coder-7b-instruct-mlx` for the MLX configs and `google/gemma-4-12b` for the others, and each gives its caller a
+`google/gemma-4-12b` in all of them (the 4-bit MLX build on the Mac, the Q4_K_M GGUF build on Windows), with a
 prompt file of its own ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)). **Never load a model
 of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop.
 
 The pipeline configs and `verifier-gguf-seed-coder-8b` load their reviewers with a `contextLength` of 16384, the others
 with 8192.
 
-A config with a reasoning stage reviews all six changes. One without reviews every change but `change-5`, which has no
-fixed findings to start from.
+A config with a reasoning stage reviews all 14 changes and names a judge. One without reviews the five changes that have fixed
+findings to start from: `change-02`, `change-03`, `change-04`, `change-05` and `change-13`.
 
-In a screen on the Mac, under the driver's own prompt (before the caller prompt files),
-`qwen2.5-coder-7b-instruct-mlx` as the caller passed 36 of 38 sessions against 19 of 21 for
-`google/gemma-4-12b`; the second round was stopped early, so the two did not get the same cases. That does not carry
-over to the GGUF build: on the Windows desktop `qwen2.5-coder-7b-instruct` wrote the `review` call as text in 18 of 18
+The MLX configs used `qwen2.5-coder-7b-instruct-mlx` as the caller before. With it, 2 of the 32 sessions of a
+`pipeline-mlx-all-01` run on the change set ended with a made-up tool result and no `review` call. With
+`google/gemma-4-12b`, all 34 sessions of the same pipeline made the call, and so did 30 of 30 reasoning sessions. That is
+one run each, and the Gemma run took longer (17 minutes against 8). Both pipeline runs were made when that config had one
+reasoning reviewer and DeepSeek as its verifier, so they do not describe the setup in the table below. The GGUF build of Qwen was worse: on the Windows desktop `qwen2.5-coder-7b-instruct` wrote the `review` call as text in 18 of 18
 sessions, and none of them made a tool call.
 
 | Config | Stages | Reviewer models | Changes | Runs on |
 | :--- | :--- | :--- | :--- | :--- |
 | `reasoning-gguf-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | all | any platform |
-| `reasoning-gguf-qwen-7b-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | all | any platform |
 | `reasoning-gguf-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (Q4_K_S GGUF) | all | any platform |
 | `reasoning-mlx-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct-mlx` | all | Apple Silicon |
-| `reasoning-mlx-qwen-7b-promptfile` | reasoning | the same, with `prompts/reasoning-lines.md` as the whole prompt | all | Apple Silicon |
 | `reasoning-mlx-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (6-bit MLX) | all | Apple Silicon |
 | `pipeline-gguf-all-01` | all three | `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` (all Q4_K_M GGUF) | all | any platform |
 | `pipeline-gguf-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct` and `deepseek-r1-distill-qwen-7b` | all | any platform |
-| `pipeline-gguf-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` | 1, 2, 3, 4, 6 | any platform |
-| `pipeline-mlx-all-01` | all three | `qwen2.5-coder-7b-instruct-mlx` and `deepseek-r1-distill-qwen-7b` | all | Apple Silicon |
-| `pipeline-mlx-reason-verifier-01` | reasoning, verifier | the same two | all | Apple Silicon |
-| `pipeline-mlx-verifier-classifier-01` | verifier, classifier | the same two | 1, 2, 3, 4, 6 | Apple Silicon |
-| `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | 1, 2, 3, 4, 6 | Apple Silicon |
-| `verifier-mlx-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (6-bit MLX), no complete run yet | 1, 2, 3, 4, 6 | Apple Silicon |
-| `verifier-gguf-deepseek-llama-8b` | verifier | `deepseek-r1-distill-llama-8b` (Q4_K_S GGUF) | 1, 2, 3, 4, 6 | any platform |
-| `verifier-gguf-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (Q4_K_S GGUF), no complete run yet | 1, 2, 3, 4, 6 | any platform |
-| `classifier-mlx-qwen-7b-4bit` | classifier | `qwen2.5-coder-7b-instruct-mlx` | 1, 2, 3, 4, 6 | Apple Silicon |
-| `classifier-mlx-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (4-bit MLX) | 1, 2, 3, 4, 6 | Apple Silicon |
-| `classifier-gguf-qwen-7b` | classifier | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | 1, 2, 3, 4, 6 | any platform |
-| `classifier-gguf-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (Q4_K_M GGUF) | 1, 2, 3, 4, 6 | any platform |
+| `pipeline-gguf-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` | the five | any platform |
+| `pipeline-mlx-all-01` | all three | `qwen2.5-coder-7b-instruct-mlx` (two reasoning reviewers, `reviewer` and `reviewer-reuse`, and the classifier) and `mellum2.1-12b-a2.5b-thinking` (6-bit MLX, the verifier). `pipeline-gguf-all-01` has one reasoning reviewer, so the two are not one setup in two formats | all | Apple Silicon |
+| `pipeline-mlx-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct-mlx` and `deepseek-r1-distill-qwen-7b` | all | Apple Silicon |
+| `pipeline-mlx-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `qwen2.5-coder-7b-instruct-mlx` | the five | Apple Silicon |
+| `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | the five | Apple Silicon |
+| `verifier-mlx-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (6-bit MLX), no complete run yet | the five | Apple Silicon |
+| `verifier-gguf-deepseek-llama-8b` | verifier | `deepseek-r1-distill-llama-8b` (Q4_K_S GGUF) | the five | any platform |
+| `verifier-gguf-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (Q4_K_S GGUF), no complete run yet | the five | any platform |
+| `classifier-mlx-qwen-7b-4bit` | classifier | `qwen2.5-coder-7b-instruct-mlx` | the five | Apple Silicon |
+| `classifier-mlx-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (4-bit MLX) | the five | Apple Silicon |
+| `classifier-gguf-qwen-7b` | classifier | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | the five | any platform |
+| `classifier-gguf-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (Q4_K_M GGUF) | the five | any platform |
 
 **Runs on.** MLX builds run on Apple Silicon only; GGUF builds run on any platform LM Studio runs on. An id can resolve
 to a different build on another machine: `qwen2.5-coder-7b-instruct` has been an 8-bit MLX build on the Mac and is a
@@ -131,14 +130,14 @@ config can test different builds on the two machines. The same goes for two conf
 `reasoning-gguf-seed-coder-8b` and `reasoning-mlx-seed-coder-8b` name one id, `seed-coder-8b-instruct`, so on a Mac
 that has only the 6-bit MLX build, the GGUF config runs that build too, and its result is not a GGUF result.
 `verifier-gguf-seed-coder-8b` and `verifier-mlx-seed-coder-8b` share `seed-coder-8b-reasoning` the same way, the GGUF
-and MLX Granite configs share `granite-3.3-8b-instruct`, and the GGUF and MLX pipelines share
-`deepseek-r1-distill-qwen-7b`. Check with `lms ls --json` before recording one. `prompts/README.md` maps the builds the live tests run to their
+and MLX Granite configs share `granite-3.3-8b-instruct`, and the GGUF pipelines share
+`deepseek-r1-distill-qwen-7b` with every MLX pipeline but `pipeline-mlx-all-01`. Check with `lms ls --json` before recording one. `prompts/README.md` maps the builds the live tests run to their
 source and quant. The models for each role are in `../README.md` ("Recommended models").
 
 On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only` shows all three models of `pipeline-gguf-all-01` fitting in the detected 29.84 GiB budget
 (estimates: 9.74 GiB for the calling model, 5.33 GiB for each Qwen-based model and 6.40 GiB for Granite).
 
-**Every pipeline config and `verifier-mlx-deepseek-7b` use the same verifier id**, so it means whichever build of that
+**Every pipeline config but `pipeline-mlx-all-01`, and `verifier-mlx-deepseek-7b`, use the same verifier id**, so it means whichever build of that
 model is installed. LM Studio
 lists it without a suffix such as `@4bit` when only one build is there; with a second one, change the id to what `lms ls`
 shows.
@@ -149,14 +148,14 @@ A config with no reasoning stage tests that reviewer type's code. Its sessions s
 ones a model raised:
 
 ```
-findings/verifier/<change>.json     what a verifier run is given: the branch's bugs and decoys, and one wrong quote
-findings/classifier/<change>.json   what a classifier run is given: clear matches, style-only, no match, several matches
+findings/verifier/<change>.json     what a verifier run is given: known defects, wrong claims, and one wrong quote
+findings/classifier/<change>.json   what a classifier run is given: known defects and style remarks
 findings/expected.json              which findings grounding must drop (read here; never given to a container)
 ```
 
 Each is a findings file in the review tool's own format. **Nothing in one says which finding is right:** every finding has
-the class `uncategorized` and the reviewer `fixture`, and a classifier file calls every one `unchecked`. A change with no
-bug or decoy (`change-5`) has no file. A config with both a verifier and a classifier stage starts from the verifier's
+the class `uncategorized` and the reviewer `fixture`, and a classifier file calls every one `unchecked`. Most
+changes have no file. A config with both a verifier and a classifier stage starts from the verifier's
 files.
 
 Such a run passes or fails on the **code**, whatever the model answers. The report lists each check; a failed one makes
@@ -175,9 +174,9 @@ A verifier run lists what stands after verification, and a classifier run lists 
 
 A reasoning reviewer's `replyFormat` is `lines` or `json`, and some models do better with one than the other. To compare
 them, run a reasoning config once with each: copy it, change `replyFormat`, and run the copy by its path (a `promptFile`
-is relative to the config's folder). The report's `Readable` column says how many replies could be read.
+is relative to the config's folder, and it says how to reply, so one written for `lines` cannot be used with `json`). The report's `Readable` column says how many replies could be read.
 
-## The report and the answer key
+## The report and the change set
 
 **The report** is `report.json` and `report.md` in `logs/<date-time>-<config>/`, beside the findings of every session.
 That folder is outside everything a container can see, and Git ignores it. It is written for every run that got as far
@@ -192,30 +191,32 @@ passed keeps none.
 
 The report lists every finding of every review, whole: the file, lines and claim; what the verifiers made of it; and, when a
 classifier ran, the rubric entry, level and average probability it got. It counts the findings raised, before and after
-verification, and the ones on the clean change (`change-5`), which has no defect. **Nothing in it says a finding found a
-seeded bug**: a finding's lines say where a model looked, not what it claimed. What was not counted is "not counted", never
+verification, and the ones on clean changes, which have no known defect. **Nothing in it says a finding found a known
+defect**: a finding's lines say where a model looked, not what it claimed. The judge says that. What was not counted is "not counted", never
 zero, and a count from a stage that lost a reviewer is marked partial.
 
-[`answer_key.json`](answer_key.json) holds each change's bugs and decoys (file and claim), and which change is the clean control. A full pipeline run's config
-(`pipeline-*-all-01`) holds a rubric with one entry for each bug (level `high`) and decoy (level `low`), taken from the key.
-Only a classifier session is given the rubric; reasoning and verifier sessions get an empty one, since its entries describe the seeded bugs.
-The table of the branch is in [../README.md](../README.md). The key file is never on the branch and never mounted
-in a container: the Pi driver mounts `libs/` and `mcpservers/` of this checkout, the harness database folder and what it
-copies for the session, and nothing else. Its claim texts do reach the classifier sessions, through the rubric above.
+[`change_set.json`](change_set.json) holds the changes: the repository and commit of each, its known defects (what was wrong,
+the commit that fixed it, its message and the lines it changed), and which changes are clean. [The change
+set](../README.md#the-change-set) lists them and says how to add one. A full pipeline run's config (`pipeline-*-all-01`) holds a
+rubric with one `high` entry for each known defect, taken from the list. Only a classifier session is given the rubric; reasoning
+and verifier sessions get an empty one, since its entries describe the defects. The list is never mounted in a container: the Pi
+driver mounts `libs/` and `mcpservers/` of this checkout, the harness database folder and what it copies for the session, and
+nothing else.
 
 **Baselines.** None ships. A `<config name>.baselines.json` beside a config is compared with a run's totals, and a missed
-bar is reported without changing the exit code. This one is for a config that reviews `change-5` only:
+bar is reported without changing the exit code. This one is for a config that reviews `change-06` only:
 
 ```json
 {"measured": "2026-11-08", "model": "some-model", "runType": "live",
- "metadata": {"tags": [{"tagId": "change-5", "clean": true, "bugs": [], "decoys": []}]},
+ "metadata": {"changes": [{"id": "change-06", "repository": "https://github.com/psf/requests", "licence": "Apache-2.0",
+                           "commit": "02618c8df5071d608a8c8341e4a44e26f58215d5", "clean": true, "defects": []}]},
  "expect": {"max_clean_false_positives": 0}}
 ```
 
-`metadata.tags` is what the bars were counted on: a copy of `answer_key.json`'s entries for the changes the config
+`metadata.changes` is what the bars were counted on: a copy of `change_set.json`'s entries for the changes the config
 reviews, with every field the same. The bars are compared only when the file is `live` with a measured date and bars, was
-counted on the same changes with the same bugs and decoys, and the run is complete; otherwise the report says why not.
-`max_clean_false_positives` is also compared only when the config reviews a clean change (`change-5`): with none, its count is
+counted on the same changes with the same commits and defects, and the run is complete; otherwise the report says why not.
+`max_clean_false_positives` is also compared only when the config reviews a clean change: with none, its count is
 always 0 and the bar would pass without testing anything.
 
 | `expect` key | Meaning (per run, on what stands after verification when a verifier ran) |
@@ -228,6 +229,6 @@ Each session writes its own record into one database, `logs/db/codebase-reviewer
 separate from the real one under `~/.claude`). The report says whether every session's record is there. See
 [../pi/README.md](../pi/README.md).
 
-The unit tests of all this are in `tests/test_harness_orchestrator_*.py` and, for the answer key, `tests/test_harness_live_scoring.py`
+The unit tests of all this are in `tests/test_harness_orchestrator_*.py` and, for the change set, `tests/test_harness_change_set.py`
 (`.venv/bin/python -m unittest discover -s tests`);
 they need no LM Studio, Docker or network.

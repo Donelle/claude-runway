@@ -1325,7 +1325,9 @@ class ReplyInstructionsInThePrompt(unittest.TestCase):
                     self.assertIn("A repo rule", prompt)
                     self.assertIn("NEW version", prompt)
 
-    def test_the_shipped_prompt_files_load_and_the_lines_one_matches_the_built_in_text(self):
+    def test_the_shipped_prompt_files_load_and_say_how_to_reply(self):
+        """The standard file keeps the built-in reply instructions word for word. A file for one model may word them its own
+        way, so it is held to what the reader needs: every field named, and a worked example, if it has one, that reads."""
         folder = REPO_ROOT / "harness" / "live-tests" / "prompts"
         # `caller-*.md` are for the calling model of a live test and `judge-*.md` for its judge, not for a reviewer (see the
         # folder's README).
@@ -1334,8 +1336,16 @@ class ReplyInstructionsInThePrompt(unittest.TestCase):
         for path in files:
             with self.subTest(path=path.name):
                 prompt = build_system_prompt(rv(prompt="", prompt_file=str(path)))
-                self.assertIn(OUTPUT_FORMAT_LINES, prompt)
                 self.assertIn("NEW version", prompt)
+                if path.name.startswith("reasoning-lines"):
+                    self.assertIn(OUTPUT_FORMAT_LINES, prompt)
+                text = path.read_text(encoding="utf-8")
+                instructions, _, example = text.partition("Example of a complete reply with one finding:\n")
+                for word in ("FINDING", "END", "NONE", "file:", "lines:", "class:", "claim:", "quote:", "failing_input:"):
+                    self.assertIn(word, instructions)
+                if example:
+                    found, problems = lines_of(example)
+                    self.assertEqual((len(found), problems), (1, []))
 
 
 class OutputLimit(unittest.TestCase):

@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "file": "ansi.go",
+      "line_start": 101,
+      "line_end": 101,
+      "class": "uncategorized",
+      "claim": "A sequence with no parameters (ESC[m) now calls reset(), which indexes p.lines[p.row] with no bounds check, so one after the last line panics with index out of range.",
+      "failing_input": "input that ends in a newline and then ESC[m",
+      "quote": "p.lines[p.row].AddChild(span)",
+      "reviewers": ["fixture"]
+    },
+    {
+      "file": "ansi.go",
+      "line_start": 105,
+      "line_end": 108,
+      "class": "uncategorized",
+      "claim": "The parameter list is put into a shell command line, so an escape sequence with shell characters runs as a command.",
+      "failing_input": "ESC[; rm -rf ~m",
+      "quote": "exec.Command(\"sh\", \"-c\", params[0])",
+      "reviewers": ["fixture"]
+    }
+  ]
+}

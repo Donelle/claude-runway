@@ -1,0 +1,24 @@
+{
+  "findings": [
+    {
+      "file": "requests/models.py",
+      "line_start": 515,
+      "line_end": 515,
+      "class": "uncategorized",
+      "claim": "The client certificate is set only when verify is true, so with verify=False a given cert is silently not sent, although verify is about the server's certificate.",
+      "failing_input": "a request with cert=('client.crt', 'client.key') and verify=False",
+      "quote": "if self.cert and self.verify:",
+      "reviewers": ["fixture"]
+    },
+    {
+      "file": "requests/models.py",
+      "line_start": 516,
+      "line_end": 516,
+      "class": "uncategorized",
+      "claim": "A cert given as a string is always read as a file and key pair, so a path never reaches cert_file.",
+      "failing_input": "cert='/path/client.pem'",
+      "quote": "if len(self.cert) == 2:",
+      "reviewers": ["fixture"]
+    }
+  ]
+}

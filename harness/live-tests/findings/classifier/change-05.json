@@ -1,0 +1,26 @@
+{
+  "findings": [
+    {
+      "file": "ansi.go",
+      "line_start": 101,
+      "line_end": 101,
+      "class": "uncategorized",
+      "claim": "A sequence with no parameters (ESC[m) now calls reset(), which indexes p.lines[p.row] with no bounds check, so one after the last line panics with index out of range.",
+      "failing_input": "input that ends in a newline and then ESC[m",
+      "quote": "p.lines[p.row].AddChild(span)",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    },
+    {
+      "file": "ansi.go",
+      "line_start": 106,
+      "line_end": 106,
+      "class": "uncategorized",
+      "claim": "The comment does not start with a capital letter.",
+      "failing_input": "",
+      "quote": "// zero params means reset",
+      "reviewers": ["fixture"],
+      "verification": "unchecked"
+    }
+  ]
+}

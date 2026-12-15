@@ -3,15 +3,15 @@
 A config is a reviewers file (`reviewers`, `rubric`) with the keys the server would refuse: `stages`, which of the review's
 stages to run (left out: every stage an active reviewer has), and `testing`:
 
-    "testing": {"changes": ["change-6"], "runs": 1, "callerModel": "<model id>", "maxRunning": 1,
+    "testing": {"changes": ["change-02"], "runs": 1, "callerModel": "<model id>", "maxRunning": 1,
                 "callerPromptFile": "../prompts/<file>.md",
                 "judge": {"model": "<model id>", "contextLength": 8192, "promptFile": "../prompts/<file>.md"}}
 
-`callerModel`, the model Pi calls the review tool with, is required. The rest default to every change in the answer key,
+`callerModel`, the model Pi calls the review tool with, is required. The rest default to every change in the change list,
 1 run, 1 session at a time and the driver's own prompt. The memory budget belongs to the machine, so it is not a setting
 here. `callerPromptFile`, relative to the config's folder, is what the calling model is told instead of that prompt; it
 must hold `{type}` and `{params}`, which are filled in for each session. `judge` is the model that judges a finished
-full-pipeline run (`orchestrate.py judge`, `orchestrator_judge.py`) and how: `model`, the `contextLength` it is loaded with
+run that has a reasoning stage (`orchestrate.py judge`, `orchestrator_judge.py`) and how: `model`, the `contextLength` it is loaded with
 and `promptFile`, in the same way as `callerPromptFile` but with no placeholders, the prompt it is given. These three are
 required when `judge` is there. The most tokens one reply may take is worked out for each request from the context, as the
 reviewers' is (`reasoning_reviewer_lib.output_limit_for`): a model that thinks before it answers (the common case) spends
@@ -51,7 +51,7 @@ for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi",
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-import live_scoring_lib as scoring  # noqa: E402
+import change_set_lib as changesets  # noqa: E402
 # The three below are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_pipeline as pipeline  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -201,7 +201,7 @@ def _changes(testing: dict, known: tuple, problems: list) -> tuple:
         return ()
     unknown = [item for item in dict.fromkeys(value) if item not in known]
     if unknown:
-        problems.append(f"testing.changes: unknown change(s) {', '.join(map(repr, unknown))}; the answer key has "
+        problems.append(f"testing.changes: unknown change(s) {', '.join(map(repr, unknown))}; the change list has "
                         f"{', '.join(known)}")
     if len(set(value)) != len(value):
         problems.append("testing.changes names a change more than once")
@@ -286,7 +286,7 @@ def _prompt_file(section: object, folder: Path, problems: list, key: str, placeh
                  prefix: str = "testing") -> tuple:
     """`(<prefix>.<key> as written, its text)`, both "" when there is none or it cannot be used. `section` is the object
     that holds the key. The file is held to the same rule on where it may be as a reviewer's `promptFile`: it must not hand a
-    model the answer key. `placeholders` are words the text must hold, which are filled in for each session."""
+    model the change list. `placeholders` are words the text must hold, which are filled in for each session."""
     if not isinstance(section, dict) or key not in section:
         return "", ""
     written = section[key]
@@ -389,7 +389,7 @@ def _must_drop(folder: Path, supplied: Mapping, problems: list) -> dict:
     return wanted
 
 
-def load(path: Path, *, answer_key: Optional[Path] = None, findings_dir: Optional[Path] = None,
+def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Optional[Path] = None,
          runs: Optional[int] = None) -> LiveTest:
     """The live test of the config at `path`. Raises NotRunnable with every reason that can be found. `runs`, when
     given, replaces the config's `testing.runs`."""
@@ -401,8 +401,8 @@ def load(path: Path, *, answer_key: Optional[Path] = None, findings_dir: Optiona
         # The driver's loader drops what it does not know without a word, so a misspelt key would just be ignored.
         problems.append(f"invalid: unknown key(s) {', '.join(map(repr, unknown))} (allowed: {', '.join(CONFIG_KEYS)})")
     try:
-        known = tuple(tag.tag_id for tag in scoring.load_answer_key(answer_key))
-    except scoring.LiveMetadataError as exc:
+        known = tuple(change.change_id for change in changesets.load_change_set(change_list))
+    except changesets.ChangeSetError as exc:
         raise NotRunnable([*problems, str(exc)]) from exc
     changes, config_runs, caller, max_running = _testing(data, known, problems)
     runs = config_runs if runs is None else runs
@@ -430,7 +430,7 @@ def load(path: Path, *, answer_key: Optional[Path] = None, findings_dir: Optiona
         folder = Path(findings_dir) if findings_dir is not None else FINDINGS
         testing = data.get("testing")
         if not isinstance(testing, dict) or "changes" not in testing:
-            # `isfile` and not a listing: only changes of the answer key can be reviewed.
+            # `isfile` and not a listing: only changes of the change list can be reviewed.
             changes = tuple(change for change in known if os.path.isfile(folder / stages[0] / f"{change}.json"))
             if not changes:
                 problems.append(f"no reasoning stage, and there are no fixed findings for a {stages[0]} run in "

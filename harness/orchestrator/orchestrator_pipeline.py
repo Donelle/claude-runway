@@ -15,7 +15,7 @@ HOW A CALLER USES IT:
 
 `run_session(request, stop)` runs ONE session and returns the Pi driver's `RunResult` (used by its shape). The caller
 binds what this module is not told: which change a review is of, the calling model, the time limits. So nothing here
-knows about tests, branches or the answer key. The caller also closes the model driver, which unloads what it loaded.
+knows about tests or the change list. The caller also closes the model driver, which unloads what it loaded.
 
 WHAT IT HOLDS TO:
   * One thread, the caller's, calls the model driver, and only while no session is running, since a call may unload a
@@ -71,7 +71,7 @@ class PipelineError(Exception):
 
 @dataclass(frozen=True)
 class Review:
-    """One review. `key` names its folder under the findings folder (`change-6/run-1`); `review_id` is what each of its
+    """One review. `key` names its folder under the findings folder (`change-02/run-1`); `review_id` is what each of its
     sessions records, and what each results file must carry ("" for none)."""
 
     key: str
@@ -294,7 +294,7 @@ class _Pipeline:
                 # typed for this stage alone: a reviewer of several types would otherwise be an active classifier in its
                 # verifier session, which the review tool refuses when the rubric is empty.
                 entry = {**copy.deepcopy(written[name]), "type": [stage.role], "loadOnDemand": False}
-                # Only a classifier session is given the rubric: its entries describe the seeded bugs, so a reasoning or
+                # Only a classifier session is given the rubric: its entries describe the known defects, so a reasoning or
                 # verifier session must not hold them. The review tool accepts an empty rubric until a classifier is active.
                 rubric = copy.deepcopy(doc.get("rubric", [])) if stage.role == "classifier" else []
                 session_file = {"rubric": rubric, "reviewers": [entry]}

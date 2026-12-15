@@ -1,0 +1,34 @@
+{
+  "findings": [
+    {
+      "file": "mongo_connector/doc_managers/doc_manager_base.py",
+      "line_start": 46,
+      "line_end": 50,
+      "class": "uncategorized",
+      "claim": "The list is extended only when its length is below the index, so an index equal to the length raises IndexError, and extending to index + 1 before appending puts the new sub-document one place too far.",
+      "failing_input": "$set of \"a.2.b\" on a document whose a holds 2 elements",
+      "quote": "if create and len(looking_at) < index:",
+      "reviewers": ["fixture"]
+    },
+    {
+      "file": "mongo_connector/doc_managers/doc_manager_base.py",
+      "line_start": 70,
+      "line_end": 70,
+      "class": "uncategorized",
+      "claim": "len(where) is taken before the path is checked, so when the path leads to None it raises TypeError instead of the intended error.",
+      "failing_input": "$set of \"a.b.c\" on a document where a.b is None",
+      "quote": "wl = len(where)",
+      "reviewers": ["fixture"]
+    },
+    {
+      "file": "mongo_connector/doc_managers/doc_manager_base.py",
+      "line_start": 53,
+      "line_end": 53,
+      "class": "uncategorized",
+      "claim": "A path that leads into a number is ignored, so the update is lost with no error.",
+      "failing_input": "$set of \"a.b.c\" on a document where a.b is 3",
+      "quote": "raise ValueError",
+      "reviewers": ["fixture"]
+    }
+  ]
+}
