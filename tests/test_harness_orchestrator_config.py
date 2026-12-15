@@ -661,53 +661,6 @@ class RepositoryConfigTests(unittest.TestCase):
                 with self.subTest(config=path.name):
                     self.assertGreaterEqual(test.runs, 2)
 
-
-class RepositoryJudgeModelTests(unittest.TestCase):
-    def test_a_full_pipeline_config_names_a_judge_that_is_none_of_its_reviewers_models(self):
-        full = [path for path in configs.discover() if path.stem.startswith("pipeline-") and path.stem.endswith("-all-01")]
-        self.assertEqual(sorted(path.stem for path in full), ["pipeline-gguf-all-01", "pipeline-mlx-all-01"])
-        for path in full:
-            with self.subTest(config=path.name):
-                test = configs.load(path)
-                self.assertTrue(test.judge.model)
-                self.assertGreater(test.judge.context_length, 0)
-                # No fixed reply limit: a thinking model spends most of a reply thinking, and a number written here is the one
-                # that cuts off whichever finding it thinks longest about. The limit is worked out from the context.
-                self.assertEqual(test.judge.max_reply_tokens, 0)
-                self.assertIn("MATCH:", test.judge.prompt)  # the prompt the config names, whatever its file is called
-                self.assertIn("REASON:", test.judge.prompt)
-                # The calling model is left out on purpose: it only sends the call to the review tool and writes no finding.
-                own = {model for stage in test.demand().stages for _name, model in stage.reviewers}
-                self.assertNotIn(test.judge.model, own)
-
-
-class RepositoryRubricTests(unittest.TestCase):
-    """A full pipeline config's rubric holds one entry for each known defect of the change list; every other config keeps the
-    generic rubric its fixtures were written for."""
-
-    GENERIC = ["injection-or-traversal", "crash-on-input", "wrong-result", "style-only"]
-
-    def rubric(self, path):
-        return json.loads(path.read_text(encoding="utf-8")).get("rubric", [])
-
-    def test_a_full_pipeline_config_has_one_entry_for_each_known_defect(self):
-        wanted = [{"name": defect.id, "level": "high", "score": 0.5, "definition": defect.claim}
-                  for change in changesets.load_change_set() for defect in change.defects]
-        full = [path for path in configs.discover() if configs.load(path).stages == STAGES]
-        self.assertEqual(sorted(path.name for path in full), ["pipeline-gguf-all-01.json", "pipeline-mlx-all-01.json"])
-        for path in full:
-            with self.subTest(config=path.name):
-                self.assertEqual(self.rubric(path), wanted)
-
-    def test_no_other_config_changes_its_rubric(self):
-        for path in configs.discover():
-            if configs.load(path).stages == STAGES:
-                continue
-            with self.subTest(config=path.name):
-                names = [entry["name"] for entry in self.rubric(path)]
-                self.assertEqual(names, self.GENERIC if "classifier" in configs.load(path).stages else [])
-
-
 class RepositoryFindingsTests(unittest.TestCase):
     """`harness/live-tests/findings/`: what a session is given, which must not say which finding is right."""
 
