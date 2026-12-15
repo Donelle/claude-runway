@@ -456,7 +456,7 @@ def combine(decisions: Sequence[Decision]) -> str:
 # Running the verifiers
 # ---------------------------------------------------------------------------
 
-# `openai_lib.complete`'s shape: (client, model, system, content, max_tokens=...).
+# `openai_lib.complete`'s shape: (client, model, system, content, max_tokens=..., temperature=...).
 CompleteFn = Callable[..., Optional[str]]
 
 

@@ -1087,7 +1087,7 @@ def collect_findings(findings: Iterable[Finding]) -> list:
 # Running the reviewers
 # ---------------------------------------------------------------------------
 
-# `openai_lib.complete`'s shape: (client, model, system, content, max_tokens=...).
+# `openai_lib.complete`'s shape: (client, model, system, content, max_tokens=..., temperature=...).
 CompleteFn = Callable[..., Optional[str]]
 
 
