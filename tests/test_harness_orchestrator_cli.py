@@ -338,6 +338,32 @@ class CompleteRunTests(Base):
         self.assertIsNone(self.report()["run"]["caller_prompt"])
         self.assertNotIn("Caller prompt:", self.markdown())
 
+    def test_a_configs_caller_temperature_reaches_each_session_and_the_report_names_it(self):
+        self.config("warm", {"caller": {"model": "gemma", "temperature": 0.4}})
+        self.assertEqual(self.run_config("warm"), 0, self.text())
+        self.assertEqual({spec.caller_temperature for spec in self.sessions.specs}, {0.4})
+        self.assertEqual(self.report()["run"]["caller_temperature"], 0.4)
+        self.assertIn("Calling model: gemma (temperature 0.4).", self.markdown())
+
+    def test_without_a_caller_temperature_none_is_passed_and_the_report_says_default(self):
+        self.assertEqual(self.run_config(), 0, self.text())
+        self.assertEqual({spec.caller_temperature for spec in self.sessions.specs}, {None})
+        self.assertIsNone(self.report()["run"]["caller_temperature"])
+        self.assertIn("Calling model: gemma (temperature default).", self.markdown())
+
+    def test_the_report_names_the_temperature_of_each_reviewer(self):
+        path = self.config("mixed")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        warm = data["reviewers"][0]
+        warm["temperature"] = 0.7
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.run_config("mixed"), 0, self.text())
+        rows = self.report()["reviewers"]
+        self.assertEqual({row["reviewer"]: row["temperature"] for row in rows},
+                         {entry["name"]: entry.get("temperature", 0) for entry in data["reviewers"]})
+        cells = [line.split("|")[4].strip() for line in self.markdown().splitlines() if f"| {warm['name']} |" in line]
+        self.assertEqual(cells, ["0.7"])
+
     def test_several_changes_and_runs_with_a_budget_that_does_not_hold_every_model(self):
         self.config("three", {"changes": ["change-02", "change-06"], "runs": 2})
         self.sessions.findings["general"] = []
@@ -897,10 +923,12 @@ class JudgeCommandTests(Base):
         self.lm.sizes["judge"] = fake.gib(6)
         self.asked: list = []
         self.limits: list = []  # `(context length, max reply tokens or 0)` each asker was made with
+        self.temperatures: list = []  # the temperature each asker was made with
         self.replies: dict = {}  # a claim's words -> the reply; anything else is "none"
 
-    def asker(self, url, model, timeout, context_length, max_reply_tokens):
+    def asker(self, url, model, timeout, context_length, max_reply_tokens, temperature):
         self.limits.append((context_length, max_reply_tokens))
+        self.temperatures.append(temperature)
 
         def ask(system, content):
             self.asked.append((model, timeout, content))
@@ -1003,7 +1031,7 @@ class JudgeCommandTests(Base):
     def test_the_model_is_given_the_prompt_file_as_its_system_text_and_the_result_names_the_file(self):
         systems: list = []
 
-        def asker(url, model, timeout, context_length, max_reply_tokens):
+        def asker(url, model, timeout, context_length, max_reply_tokens, temperature):
             return lambda system, content: systems.append(system) or "MATCH: none\nREASON: x"
         folder = self.full_run(prompt="Reply with MATCH and REASON.\n")
         self.assertEqual(self.run_command("judge", str(folder), judge_asker=asker), 0, self.text())
@@ -1020,6 +1048,27 @@ class JudgeCommandTests(Base):
                 self.assertIn("no judge settings", self.text())
                 self.assertNotIn(("load", "judge", CONTEXT), self.lm.history)
                 self.assertFalse((folder / "judge.json").exists())
+
+    def test_the_judge_is_asked_at_its_configs_temperature_and_the_result_names_it(self):
+        folder = self.full_run(temperature=0.5)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.temperatures, [0.5])
+        self.assertEqual(self.judged(folder)["temperature"], 0.5)
+        self.assertIn("at temperature 0.5 with the prompt", (folder / "judge.md").read_text(encoding="utf-8"))
+
+    def test_a_judge_with_no_temperature_is_asked_at_0(self):
+        folder = self.full_run()
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.temperatures, [0])
+        self.assertEqual(self.judged(folder)["temperature"], 0)
+
+    def test_the_judges_request_carries_its_temperature(self):
+        import openai_lib
+        done = mock.Mock(return_value="MATCH: none\nREASON: x")
+        with mock.patch.object(openai_lib, "complete", done), mock.patch.object(openai_lib, "take_cut_off", return_value=None):
+            orchestrate.make_judge_ask("http://x", "judge", 5, 8192)("s", "c")
+            orchestrate.make_judge_ask("http://x", "judge", 5, 8192, temperature=0.5)("s", "c")
+        self.assertEqual([call.kwargs["temperature"] for call in done.call_args_list], [0, 0.5])
 
     def test_each_configs_own_numbers_are_used(self):
         folder = self.full_run(contextLength=3000, maxReplyTokens=REPLY_TOKENS)
@@ -1162,7 +1211,7 @@ class JudgeCommandTests(Base):
     def test_ctrl_c_during_the_step_stops_it_and_unloads_the_model(self):
         folder = self.full_run()
 
-        def interrupted(url, model, timeout, context_length, max_reply_tokens):
+        def interrupted(url, model, timeout, context_length, max_reply_tokens, temperature):
             def ask(system, content):
                 raise KeyboardInterrupt
             return ask
@@ -1177,7 +1226,7 @@ class JudgeCommandTests(Base):
         seen: list = []
         asked: list = []
 
-        def stopping(url, model, timeout, context_length, max_reply_tokens):
+        def stopping(url, model, timeout, context_length, max_reply_tokens, temperature):
             def ask(system, content):
                 asked.append(content)
                 seen.append(lock.active())

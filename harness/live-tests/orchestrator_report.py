@@ -552,6 +552,9 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
     after = totals(chosen, [(item["change"], item["scores"]["after"]) for item in listed], test.runs) \
         if verifying else None
     sessions, unreadable = read_sessions(folder)
+    temperatures = test.temperatures()
+    reviewers = [{**row, "temperature": temperatures[(row["stage"], row["reviewer"])]}
+                 for row in reviewer_table(demand, sessions, run.outcome)]
     checks = code_checks(test, run.status, listed)
     status, exit_code = run.status, run.exit_code
     if status == control.COMPLETE and any(check["passed"] is False for check in checks):
@@ -562,6 +565,8 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
             "exit_code": exit_code, "started": started, "ended": ended, "seconds": round(ended - started, 1),
             "stages": list(test.stages), "changes": list(test.changes), "runs": test.runs, "caller": test.caller,
             "max_running": test.max_running,
+            # None when the config sets none: no temperature is sent, and the harness does not know LM Studio's own.
+            "caller_temperature": test.caller_temperature,
             # None for the driver's own prompt. The hash tells two wordings of one file apart.
             "caller_prompt": {"file": test.caller_prompt_file,
                               "sha256": hashlib.sha256(test.caller_prompt.encode("utf-8")).hexdigest()}
@@ -574,7 +579,7 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
         "totals": {"before": before, "after": after},
         "baselines": compare_baselines(test.path, status, chosen, before, after),
         "reviews": listed,
-        "reviewers": reviewer_table(demand, sessions, run.outcome),
+        "reviewers": reviewers,
         "sessions": sessions,
         "models": _model_data(inventory, preview[0], preview[1], folder, run),
         "database": {
@@ -702,11 +707,16 @@ def _prompt_text(prompt: Optional[dict]) -> str:
     return f" Caller prompt: {one_line(prompt['file'])} (sha256 {prompt['sha256'][:12]})."
 
 
+def _temperature_text(value: Optional[float]) -> str:
+    return "default" if value is None else f"{value:g}"
+
+
 def render(report: dict) -> str:
     run, counts, found = report["run"], report["counts"], report["totals"]
     lines = [f"# Harness run: {one_line(run['config'])}", "",
              f"**{run['status']}** (exit {run['exit_code']}) in {run['seconds']:g} s. Stages: {', '.join(run['stages'])}. "
-             f"Calling model: {one_line(run['caller'])}.{_prompt_text(run['caller_prompt'])} {counts['reviews']} review(s): "
+             f"Calling model: {one_line(run['caller'])} (temperature {_temperature_text(run['caller_temperature'])})."
+             f"{_prompt_text(run['caller_prompt'])} {counts['reviews']} review(s): "
              f"{', '.join(run['changes'])}, {run['runs']} run(s) each.", "",
              # Said before any problem: an error is listed under a reviewer whichever of the two models caused it.
              f"Every session runs on the calling model ({one_line(run['caller'])}), which calls the review tool. The tool "
@@ -746,11 +756,12 @@ def render(report: dict) -> str:
             if stage["error"]:
                 lines.append(f"  - error: {one_line(stage['error'], 600)}")
         lines += ["", _count_line(result, fixed), "", *_feedback_lines(result, fixed)]
-    lines += ["", "## Reviewers", "| Stage | Reviewer | Reviewer model | Sessions | Usable | Failed | Requests | Replies | Readable | Seconds |",
-              "|---|---|---|---|---|---|---|---|---|---|"]
+    lines += ["", "## Reviewers",
+              "| Stage | Reviewer | Reviewer model | Temperature | Sessions | Usable | Failed | Requests | Replies | Readable | Seconds |",
+              "|---|---|---|---|---|---|---|---|---|---|---|"]
     for row in report["reviewers"]:
-        cells = [row[key] for key in ("stage", "reviewer", "model", "sessions", "usable", "failed", "requests",
-                                      "replies", "readable", "seconds")]
+        cells = [row["stage"], row["reviewer"], row["model"], _temperature_text(row["temperature"]),
+                 *(row[key] for key in ("sessions", "usable", "failed", "requests", "replies", "readable", "seconds"))]
         lines.append("| " + " | ".join(one_line(cell).replace("|", "\\|") for cell in cells) + " |")
     unsaved = [f"{one_line(row['stage'])} {one_line(row['reviewer'])}: {row['unsaved']}"
                for row in report["reviewers"] if row["unsaved"]]

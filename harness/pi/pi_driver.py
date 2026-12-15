@@ -651,15 +651,20 @@ def models_in(reviewers: dict, review_type: Optional[str] = None) -> list:
                               if r.get("active", True) and (review_type is None or review_type in r["type"])))
 
 
-def models_file(model: str, context_length: int, lmstudio_url: str) -> dict:
-    """Pi's models.json: LM Studio as an OpenAI-compatible endpoint. The key is a placeholder; LM Studio ignores it."""
+def models_file(model: str, context_length: int, lmstudio_url: str, temperature: Optional[float] = None) -> dict:
+    """Pi's models.json: LM Studio as an OpenAI-compatible endpoint. The key is a placeholder; LM Studio ignores it.
+    `temperature`, when given, goes in `samplingParams`, which Pi merges into every request body of such an endpoint;
+    with none, no temperature is sent."""
+    entry: dict = {"id": model, "contextWindow": context_length}
+    if temperature is not None:
+        entry["samplingParams"] = {"temperature": temperature}
     return {
         "providers": {
             PROVIDER: {
                 "baseUrl": lmstudio_url,
                 "api": "openai-completions",
                 "apiKey": "lm-studio",
-                "models": [{"id": model, "contextWindow": context_length}],
+                "models": [entry],
             }
         }
     }
@@ -1174,7 +1179,8 @@ def copy_findings_file(source: Path, review_type: str, folder: Path) -> None:
 
 def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model: str, reviewers: dict, context_length: int, lmstudio_url: str,
                     mcp_timeout: Optional[int] = None, lmstudio_timeout: Optional[int] = None, *, review_type: str = "reasoning",
-                    findings_file: Optional[Path] = None, review_id: str = "") -> Mounts:
+                    findings_file: Optional[Path] = None, review_id: str = "",
+                  caller_temperature: Optional[float] = None) -> Mounts:
     """Fills `scratch` with everything the container mounts and returns the Mounts. Raises SessionError (ChangeRepoError for
     the repository). The one mount that is not in `scratch` or this checkout's code is the harness database folder, which is
     only named here: `ensure_harness_db` creates it, just before a container starts."""
@@ -1191,7 +1197,8 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
     if not has_active(in_container, review_type):
         raise SessionError(f"the session's reviewers have no active {review_type} reviewer")
     (config / "reviewers.json").write_text(json.dumps(in_container, indent=2), encoding="utf-8")
-    (agent / "models.json").write_text(json.dumps(models_file(model, context_length, lmstudio_url), indent=2), encoding="utf-8")
+    (agent / "models.json").write_text(
+        json.dumps(models_file(model, context_length, lmstudio_url, caller_temperature), indent=2), encoding="utf-8")
     (agent / "mcp.json").write_text(
         json.dumps(mcp_file(lmstudio_url, mcp_timeout, lmstudio_timeout, review_id), indent=2), encoding="utf-8")
     findings = None
@@ -1281,6 +1288,7 @@ class SessionSpec:
     findings_file: Optional[Path] = None  # required for a verifier or classifier session, refused for a reasoning one
     review_id: str = ""  # groups the run records of one review; stored by the review tool itself
     context_length: int = DEFAULT_CONTEXT_LENGTH  # Pi's own model entry; the reviewers carry theirs
+    caller_temperature: Optional[float] = None  # Pi's own model entry too; None sends no temperature
     prompt: Optional[str] = None  # None is `default_prompt(review_type)`; the call check applies to any prompt
     max_turns: int = DEFAULT_MAX_TURNS
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
@@ -1338,7 +1346,8 @@ def prepared_session(spec: SessionSpec):
             scratch, cache, change, spec.model, spec.reviewers, spec.context_length, spec.lmstudio_url,
             spec.timeout if spec.mcp_timeout is None else spec.mcp_timeout,
             spec.timeout if spec.lmstudio_timeout is None else spec.lmstudio_timeout,
-            review_type=spec.review_type, findings_file=spec.findings_file, review_id=spec.review_id)
+            review_type=spec.review_type, findings_file=spec.findings_file, review_id=spec.review_id,
+            caller_temperature=spec.caller_temperature)
         problems = unsafe_mounts(mounts, Path.home(), REPO_ROOT)
         if problems:
             raise SessionError("refusing to start, a mount would expose the host:\n  " + "\n  ".join(problems))

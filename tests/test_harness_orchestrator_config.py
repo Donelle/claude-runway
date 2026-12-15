@@ -291,8 +291,38 @@ class NotRunnableTests(Base):
         for node in ("gemma", None, ["gemma"]):
             with self.subTest(node=node):
                 self.assert_one_problem(a_config({"caller": node}), "testing.caller must be an object")
-        self.assert_one_problem(a_config({"caller": {"model": "gemma", "temperature": 0}}), "testing.caller",
-                                "unknown key", "temperature")
+        self.assert_one_problem(a_config({"caller": {"model": "gemma", "topP": 1}}), "testing.caller",
+                                "unknown key", "topP")
+
+    def test_a_temperature_that_is_not_a_number_of_0_or_more_is_refused_naming_its_key(self):
+        self.write("x\n", "j.md")
+        for bad in (-0.1, -1, "0.2", True, None, float("nan"), float("inf")):
+            with self.subTest(value=bad):
+                self.assert_one_problem(a_config({"caller": {"model": "gemma", "temperature": bad}}),
+                                        "testing.caller", "'temperature'")
+                self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": judge_node(temperature=bad)}),
+                                        "testing.judge", "'temperature'")
+
+    def test_the_caller_and_judge_temperatures_are_read_and_have_no_maximum(self):
+        self.write("x\n", "j.md")
+        for value in (0, 0.3, 5):
+            with self.subTest(value=value):
+                test = self.load(a_config({"caller": {"model": "gemma", "temperature": value},
+                                           "judge": judge_node(temperature=value)}), "warm.json")
+                self.assertEqual((test.caller_temperature, test.judge.temperature), (value, value))
+
+    def test_with_no_temperature_the_caller_has_none_and_the_judge_has_0(self):
+        self.write("x\n", "j.md")
+        test = self.load(a_config({"caller": {"model": "gemma"}, "judge": judge_node()}))
+        self.assertIsNone(test.caller_temperature)
+        self.assertEqual(test.judge.temperature, 0)
+
+    def test_temperatures_gives_every_active_reviewers_own(self):
+        data = a_config()
+        data["reviewers"][0]["temperature"] = 0.7
+        found = self.load(data).temperatures()
+        self.assertEqual(sorted(found.values()), [0] * (len(data["reviewers"]) - 1) + [0.7])
+        self.assertEqual(found[(data["reviewers"][0]["type"][0], data["reviewers"][0]["name"])], 0.7)
 
     def test_a_callers_context_length_that_is_not_a_whole_number_from_1(self):
         for bad in (0, -1, 1.5, True, "8192", None):

@@ -883,6 +883,20 @@ class ReviewersFileTests(unittest.TestCase):
         self.assertEqual((provider["api"], provider["baseUrl"]), ("openai-completions", "http://host.docker.internal:1234/v1"))
         self.assertEqual(provider["models"], [{"id": "a/b", "contextWindow": 8192}])
 
+    def test_a_caller_temperature_is_written_into_the_model_entry_and_0_is_one(self):
+        for value in (0, 0.4):
+            with self.subTest(value=value):
+                data = d.models_file("a/b", 8192, "http://x/v1", value)
+                self.assertEqual(data["providers"][d.PROVIDER]["models"],
+                                 [{"id": "a/b", "contextWindow": 8192, "samplingParams": {"temperature": value}}])
+
+    def test_a_sessions_caller_temperature_is_in_the_models_file_it_mounts(self):
+        spec = d.SessionSpec(model="m", reviewers=d.reviewers_file("m", 8192, False), lmstudio_url="http://x/v1",
+                             cache=cache(), caller_temperature=0.4)
+        with d.prepared_session(spec) as prepared:
+            written = json.loads((prepared.mounts.agent / "models.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["providers"][d.PROVIDER]["models"][0]["samplingParams"], {"temperature": 0.4})
+
 
 class ConfigTests(unittest.TestCase):
     def write(self, data) -> Path:

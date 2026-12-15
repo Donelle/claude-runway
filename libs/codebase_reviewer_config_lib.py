@@ -474,8 +474,9 @@ def _validate_context_share(raw: dict, where: str, problems: list) -> Optional[f
     return share
 
 
-def _validate_temperature(raw: dict, where: str, problems: list) -> Optional[float]:
-    """The reviewer's `temperature` (0 when the key is absent), or None with a problem recorded.
+def validate_temperature(raw: dict, where: str, problems: list) -> Optional[float]:
+    """`raw`'s `temperature` (0 when the key is absent), or None with a problem recorded. A reviewer entry is held to it,
+    and so are the harness's caller and judge settings.
 
     `json` reads `NaN`, `Infinity` and whole numbers too big for a float, none of which can be sent to a server."""
     if "temperature" not in raw:
@@ -550,7 +551,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
         load_on_demand = _required_bool(raw, "loadOnDemand", where, problems)
         tools = _validate_tools(raw, where, problems)
         context_share = _validate_context_share(raw, where, problems)
-        temperature = _validate_temperature(raw, where, problems)
+        temperature = validate_temperature(raw, where, problems)
         context_length: Optional[int] = None
         context_ok = True
         if "contextLength" in raw:

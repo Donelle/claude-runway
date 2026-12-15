@@ -88,7 +88,8 @@ def _print(line: str) -> None:
     print(line, flush=True)
 
 
-def make_judge_ask(setup_url: str, model: str, timeout: float, context_length: int, max_reply_tokens: int = 0) -> Callable:
+def make_judge_ask(setup_url: str, model: str, timeout: float, context_length: int, max_reply_tokens: int = 0,
+                   temperature: float = 0) -> Callable:
     """The real `ask(system, content) -> text` of the judge: one request to `model` in LM Studio. A request that failed, or a
     reply that was cut off at the limit (such a reply is not an answer), raises `judging.AskFailed`.
 
@@ -103,7 +104,7 @@ def make_judge_ask(setup_url: str, model: str, timeout: float, context_length: i
 
     def ask(system: str, content: str) -> str:
         limit = max_reply_tokens or output_limit_for(context_length, len(system) + len(content))
-        text = openai_lib.complete(client, model, system, content, max_tokens=limit)
+        text = openai_lib.complete(client, model, system, content, max_tokens=limit, temperature=temperature)
         if text is None:
             kind, detail = openai_lib.take_failure()
             if kind == "timeout":
@@ -365,7 +366,7 @@ def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, 
             model=test.caller, reviewers=request.reviewers, lmstudio_url=url, review_type=request.stage,
             change=request.review.key.split("/")[0], cache=setup.cache, findings_file=request.findings_file,
             review_id=request.review.review_id, context_length=demand.needs[test.caller].context, timeout=timeout,
-            image=setup.image, docker=setup.docker, keep_events=True,
+            image=setup.image, docker=setup.docker, keep_events=True, caller_temperature=test.caller_temperature,
             prompt=pi_driver.caller_prompt(test.caller_prompt, request.stage) if test.caller_prompt else None)
         # Isolated: a Ctrl+C here must reach only this process, or the `docker` client ends before the stop is seen.
         return setup.session(spec, stop=stop, spawn=pi_driver.spawn_isolated)
@@ -543,9 +544,10 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
             try:
                 # The command line's, else the config's, else the command's own limit for one request.
                 seconds = timeout or settings.timeout_seconds or judging.REQUEST_TIMEOUT_SECONDS
-                asker = setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens)
+                asker = setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens,
+                                          settings.temperature)
                 result = judging.build(report, change_set, model, asker, settings.prompt, settings.prompt_file,
-                                       stop=lambda: control.stop_requested(folder))
+                                       stop=lambda: control.stop_requested(folder), temperature=settings.temperature)
             finally:
                 # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
                 try:
