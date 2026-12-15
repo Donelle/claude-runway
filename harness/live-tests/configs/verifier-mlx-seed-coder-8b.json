@@ -24,7 +24,9 @@
       "change-13"
     ],
     "runs": 1,
-    "callerModel": "google/gemma-4-12b",
-    "callerPromptFile": "../prompts/caller-gemma-4-12b.md"
+    "caller": {
+      "model": "google/gemma-4-12b",
+      "promptFile": "../prompts/caller-gemma-4-12b.md"
+    }
   }
 }

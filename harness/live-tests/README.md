@@ -45,13 +45,13 @@ A config is a reviewers file (`reviewers`, `rubric`) with `stages` (left out: ev
 `testing`:
 
 ```json
-"testing": {"changes": ["change-02"], "runs": 1, "callerModel": "<id from lms ls>", "maxRunning": 1}
+"testing": {"changes": ["change-02"], "runs": 1, "maxRunning": 1,
+            "caller": {"model": "<id from lms ls>"}}
 ```
 
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
-| `callerModel` | The model Pi calls the review tool with | required |
-| `callerPromptFile` | A `.md` file, relative to the config's folder, with what the calling model is told ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)) | the driver's own prompt |
+| `caller` | The model Pi calls the review tool with, an object: `model` (required), `contextLength` (what it is loaded with and what Pi is told its window is; a reviewer on the same model that asks for more wins) and `promptFile` (a `.md` file, relative to the config's folder, with what the calling model is told: [Caller model prompt files](prompts/README.md#caller-model-prompt-files)); any other key is refused | required; `contextLength` 16384, `promptFile` the driver's own prompt |
 | `changes` | The changes of [the change set](../README.md#the-change-set) to review | every change in `change_set.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
@@ -60,7 +60,7 @@ A config is a reviewers file (`reviewers`, `rubric`) with `stages` (left out: ev
 The memory budget belongs to the machine, so it is not a config setting (see `../orchestrator/README.md`). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
 (at the top or under `testing`); a `translator`, `definitionFile` or a `promptFile` the Pi driver will not copy into a
-container; no `callerModel`; an unknown change; a selected stage with no active reviewer; fixed findings that are missing
+container; no `caller.model`; an unknown change; a selected stage with no active reviewer; fixed findings that are missing
 or that the review tool would refuse; or anything the review tool's own validator refuses. `list` also says what depends
 on the machine: a model that is not downloaded or does not fit the memory budget, or one already loaded with too little
 context. It loads nothing.
