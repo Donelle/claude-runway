@@ -64,7 +64,7 @@ BARS = {
 _MEASURED_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLAIM_CHARS = 300
 # How far the same finding's average for the same rubric entry may differ between runs. The averages are read from token
-# probabilities at temperature 0 and in practice repeat to about a thousandth.
+# probabilities, not from a sampled token, and at temperature 0 in practice repeat to about a thousandth.
 REPEAT_TOLERANCE = 0.1
 # The names of the checks of a run with no reasoning stage.
 NO_STAGE_ERRORS = "every review ran with no stage errors"

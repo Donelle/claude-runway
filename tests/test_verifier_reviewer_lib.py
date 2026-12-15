@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -439,7 +440,13 @@ class OutputLimit(unittest.TestCase):
                         reader(self.FILES), 1, complete=stub)
         self.assertEqual(len(stub.calls), 2)
         for (_, system, content), options in zip(stub.calls, stub.options, strict=True):
-            self.assertEqual(options, {"max_tokens": output_limit_for(4096, len(system) + len(content))})
+            self.assertEqual(options, {"max_tokens": output_limit_for(4096, len(system) + len(content)), "temperature": 0})
+
+    def test_every_request_is_sent_with_the_verifiers_temperature(self):
+        stub = StubComplete(lambda *a: verdict())
+        verify_findings(cfg(replace(rv("v1", "model-a"), temperature=0.7)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),
+                        object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
+        self.assertEqual([options["temperature"] for options in stub.options], [0.7, 0.7])
 
     def test_a_verifier_that_never_stopped_thinking_gives_no_vote_and_the_problem_names_the_limit(self):
         result, client = self._verify(Reply.cut_off("", reasoning_tokens=7000))

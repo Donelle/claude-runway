@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -28,6 +29,7 @@ from fake_lmstudio import FakeLmStudio  # noqa: E402
 from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader, ModelNotLoadedError  # noqa: E402
 from reasoning_reviewer_lib import (  # noqa: E402
+    prompt_hash_of,
     GAP_MARKER,
     OUTPUT_FORMAT,
     OUTPUT_FORMAT_LINES,
@@ -1394,7 +1396,23 @@ class OutputLimit(unittest.TestCase):
         run_reasoning_review(cfg(rv()), ModelLoader(BASE, http=fake), object(), diff, Path("/unused"), 1, chunk_chars=1000, complete=stub)
         self.assertGreater(len(stub.calls), 1)
         for (_, system, content), options in zip(stub.calls, stub.options, strict=True):
-            self.assertEqual(options, {"max_tokens": output_limit_for(4096, len(system) + len(content))})
+            self.assertEqual(options, {"max_tokens": output_limit_for(4096, len(system) + len(content)), "temperature": 0})
+
+
+class ReviewerTemperature(unittest.TestCase):
+    def test_every_request_is_sent_with_the_reviewers_temperature(self):
+        diff = file_diff("big.py", [[f"+line {h}-{i}" for i in range(20)] for h in range(8)])
+        stub = StubComplete(lambda *a: reply())
+        run_reasoning_review(cfg(replace(rv(), temperature=0.7)), ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",))),
+                             object(), diff, Path("/unused"), 1, chunk_chars=1000, complete=stub)
+        self.assertGreater(len(stub.calls), 1)
+        self.assertEqual({options["temperature"] for options in stub.options}, {0.7})
+
+    def test_two_temperatures_are_two_recorded_setups_and_0_keeps_its_hash(self):
+        plain = prompt_hash_of(rv())
+        self.assertEqual(prompt_hash_of(replace(rv(), temperature=0.0)), plain)
+        warm, warmer = (prompt_hash_of(replace(rv(), temperature=t)) for t in (0.7, 0.9))
+        self.assertEqual(len({plain, warm, warmer}), 3)
 
 
 class ACutOffReply(unittest.TestCase):

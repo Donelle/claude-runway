@@ -64,10 +64,14 @@ classifiers are never shown it.
 `KNOWN_TOOLS`). A reviewer with `tools` gets the feedback loop in `reviewer_need_lib`; without it, the reviewer's prompt and
 requests are exactly what they were. `contextShare` (optional, above 0 and at most 1, default 0.25) is the share of the
 reviewer's room that the looked-up text may fill across all the loop's rounds; it is ignored without `tools`.
+
+`temperature` (optional, a number of 0 or more, default 0) is sent with every request the reviewer makes, whatever its
+`type`. It has no maximum here: what a model accepts is between it and its server.
 """
 
 import errno
 import json
+import math
 import os
 import stat
 from dataclasses import dataclass
@@ -109,7 +113,7 @@ _RUBRIC_KEYS = frozenset({"name", "level", "definition", "definitionFile", "scor
 _REVIEWER_KEYS = frozenset(
     {
         "name", "model", "prompt", "promptFile", "active", "type", "loadOnDemand", "contextLength",
-        "replyFormat", "translator", "tools", "contextShare",
+        "replyFormat", "translator", "tools", "contextShare", "temperature",
     }
 )
 _TOP_LEVEL_KEYS = frozenset({"rubric", "reviewers"})
@@ -164,6 +168,8 @@ class Reviewer:
     tools: tuple = ()
     # The share of the reviewer's room the looked-up text may fill across the loop's rounds. Used only with `tools`.
     context_share: float = DEFAULT_CONTEXT_SHARE
+    # The temperature every request of this reviewer is sent with.
+    temperature: float = 0
 
 
 @dataclass(frozen=True)
@@ -468,6 +474,24 @@ def _validate_context_share(raw: dict, where: str, problems: list) -> Optional[f
     return share
 
 
+def _validate_temperature(raw: dict, where: str, problems: list) -> Optional[float]:
+    """The reviewer's `temperature` (0 when the key is absent), or None with a problem recorded.
+
+    `json` reads `NaN`, `Infinity` and whole numbers too big for a float, none of which can be sent to a server."""
+    if "temperature" not in raw:
+        return 0
+    value = raw["temperature"]
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            number = math.inf
+        if math.isfinite(number) and number >= 0:
+            return number
+    problems.append(f"{where}: 'temperature' must be a number of 0 or more (got {value!r})")
+    return None
+
+
 def _validate_translator(raw: dict, base_dir: Path, where: str, problems: list) -> Optional[str]:
     """The resolved path of the reviewer's `translator` ("" when absent), or None with a problem recorded.
 
@@ -526,6 +550,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
         load_on_demand = _required_bool(raw, "loadOnDemand", where, problems)
         tools = _validate_tools(raw, where, problems)
         context_share = _validate_context_share(raw, where, problems)
+        temperature = _validate_temperature(raw, where, problems)
         context_length: Optional[int] = None
         context_ok = True
         if "contextLength" in raw:
@@ -546,6 +571,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
             and load_on_demand is not None
             and tools is not None
             and context_share is not None
+            and temperature is not None
             and context_ok
         ):
             entries.append(
@@ -562,6 +588,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
                     translator=translator,
                     tools=tools,
                     context_share=context_share,
+                    temperature=temperature,
                 )
             )
     return entries
@@ -769,8 +796,8 @@ def advisories(config: ReviewersConfig) -> list:
     is set by the reviewers' prompts, which the user owns. So nothing here changes what runs; it only
     says what the current setup implies:
     - a single reasoning reviewer has to cover every kind of defect by itself;
-    - two reviewers on the same model with the same prompt (and so, at temperature 0, the same
-      answers) only repeat each other;
+    - two reviewers on the same model with the same prompt, both at temperature 0 (and so giving the same
+      answers), only repeat each other;
     - a reviewer with a `promptFile` is not given the built-in reply instructions (the file replaces them), so
       its replies are only readable when the file describes the format `replyFormat` selects."""
     reasoning = config.active_reviewers("reasoning")
@@ -791,6 +818,8 @@ def advisories(config: ReviewersConfig) -> list:
             )
     by_key: dict = {}
     for reviewer in reasoning:
+        if reviewer.temperature:
+            continue  # above 0 it samples, so it does not have to repeat another reviewer
         try:
             text = " ".join(load_prompt(reviewer).split())
         except (OSError, ConfigError):
@@ -853,6 +882,8 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
                 extras += f"; translator: {r.translator}"
         if r.tools:
             extras += f"; tools: {', '.join(r.tools)} (up to {r.context_share:g} of its room for what they return)"
+        if r.temperature:
+            extras += f"; temperature: {r.temperature:g}"
         lines.append(f"  - {r.name}: {state}, {'/'.join(r.roles)}, model {r.model} ({load}); prompt: {_prompt_source(r)}{extras}")
     return "\n".join(lines)
 

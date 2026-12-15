@@ -1087,7 +1087,7 @@ def collect_findings(findings: Iterable[Finding]) -> list:
 # Running the reviewers
 # ---------------------------------------------------------------------------
 
-# `openai_lib.complete`'s shape: (client, model, system, content, max_tokens=...).
+# `openai_lib.complete`'s shape: (client, model, system, content, max_tokens=..., temperature=...).
 CompleteFn = Callable[..., Optional[str]]
 
 
@@ -1131,13 +1131,16 @@ def prompt_hash_of(reviewer: Reviewer, loop: bool = False) -> Optional[str]:
 
     A request made in the `need:` loop (`loop`) hashes the reviewer's tools and its `contextShare` in as well, so the same model
     with and without lookups, or with two different reference budgets, is two setups and their timings are never mixed.
-    Without the loop the hash is what it always was."""
+    A temperature above 0 is hashed in too, for the same reason. Without the loop and at temperature 0 the hash is what it
+    always was."""
     try:
         text = load_prompt(reviewer)
         if loop:
             # The share sets the reference budget, so two shares are two setups; the default is hashed too (a hash kept
             # only for the default would make its absence mean something).
             text += "\ntools: " + ",".join(reviewer.tools) + f"\ncontextShare: {reviewer.context_share:g}"
+        if reviewer.temperature:
+            text += f"\ntemperature: {reviewer.temperature!r}"
         return hash_text(text)
     except Exception:
         return None
@@ -1194,6 +1197,7 @@ def _review_one(
                 reply = complete(
                     client, reviewer.model, system, message,
                     max_tokens=output_limit_for(context_tokens, len(system) + len(message)),
+                    temperature=reviewer.temperature,
                 )
                 cut = openai_lib.take_cut_off()
                 finish_request(req, reply)

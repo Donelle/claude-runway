@@ -699,28 +699,64 @@ class ReplyFormatAndTranslator(unittest.TestCase):
 
 
 class SamplingIsGone(unittest.TestCase):
-    """A classifier is asked once per rubric entry, at temperature 0, and its token probabilities are read, so there is
-    nothing to sample: `samples` and `temperature` are not settings any more."""
+    """A classifier is asked once per rubric entry and its token probabilities are read, so there is nothing to sample:
+    `samples` is not a setting any more."""
 
-    def test_samples_and_temperature_are_unknown_keys_on_any_reviewer(self):
-        for key, value in (("samples", 3), ("temperature", 0.7)):
-            for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
-                with self.subTest(key=key, reviewer=index):
-                    data = _valid()
-                    data["reviewers"][index][key] = value
-                    problems = _problems(data)
-                    self.assertTrue(any(f"'{key}'" in p and "unknown" in p.lower() for p in problems), problems)
+    def test_samples_is_an_unknown_key_on_any_reviewer(self):
+        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+            with self.subTest(reviewer=index):
+                data = _valid()
+                data["reviewers"][index]["samples"] = 3
+                problems = _problems(data)
+                self.assertTrue(any("'samples'" in p and "unknown" in p.lower() for p in problems), problems)
 
-    def test_a_reviewer_has_no_sampling_fields(self):
-        reviewer = validate_reviewers(_valid()).reviewers[1]
-        self.assertFalse(hasattr(reviewer, "samples"))
-        self.assertFalse(hasattr(reviewer, "temperature"))
+    def test_a_reviewer_has_no_samples_field(self):
+        self.assertFalse(hasattr(validate_reviewers(_valid()).reviewers[1], "samples"))
 
     def test_describe_config_says_nothing_about_samples(self):
         self.assertNotIn("sample", describe_config(validate_reviewers(_valid())))
 
 
 _ABSENT = object()
+
+
+class Temperature(unittest.TestCase):
+    def _with(self, value, index=0):
+        data = _valid()
+        data["reviewers"][index]["temperature"] = value
+        return data
+
+    def test_it_is_0_when_the_key_is_absent(self):
+        self.assertEqual([r.temperature for r in validate_reviewers(_valid()).reviewers], [0, 0])
+
+    def test_any_type_of_reviewer_may_set_it_and_there_is_no_maximum(self):
+        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+            for value in (0, 0.7, 1, 2.5, 100):
+                with self.subTest(reviewer=index, value=value):
+                    self.assertEqual(validate_reviewers(self._with(value, index)).reviewers[index].temperature, value)
+
+    def test_what_is_not_a_finite_number_of_0_or_more_is_refused_by_name(self):
+        for value in ("0.7", None, True, [], -0.1, -1, float("nan"), float("inf"), 10**400):
+            with self.subTest(value=repr(value)[:20]):
+                problems = _problems(self._with(value))
+                self.assertTrue(any("'temperature' must be a number of 0 or more" in p for p in problems), problems)
+
+    def test_the_same_model_and_prompt_advisory_needs_both_reviewers_at_0(self):
+        def notes(first, second):
+            data = _valid()
+            one = {**data["reviewers"][0], "type": ["reasoning"], "temperature": first}
+            two = {**one, "name": "again", "temperature": second}
+            data["reviewers"] = [one, two]
+            return [n for n in advisories(validate_reviewers(data)) if "same prompt" in n]
+
+        self.assertEqual(len(notes(0, 0)), 1)
+        for first, second in ((0.7, 0), (0, 0.7), (0.7, 0.7)):
+            with self.subTest(first=first, second=second):
+                self.assertEqual(notes(first, second), [])
+
+    def test_describe_config_shows_it_only_when_above_0(self):
+        self.assertNotIn("temperature", describe_config(validate_reviewers(_valid())))
+        self.assertIn("temperature: 0.7", describe_config(validate_reviewers(self._with(0.7))))
 
 
 if __name__ == "__main__":

@@ -61,7 +61,7 @@ def complete(client, model, system, text, **options):
     return VERDICT if "checking ONE reported defect" in system else TWO_FINDINGS
 
 
-def probability(client, model, system, content):
+def probability(client, model, system, content, **options):
     return 0.9
 
 
@@ -469,7 +469,7 @@ class StageRunsAloneOnSuppliedFindings(unittest.TestCase):
             raise AssertionError("no reasoning or verifier request may be sent")
         calls: list = []
 
-        def asked_probability(client, model, system, content):
+        def asked_probability(client, model, system, content, **options):
             calls.append(content)
             return 0.9
 

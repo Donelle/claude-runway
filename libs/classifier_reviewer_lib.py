@@ -10,7 +10,8 @@ What this module does, in the order a classified review uses it:
      For every rubric entry a classifier is asked one yes/no question: does this finding fall under this entry's
      definition? It is shown the entry's name, level and definition, never its `score`, reads no code and runs
      nothing. The answer is not the word the model writes but its probability of "yes", read from the token
-     probabilities at temperature 0 (`openai_lib.yes_probability`), so asking again gives the same number.
+     probabilities (`openai_lib.yes_probability`) at the reviewer's `temperature`; at 0, the default, asking again gives
+     the same number.
      A model whose runtime returns no token probabilities cannot be a classifier: that is an error naming it.
   2. `score_entries` turns every classifier's probability for a finding into one number per entry: the plain average
      over the classifiers. An entry matches when that average is at or above its `score`, a probability from 0 to 1.
@@ -334,7 +335,7 @@ def _classify_one(
                 reviewer=reviewer.name, role="classifier", model=reviewer.model, subject=("finding", index + 1),
                 prompt_chars=len(system) + len(message), reply_format="probability", translator=None, prompt_hash=prompt_hash,
             ) as req:
-                value = probability(client, reviewer.model, system, message)
+                value = probability(client, reviewer.model, system, message, temperature=reviewer.temperature)
                 finish_request(req, None if value is None else _probability(value))
                 if value is None:
                     failed += 1
