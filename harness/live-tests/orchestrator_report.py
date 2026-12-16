@@ -552,8 +552,7 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
     after = totals(chosen, [(item["change"], item["scores"]["after"]) for item in listed], test.runs) \
         if verifying else None
     sessions, unreadable = read_sessions(folder)
-    temperatures = test.temperatures()
-    reviewers = [{**row, "temperature": temperatures[(row["stage"], row["reviewer"])]}
+    reviewers = [{**row, "temperature": test.temperatures[(row["stage"], row["reviewer"])]}
                  for row in reviewer_table(demand, sessions, run.outcome)]
     checks = code_checks(test, run.status, listed)
     status, exit_code = run.status, run.exit_code

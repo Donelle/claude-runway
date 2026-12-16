@@ -143,17 +143,15 @@ class LiveTest:
     caller_temperature: Optional[float] = None
     # `testing.judge`, empty when the config names none. Not part of `demand`: a run never loads the judge.
     judge: JudgeSettings = field(default_factory=JudgeSettings)
+    # `{(stage, reviewer name): temperature}` for every active reviewer, read when the config was loaded. The report takes
+    # them from here: checking the reviewers file again at the end of a run would read its prompt files again, and a file
+    # renamed meanwhile would cost the run its report.
+    temperatures: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
         config = validate_reviewers(json.loads(json.dumps(self.reviewers_doc)), path=str(self.path))
         return memory.demand_from_config(config, self.caller, self.stages, self.caller_context)
-
-    def temperatures(self) -> dict:
-        """`{(stage, reviewer name): temperature}` for every active reviewer of the config."""
-        config = validate_reviewers(json.loads(json.dumps(self.reviewers_doc)), path=str(self.path))
-        return {(role, reviewer.name): reviewer.temperature
-                for role in ROLES for reviewer in config.active_reviewers(role)}
 
     def reviews(self, run_folder_name: str) -> list:
         """One review for each change and run, in that order. The key names its folder under the findings folder, and
@@ -464,12 +462,15 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
 
     doc: Optional[dict] = None
     stages: tuple = written or ()
+    temperatures: dict = {}
     try:
         doc = pi_driver.reviewers_from_config(path, _first_active_role(data))
         config = validate_reviewers(json.loads(json.dumps(doc)), path=str(path))
     except (ValueError, OSError, ConfigError) as exc:  # ConfigError is the config library's own, not a ValueError
         problems.append(f"invalid: {exc}")
     else:
+        temperatures = {(role, reviewer.name): reviewer.temperature
+                        for role in ROLES for reviewer in config.active_reviewers(role)}
         active = tuple(role for role in ROLES if config.active_reviewers(role))
         stages = written or active
         for role in stages:
@@ -497,7 +498,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     if problems or doc is None:
         raise NotRunnable(problems)
     return LiveTest(path.stem, path, stages, doc, changes, runs, caller.model, max_running, supplied, must_drop,
-                    caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge)
+                    caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures)
 
 
 def remembering(estimator: Callable) -> Callable:
