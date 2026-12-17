@@ -890,6 +890,11 @@ class ReviewersFileTests(unittest.TestCase):
                 self.assertEqual(data["providers"][d.PROVIDER]["models"],
                                  [{"id": "a/b", "contextWindow": 8192, "samplingParams": {"temperature": value}}])
 
+    def test_a_session_spec_is_made_by_field_name_only(self):
+        # A field inserted in the middle must not move what a positional argument means: a positional call is refused.
+        with self.assertRaises(TypeError):
+            d.SessionSpec("m", d.reviewers_file("m", 8192, False), "http://x/v1")  # pyright: ignore[reportCallIssue]
+
     def test_a_sessions_caller_temperature_is_in_the_models_file_it_mounts(self):
         spec = d.SessionSpec(model="m", reviewers=d.reviewers_file("m", 8192, False), lmstudio_url="http://x/v1",
                              cache=cache(), caller_temperature=0.4)

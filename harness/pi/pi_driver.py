@@ -1274,10 +1274,11 @@ def session_failures(tracker: CapTracker, results: list, review_type: str) -> li
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class SessionSpec:
     """Everything one session needs. Whoever makes it has chosen the reviewers and loaded what must be loaded: the session
-    runs one review of `review_type` on `change`, in one container."""
+    runs one review of `review_type` on `change`, in one container. Every field is given by name, so a field added in the
+    middle never shifts the meaning of an argument written by position."""
 
     model: str  # Pi's calling model, as LM Studio lists it
     reviewers: dict  # the reviewers file's content (`rubric` and `reviewers`); a promptFile in it is an absolute host path
