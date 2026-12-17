@@ -19,9 +19,10 @@ number of chunks and findings; the settings that change the cost, and the review
 review share it); the machine; and the model combination.
 Per classified finding (the classifier stage): which rubric entry and level it took, the average probability (`confidence`), any overlap, and each
 classifier's own probability for every entry, in the `classifications` table (never the claim text: this database holds no model-written text).
-Per `need:` lookup a reviewer or verifier asked for: the request it was asked in, the round, the tool's name, the size
-of the result, how much of it reached the model (`shown_chars`) and whether the tool cut it or it was an error, in `tool_calls`; and on the request itself, which round of the loop it was
-(`need_round`) and whether it ended the loop by hitting the round limit (`need_limit_hit`), and whether the reply was a verifier's "cannot tell" verdict (`need_cannot_tell`). Never what the model wrote as the
+Per tool call a reviewer or verifier made: the request it was made in, the round, the tool's name, the size
+of the result, how much of it reached the model (`shown_chars`) and whether the tool cut it or it was an error, in `tool_calls`; and on the request itself, which round of the tool conversation it was
+(`need_round`) and whether it was the request that had to answer because the tool calls or the room for their results were used up (`need_limit_hit`). The two columns keep their first names, which a
+rename would have to migrate; `need_cannot_tell` is no longer written. Never what the model wrote as the
 arguments, never what came back, and never a tool name the model made up (an off-menu name is stored as `(not on the menu)`).
 Per stage: start and end. Per request: start and end, reviewer, model, role, what it was about, prompt
 and reply size in characters, prompt and reply tokens, the latency (submission to the final token, measured
@@ -511,6 +512,9 @@ class _NullHandle:
     def cannot_tell(self) -> None:
         pass
 
+    def tool_round(self, round_number: int, limit_hit: bool = False) -> None:
+        pass
+
     def tool_call(self, tool: str, result_chars: int, *, truncated: bool = False, error: bool = False, round_number: int = 0,
                   shown_chars: Optional[int] = None) -> None:
         pass
@@ -633,6 +637,17 @@ class _Request:
             self._row["need_limit_hit"] = 1 if limit_hit else 0
         except Exception as exc:
             _warn(f"could not record a need round ({type(exc).__name__}: {exc})")
+
+    def tool_round(self, round_number: int, limit_hit: bool = False) -> None:
+        """Marks this request as one of a tool conversation's: `round_number` is 0 for the first request and n for the request made
+        after n rounds of tool calls; `limit_hit` is true for the request that had to answer because the tool calls or the room
+        for their results were used up. Stored in the columns `need_round` and `need_limit_hit`, which keep those names (a
+        rename would be a schema change)."""
+        try:
+            self._row["need_round"] = int(round_number)
+            self._row["need_limit_hit"] = 1 if limit_hit else 0
+        except Exception as exc:
+            _warn(f"could not record a tool round ({type(exc).__name__}: {exc})")
 
     def cannot_tell(self) -> None:
         """Marks this request's reply as a verifier's "cannot tell" verdict: not a vote but a request to look something up

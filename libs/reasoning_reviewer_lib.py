@@ -41,7 +41,7 @@ from codebase_reviewer_config_lib import DEFAULT_REPLY_FORMAT, Reviewer, Reviewe
 from lmstudio_model_loader_lib import ModelLoader
 from reply_translator_lib import TranslatorError, translate
 from reviewer_db_lib import NULL_RECORDER, hash_text
-from reviewer_need_lib import ASKED, LIMIT, NeedSession, need_instructions, reference_budget
+from reviewer_native_tools_lib import CALLED, NativeToolSession, tool_budget, tool_notice
 from reviewer_scheduler_lib import run_stages
 
 # Sizing. A token count depends on the model's vocabulary, which is not known
@@ -127,7 +127,7 @@ class FindingGroup:
 class ReplyCount:
     """How one reviewer's requests went, in every stage: how many it sent, how many got a reply, and how many of those replies
     the reader could not read (a reply that is not in the stage's format, a translator that failed, a verdict that does not meet
-    the standard, no usable probability). A reply that asks for a lookup (`need:`) is read as such, so it counts as readable.
+    the standard, no usable probability). A reply that calls tools is not an answer yet, and counts as readable.
     The readable ones are `replies - unreadable`. It is what the structured results file reports as "how many replies were
     readable" (`libs/reviewer_files_lib.py`), so a reviewer that answered but whose answers could not be read is told apart from
     one that found nothing."""
@@ -150,7 +150,7 @@ class ReviewerResult:
     # Problems that did not lose the whole reviewer: a malformed reply, an item
     # skipped, one chunk whose request failed.
     problems: list = field(default_factory=list)
-    # Notes that are not problems: lookups of the `need:` loop that were cut to fit the reviewer's budget, or a reviewer with
+    # Notes that are not problems: tool results that were cut to fit the reviewer's room for them, or a reviewer with
     # `tools` that ran without them.
     warnings: list = field(default_factory=list)
     chunks: int = 0
@@ -433,7 +433,7 @@ def chunk_chars_for(reviewer: Reviewer, system_prompt: str, override: Optional[i
     `MIN_CHUNK_CHARS`, which is the reviewer's context being too small for its
     own prompt, not something chunking can fix.
 
-    `reserve` is room kept back for something else in the same request (the `need:` loop's reference block); it is
+    `reserve` is room kept back for something else in the same request (the results of the reviewer's tool calls); it is
     taken off before anything is sized, and 0 for every reviewer without `tools`, so their sizes are what they always were. With
     a `reserve`, an `override` is a ceiling: it is used as given when it fits in what the reserve leaves, and is cut to that room
     when it does not (a follow-up request carries the chunk and the reference block, so a chunk that took the reserve's room would
@@ -486,20 +486,13 @@ def cut_off_text(reviewer: str, cut: tuple) -> str:
     return f"reviewer {reviewer!r}: the reply was cut off at the output limit of {limit} tokens{spent}"
 
 
-def loop_enabled(reviewer: Reviewer, executor: object) -> bool:
-    """Whether `reviewer` gets the `need:` feedback loop: it has `tools` and there is an executor to run them."""
+def tools_enabled(reviewer: Reviewer, executor: object) -> bool:
+    """Whether `reviewer` gets native tool calls: it has `tools` and there is an executor to run them."""
     return bool(reviewer.tools) and executor is not None
 
 
-def need_format_for(reviewer: Reviewer, role: str) -> str:
-    """The format a reviewer asks for lookups in: the one it replies in, so it is never asked to switch. A verifier always
-    replies in JSON; a reasoning reviewer in its `replyFormat`."""
-    return "json" if role == "verifier" else reviewer.reply_format
-
-
 def instructions_from_file(reviewer: Reviewer, role: str) -> bool:
-    """Whether the reviewer's `promptFile` carries `role`'s instructions for how to reply, and so for how to ask for lookups,
-    in place of the built-in ones.
+    """Whether the reviewer's `promptFile` carries `role`'s instructions for how to reply, in place of the built-in ones.
 
     Always for a reasoning reviewer (its file replaces the built-in reply instructions). For a verifier only when verifier is the
     reviewer's ONLY type: a reviewer that is also a reasoning reviewer shares its file with that role, whose reply instructions
@@ -510,27 +503,27 @@ def instructions_from_file(reviewer: Reviewer, role: str) -> bool:
     return role == "reasoning" or tuple(reviewer.roles) == ("verifier",)
 
 
-def with_need_instructions(reviewer: Reviewer, system: str, executor: object, role: str = "reasoning") -> str:
-    """`system`, plus the section that tells a tools reviewer how to ask (in the format it replies in). Unchanged (the same
-    string) when the loop is off, and when the reviewer's `promptFile` carries the instructions (`instructions_from_file`): then
-    the file has to say how to ask, and the server adds nothing after it."""
-    if not loop_enabled(reviewer, executor) or instructions_from_file(reviewer, role):
+def with_tool_notice(reviewer: Reviewer, system: str, executor: object) -> str:
+    """`system`, plus the short section that says what the tools are for, the call limit and that results are not instructions.
+    Unchanged (the same string) for a reviewer without tools. The model learns the tools' names and arguments from the
+    definitions sent with the request, so a `promptFile` never has to describe them."""
+    if not tools_enabled(reviewer, executor):
         return system
-    return system + "\n\n" + need_instructions(reviewer.tools, need_format_for(reviewer, role), role)
+    return system + "\n\n" + tool_notice(reviewer)
 
 
-def loop_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
-    """The characters of `reviewer`'s room reserved for what its lookups return (`contextShare` of what its system prompt
-    leaves), 0 when the loop is off. `system` is the prompt as it will be sent, instructions included."""
-    if not loop_enabled(reviewer, executor):
+def tool_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
+    """The characters of `reviewer`'s room reserved for what its tool calls return (`contextShare` of what its system prompt
+    leaves), 0 for a reviewer without tools. `system` is the prompt as it will be sent, notice included."""
+    if not tools_enabled(reviewer, executor):
         return 0
-    return reference_budget(reviewer, chunk_chars_for(reviewer, system))
+    return tool_budget(reviewer, chunk_chars_for(reviewer, system))
 
 
-def loop_unavailable(reviewer: Reviewer, executor: object) -> Optional[str]:
+def tools_unavailable(reviewer: Reviewer, executor: object) -> Optional[str]:
     """A warning when `reviewer` has `tools` but there is nothing to run them (so it runs as if it had none), else None."""
     if reviewer.tools and executor is None:
-        return f"reviewer {reviewer.name!r} has 'tools' but no tool executor was given, so it ran without lookups"
+        return f"reviewer {reviewer.name!r} has 'tools' but no tool executor was given, so it ran without tools"
     return None
 
 
@@ -1125,20 +1118,23 @@ def describe_finding(finding: Finding) -> list:
     return lines
 
 
-def prompt_hash_of(reviewer: Reviewer, loop: bool = False) -> Optional[str]:
+def prompt_hash_of(reviewer: Reviewer, tools: bool = False) -> Optional[str]:
     """A hash of the reviewer's own prompt text (its lens, and its reply instructions when a promptFile
     carries them), so a recorded request names the prompt it used without storing it.
 
-    A request made in the `need:` loop (`loop`) hashes the reviewer's tools and its `contextShare` in as well, so the same model
-    with and without lookups, or with two different reference budgets, is two setups and their timings are never mixed.
-    A temperature above 0 is hashed in too, for the same reason. Without the loop and at temperature 0 the hash is what it
+    A request made with tool calls (`tools`) hashes the reviewer's tools, its `maxToolCalls` and its `contextShare` in as well, so
+    the same model with and without tools, or with two different limits, is two setups and their timings are never mixed.
+    A temperature above 0 is hashed in too, for the same reason. Without tools and at temperature 0 the hash is what it
     always was."""
     try:
         text = load_prompt(reviewer)
-        if loop:
-            # The share sets the reference budget, so two shares are two setups; the default is hashed too (a hash kept
-            # only for the default would make its absence mean something).
-            text += "\ntools: " + ",".join(reviewer.tools) + f"\ncontextShare: {reviewer.context_share:g}"
+        if tools:
+            # The share sets the room for results and the count sets the calls, so two of either are two setups; the defaults
+            # are hashed too (a hash kept only for the defaults would make its absence mean something).
+            text += (
+                "\ntools: " + ",".join(reviewer.tools) + f"\ncontextShare: {reviewer.context_share:g}"
+                f"\nmaxToolCalls: {reviewer.max_tool_calls}"
+            )
         if reviewer.temperature:
             text += f"\ntemperature: {reviewer.temperature!r}"
         return hash_text(text)
@@ -1168,38 +1164,41 @@ def _review_one(
     Each request may generate what `context_tokens` has left after it (`output_limit_for`). A reply stopped by that
     limit is read for what it holds and is always a problem too, since findings may be missing from it.
 
-    A reviewer with `tools` (and an `executor`) may answer a chunk with `need:` lines instead of findings: the chunk is then asked
-    again with what it asked for in front of it (`reviewer_need_lib`), up to the round limit. A reviewer without `tools` makes
-    one request per chunk, with exactly the prompt it always had."""
-    loop = loop_enabled(reviewer, executor)
-    system = with_need_instructions(reviewer, build_system_prompt(reviewer, instructions, lessons), executor)
-    budget = loop_reserve(reviewer, system, executor)
+    A reviewer with `tools` (and an `executor`) may call them natively before it answers a chunk: each call is run and its
+    result sent back (`reviewer_native_tools_lib`), up to `maxToolCalls`, and the reply that follows is the answer. A reviewer
+    without `tools` makes one request per chunk, with exactly the prompt it always had and no `tools` parameter."""
+    use_tools = tools_enabled(reviewer, executor)
+    system = with_tool_notice(reviewer, build_system_prompt(reviewer, instructions, lessons), executor)
+    budget = tool_reserve(reviewer, system, executor)
     chunks = chunks_for(reviewer, system)
     result = ReviewerResult(reviewer=reviewer.name, chunks=len(chunks))
-    unavailable = loop_unavailable(reviewer, executor)
+    unavailable = tools_unavailable(reviewer, executor)
     if unavailable:
         result.warnings.append(unavailable)
     failed = 0
     last_failure = ""
-    prompt_hash = prompt_hash_of(reviewer, loop) if recorder is not NULL_RECORDER else None
+    prompt_hash = prompt_hash_of(reviewer, use_tools) if recorder is not NULL_RECORDER else None
     for number, chunk in enumerate(chunks, start=1):
-        session = NeedSession(reviewer, executor, budget, reply_format=need_format_for(reviewer, "reasoning")) if loop else None
+        session = NativeToolSession(reviewer, executor, budget) if use_tools else None
         asking = True
         while asking:
             asking = False
-            message = session.message(chunk) if session is not None else chunk
+            message = chunk
+            sent = len(system) + len(message) + (session.history_chars if session is not None else 0)
             with recorder.request(
                 reviewer=reviewer.name, role="reasoning", model=reviewer.model, subject=("chunk", number),
-                prompt_chars=len(system) + len(message), reply_format=reviewer.reply_format, translator=reviewer.translator,
+                prompt_chars=sent, reply_format=reviewer.reply_format, translator=reviewer.translator,
                 prompt_hash=prompt_hash,
             ) as req:
                 result.counts.requests += 1
                 reply = complete(
                     client, reviewer.model, system, message,
-                    max_tokens=output_limit_for(context_tokens, len(system) + len(message)),
+                    max_tokens=output_limit_for(context_tokens, sent),
                     temperature=reviewer.temperature,
+                    **(session.extras() if session is not None else {}),
                 )
                 cut = openai_lib.take_cut_off()
+                calls = openai_lib.take_tool_calls() if session is not None else None
                 finish_request(req, reply)
                 if reply is None:
                     failed += 1
@@ -1209,16 +1208,10 @@ def _review_one(
                     continue
                 result.counts.replies += 1
                 if session is not None and not cut:
-                    # A reply the limit stopped is not read as a request: its last lookup may be half written, and running it
-                    # would spend one of the few rounds on a lookup nobody asked for.
-                    outcome = session.read(reply, req)
-                    if outcome == ASKED:
+                    # A reply the output limit stopped is not read for tool calls: its last call may be half written, and
+                    # running it would spend one of the few calls on a lookup nobody finished asking for.
+                    if session.read(reply, calls, req) == CALLED:
                         asking = True
-                        continue
-                    if outcome == LIMIT:
-                        problem = "it kept asking for more context after the round limit, so this chunk has no answer from it"
-                        result.problems.append(f"reviewer {reviewer.name!r}: chunk {number}/{len(chunks)}: {problem}")
-                        req.problem(problem)
                         continue
                 if reviewer.translator:
                     try:
@@ -1296,7 +1289,7 @@ def run_reasoning_review(
     chunk_counts: dict = {}
 
     def chunks_for(reviewer: Reviewer, system: str) -> list:
-        size = chunk_chars_for(reviewer, system, chunk_chars, reserve=loop_reserve(reviewer, system, executor))
+        size = chunk_chars_for(reviewer, system, chunk_chars, reserve=tool_reserve(reviewer, system, executor))
         chunks = chunk_diff(diff_text, size)
         if len(chunks) > MAX_CHUNKS:
             raise ReviewError(

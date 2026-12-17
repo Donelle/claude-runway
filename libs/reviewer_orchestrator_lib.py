@@ -47,7 +47,7 @@ from classifier_reviewer_lib import (
     classify_findings,
     format_classified_review,
 )
-from codebase_reviewer_config_lib import ConfigError, ReviewersConfig
+from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, tool_support_problems
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError
 from reasoning_reviewer_lib import (
     CompleteFn,
@@ -336,7 +336,22 @@ def refusal(state: RunState, action: object) -> Optional[str]:
     return None
 
 
+def _check_tool_support(state: RunState) -> None:
+    """Refuses the run when an active reviewer has `tools` and its model does not report `tool_use` in LM Studio, before any model
+    is loaded: such a reviewer cannot call tools, and running it without them would be a different review than the file asks for.
+    A model LM Studio does not list cannot be checked, and is a note on the result. Nothing is asked of LM Studio when no active
+    reviewer has `tools`."""
+    if not any(reviewer.tools for reviewer in state.config.active_reviewers()):
+        return
+    errors, warnings = tool_support_problems(state.config, state.loader.model_details)
+    for warning in warnings:
+        state.notes.append(warning)
+    if errors:
+        raise ConfigError("\n".join(errors), errors)
+
+
 def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
+    _check_tool_support(state)
     # The preflight exists to report a model that is not loaded before minutes of reasoning. A run that starts from supplied findings
     # has no reasoning to wait for, and the stage that does run checks its own resident models (`run_stages`) before any request.
     for role in () if REASON in state.supplied else getattr(policy, "preflight_roles", ()):

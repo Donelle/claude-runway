@@ -60,10 +60,13 @@ classifiers are never shown it.
 `contextLength` is used only when
 `loadOnDemand` is true.
 
-`tools` (optional, default none) is the list of tools the reviewer may ask for in its reply (`need: ...`;
-`KNOWN_TOOLS`). A reviewer with `tools` gets the feedback loop in `reviewer_need_lib`; without it, the reviewer's prompt and
-requests are exactly what they were. `contextShare` (optional, above 0 and at most 1, default 0.25) is the share of the
-reviewer's room that the looked-up text may fill across all the loop's rounds; it is ignored without `tools`.
+`tools` (optional, default none) is the list of tools the reviewer may call natively (`KNOWN_TOOLS`): the server sends them
+with the request, runs each call, and sends the result back (`reviewer_native_tools_lib`). The reviewer's model has to report
+`tool_use` in LM Studio (`tool_support_problems`). Without `tools`, the reviewer's prompt and requests are exactly what they
+were, and it may use any model. `maxToolCalls` (optional, a whole number of 1 or more, default 5) is the most tool calls one
+chunk or finding may make; after that the model is told to answer. `contextShare` (optional, above 0 and at most 1, default
+0.25) is the share of the reviewer's room that tool results may fill across the whole conversation. Both are ignored without
+`tools`.
 
 `temperature` (optional, a number of 0 or more, default 0) is sent with every request the reviewer makes, whatever its
 `type`. It has no maximum here: what a model accepts is between it and its server.
@@ -76,7 +79,7 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping, Optional, Union
+from typing import Callable, Mapping, Optional, Union
 
 # The server's own fixed levels, lowest to highest. The user picks one per
 # rubric entry; an entry with any other level is a configuration error.
@@ -105,15 +108,19 @@ MAX_REVIEW_ID_CHARS = 200
 # The tools a reviewer may be given with `tools`: the names `reviewer_tools_lib.TOOL_NAMES` runs. Spelled out
 # here because that module imports the reasoning stage, which imports this one; a test keeps the two lists equal.
 KNOWN_TOOLS = ("read_file", "grep")
-# The share of a reviewer's room (its context minus its system prompt and reply reserve) that the looked-up text of the
-# `need:` loop may fill, across all rounds, when `contextShare` is not set (the default).
+# The share of a reviewer's room (its context minus its system prompt and reply reserve) that tool results may fill,
+# across the whole conversation, when `contextShare` is not set (the default).
 DEFAULT_CONTEXT_SHARE = 0.25
+# The most tool calls one chunk or finding may make when `maxToolCalls` is not set (the default).
+DEFAULT_MAX_TOOL_CALLS = 5
+# What LM Studio's model list (`/api/v0/models`) puts in a model's `capabilities` when it was trained to call tools.
+TOOL_USE_CAPABILITY = "tool_use"
 
 _RUBRIC_KEYS = frozenset({"name", "level", "definition", "definitionFile", "score"})
 _REVIEWER_KEYS = frozenset(
     {
         "name", "model", "prompt", "promptFile", "active", "type", "loadOnDemand", "contextLength",
-        "replyFormat", "translator", "tools", "contextShare", "temperature",
+        "replyFormat", "translator", "tools", "contextShare", "maxToolCalls", "temperature",
     }
 )
 _TOP_LEVEL_KEYS = frozenset({"rubric", "reviewers"})
@@ -163,11 +170,13 @@ class Reviewer:
     # Resolved path of the optional `translator` script; "" when absent. Validated
     # as readable (and, unless it is a .py file, executable) at load time.
     translator: str = ""
-    # The tools this reviewer may ask for in a `need:` reply (KNOWN_TOOLS names, in file order). Empty, the default, is no
-    # loop at all: the reviewer's prompt and requests are exactly what they were before the loop existed.
+    # The tools this reviewer may call natively (KNOWN_TOOLS names, in file order). Empty, the default, is no tools at all:
+    # the reviewer's prompt and requests are exactly what they were before tools existed.
     tools: tuple = ()
-    # The share of the reviewer's room the looked-up text may fill across the loop's rounds. Used only with `tools`.
+    # The share of the reviewer's room that tool results may fill across the conversation. Used only with `tools`.
     context_share: float = DEFAULT_CONTEXT_SHARE
+    # The most tool calls one chunk or finding may make. Used only with `tools`.
+    max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     # The temperature every request of this reviewer is sent with.
     temperature: float = 0
 
@@ -474,6 +483,15 @@ def _validate_context_share(raw: dict, where: str, problems: list) -> Optional[f
     return share
 
 
+def _validate_max_tool_calls(raw: dict, where: str, problems: list) -> Optional[int]:
+    if "maxToolCalls" not in raw:
+        return DEFAULT_MAX_TOOL_CALLS
+    count = _int_in_range(raw["maxToolCalls"], 1)
+    if count is None:
+        problems.append(f"{where}: 'maxToolCalls' must be a whole number of 1 or more (got {raw['maxToolCalls']!r})")
+    return count
+
+
 def validate_temperature(raw: dict, where: str, problems: list) -> Optional[float]:
     """`raw`'s `temperature` (0 when the key is absent), or None with a problem recorded. A reviewer entry is held to it,
     and so are the harness's caller and judge settings.
@@ -551,6 +569,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
         load_on_demand = _required_bool(raw, "loadOnDemand", where, problems)
         tools = _validate_tools(raw, where, problems)
         context_share = _validate_context_share(raw, where, problems)
+        max_tool_calls = _validate_max_tool_calls(raw, where, problems)
         temperature = validate_temperature(raw, where, problems)
         context_length: Optional[int] = None
         context_ok = True
@@ -572,6 +591,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
             and load_on_demand is not None
             and tools is not None
             and context_share is not None
+            and max_tool_calls is not None
             and temperature is not None
             and context_ok
         ):
@@ -589,6 +609,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
                     translator=translator,
                     tools=tools,
                     context_share=context_share,
+                    max_tool_calls=max_tool_calls,
                     temperature=temperature,
                 )
             )
@@ -840,23 +861,49 @@ def advisories(config: ReviewersConfig) -> list:
                 f"Reviewer {reviewer.name!r} is a verifier with a 'promptFile', which replaces the built-in verifier instructions, so "
                 "its file has to tell the model how to verify and to reply with the JSON verdict (verdict, failing_input, "
                 "wrong_result, reasoning)"
-                + (" and, because it has 'tools', how to ask for lookups: the server adds no lookup instructions after it." if reviewer.tools
-                   else ".")
-            )
-    for reviewer in config.active_reviewers("reasoning"):
-        if reviewer.prompt_file and reviewer.tools:
-            notes.append(
-                f"Reviewer {reviewer.name!r} has 'tools' and a 'promptFile', so its file has to tell the model how to ask for "
-                "lookups: the server adds no lookup instructions after it."
+                + "."
             )
     for reviewer in config.active_reviewers():
         if reviewer.tools and reviewer.context_length is None:
             notes.append(
                 f"Reviewer {reviewer.name!r} has 'tools' but no 'contextLength', so its room is the assumed "
-                "8,192 tokens, and the looked-up text may use only a share of that: set 'contextLength' to the length "
-                "its model is loaded with, or lookups will be cut short."
+                "8,192 tokens, and tool results may use only a share of that: set 'contextLength' to the length "
+                "its model is loaded with, or results will be cut short."
             )
     return notes
+
+
+def tool_support_problems(config: "ReviewersConfig", model_details: Callable[[str], Optional[dict]]) -> "tuple[list, list]":
+    """`(errors, warnings)` for the active reviewers that have `tools`. `model_details(model)` is what LM Studio lists for a
+    model (its `/api/v0/models` entry, as `ModelLoader.model_details` returns it), or None when it cannot be asked or the model
+    is not listed.
+
+    A listed model that does not report `tool_use` cannot call tools natively: an error naming the reviewer and the model. A
+    model that is not listed cannot be checked: a warning, since LM Studio may simply not have it loaded or downloaded yet.
+    A reviewer without `tools` is never looked at, so it may use any model."""
+    errors: list = []
+    warnings: list = []
+    checked: dict = {}
+    for reviewer in config.active_reviewers():
+        if not reviewer.tools:
+            continue
+        if reviewer.model not in checked:
+            checked[reviewer.model] = model_details(reviewer.model)
+        entry = checked[reviewer.model]
+        if not isinstance(entry, dict):
+            warnings.append(
+                f"Reviewer {reviewer.name!r} has 'tools', but LM Studio does not list its model {reviewer.model!r}, so whether it "
+                f"reports '{TOOL_USE_CAPABILITY}' could not be checked."
+            )
+            continue
+        capabilities = entry.get("capabilities")
+        if not isinstance(capabilities, list) or TOOL_USE_CAPABILITY not in capabilities:
+            errors.append(
+                f"Reviewer {reviewer.name!r} has 'tools', but its model {reviewer.model!r} does not report "
+                f"'{TOOL_USE_CAPABILITY}' in LM Studio, so it cannot call tools: remove 'tools' from the reviewer or choose a model "
+                "that reports it."
+            )
+    return errors, warnings
 
 
 def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings] = None) -> str:
@@ -882,7 +929,10 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
             if r.translator:
                 extras += f"; translator: {r.translator}"
         if r.tools:
-            extras += f"; tools: {', '.join(r.tools)} (up to {r.context_share:g} of its room for what they return)"
+            extras += (
+                f"; tools: {', '.join(r.tools)} (up to {r.max_tool_calls} calls, up to {r.context_share:g} of its room for what "
+                "they return)"
+            )
         if r.temperature:
             extras += f"; temperature: {r.temperature:g}"
         lines.append(f"  - {r.name}: {state}, {'/'.join(r.roles)}, model {r.model} ({load}); prompt: {_prompt_source(r)}{extras}")
@@ -896,6 +946,8 @@ __all__ = [
     "DEFAULT_REPLY_FORMAT",
     "KNOWN_TOOLS",
     "DEFAULT_CONTEXT_SHARE",
+    "DEFAULT_MAX_TOOL_CALLS",
+    "TOOL_USE_CAPABILITY",
     "ConfigError",
     "RubricEntry",
     "Reviewer",
@@ -909,4 +961,5 @@ __all__ = [
     "stat_if_present",
     "describe_config",
     "advisories",
+    "tool_support_problems",
 ]

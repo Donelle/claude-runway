@@ -52,7 +52,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional
 
-from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, load_reviewers_file, read_settings
+from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, load_reviewers_file, read_settings, tool_support_problems
+from lmstudio_model_loader_lib import ModelLoader
+from runway_defaults import LMSTUDIO_URL
 from setup_project_lib import (
     LEGACY_COMPRESS_HOOK_SCRIPT,
     MalformedConfigError,
@@ -480,6 +482,10 @@ def _check_reviewers_file(
     A relative path resolves against the project directory, where Claude Code
     launches the server from. Settings are checked too: a bad `MAX_REVIEWERS`
     makes the server refuse to run just as a bad file does.
+
+    A reviewer with `tools` is also checked against LM Studio's model list: a listed model that does not report `tool_use` is a
+    problem (the server refuses the run), and a model that cannot be checked (LM Studio not running, or the model not listed)
+    is a note on the summary. Nothing is asked of LM Studio when no active reviewer has `tools`.
     """
     if reviewer_env is None:
         return None, ""
@@ -489,7 +495,15 @@ def _check_reviewers_file(
         config: ReviewersConfig = load_reviewers_file(effective.get("REVIEWERS_FILE", ""), base_dir=target_repo)
     except ConfigError as exc:
         return str(exc), ""
-    return None, f"{config.path} ({len(config.reviewers)} reviewer(s), {len(config.rubric)} rubric entr{'y' if len(config.rubric) == 1 else 'ies'})"
+    summary = f"{config.path} ({len(config.reviewers)} reviewer(s), {len(config.rubric)} rubric entr{'y' if len(config.rubric) == 1 else 'ies'})"
+    if any(reviewer.tools for reviewer in config.active_reviewers()):
+        loader = ModelLoader(effective.get("CLAUDE_RUNWAY_LMSTUDIO_URL") or LMSTUDIO_URL)
+        errors, warnings = tool_support_problems(config, loader.model_details)
+        if errors:
+            return "\n".join(errors), ""
+        if warnings:
+            summary += "; " + " ".join(warnings)
+    return None, summary
 
 
 def _carries_any(env: Optional[dict], server: str) -> bool:

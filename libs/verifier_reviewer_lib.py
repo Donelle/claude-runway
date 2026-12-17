@@ -15,8 +15,8 @@ What this module does, in the order a verified review uses it:
   2. `verify_findings` shows each remaining finding, with the code it cites, to every active verifier
      through `reviewer_scheduler_lib.run_stages` (so grouping, parallelism and model loading are the
      scheduler's). A verifier is reasoning-only: it must confirm with a concrete failing input and the
-     wrong result it produces, or reject. It runs nothing itself: one with `tools` in the reviewers file may instead
-     ask the server to look something up (`need:` lines, `reviewer_need_lib`) and is asked again with the result.
+     wrong result it produces, or reject. It runs nothing itself: one with `tools` in the reviewers file may call them
+     natively to look something up first (`reviewer_native_tools_lib`) and then answers.
   3. `combine` turns the verifiers' answers into one outcome per finding: every verifier that answered
      confirms -> *confirmed*; every one rejects -> *rejected* (dropped, recorded); they disagree -> a
      *dispute*, returned with each verifier's decision and reasoning; none answered (or none is
@@ -54,19 +54,18 @@ from reasoning_reviewer_lib import (
     describe_finding,
     finish_request,
     incomplete_review_line,
-    loop_enabled,
-    loop_reserve,
     instructions_from_file,
-    loop_unavailable,
-    need_format_for,
     output_limit_for,
     prompt_hash_of,
     run_reasoning_review,
     split_diff,
-    with_need_instructions,
+    tool_reserve,
+    tools_enabled,
+    tools_unavailable,
+    with_tool_notice,
 )
 from reviewer_db_lib import NULL_RECORDER
-from reviewer_need_lib import ASKED, LIMIT, NeedSession
+from reviewer_native_tools_lib import CALLED, NativeToolSession
 from reviewer_scheduler_lib import check_resident_models, plan_stages, run_stages
 
 # Lines of code shown above and below the lines a finding cites; shrunk when the verifier's context is small.
@@ -467,9 +466,9 @@ class VerifierResult:
     reviewer: str
     decisions: dict = field(default_factory=dict)
     problems: list = field(default_factory=list)
-    # Not problems: lookups cut to fit this verifier's budget, or `tools` it could not use.
+    # Not problems: tool results cut to fit this verifier's room for them, or `tools` it could not use.
     warnings: list = field(default_factory=list)
-    # Positions of the findings it kept asking about after the round limit, and so gave no answer on.
+    # Positions of the findings it used all its tool calls (or all its room for results) on and then gave no usable verdict for.
     limit_hit: set = field(default_factory=set)
     counts: ReplyCount = field(default_factory=ReplyCount)
 
@@ -494,46 +493,48 @@ def _verify_one(
     """One verifier over every finding. Raises when it answered nothing at all (every request failed);
     a single failed request or unusable reply is a problem and that finding simply gets no vote from it.
 
-    A verifier with `tools` (and an `executor`) may answer a finding with `need:` lines, or with the verdict `cannot_tell`
-    (which may name lookups), instead of a verdict: the finding is then
-    asked again with what it asked for in front of it (`reviewer_need_lib`), up to the round limit; a verifier that still only
-    asks then gives no vote on that finding (`VerifierResult.limit_hit`). One without `tools` makes one request per finding,
-    with exactly the prompt and message it always had.
+    A verifier with `tools` (and an `executor`) may call them natively before it gives its verdict on a finding: each call is
+    run and its result sent back (`reviewer_native_tools_lib`), up to `maxToolCalls`; a verifier that used them all and still
+    gave no usable verdict gives no vote on that finding (`VerifierResult.limit_hit`). One without `tools` makes one request per
+    finding, with exactly the prompt and message it always had and no `tools` parameter.
 
     Each request may generate what `context_tokens` has left after it (`output_limit_for`). A reply stopped by that limit
     still counts when it holds a whole verdict; otherwise the problem names the limit and the finding gets no vote."""
-    loop = loop_enabled(reviewer, executor)
-    system = with_need_instructions(reviewer, build_verifier_prompt(reviewer), executor, "verifier")
-    reference = loop_reserve(reviewer, system, executor)
+    use_tools = tools_enabled(reviewer, executor)
+    system = with_tool_notice(reviewer, build_verifier_prompt(reviewer), executor)
+    reference = tool_reserve(reviewer, system, executor)
     budget = chunk_chars_for(reviewer, system, reserve=reference)
     result = VerifierResult(reviewer=reviewer.name)
-    unavailable = loop_unavailable(reviewer, executor)
+    unavailable = tools_unavailable(reviewer, executor)
     if unavailable:
         result.warnings.append(unavailable)
     failed = 0
     last_failure = ""
-    prompt_hash = prompt_hash_of(reviewer, loop) if recorder is not NULL_RECORDER else None
+    prompt_hash = prompt_hash_of(reviewer, use_tools) if recorder is not NULL_RECORDER else None
     for index, finding in enumerate(findings):
         text = read_file(finding.file) or ""
         message_head = build_verifier_message(finding, "")
         code = code_window(text, finding.line_start, finding.line_end, max(budget - len(message_head), 1))
         base = build_verifier_message(finding, code)
-        session = NeedSession(reviewer, executor, reference, reply_format=need_format_for(reviewer, "verifier"), cannot_tell=True) if loop else None
+        session = NativeToolSession(reviewer, executor, reference) if use_tools else None
         asking = True
         while asking:
             asking = False
-            message = session.message(base) if session is not None else base
+            message = base
+            sent = len(system) + len(message) + (session.history_chars if session is not None else 0)
             with recorder.request(
                 reviewer=reviewer.name, role="verifier", model=reviewer.model, subject=("finding", index + 1),
-                prompt_chars=len(system) + len(message), reply_format="json", translator=None, prompt_hash=prompt_hash,
+                prompt_chars=sent, reply_format="json", translator=None, prompt_hash=prompt_hash,
             ) as req:
                 result.counts.requests += 1
                 reply = complete(
                     client, reviewer.model, system, message,
-                    max_tokens=output_limit_for(context_tokens, len(system) + len(message)),
+                    max_tokens=output_limit_for(context_tokens, sent),
                     temperature=reviewer.temperature,
+                    **(session.extras() if session is not None else {}),
                 )
                 cut = openai_lib.take_cut_off()
+                calls = openai_lib.take_tool_calls() if session is not None else None
                 finish_request(req, reply)
                 if reply is None:
                     failed += 1
@@ -543,15 +544,9 @@ def _verify_one(
                     continue
                 result.counts.replies += 1
                 if session is not None and not cut:
-                    # A reply the limit stopped is not read as a request: its last lookup may be half written.
-                    outcome = session.read(reply, req)
-                    if outcome == ASKED:
+                    # A reply the output limit stopped is not read for tool calls: its last call may be half written.
+                    if session.read(reply, calls, req) == CALLED:
                         asking = True
-                        continue
-                    if outcome == LIMIT:
-                        # Not a problem: the verifier read its instructions and kept asking. It gives no vote, and a finding
-                        # nobody else answered says why it is unchecked (`verify_step`).
-                        result.limit_hit.add(index)
                         continue
                 decision, problem = parse_verdict(reply, reviewer.name)
                 if decision is not None:
@@ -565,6 +560,10 @@ def _verify_one(
                 elif problem is not None:
                     if cut:
                         problem = cut_off_text(reviewer.name, cut)
+                    if session is not None and session.limit_hit:
+                        # It used all its tool calls and then gave no verdict: no vote, and a finding nobody else answered
+                        # says why it is unchecked (`verify_step`).
+                        result.limit_hit.add(index)
                     result.counts.unreadable += 1
                     result.problems.append(f"finding {index + 1}/{len(findings)}: {problem}")
                     req.problem(problem)
@@ -608,8 +607,8 @@ def verify_step(
     that fails does not stop the others: it is reported in `errors`, and a finding it did not answer is decided by the
     rest. A model that is not loaded raises the scheduler's `ModelNotLoadedError` before anything runs.
 
-    `executor` is what a verifier with `tools` asks for lookups through (`reviewer_need_lib`); a finding that every verifier left
-    unanswered because they kept asking after the round limit is `unchecked` with a note that says so."""
+    `executor` is what a verifier with `tools` runs its tool calls through (`reviewer_native_tools_lib`); a finding that every
+    verifier left unanswered after using all their tool calls is `unchecked` with a note that says so."""
     review = VerificationReview(ungrounded=ungrounded)
     if not config.active_reviewers("verifier"):
         review.verified = [Verified(f, UNCHECKED, note="no verifier is active") for f in grounded]
@@ -635,7 +634,7 @@ def verify_step(
     review.outcomes = list(report.outcomes)
     review.warnings.extend(report.warnings)
     answers: dict = {index: [] for index in range(len(checked))}
-    gave_up: set = set()  # positions of findings some verifier kept asking about after the round limit
+    gave_up: set = set()  # positions of findings some verifier used all its tool calls on and then gave no usable verdict for
     for outcome in report.outcomes:
         name = outcome.reviewer.name
         if outcome.error is not None:
@@ -655,7 +654,7 @@ def verify_step(
         note = ""
         if status == UNCHECKED:
             note = (
-                "a verifier kept asking for more context after the round limit and gave no answer"
+                "a verifier used all its tool calls and gave no usable verdict"
                 if index in gave_up
                 else "no verifier gave a usable answer"
             )

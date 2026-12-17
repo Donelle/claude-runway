@@ -27,8 +27,8 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 |---|---|---|---|
 | `local_compress_lib` | Chunking and summarizing through the local model | `credential_redaction_lib`, `lmstudio_client`, `openai_lib` | `compact` server, `local-compress` server, `hooks/compress_output.py`, `hooks/redirect_webfetch_to_fetch_url.py` |
 | `lmstudio_client` | LM Studio's URL, request timeout and client | `openai_lib` | `codebase-reviewer` server, `compact` server\*, `local-compress` server, `hooks/compress_output.py`, `local_compress_lib` |
-| `openai_lib` | Calls to an OpenAI-compatible endpoint | none | `classifier_reviewer_lib`, `lmstudio_client`, `local_compress_lib`, `reasoning_reviewer_lib`, `verifier_reviewer_lib` |
-| `lmstudio_model_loader_lib` | Loads and unloads LM Studio models | none | `codebase-reviewer` server, `classifier_reviewer_lib`, `reasoning_reviewer_lib`, `reviewer_orchestrator_lib`, `reviewer_scheduler_lib`, `verifier_reviewer_lib` |
+| `openai_lib` | Calls to an OpenAI-compatible endpoint | none | `classifier_reviewer_lib`, `lmstudio_client`, `local_compress_lib`, `reasoning_reviewer_lib`, `reviewer_native_tools_lib`, `verifier_reviewer_lib` |
+| `lmstudio_model_loader_lib` | Loads and unloads LM Studio models | none | `codebase-reviewer` server, `classifier_reviewer_lib`, `doctor_lib`, `reasoning_reviewer_lib`, `reviewer_orchestrator_lib`, `reviewer_scheduler_lib`, `verifier_reviewer_lib` |
 | `credential_redaction_lib` | Finds and redacts credential-shaped text | none | `classifier_reviewer_lib`, `local_compress_lib`, `reasoning_reviewer_lib`, `verifier_reviewer_lib` |
 | `savings_envelope_lib` | The JSON envelope that carries size figures from `local-compress` to the hook | none | `local-compress` server, `hooks/compress_output.py` |
 
@@ -68,13 +68,14 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 
 | Library | What it does | Imports | Imported by |
 |---|---|---|---|
-| `codebase_reviewer_config_lib` | Settings and the reviewers file | none | `codebase-reviewer` server, `classifier_reviewer_lib`, `doctor_lib`, `reasoning_reviewer_lib`, `reviewer_files_lib`, `reviewer_need_lib`, `reviewer_orchestrator_lib`, `reviewer_scheduler_lib`, `verifier_reviewer_lib` |
+| `codebase_reviewer_config_lib` | Settings and the reviewers file | none | `codebase-reviewer` server, `classifier_reviewer_lib`, `doctor_lib`, `reasoning_reviewer_lib`, `reviewer_files_lib`, `reviewer_need_lib`, `reviewer_native_tools_lib`, `reviewer_orchestrator_lib`, `reviewer_scheduler_lib`, `verifier_reviewer_lib` |
 | `reviewer_orchestrator_lib` | A review as steps over one run | `classifier_reviewer_lib`, `codebase_reviewer_config_lib`, `lmstudio_model_loader_lib`, `reasoning_reviewer_lib`, `reviewer_db_lib`, `reviewer_files_lib`, `reviewer_tools_lib`, `verifier_reviewer_lib` | `codebase-reviewer` server |
 | `reviewer_scheduler_lib` | Which reviewers run when, and model loading | `codebase_reviewer_config_lib`, `lmstudio_model_loader_lib`, `reviewer_db_lib` | `codebase-reviewer` server, `classifier_reviewer_lib`, `reasoning_reviewer_lib`, `verifier_reviewer_lib` |
-| `reasoning_reviewer_lib` | The reasoning stage | `codebase_reviewer_config_lib`, `credential_redaction_lib`, `lmstudio_model_loader_lib`, `openai_lib`, `reply_translator_lib`, `reviewer_db_lib`, `reviewer_need_lib`, `reviewer_scheduler_lib` | `codebase-reviewer` server, `classifier_reviewer_lib`, `reviewer_files_lib`, `reviewer_need_lib`\*, `reviewer_orchestrator_lib`, `reviewer_tools_lib`, `verifier_reviewer_lib` |
-| `verifier_reviewer_lib` | Grounding and the verifier stage | `codebase_reviewer_config_lib`, `credential_redaction_lib`, `lmstudio_model_loader_lib`, `openai_lib`, `reasoning_reviewer_lib`, `reviewer_db_lib`, `reviewer_need_lib`, `reviewer_scheduler_lib` | `classifier_reviewer_lib`, `reviewer_files_lib`, `reviewer_orchestrator_lib` |
+| `reasoning_reviewer_lib` | The reasoning stage | `codebase_reviewer_config_lib`, `credential_redaction_lib`, `lmstudio_model_loader_lib`, `openai_lib`, `reply_translator_lib`, `reviewer_db_lib`, `reviewer_native_tools_lib`, `reviewer_scheduler_lib` | `codebase-reviewer` server, `classifier_reviewer_lib`, `reviewer_files_lib`, `reviewer_need_lib`\*, `reviewer_orchestrator_lib`, `reviewer_tools_lib`, `verifier_reviewer_lib` |
+| `verifier_reviewer_lib` | Grounding and the verifier stage | `codebase_reviewer_config_lib`, `credential_redaction_lib`, `lmstudio_model_loader_lib`, `openai_lib`, `reasoning_reviewer_lib`, `reviewer_db_lib`, `reviewer_native_tools_lib`, `reviewer_scheduler_lib` | `classifier_reviewer_lib`, `reviewer_files_lib`, `reviewer_orchestrator_lib` |
 | `classifier_reviewer_lib` | The classifier stage | `codebase_reviewer_config_lib`, `credential_redaction_lib`, `lmstudio_model_loader_lib`, `openai_lib`, `reasoning_reviewer_lib`, `reviewer_db_lib`, `reviewer_scheduler_lib`, `verifier_reviewer_lib` | `reviewer_files_lib`, `reviewer_orchestrator_lib` |
-| `reviewer_need_lib` | The `need:` lookup loop | `codebase_reviewer_config_lib`, `reasoning_reviewer_lib`\* | `reasoning_reviewer_lib`, `verifier_reviewer_lib` |
+| `reviewer_need_lib` | The deprecated `need:` lookup loop, no longer used by any stage, kept only until it is deleted | `codebase_reviewer_config_lib`, `reasoning_reviewer_lib`\* | none |
+| `reviewer_native_tools_lib` | Native tool calls for a reviewer with `tools` | `codebase_reviewer_config_lib`, `openai_lib` | `reasoning_reviewer_lib`, `verifier_reviewer_lib` |
 | `reviewer_tools_lib` | The tools a reviewer's lookups run | `reasoning_reviewer_lib` | `reviewer_orchestrator_lib` |
 | `reviewer_files_lib` | The findings and results files | `classifier_reviewer_lib`, `codebase_reviewer_config_lib`, `reasoning_reviewer_lib`, `verifier_reviewer_lib` | `codebase-reviewer` server, `reviewer_orchestrator_lib` |
 | `reply_translator_lib` | Runs a reviewer's `translator` script | none | `reasoning_reviewer_lib` |
@@ -87,7 +88,7 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 |---|---|---|---|
 | `setup_project_lib` | Writes a project's `.mcp.json`, `settings.json` and `CLAUDE.md` | none | `tools/setup_project.py`, `doctor_lib`, `upgrade_lib` |
 | `upgrade_lib` | Migrates an already configured project | `qdrant_ingest_lib`, `setup_project_lib` | `tools/setup_project.py` |
-| `doctor_lib` | Checks a project's configuration | `codebase_reviewer_config_lib`, `setup_project_lib` | `tools/doctor.py` |
+| `doctor_lib` | Checks a project's configuration | `codebase_reviewer_config_lib`, `lmstudio_model_loader_lib`, `runway_defaults`, `setup_project_lib` | `tools/doctor.py` |
 | `version_lib` | The version the CLIs report | none | `tools/doctor.py`, `tools/ingest_to_qdrant.py`, `tools/setup_project.py` |
 | `mcp_tool_introspect` | Counts a server's tools and schema size | none | `codebase-indexer` server, `memory-bank` server, `tools/report_tool_counts.py` |
-| `runway_defaults` | The default LM Studio URL | none | `harness/` only |
+| `runway_defaults` | The default LM Studio URL | none | `doctor_lib`, `harness/` |
