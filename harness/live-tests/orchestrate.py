@@ -142,7 +142,7 @@ class Setup:
     run_command: Callable = memory.run_command  # `lms` and `nvidia-smi`
     process: Callable = subprocess.run  # `docker` and `git`
     session: Callable = pi_driver.run_session
-    # `(LM Studio URL, model, timeout, context length, max reply tokens or 0)` -> the judge's `ask`
+    # `(LM Studio URL, model, timeout, context length, max reply tokens or 0, temperature)` -> the judge's `ask`
     judge_asker: Callable = make_judge_ask
     checker: Optional[Callable] = None  # None: the model driver's own checks
     system: Optional[str] = None
