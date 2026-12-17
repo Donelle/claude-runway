@@ -51,11 +51,11 @@ A config is a reviewers file (`reviewers`, `rubric`) with `stages` (left out: ev
 
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
-| `caller` | The model Pi calls the review tool with, an object: `model` (required), `contextLength` (what it is loaded with and what Pi is told its window is; a reviewer on the same model that asks for more wins) and `promptFile` (a `.md` file, relative to the config's folder, with what the calling model is told: [Caller model prompt files](prompts/README.md#caller-model-prompt-files)); any other key is refused | required; `contextLength` 16384, `promptFile` the driver's own prompt |
+| `caller` | The model Pi calls the review tool with, an object: `model` (required), `contextLength` (what it is loaded with and what Pi is told its window is; a reviewer on the same model that asks for more wins) and `promptFile` (a `.md` file, relative to the config's folder, with what the calling model is told: [Caller model prompt files](prompts/README.md#caller-model-prompt-files)) and `temperature` (a number of 0 or more, no maximum, written into Pi's model entry as `samplingParams.temperature`); any other key is refused | required; `contextLength` 16384, `promptFile` the driver's own prompt, `temperature` none sent, so LM Studio's own setting applies and the report says "default" |
 | `changes` | The changes of [the change set](../README.md#the-change-set) to review | every change in `change_set.json`; with no reasoning stage, every change that has fixed findings |
-| `runs` | How many times to review each change; `--runs` replaces it | 1 |
+| `runs` | How many times to review each change; `--runs` replaces it. A model asked at temperature 0 gives the same answers each time, so repeats show variance only for a model asked above 0 (a reasoning or verifier reviewer's `temperature`; a classifier's does not change its answer) or a calling model not set to 0 | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
-| `judge` | How `orchestrate.py judge` judges a finished run that has a reasoning stage, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120). A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
+| `judge` | How `orchestrate.py judge` judges a finished run that has a reasoning stage, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0), which `judge.json` and `judge.md` name. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
 
 The memory budget belongs to the machine, so it is not a config setting (see `../orchestrator/README.md`). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
@@ -85,7 +85,8 @@ the next number.
 
 Every config names its changes and its calling model. One with a classifier and no reasoning stage reviews each change
 twice, the fewest that lets its averages be compared between runs; every other config reviews it once. The calling model is
-`google/gemma-4-12b` in all of them (the 4-bit MLX build on the Mac, the Q4_K_M GGUF build on Windows), with a
+`google/gemma-4-12b` in all of them (the 4-bit MLX build on the Mac, the Q4_K_M GGUF build on Windows) but
+`pipeline-mlx-all-02`, which names `gemma-4-12b-coder-fable5-composer2.5`; each has a
 prompt file of its own ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)). **Never load a model
 of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop.
 
@@ -112,6 +113,7 @@ sessions, and none of them made a tool call.
 | `pipeline-gguf-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct` and `deepseek-r1-distill-qwen-7b` | all | any platform |
 | `pipeline-gguf-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` | the five | any platform |
 | `pipeline-mlx-all-01` | all three | `qwen2.5-coder-7b-instruct-mlx` (two reasoning reviewers, `reviewer` and `reviewer-reuse`, and the classifier) and `mellum2.1-12b-a2.5b-thinking` (6-bit MLX, the verifier). `pipeline-gguf-all-01` has one reasoning reviewer, so the two are not one setup in two formats | all | Apple Silicon |
+| `pipeline-mlx-all-02` | all three | reasoning: `seed-coder-8b-instruct` (`reviewer-general`, with `reasoning-seed-coder.md`), `qwen3-4b-instruct-2507-mlx` (`reviewer-thinking`) and `qwen2.5-coder-7b-instruct-mlx` (`reviewer-reuse`); verifier: `mellum2.1-12b-a2.5b-thinking` and `deepseek-r1-distill-qwen-7b`; classifier: `granite-3.3-8b-instruct`. Sets a `temperature` on every reasoning and verifier reviewer (0.5 to 0.7) and on the calling model (0.1) | all | Apple Silicon |
 | `pipeline-mlx-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct-mlx` and `deepseek-r1-distill-qwen-7b` | all | Apple Silicon |
 | `pipeline-mlx-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `qwen2.5-coder-7b-instruct-mlx` | the five | Apple Silicon |
 | `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | the five | Apple Silicon |
@@ -137,7 +139,7 @@ source and quant. The models for each role are in `../README.md` ("Recommended m
 On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only` shows all three models of `pipeline-gguf-all-01` fitting in the detected 29.84 GiB budget
 (estimates: 9.74 GiB for the calling model, 5.33 GiB for each Qwen-based model and 6.40 GiB for Granite).
 
-**Every pipeline config but `pipeline-mlx-all-01`, and `verifier-mlx-deepseek-7b`, use the same verifier id**, so it means whichever build of that
+**Every pipeline config but `pipeline-mlx-all-01`, and `verifier-mlx-deepseek-7b`, use the same verifier id** (`pipeline-mlx-all-02` uses it for one of its two verifiers, beside Mellum), so it means whichever build of that
 model is installed. LM Studio
 lists it without a suffix such as `@4bit` when only one build is there; with a second one, change the id to what `lms ls`
 shows.

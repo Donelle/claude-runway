@@ -407,6 +407,13 @@ class TheWholeResult(unittest.TestCase):
         self.assertEqual(got["prompt"], {"file": "../prompts/judge.md", "sha256": hashlib.sha256(SYSTEM.encode()).hexdigest()})
         self.assertIn("`../prompts/judge.md` (sha256 " + got["prompt"]["sha256"][:12] + ")", judging.render(got))
 
+    def test_the_result_and_the_markdown_name_the_temperature(self):
+        got = judging.build(self.report(), CHANGES, "m", replying(*["MATCH: none\nREASON: x"] * 5), SYSTEM, "p.md",
+                            temperature=0.5)
+        self.assertEqual(got["temperature"], 0.5)
+        self.assertIn("judged by `m` at temperature 0.5 with the prompt", judging.render(got))
+        self.assertEqual(self.build()["temperature"], 0)
+
     def test_the_result_holds_the_model_the_counts_the_defects_and_every_finding(self):
         got = self.build()
         self.assertEqual((got["model"], got["run"], got["config"]), ("seed-coder", "20261206-run", "pipeline-x"))

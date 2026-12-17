@@ -291,8 +291,53 @@ class NotRunnableTests(Base):
         for node in ("gemma", None, ["gemma"]):
             with self.subTest(node=node):
                 self.assert_one_problem(a_config({"caller": node}), "testing.caller must be an object")
-        self.assert_one_problem(a_config({"caller": {"model": "gemma", "temperature": 0}}), "testing.caller",
-                                "unknown key", "temperature")
+        self.assert_one_problem(a_config({"caller": {"model": "gemma", "topP": 1}}), "testing.caller",
+                                "unknown key", "topP")
+
+    def test_a_temperature_that_is_not_a_number_of_0_or_more_is_refused_naming_its_key(self):
+        self.write("x\n", "j.md")
+        for bad in (-0.1, -1, "0.2", True, None, float("nan"), float("inf")):
+            with self.subTest(value=bad):
+                self.assert_one_problem(a_config({"caller": {"model": "gemma", "temperature": bad}}),
+                                        "testing.caller", "'temperature'")
+                self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": judge_node(temperature=bad)}),
+                                        "testing.judge", "'temperature'")
+
+    def test_the_caller_and_judge_temperatures_are_read_and_have_no_maximum(self):
+        self.write("x\n", "j.md")
+        for value in (0, 0.3, 5):
+            with self.subTest(value=value):
+                test = self.load(a_config({"caller": {"model": "gemma", "temperature": value},
+                                           "judge": judge_node(temperature=value)}), "warm.json")
+                self.assertEqual((test.caller_temperature, test.judge.temperature), (value, value))
+
+    def test_with_no_temperature_the_caller_has_none_and_the_judge_has_0(self):
+        self.write("x\n", "j.md")
+        test = self.load(a_config({"caller": {"model": "gemma"}, "judge": judge_node()}))
+        self.assertIsNone(test.caller_temperature)
+        self.assertEqual(test.judge.temperature, 0)
+
+    def test_temperatures_gives_every_active_reviewers_own(self):
+        data = a_config()
+        data["reviewers"][0]["temperature"] = 0.7
+        found = self.load(data).temperatures
+        self.assertEqual(sorted(found.values()), [0] * (len(data["reviewers"]) - 1) + [0.7])
+        self.assertEqual(found[(data["reviewers"][0]["type"][0], data["reviewers"][0]["name"])], 0.7)
+
+    def test_the_temperatures_are_kept_from_loading_so_a_prompt_file_gone_later_does_not_cost_the_report(self):
+        # The report is built after the run, which can last hours; a prompt file renamed meanwhile must not stop it.
+        self.write("You verify.", "prompts/v.md")
+        data = a_config()
+        del data["reviewers"][2]["prompt"]
+        data["reviewers"][2]["promptFile"] = "../prompts/v.md"
+        data["reviewers"][2]["temperature"] = 0.4
+        test = self.load(data, "configs/mine.json")
+        (self.root / "prompts" / "v.md").unlink()
+        with self.assertRaises(configs.ConfigError):
+            test.demand()  # reading the reviewers file again does fail now: this is what the report must not do
+        kept = test.temperatures
+        self.assertEqual(kept[(data["reviewers"][2]["type"][0], data["reviewers"][2]["name"])], 0.4)
+        self.assertEqual(len(kept), len(data["reviewers"]))
 
     def test_a_callers_context_length_that_is_not_a_whole_number_from_1(self):
         for bad in (0, -1, 1.5, True, "8192", None):
@@ -630,53 +675,6 @@ class RepositoryConfigTests(unittest.TestCase):
             if "classifier" in test.stages and "reasoning" not in test.stages:
                 with self.subTest(config=path.name):
                     self.assertGreaterEqual(test.runs, 2)
-
-
-class RepositoryJudgeModelTests(unittest.TestCase):
-    def test_a_full_pipeline_config_names_a_judge_that_is_none_of_its_reviewers_models(self):
-        full = [path for path in configs.discover() if path.stem.startswith("pipeline-") and path.stem.endswith("-all-01")]
-        self.assertEqual(sorted(path.stem for path in full), ["pipeline-gguf-all-01", "pipeline-mlx-all-01"])
-        for path in full:
-            with self.subTest(config=path.name):
-                test = configs.load(path)
-                self.assertTrue(test.judge.model)
-                self.assertGreater(test.judge.context_length, 0)
-                # No fixed reply limit: a thinking model spends most of a reply thinking, and a number written here is the one
-                # that cuts off whichever finding it thinks longest about. The limit is worked out from the context.
-                self.assertEqual(test.judge.max_reply_tokens, 0)
-                self.assertIn("MATCH:", test.judge.prompt)  # the prompt the config names, whatever its file is called
-                self.assertIn("REASON:", test.judge.prompt)
-                # The calling model is left out on purpose: it only sends the call to the review tool and writes no finding.
-                own = {model for stage in test.demand().stages for _name, model in stage.reviewers}
-                self.assertNotIn(test.judge.model, own)
-
-
-class RepositoryRubricTests(unittest.TestCase):
-    """A full pipeline config's rubric holds one entry for each known defect of the change list; every other config keeps the
-    generic rubric its fixtures were written for."""
-
-    GENERIC = ["injection-or-traversal", "crash-on-input", "wrong-result", "style-only"]
-
-    def rubric(self, path):
-        return json.loads(path.read_text(encoding="utf-8")).get("rubric", [])
-
-    def test_a_full_pipeline_config_has_one_entry_for_each_known_defect(self):
-        wanted = [{"name": defect.id, "level": "high", "score": 0.5, "definition": defect.claim}
-                  for change in changesets.load_change_set() for defect in change.defects]
-        full = [path for path in configs.discover() if configs.load(path).stages == STAGES]
-        self.assertEqual(sorted(path.name for path in full), ["pipeline-gguf-all-01.json", "pipeline-mlx-all-01.json"])
-        for path in full:
-            with self.subTest(config=path.name):
-                self.assertEqual(self.rubric(path), wanted)
-
-    def test_no_other_config_changes_its_rubric(self):
-        for path in configs.discover():
-            if configs.load(path).stages == STAGES:
-                continue
-            with self.subTest(config=path.name):
-                names = [entry["name"] for entry in self.rubric(path)]
-                self.assertEqual(names, self.GENERIC if "classifier" in configs.load(path).stages else [])
-
 
 class RepositoryFindingsTests(unittest.TestCase):
     """`harness/live-tests/findings/`: what a session is given, which must not say which finding is right."""

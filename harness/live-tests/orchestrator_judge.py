@@ -357,13 +357,13 @@ def own_model_problem(model: str, report: Mapping) -> Optional[str]:
 
 
 def build(report: Mapping, changes: Sequence, model: str, ask: Callable[[str, str], str], system: str, prompt_file: str,
-          stop: Callable[[], bool] = lambda: False) -> dict:
-    """The judge's result for a run's report: its model, its prompt (the file, and a hash of the text so that results from
+          stop: Callable[[], bool] = lambda: False, temperature: float = 0) -> dict:
+    """The judge's result for a run's report: its model, the `temperature` it was asked at, its prompt (the file, and a hash of the text so that results from
     different wordings can be told apart), the counts, the known defects and every finding. `rubric` is None for a run with no
     classifier stage: there is no answer to compare."""
     rows = findings_of(report)
     compared = compare(rows, judge(rows, changes, ask, system, stop), changes)
-    return {"model": model, "prompt": {"file": prompt_file, "sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()},
+    return {"model": model, "temperature": temperature, "prompt": {"file": prompt_file, "sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()},
             "run": report["run"]["folder"], "config": report["run"]["config"], "counts": counts(compared),
             "defects": defects_found(report, compared, changes),
             "rubric": rubric_counts(compared) if "classifier" in report["run"]["stages"] else None, "findings": compared}
@@ -411,7 +411,8 @@ def _listed(title: str, rows: Sequence, more: Callable[[Mapping], str]) -> list:
 def render(result: Mapping) -> str:
     found, findings = result["counts"], result["findings"]
     lines = [f"# Judge of {_cell(result['config'])}", "",
-             f"Run `{_cell(result['run'])}`, judged by `{_cell(result['model'])}` with the prompt "
+             f"Run `{_cell(result['run'])}`, judged by `{_cell(result['model'])}` at temperature {result['temperature']:g} "
+             "with the prompt "
              f"`{_cell(result['prompt']['file'])}` (sha256 {result['prompt']['sha256'][:12]}). The judge is a model too, and nothing "
              "checks it: read a sample of the findings yourself. It was given each finding and the known defects of its change, "
              "and nothing of what the verifiers or the rubric made of it.", "",

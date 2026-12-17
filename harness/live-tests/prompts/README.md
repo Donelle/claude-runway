@@ -46,6 +46,7 @@ model is told can change as we learn what suits it, with no code change: a `prom
 |---|---|
 | [`reasoning-lines-example.md`](reasoning-lines-example.md) | The standard file: the lens used in the first reply-format experiments, the built-in plain-lines reply instructions, verbatim, and one worked example reply whose quote contains double quotes. No shipped config uses it. Copy it to `reasoning-<model>.md` to start a prompt for a model. |
 | [`reasoning-qwen2.5-coder-7b-instruct.md`](reasoning-qwen2.5-coder-7b-instruct.md) | The base file for Qwen2.5-Coder-7B as a reasoning reviewer, GGUF and MLX: when to report a defect, the reply format and one worked example. It does not say what to look for: each reviewer that uses it says that in its inline `prompt`, which comes first. So two reviewers can share the file and look for different things, as `reviewer` and `reviewer-reuse` do in `pipeline-mlx-all-01`. |
+| [`reasoning-seed-coder.md`](reasoning-seed-coder.md) | Written for Seed-Coder-8B as a reasoning reviewer: report a defect only when the input and the wrong result can be named, the reply format (finding blocks, each with a `failing_input` line) and one worked example. Like the Qwen file it does not say what to look for: the reviewer's inline `prompt` does. Used by `reviewer-general` in `pipeline-mlx-all-02`. |
 
 A test keeps the reply instructions in `reasoning-lines-example.md` equal to the built-in text, so the copy cannot drift. A file for one model may word them differently: the test checks that it names every field the reader looks for and that its worked example can be read.
 
@@ -73,7 +74,7 @@ The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF r
 |---|---|---|
 | `verifier-mlx-deepseek-7b` | `deepseek-r1-distill-qwen-7b` (the 4-bit build was `@4bit` with two builds installed) | MLX |
 | `verifier-gguf-deepseek-llama-8b` | `deepseek-r1-distill-llama-8b` | GGUF |
-| `pipeline-mlx-all-01` | `mellum2.1-12b-a2.5b-thinking` | MLX |
+| `pipeline-mlx-all-01`, `pipeline-mlx-all-02` | `mellum2.1-12b-a2.5b-thinking` | MLX |
 
 To compare the two reply formats for a model, run a reasoning config once with each `replyFormat` (see "Reply formats" in [the live tests](../README.md#reply-formats-lines-and-json)). The report's `Readable` column says how many replies could be read.
 
@@ -86,7 +87,7 @@ The config setting is described in [the live tests](../README.md#a-config).
 | File | What it is |
 |---|---|
 | [`caller-model-example.md`](caller-model-example.md) | A starting point for any model, with no model's own call format in it. Copy it to `caller-<model>.md`. It loads and fills in for every stage. |
-| [`caller-gemma-4-12b.md`](caller-gemma-4-12b.md) | What every shipped config uses, with `google/gemma-4-12b` as its caller. An exact copy of the example. |
+| [`caller-gemma-4-12b.md`](caller-gemma-4-12b.md) | What every shipped config uses; `google/gemma-4-12b` is its caller in all but `pipeline-mlx-all-02`. An exact copy of the example. |
 | [`caller-qwen2.5-coder-7b.md`](caller-qwen2.5-coder-7b.md) | For `qwen2.5-coder-7b-instruct-mlx` as the caller. No shipped config uses it now. It ends with the exact line Qwen has to reply with. |
 
 ### What the example does, and why

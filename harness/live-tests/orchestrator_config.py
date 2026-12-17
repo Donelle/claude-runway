@@ -4,8 +4,10 @@ A config is a reviewers file (`reviewers`, `rubric`) with the keys the server wo
 stages to run (left out: every stage an active reviewer has), and `testing`:
 
     "testing": {"changes": ["change-02"], "runs": 1, "maxRunning": 1,
-                "caller": {"model": "<model id>", "contextLength": 16384, "promptFile": "../prompts/<file>.md"},
-                "judge": {"model": "<model id>", "contextLength": 8192, "promptFile": "../prompts/<file>.md"}}
+                "caller": {"model": "<model id>", "contextLength": 16384, "promptFile": "../prompts/<file>.md",
+                           "temperature": 0.2},
+                "judge": {"model": "<model id>", "contextLength": 8192, "promptFile": "../prompts/<file>.md",
+                          "temperature": 0}}
 
 `caller` is the model Pi calls the review tool with and how: `model`, which is required, the `contextLength` it is loaded
 with and `promptFile`, both optional. The rest default to every change in the change list, 1 run, 1 session at a time, a
@@ -22,6 +24,10 @@ replaces that limit. `timeoutSeconds`, optional, is how long one request may tak
 ended by it and its finding is "not judged"); the command line's `--timeout` replaces it, and with neither the command's
 own limit applies. A run never loads the judge, so none of it is part of what a run needs; each machine and format names
 its own model, as it does `caller.model`.
+
+`caller.temperature` and `judge.temperature`, both optional, are held to the reviewers' rule (a number of 0 or more, no
+maximum). With none the judge is asked at 0, and Pi sends the calling model no temperature, so it runs at what LM Studio
+has for it.
 
 A config with NO REASONING STAGE runs its first stage on fixed findings: `findings/<stage>/<change>.json`, in the review
 tool's findings-file format and with nothing in it that says which finding is right. Its changes default to the ones
@@ -58,7 +64,8 @@ import change_set_lib as changesets  # noqa: E402
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_pipeline as pipeline  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
-from codebase_reviewer_config_lib import ROLES, ConfigError, read_settings, validate_reviewers  # noqa: E402
+from codebase_reviewer_config_lib import (ROLES, ConfigError, read_settings, validate_reviewers,  # noqa: E402
+                                          validate_temperature)
 from reasoning_reviewer_lib import ReviewError  # noqa: E402
 from reviewer_files_lib import read_findings_file  # noqa: E402
 from verifier_reviewer_lib import flatten  # noqa: E402
@@ -69,8 +76,8 @@ BASELINES_SUFFIX = ".baselines.json"
 REVIEWER_KEYS = ("reviewers", "rubric")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge")
-CALLER_KEYS = ("model", "contextLength", "promptFile")
-JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds")
+CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature")
+JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature")
 OPTIONAL_JUDGE_KEYS = ("maxReplyTokens", "timeoutSeconds")
 # A prompt is passed to Pi as one command-line argument.
 MAX_CALLER_PROMPT_BYTES = 20_000
@@ -95,6 +102,7 @@ class CallerSettings:
     context_length: int = memory.CALLER_CONTEXT
     prompt_file: str = ""  # as written; both empty for the driver's own prompt
     prompt: str = ""  # its text
+    temperature: Optional[float] = None  # None: not set, so none is sent
 
 
 @dataclass(frozen=True)
@@ -107,6 +115,7 @@ class JudgeSettings:
     prompt_file: str = ""  # as written
     prompt: str = ""  # its text
     timeout_seconds: int = 0  # 0: not set, so the command's own limit for one request applies
+    temperature: float = 0  # not set is 0
 
 
 @dataclass(frozen=True)
@@ -130,8 +139,14 @@ class LiveTest:
     caller_prompt: str = ""
     # `testing.caller.contextLength`: what the calling model is loaded with, unless a reviewer on it asks for more.
     caller_context: int = memory.CALLER_CONTEXT
+    # `testing.caller.temperature`; None when the config sets none.
+    caller_temperature: Optional[float] = None
     # `testing.judge`, empty when the config names none. Not part of `demand`: a run never loads the judge.
     judge: JudgeSettings = field(default_factory=JudgeSettings)
+    # `{(stage, reviewer name): temperature}` for every active reviewer, read when the config was loaded. The report takes
+    # them from here: checking the reviewers file again at the end of a run would read its prompt files again, and a file
+    # renamed meanwhile would cost the run its report.
+    temperatures: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -225,8 +240,8 @@ def _changes(testing: dict, known: tuple, problems: list) -> tuple:
 
 def _judge(data: object, folder: Path, problems: list) -> JudgeSettings:
     """`testing.judge` of a config's content, empty when there is none. `model`, `contextLength` and `promptFile` are
-    required and `maxReplyTokens` and `timeoutSeconds` are optional (0 when absent); a problem is added for each key that is
-    missing or wrong."""
+    required and `maxReplyTokens`, `timeoutSeconds` and `temperature` are optional (0 when absent); a problem is added for
+    each key that is missing or wrong."""
     testing = data.get("testing") if isinstance(data, dict) else None
     if not isinstance(testing, dict) or "judge" not in testing:
         return JudgeSettings()
@@ -259,8 +274,9 @@ def _judge(data: object, folder: Path, problems: list) -> JudgeSettings:
     else:
         problems.append("testing.judge.promptFile is required: the judge's prompt is a file, not wording kept in code")
         written, text = "", ""
+    temperature = validate_temperature(node, "testing.judge", problems)
     return JudgeSettings(model.strip(), numbers["contextLength"], numbers["maxReplyTokens"], written, text,
-                         numbers["timeoutSeconds"])
+                         numbers["timeoutSeconds"], temperature or 0)
 
 
 def judge_settings(path: Path) -> tuple:
@@ -288,8 +304,8 @@ def _testing(data: dict, known_changes: tuple, problems: list) -> tuple:
 
 
 def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
-    """`testing.caller` of a config's content. `model` is required and `contextLength` and `promptFile` are optional; a
-    problem is added for each key that is missing or wrong."""
+    """`testing.caller` of a config's content. `model` is required and `contextLength`, `promptFile` and `temperature`
+    are optional; a problem is added for each key that is missing or wrong."""
     testing = data.get("testing")
     if not isinstance(testing, dict) or "caller" not in testing:
         problems.append("no testing.caller.model: the config must name the model Pi calls the review tool with")
@@ -312,7 +328,8 @@ def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
         context = memory.CALLER_CONTEXT
     written, text = _prompt_file(node, folder, problems, "promptFile", pi_driver.CALLER_PROMPT_PLACEHOLDERS,
                                  prefix="testing.caller")
-    return CallerSettings(model.strip(), context, written, text)
+    temperature = validate_temperature(node, "testing.caller", problems) if "temperature" in node else None
+    return CallerSettings(model.strip(), context, written, text, temperature)
 
 
 def _prompt_file(section: object, folder: Path, problems: list, key: str, placeholders: tuple = (),
@@ -445,12 +462,15 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
 
     doc: Optional[dict] = None
     stages: tuple = written or ()
+    temperatures: dict = {}
     try:
         doc = pi_driver.reviewers_from_config(path, _first_active_role(data))
         config = validate_reviewers(json.loads(json.dumps(doc)), path=str(path))
     except (ValueError, OSError, ConfigError) as exc:  # ConfigError is the config library's own, not a ValueError
         problems.append(f"invalid: {exc}")
     else:
+        temperatures = {(role, reviewer.name): reviewer.temperature
+                        for role in ROLES for reviewer in config.active_reviewers(role)}
         active = tuple(role for role in ROLES if config.active_reviewers(role))
         stages = written or active
         for role in stages:
@@ -478,7 +498,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     if problems or doc is None:
         raise NotRunnable(problems)
     return LiveTest(path.stem, path, stages, doc, changes, runs, caller.model, max_running, supplied, must_drop,
-                    caller.prompt_file, caller.prompt, caller.context_length, judge)
+                    caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures)
 
 
 def remembering(estimator: Callable) -> Callable:
