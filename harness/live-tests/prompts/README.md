@@ -46,13 +46,14 @@ model is told can change as we learn what suits it, with no code change: a `prom
 |---|---|
 | [`reasoning-model-example.md`](reasoning-model-example.md) | A starting point for a reasoning reviewer that reads the repository with `read_file` and `grep`: when to report a defect, the order to work in, the finding-block reply format and one worked example reply. Copy it to `reasoning-<model>.md` to start a prompt for a model. |
 | [`reasoning-qwen3.md`](reasoning-qwen3.md) | For Qwen3 models as reasoning reviewers with the two tools: the tools, when to call them, the finding-block reply and one worked example. Language-neutral. Used by `reasoning-thinking` in the `pipeline-mlx-NN` configs, and by both reasoning reviewers of every `pipeline-gguf-*` config. |
-| [`reasoning-qwen3.md`](reasoning-qwen3.md) | The Qwen3 file for Python changes. It sets the bar for a finding (a literal failing input, followed line by line), lists where defects in Python tend to be (places to look, not defects to report) and gives two worked replies. No shipped config uses it now. |
+| [`reasoning-qwen3-python.md`](reasoning-qwen3-python.md) | The Qwen3 file for Python changes. It sets the bar for a finding (a literal failing input, followed line by line), lists where defects in Python tend to be (places to look, not defects to report) and gives two worked replies. No shipped config uses it now. |
 | [`reasoning-meta-llama.md`](reasoning-meta-llama.md) | For `meta-llama-3.1-8b-instruct` as a reasoning reviewer with the two tools. Used by `reviewer-general` in the `pipeline-mlx-NN` configs. |
 | [`verifier-model-example.md`](verifier-model-example.md) | A starting point for a verifier that reads the repository with the two tools: judge one claim, assume it wrong until the code proves it, and reply with a JSON verdict. Copy it to `verifier-<model>.md`. |
 | [`verifier-base.md`](verifier-base.md) | The verifier prompt with no language in it. Used by both verifiers in the `pipeline-mlx-NN` configs, and by both verifiers of every `pipeline-gguf-*` config. |
-| [`verifier-base.md`](verifier-base.md) | The verifier prompt for Python changes: what a true finding is and is not, in Python code. No shipped config uses it now. |
+| [`verifier-qwen3-python.md`](verifier-qwen3-python.md) | The verifier prompt for Python changes: what a true finding is and is not, in Python code. No shipped config uses it now. |
 
-The files that are not for Python do not say what to look for: the reviewer's inline `prompt` does, and it comes first.
+The files that are not for Python do not say what to look for: the reviewer's inline `prompt` does where a config has one (the
+`pipeline-mlx-NN` reasoning reviewers do, and it comes first); the GGUF reasoning reviewers have none.
 
 ## The model builds
 

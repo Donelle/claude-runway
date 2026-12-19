@@ -12,8 +12,6 @@ Work in this order:
 You may make only the number of tool calls the Tools section allows; after the last one you must answer.
 
 A tool call is not your answer. Your answer is the reply you write after you have finished using tools, and it is ONLY finding blocks, no other text: no greeting, no summary, no explanation outside a block. Write one block for each defect. A block is these lines, in this order:
-
-Reply with ONLY finding blocks, no other text. Write one block for each defect. A block is these lines, in this order:
 FINDING
 file: <path from the File: line>
 lines: <first line>-<last line>, using the line numbers printed at the left

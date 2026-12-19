@@ -94,11 +94,11 @@ repository is built from that cache with no network. It holds those two commits 
 `harness/change` for every change, so the commit that fixed the defect is not in it and nothing in it says which change it is.
 
 **What is credited.** Nothing, by line: a finding's lines say where a model looked, not what it claimed. The report lists every
-finding whole, and [the judge](#the-judge-what-each-finding-states) says which known defect each one states. A full pipeline
-config also holds a rubric with one `high` entry for each known defect, whose definition is the list's sentence for it. The one
+finding whole, and [the judge](#the-judge-what-each-finding-states) says which known defect each one states. A pipeline
+config also holds a rubric of category entries (what a defect should not have), not the list's sentences. The one
 count that needs no judging is the findings on clean changes.
 
-**The list is never mounted in a container.** Its sentences do reach classifier sessions, through the rubric above.
+**The list is never mounted in a container.** The rubric holds category entries, not its sentences, and only classifier sessions are given the rubric.
 
 **Adding a change.** Choose the commit by reading the fix: the defect must be in the reviewed commit's diff and not already
 in its parent, and the fix must be about it. Then:

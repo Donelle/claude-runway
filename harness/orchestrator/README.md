@@ -275,7 +275,7 @@ still working, before it calls the review tool; the record's `tool_calls` says w
 ### 3. `stop` during a model load
 
 In terminal B, type `& $py $orch stop` without pressing Enter, start the run in A, and press Enter in B as soon as A
-shows `loading google/gemma-4-12b` (that load took about 10 s on the Windows desktop). It counts only if
+shows a `loading <model>` line (an earlier measurement put a load at about 10 s on the Windows desktop). It counts only if
 `a stop was asked for` comes **between** a `loading <model>` line and that model's `loaded <model>` line. If not, run it
 again.
 

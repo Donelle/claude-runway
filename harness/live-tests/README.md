@@ -166,8 +166,8 @@ name.
 ## The configs that ship
 
 **File names.** A config that runs one stage is `[stage]-[format]-[model].json`. A config that runs more than one is
-`pipeline-[format]-[setup].json`, where the setup says which stages run (`all` for the config below that reviews every
-change); a config of one change is `pipeline-[format]-[NN].json`, where NN is that change's own number:
+`pipeline-[format]-[setup].json`, where the setup says which stages run (`all` for the configs below, which run all three
+stages); a config of one change is `pipeline-[format]-[NN].json`, where NN is that change's own number:
 
 | Setup | Stages |
 | :--- | :--- |
@@ -226,14 +226,15 @@ findings for the same change, since those describe the change, not the model.
   of its own and is given entries it must not match), then `change-applied-to-one-copy`, which matches no defect of the
   change set and is in every rubric as an entry a classifier must reject. The classifier is asked about only those.
   `-01` (`pipeline-gguf-01`, `pipeline-mlx-01`) is the exception: it has its own entry and `change-applied-to-one-copy`, with none from another change.
-- **Judge.** A change with a defect lists it in `testing.judge.findings`; a clean change lists none, which the judge
-  refuses.
-- **Prompts.** Every one uses `reasoning-qwen3.md` for its reasoning reviewers and `verifier-base.md` for its
-  verifiers, whatever the change's language. `reasoning-qwen3-python.md` and `verifier-qwen3-python.md` are used by no
-  shipped config now.
+- **Judge.** A change with a defect lists it in `testing.judge.findings`; a clean change lists none, because the key is
+  refused for a clean change.
+- **Prompts.** The `pipeline-gguf-*` configs use `reasoning-qwen3.md` for their reasoning reviewers and `verifier-base.md`
+  for their verifiers, whatever the change's language. In the `pipeline-mlx-NN` configs `reviewer-general` uses
+  `reasoning-meta-llama.md`, `reasoning-thinking` uses `reasoning-qwen3.md` and both verifiers use `verifier-base.md`.
+  `reasoning-qwen3-python.md` and `verifier-qwen3-python.md` are used by no shipped config now.
 - **Cost.** A run takes the models through the stages for its one review. On a machine where they do not all fit at once
   (`orchestrate.py run <config> --plan-only` says which), 14 single runs load each model 14 times where one run of all
-  changes loads it about once. Use these for a quick check of one change. Not
+  changes would load it about once. Use these for a quick check of one change. Not
   measured; read from `harness/orchestrator/plan_check.py`.
 
 | Configs | Change | Repository | Defect | Rubric entries |
