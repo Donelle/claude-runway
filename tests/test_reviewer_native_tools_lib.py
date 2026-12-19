@@ -24,6 +24,7 @@ sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import codebase_reviewer_config_lib as cfglib  # noqa: E402
 import doctor_lib  # noqa: E402
+import metrics_lib  # noqa: E402
 import openai_lib  # noqa: E402
 import reviewer_db_lib as db  # noqa: E402
 import reviewer_native_tools_lib as native  # noqa: E402
@@ -102,14 +103,16 @@ class FakeReq:
         self.rounds: list = []
         self.tool_calls: list = []
         self.shown: list = []
+        self.elapsed: list = []
         self.notes: list = []
 
     def tool_round(self, round_number, limit_hit=False):
         self.rounds.append((round_number, limit_hit))
 
-    def tool_call(self, tool, result_chars, *, truncated=False, error=False, round_number=0, shown_chars=None):
+    def tool_call(self, tool, result_chars, *, truncated=False, error=False, round_number=0, shown_chars=None, elapsed_ms=None):
         self.tool_calls.append((tool, result_chars, truncated, error, round_number))
         self.shown.append(shown_chars)
+        self.elapsed.append(elapsed_ms)
 
     def note(self, text, detail=()):
         self.notes.append(text)
@@ -160,7 +163,7 @@ class SessionUnit(unittest.TestCase):
         history = session.extras()["history"]
         self.assertEqual([m["role"] for m in history], ["assistant", "tool"])
         self.assertEqual(history[0]["tool_calls"][0]["id"], "id_grep")
-        self.assertEqual(history[1], {"role": "tool", "tool_call_id": "id_grep", "content": "b.py:9:run(x)"})
+        self.assertEqual(history[1], {"role": "tool", "tool_call_id": "id_grep", "content": native._LABEL + "b.py:9:run(x)"})
         self.assertEqual(req.tool_calls, [("grep", len("b.py:9:run(x)"), False, False, 1)])
         self.assertEqual(req.rounds, [(0, False)])
 
@@ -224,7 +227,7 @@ class SessionUnit(unittest.TestCase):
         executor = StubExecutor({"read_file": ToolResult("no such file", error=True)})
         session, req = native.NativeToolSession(reviewer(), executor, 10_000), FakeReq()
         session.read("", [call("read_file", path="../etc/passwd")], req)
-        self.assertEqual(session.extras()["history"][1]["content"], "error: no such file")
+        self.assertEqual(session.extras()["history"][1]["content"], native._LABEL + "error: no such file")
         self.assertEqual(req.tool_calls[0][3], True)
 
     def test_results_are_cut_to_the_budget_with_a_marker_and_later_ones_are_not_shown(self):
@@ -257,7 +260,39 @@ class SessionUnit(unittest.TestCase):
         session = native.NativeToolSession(reviewer(), StubExecutor({"grep": ToolResult("12345")}), 10_000)
         self.assertEqual(session.history_chars, 0)
         session.read("", [call("grep", pattern="a")], FakeReq())
-        self.assertEqual(session.history_chars, len('{"pattern": "a"}') + 5)
+        self.assertEqual(session.history_chars, len('{"pattern": "a"}') + len(native._LABEL) + 5)
+
+    def test_every_result_starts_with_the_label_and_the_label_counts_against_the_budget(self):
+        session = native.NativeToolSession(reviewer(), StubExecutor({"grep": ToolResult("X" * 5000)}), 1000)
+        session.read("", [call("grep", pattern="a")], FakeReq())
+        [content] = [m["content"] for m in session.extras()["history"] if m["role"] == "tool"]
+        self.assertTrue(content.startswith(native._LABEL))
+        self.assertLessEqual(session.history_chars, 1000)  # the whole conversation, closing message included, stays in the share
+
+    def test_a_request_size_counts_the_tool_definitions_only_while_they_are_sent(self):
+        session = native.NativeToolSession(reviewer(), StubExecutor({"grep": ToolResult("X" * 5000)}), 1000)
+        self.assertEqual(session.request_chars, len(json.dumps(native.tool_definitions(TOOLS))))
+        session.read("", [call("grep", pattern="a")], FakeReq())
+        self.assertTrue(session.final)
+        self.assertEqual(session.request_chars, session.history_chars)
+
+    def test_a_call_that_was_run_records_how_long_it_took_and_one_that_was_not_records_none(self):
+        session, req = native.NativeToolSession(reviewer(tools=("grep",)), StubExecutor(), 10_000), FakeReq()
+        session.read("", [call("grep", pattern="a"), call("read_file", path="a.py")], req)
+        self.assertIsInstance(req.elapsed[0], int)
+        self.assertIsNone(req.elapsed[1])
+
+    def test_a_session_that_never_offered_tools_records_no_limit_hit(self):
+        session, req = native.NativeToolSession(reviewer(), StubExecutor(), 100), FakeReq()
+        self.assertNotIn("tools", session.extras())
+        self.assertEqual(session.read("an answer", None, req), native.ANSWER)
+        self.assertEqual(req.rounds, [(0, False)])
+        self.assertFalse(session.limit_hit)
+
+    def test_the_room_is_usable_only_when_it_holds_one_result_beyond_the_closing_message(self):
+        self.assertFalse(native.room_is_usable(100))
+        self.assertTrue(native.room_is_usable(10_000))
+        self.assertIn("given no tools", native.no_room_warning(reviewer(), 100))
 
     def test_the_budget_is_the_share_of_the_room_and_zero_without_tools(self):
         self.assertEqual(native.tool_budget(reviewer(share=0.5), 1000), 500)
@@ -310,7 +345,7 @@ class VerifierStage(unittest.TestCase):
         first, second = client.calls
         self.assertEqual([t["function"]["name"] for t in first["tools"]], ["read_file", "grep"])
         self.assertEqual([m["role"] for m in second["messages"]], ["system", "user", "assistant", "tool"])
-        self.assertEqual(second["messages"][3]["content"], "b.py:9:run(user_input)")
+        self.assertEqual(second["messages"][3]["content"], native._LABEL + "b.py:9:run(user_input)")
         self.assertEqual(first["messages"][1], second["messages"][1])  # the user message is the same, not rebuilt
 
     def test_the_system_prompt_gets_the_short_notice_only_for_a_reviewer_with_tools(self):
@@ -323,6 +358,15 @@ class VerifierStage(unittest.TestCase):
         verify(reviewer(tools=()), plain, StubExecutor())
         self.assertEqual(plain.calls[0]["messages"][0]["content"], build_verifier_prompt(reviewer(tools=())))
 
+    def test_a_verifier_whose_room_for_results_is_too_small_runs_without_tools_and_without_the_notice(self):
+        rev = reviewer(share=0.001)
+        client = scripted(VERDICT)
+        result = verify(rev, client, StubExecutor())
+        self.assertNotIn("tools", client.calls[0])
+        self.assertEqual(client.calls[0]["messages"][0]["content"], build_verifier_prompt(rev))
+        self.assertTrue(any("given no tools" in w for w in result.outcomes[0].value.warnings))
+        self.assertEqual(result.verified[0].status, CONFIRMED)
+
     def test_after_the_call_limit_the_request_has_no_tools_and_a_missing_verdict_is_no_vote(self):
         client = scripted(Reply.calling(("grep", {"pattern": "a"})))  # keeps calling, even when no tools are offered
         result = verify(reviewer(max_calls=2), client, StubExecutor())
@@ -331,7 +375,7 @@ class VerifierStage(unittest.TestCase):
         self.assertIn("Answer now", client.calls[2]["messages"][-1]["content"])
         [item] = result.verified
         self.assertEqual(item.status, UNCHECKED)
-        self.assertIn("used all its tool calls", item.note)
+        self.assertIn("used up its tool calls or its room", item.note)
         self.assertEqual(result.outcomes[0].value.limit_hit, {0})
 
     def test_the_replies_that_called_tools_count_as_readable(self):
@@ -396,7 +440,7 @@ class VerifierStage(unittest.TestCase):
             result = verify(reviewer(), client, ToolExecutor(tmp, head))
         tool_messages = [m["content"] for m in client.calls[1]["messages"] if m["role"] == "tool"]
         self.assertEqual(len(tool_messages), 3)
-        self.assertTrue(all(m.startswith("error:") for m in tool_messages), tool_messages)
+        self.assertTrue(all(m.startswith(native._LABEL + "error:") for m in tool_messages), tool_messages)
         self.assertEqual(result.errors, [])
 
     def test_grounding_still_refuses_a_finding_whose_quote_is_outside_the_files_of_the_change(self):
@@ -418,7 +462,7 @@ class ReasoningStage(unittest.TestCase):
         client = scripted(Reply.calling(("read_file", {"path": "util.py", "start_line": 1, "end_line": 20})), FINDINGS_JSON)
         review = reason(reviewer(roles=("reasoning",)), client, executor)
         self.assertEqual(len(client.calls), 2)
-        self.assertEqual(client.calls[1]["messages"][-1]["content"], "   10   def helper(): ...")
+        self.assertEqual(client.calls[1]["messages"][-1]["content"], native._LABEL + "   10   def helper(): ...")
         self.assertEqual(client.calls[0]["messages"][1], client.calls[1]["messages"][1])  # the chunk, unchanged
         self.assertEqual(review.finding_count, 1)
         self.assertEqual(review.errors, [])
@@ -658,11 +702,30 @@ class Recording(unittest.TestCase):
         return rec
 
     def test_schema_has_the_table_and_the_columns(self):
-        self.assertEqual(db.SCHEMA_VERSION, 10)
+        self.assertEqual(db.SCHEMA_VERSION, 11)
         self.record([VERDICT], StubExecutor())
         self.assertTrue({"need_round", "need_limit_hit"} <= {r["name"] for r in self.rows("PRAGMA table_info(requests)")})
-        self.assertTrue({"request_id", "round", "tool", "result_chars", "truncated", "error", "shown_chars"}
+        self.assertTrue({"request_id", "round", "tool", "result_chars", "truncated", "error", "shown_chars", "elapsed_ms"}
                         <= {r["name"] for r in self.rows("PRAGMA table_info(tool_calls)")})
+
+    def test_the_review_event_carries_the_tool_calls_per_stage_and_the_requests_that_hit_the_limit(self):
+        rec = self.record([Reply.calling(("grep", {"pattern": "a"}), ("read_file", {"path": "a.py"})), VERDICT], StubExecutor(),
+                          rev=reviewer(max_calls=2))
+        meta = metrics_lib.MetricsStore().detail("codebase-reviewer", limit=5)[0]["metadata"]
+        self.assertEqual(meta["tool_calls"], {"verifier": 2})
+        self.assertEqual(meta["tool_limit_hits"], 1)
+        self.assertEqual(rec.run_id, meta["run_id"])
+
+    def test_a_review_event_without_tools_has_no_calls_and_no_limit_hits(self):
+        self.record([VERDICT], None, rev=reviewer(tools=()))
+        meta = metrics_lib.MetricsStore().detail("codebase-reviewer", limit=5)[0]["metadata"]
+        self.assertEqual((meta["tool_calls"], meta["tool_limit_hits"]), ({}, 0))
+
+    def test_a_call_records_how_long_the_tool_took(self):
+        self.record([Reply.calling(("grep", {"pattern": "a"}), ("nosuchtool", {})), VERDICT], StubExecutor())
+        calls = self.rows("SELECT tool, elapsed_ms FROM tool_calls ORDER BY id")
+        self.assertIsInstance(calls[0]["elapsed_ms"], int)
+        self.assertIsNone(calls[1]["elapsed_ms"])
 
     def test_each_request_records_its_round_and_each_call_its_tool_and_size(self):
         executor = StubExecutor({"grep": ToolResult("X" * 40, truncated=True)})

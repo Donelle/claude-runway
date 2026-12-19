@@ -41,7 +41,7 @@ from codebase_reviewer_config_lib import DEFAULT_REPLY_FORMAT, Reviewer, Reviewe
 from lmstudio_model_loader_lib import ModelLoader
 from reply_translator_lib import TranslatorError, translate
 from reviewer_db_lib import NULL_RECORDER, hash_text
-from reviewer_native_tools_lib import CALLED, NativeToolSession, tool_budget, tool_notice
+from reviewer_native_tools_lib import CALLED, NativeToolSession, no_room_warning, room_is_usable, tool_budget, tool_notice
 from reviewer_scheduler_lib import run_stages
 
 # Sizing. A token count depends on the model's vocabulary, which is not known
@@ -436,7 +436,7 @@ def chunk_chars_for(reviewer: Reviewer, system_prompt: str, override: Optional[i
     `reserve` is room kept back for something else in the same request (the results of the reviewer's tool calls); it is
     taken off before anything is sized, and 0 for every reviewer without `tools`, so their sizes are what they always were. With
     a `reserve`, an `override` is a ceiling: it is used as given when it fits in what the reserve leaves, and is cut to that room
-    when it does not (a follow-up request carries the chunk and the reference block, so a chunk that took the reserve's room would
+    when it does not (a follow-up request carries the chunk and the tool conversation so far, so a chunk that took the reserve's room would
     send a request larger than the sizing allows). When the room left is under `MIN_CHUNK_CHARS` and the override needs cutting,
     it is refused as above."""
     if override is not None and not reserve:
@@ -1168,13 +1168,21 @@ def _review_one(
     result sent back (`reviewer_native_tools_lib`), up to `maxToolCalls`, and the reply that follows is the answer. A reviewer
     without `tools` makes one request per chunk, with exactly the prompt it always had and no `tools` parameter."""
     use_tools = tools_enabled(reviewer, executor)
-    system = with_tool_notice(reviewer, build_system_prompt(reviewer, instructions, lessons), executor)
+    plain = build_system_prompt(reviewer, instructions, lessons)
+    system = with_tool_notice(reviewer, plain, executor)
     budget = tool_reserve(reviewer, system, executor)
+    no_room = None
+    if use_tools and not room_is_usable(budget):
+        # No result could be shown, so offering tools would only waste calls: run it as a reviewer without them, and say so.
+        no_room = no_room_warning(reviewer, budget)
+        use_tools, system, budget = False, plain, 0
     chunks = chunks_for(reviewer, system)
     result = ReviewerResult(reviewer=reviewer.name, chunks=len(chunks))
     unavailable = tools_unavailable(reviewer, executor)
     if unavailable:
         result.warnings.append(unavailable)
+    if no_room:
+        result.warnings.append(no_room)
     failed = 0
     last_failure = ""
     prompt_hash = prompt_hash_of(reviewer, use_tools) if recorder is not NULL_RECORDER else None
@@ -1184,7 +1192,7 @@ def _review_one(
         while asking:
             asking = False
             message = chunk
-            sent = len(system) + len(message) + (session.history_chars if session is not None else 0)
+            sent = len(system) + len(message) + (session.request_chars if session is not None else 0)
             with recorder.request(
                 reviewer=reviewer.name, role="reasoning", model=reviewer.model, subject=("chunk", number),
                 prompt_chars=sent, reply_format=reviewer.reply_format, translator=reviewer.translator,
@@ -1268,8 +1276,8 @@ def run_reasoning_review(
 ) -> ReasoningReview:
     """Runs every active reasoning reviewer over `diff_text` and collects the findings.
 
-    `executor` (a `reviewer_tools_lib.ToolExecutor`) is what a reviewer with `tools` asks for lookups through;
-    without one, such a reviewer runs without lookups and says so in the review's warnings.
+    `executor` (a `reviewer_tools_lib.ToolExecutor`) is what a reviewer with `tools` runs its tool calls through;
+    without one, such a reviewer runs without tools and says so in the review's warnings.
 
     Raises `ReviewError` when no reasoning reviewer is active, the diff is
     empty, or it needs more than `MAX_CHUNKS` chunks. A model that is not

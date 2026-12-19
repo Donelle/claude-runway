@@ -221,6 +221,8 @@ def _tool_calls_from(response) -> Optional[Tuple[ToolCall, ...]]:
             )
         return tuple(calls)
     except Exception:
+        # A response shaped in a way this does not expect is read as having no tool calls: the reply text is still used, and
+        # nothing about the request fails because of what a model or a runtime put in a field this only inspects.
         return None
 
 

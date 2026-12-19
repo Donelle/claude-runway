@@ -65,7 +65,7 @@ from reasoning_reviewer_lib import (
     with_tool_notice,
 )
 from reviewer_db_lib import NULL_RECORDER
-from reviewer_native_tools_lib import CALLED, NativeToolSession
+from reviewer_native_tools_lib import CALLED, NativeToolSession, no_room_warning, room_is_usable
 from reviewer_scheduler_lib import check_resident_models, plan_stages, run_stages
 
 # Lines of code shown above and below the lines a finding cites; shrunk when the verifier's context is small.
@@ -414,6 +414,21 @@ def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+UNREADABLE_HEAD_CHARS = 400
+UNREADABLE_TAIL_CHARS = 200
+
+
+def unreadable_reply_excerpt(reply: str) -> tuple:
+    """Lines for the session log that show what a verifier wrote when `parse_verdict` could not read it: the first
+    `UNREADABLE_HEAD_CHARS` characters and, for a longer reply, the last `UNREADABLE_TAIL_CHARS`, so a reply that opens with
+    thinking still shows its ending. Only the log gets them: a problem line is also sent to the caller and kept in the database,
+    and those never hold the model's reply."""
+    if len(reply) <= UNREADABLE_HEAD_CHARS + UNREADABLE_TAIL_CHARS:
+        return (reply,)
+    return (reply[:UNREADABLE_HEAD_CHARS], f"[... {len(reply) - UNREADABLE_HEAD_CHARS - UNREADABLE_TAIL_CHARS} characters left out ...]",
+            reply[-UNREADABLE_TAIL_CHARS:])
+
+
 def parse_verdict(text: str, reviewer: str) -> tuple:
     """`(decision, problem)` from one verifier reply: exactly one of them is None. Never raises.
 
@@ -468,7 +483,7 @@ class VerifierResult:
     problems: list = field(default_factory=list)
     # Not problems: tool results cut to fit this verifier's room for them, or `tools` it could not use.
     warnings: list = field(default_factory=list)
-    # Positions of the findings it used all its tool calls (or all its room for results) on and then gave no usable verdict for.
+    # Positions of the findings it used up its tool calls, or its room for their results, on and then gave no usable verdict for.
     limit_hit: set = field(default_factory=set)
     counts: ReplyCount = field(default_factory=ReplyCount)
 
@@ -501,13 +516,21 @@ def _verify_one(
     Each request may generate what `context_tokens` has left after it (`output_limit_for`). A reply stopped by that limit
     still counts when it holds a whole verdict; otherwise the problem names the limit and the finding gets no vote."""
     use_tools = tools_enabled(reviewer, executor)
-    system = with_tool_notice(reviewer, build_verifier_prompt(reviewer), executor)
+    plain = build_verifier_prompt(reviewer)
+    system = with_tool_notice(reviewer, plain, executor)
     reference = tool_reserve(reviewer, system, executor)
+    no_room = None
+    if use_tools and not room_is_usable(reference):
+        # No result could be shown, so offering tools would only waste calls: run it as a verifier without them, and say so.
+        no_room = no_room_warning(reviewer, reference)
+        use_tools, system, reference = False, plain, 0
     budget = chunk_chars_for(reviewer, system, reserve=reference)
     result = VerifierResult(reviewer=reviewer.name)
     unavailable = tools_unavailable(reviewer, executor)
     if unavailable:
         result.warnings.append(unavailable)
+    if no_room:
+        result.warnings.append(no_room)
     failed = 0
     last_failure = ""
     prompt_hash = prompt_hash_of(reviewer, use_tools) if recorder is not NULL_RECORDER else None
@@ -521,7 +544,7 @@ def _verify_one(
         while asking:
             asking = False
             message = base
-            sent = len(system) + len(message) + (session.history_chars if session is not None else 0)
+            sent = len(system) + len(message) + (session.request_chars if session is not None else 0)
             with recorder.request(
                 reviewer=reviewer.name, role="verifier", model=reviewer.model, subject=("finding", index + 1),
                 prompt_chars=sent, reply_format="json", translator=None, prompt_hash=prompt_hash,
@@ -561,12 +584,13 @@ def _verify_one(
                     if cut:
                         problem = cut_off_text(reviewer.name, cut)
                     if session is not None and session.limit_hit:
-                        # It used all its tool calls and then gave no verdict: no vote, and a finding nobody else answered
+                        # It used up its tool calls or its room for results and then gave no verdict: no vote, and a finding nobody else answered
                         # says why it is unchecked (`verify_step`).
                         result.limit_hit.add(index)
                     result.counts.unreadable += 1
                     result.problems.append(f"finding {index + 1}/{len(findings)}: {problem}")
                     req.problem(problem)
+                    req.note(f"the unreadable reply, {len(reply)} characters", detail=unreadable_reply_excerpt(reply))
         if session is not None:
             result.warnings.extend(w for w in session.warnings if w not in result.warnings)
     if findings and failed == len(findings):
@@ -634,7 +658,7 @@ def verify_step(
     review.outcomes = list(report.outcomes)
     review.warnings.extend(report.warnings)
     answers: dict = {index: [] for index in range(len(checked))}
-    gave_up: set = set()  # positions of findings some verifier used all its tool calls on and then gave no usable verdict for
+    gave_up: set = set()  # positions of findings some verifier used up its tool calls or its room for results on and then gave no usable verdict for
     for outcome in report.outcomes:
         name = outcome.reviewer.name
         if outcome.error is not None:
@@ -654,7 +678,7 @@ def verify_step(
         note = ""
         if status == UNCHECKED:
             note = (
-                "a verifier used all its tool calls and gave no usable verdict"
+                "a verifier used up its tool calls or its room for their results and gave no usable verdict"
                 if index in gave_up
                 else "no verifier gave a usable answer"
             )
@@ -719,8 +743,8 @@ def run_verified_review(
 ) -> VerifiedReview:
     """The reasoning stage over `diff_text`, then `verify_findings` over what it found.
 
-    `executor` is the `reviewer_tools_lib.ToolExecutor` that reviewers and verifiers with `tools` ask for lookups through (pass
-    `ToolExecutor(repo_root, head_ref)`; without one they run without lookups and say so).
+    `executor` is the `reviewer_tools_lib.ToolExecutor` that reviewers and verifiers with `tools` run their tool calls through (pass
+    `ToolExecutor(repo_root, head_ref)`; without one they run without tools and say so).
     `read_file` defaults to `git_file_reader` at `head_ref` for the files in the diff. The resident
     verifier models are checked BEFORE the reasoning stage starts, so a verifier model that is not loaded
     is reported at once and not after minutes of reasoning. Raises what `run_reasoning_review` raises."""

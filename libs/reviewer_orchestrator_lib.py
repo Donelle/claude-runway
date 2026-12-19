@@ -133,7 +133,7 @@ class RunState:
     complete: Optional[CompleteFn] = None
     probability: Optional[ProbabilityFn] = None
     read_file: Optional[Callable[[str], Optional[str]]] = None
-    # The tool executor reviewers with `tools` ask for lookups through. Built once, on first use, from `repo_root` and
+    # The tool executor reviewers with `tools` run their tool calls through. Built once, on first use, from `repo_root` and
     # `head` and only when an active reviewer has `tools`, so a run with none never starts one; a test may set it to a stub.
     executor: object = None
     # The steps whose result the caller supplied instead of running them (a findings file; `supply_findings` sets it with what

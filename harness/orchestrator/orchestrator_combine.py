@@ -320,7 +320,7 @@ def combine_verification(usable: Sequence[SessionVerdict]) -> tuple:
             if position >= MAX_VERIFIED_FINDINGS:
                 note = "not sent to the verifiers (over the limit)"
             elif any(position in gave_up for _given, gave_up in asked):
-                note = "a verifier used all its tool calls and gave no usable verdict"
+                note = "a verifier used up its tool calls or its room for their results and gave no usable verdict"
             else:
                 note = "no verifier gave a usable answer"
         verified.append(Verified(finding, status, decisions, note))

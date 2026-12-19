@@ -892,8 +892,9 @@ def tool_support_problems(config: "ReviewersConfig", model_details: Callable[[st
         entry = checked[reviewer.model]
         if not isinstance(entry, dict):
             warnings.append(
-                f"Reviewer {reviewer.name!r} has 'tools', but LM Studio does not list its model {reviewer.model!r}, so whether it "
-                f"reports '{TOOL_USE_CAPABILITY}' could not be checked."
+                f"Reviewer {reviewer.name!r} has 'tools', but its model {reviewer.model!r} could not be read from LM Studio's model "
+                f"list (LM Studio is not running, or does not list that model), so whether it reports '{TOOL_USE_CAPABILITY}' "
+                "could not be checked."
             )
             continue
         capabilities = entry.get("capabilities")

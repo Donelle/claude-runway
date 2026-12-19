@@ -406,7 +406,7 @@ def reasoning_section(review: ReasoningReview) -> dict:
 def verifier_section(review: VerificationReview) -> dict:
     """The verifier stage's results: `findings`, the findings that were grounded (their lines corrected to where the quote is), in the
     order every verifier's `finding` position refers to, and `ungrounded`, the findings dropped before any model saw them. For each
-    verifier its decisions and the positions of the findings it used all its tool calls on and then gave no usable verdict for (`gave_up`); feeding every verifier's
+    verifier its decisions and the positions of the findings it used up its tool calls, or its room for their results, on and then gave no usable verdict for (`gave_up`); feeding every verifier's
     `verifier_decisions` for a position to `combine` gives that finding's status. A verifier that failed has an `error` and no counts."""
     reviewers = []
     for outcome in review.outcomes:

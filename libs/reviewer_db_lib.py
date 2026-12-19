@@ -20,7 +20,7 @@ review share it); the machine; and the model combination.
 Per classified finding (the classifier stage): which rubric entry and level it took, the average probability (`confidence`), any overlap, and each
 classifier's own probability for every entry, in the `classifications` table (never the claim text: this database holds no model-written text).
 Per tool call a reviewer or verifier made: the request it was made in, the round, the tool's name, the size
-of the result, how much of it reached the model (`shown_chars`) and whether the tool cut it or it was an error, in `tool_calls`; and on the request itself, which round of the tool conversation it was
+of the result, how much of it reached the model (`shown_chars`), how long the tool took (`elapsed_ms`) and whether the tool cut it or it was an error, in `tool_calls`; and on the request itself, which round of the tool conversation it was
 (`need_round`) and whether it was the request that had to answer because the tool calls or the room for their results were used up (`need_limit_hit`). The two columns keep their first names, which a
 rename would have to migrate; `need_cannot_tell` is no longer written. Never what the model wrote as the
 arguments, never what came back, and never a tool name the model made up (an off-menu name is stored as `(not on the menu)`).
@@ -75,8 +75,9 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
-# 10: requests.need_cannot_tell. A file at the old version is only migrated when its version differs, so a new column bumps this.
-SCHEMA_VERSION = 10
+# 11: tool_calls.elapsed_ms (10: requests.need_cannot_tell). A file at the old version is only migrated when its version differs, so a
+# new column bumps this.
+SCHEMA_VERSION = 11
 
 # A locked database costs a run at most this long, once, when it closes.
 BUSY_TIMEOUT_SECONDS = 2.0
@@ -228,7 +229,8 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     result_chars INTEGER NOT NULL,
     truncated INTEGER NOT NULL DEFAULT 0,
     error INTEGER NOT NULL DEFAULT 0,
-    shown_chars INTEGER
+    shown_chars INTEGER,
+    elapsed_ms INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_tool_calls_run ON tool_calls (run_id);
 CREATE TABLE IF NOT EXISTS model_loads (
@@ -289,6 +291,7 @@ _ADDED_COLUMNS = (
     ("requests", "need_limit_hit", "INTEGER"),
     ("requests", "need_cannot_tell", "INTEGER"),
     ("tool_calls", "shown_chars", "INTEGER"),
+    ("tool_calls", "elapsed_ms", "INTEGER"),
 )
 
 
@@ -516,7 +519,7 @@ class _NullHandle:
         pass
 
     def tool_call(self, tool: str, result_chars: int, *, truncated: bool = False, error: bool = False, round_number: int = 0,
-                  shown_chars: Optional[int] = None) -> None:
+                  shown_chars: Optional[int] = None, elapsed_ms: Optional[int] = None) -> None:
         pass
 
     def __enter__(self) -> "_NullHandle":
@@ -658,16 +661,18 @@ class _Request:
             _warn(f"could not record a cannot-tell answer ({type(exc).__name__}: {exc})")
 
     def tool_call(self, tool: str, result_chars: int, *, truncated: bool = False, error: bool = False, round_number: int = 0,
-                  shown_chars: Optional[int] = None) -> None:
+                  shown_chars: Optional[int] = None, elapsed_ms: Optional[int] = None) -> None:
         """One lookup this request's reply asked for: the tool's name (a fixed name, never text the model wrote), how many
         characters came back, whether the tool cut it (`truncated`) or it was an error, and how many of those characters reached the
         model (`shown_chars`; None when not known): the reference budget can cut a result the tool did not, and `truncated` does not
-        say so. Written to `tool_calls` when the run closes."""
+        say so. `elapsed_ms` is how long the tool took to run, None for a call that was not run. Written to `tool_calls` when the run
+        closes."""
         try:
             self._row.setdefault("tool_calls", []).append(
                 {"round": int(round_number), "tool": str(tool), "result_chars": int(result_chars),
                  "truncated": 1 if truncated else 0, "error": 1 if error else 0,
-                 "shown_chars": None if shown_chars is None else int(shown_chars)}
+                 "shown_chars": None if shown_chars is None else int(shown_chars),
+                 "elapsed_ms": None if elapsed_ms is None else int(elapsed_ms)}
             )
         except Exception as exc:
             _warn(f"could not record a tool call ({type(exc).__name__}: {exc})")
@@ -980,6 +985,14 @@ class RunRecorder:
         machine = machine_for(self.lmstudio_url)
         timeouts = sum(1 for r in self._requests if r.get("outcome") == TIMED_OUT)
         failures = sum(1 for r in self._requests if r.get("outcome") in (FAILED, REFUSED))
+        # Totals only, for the shared metrics event: the calls made per stage, and the requests that had to answer because the
+        # tool calls or the room for their results were used up. What each call was stays in the database.
+        tool_calls: dict = {}
+        for req in self._requests:
+            made = len(req.get("tool_calls") or [])
+            if made:
+                tool_calls[req.get("stage") or "unknown"] = tool_calls.get(req.get("stage") or "unknown", 0) + made
+        limit_hits = sum(1 for r in self._requests if r.get("need_limit_hit"))
         stage_times: dict = {}
         for stage in self._stages:
             stage_times[stage["stage"]] = round(stage_times.get(stage["stage"], 0.0) + stage["wall_s"], 3)
@@ -998,6 +1011,8 @@ class RunRecorder:
             "confirmed": self._counts.get("confirmed"),
             **self._classification_counts(),
             "requests": len(self._requests),
+            "tool_calls": tool_calls,
+            "tool_limit_hits": limit_hits,
             "timeouts": timeouts,
             "failures": failures,
             "session_id": self.session_id,
@@ -1086,9 +1101,9 @@ class RunRecorder:
                     request_rows,
                 )
                 conn.executemany(
-                    "INSERT INTO tool_calls (run_id, request_id, round, tool, result_chars, truncated, error, shown_chars) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO tool_calls (run_id, request_id, round, tool, result_chars, truncated, error, shown_chars, elapsed_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     [(self.run_id, req["id"], call["round"], call["tool"], call["result_chars"], call["truncated"], call["error"],
-                      call["shown_chars"])
+                      call["shown_chars"], call["elapsed_ms"])
                      for req in self._requests for call in req.get("tool_calls") or []],
                 )
                 conn.executemany(
