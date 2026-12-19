@@ -22,7 +22,7 @@ classifier's own probability for every entry, in the `classifications` table (ne
 Per tool call a reviewer or verifier made: the request it was made in, the round, the tool's name, the size
 of the result, how much of it reached the model (`shown_chars`), how long the tool took (`elapsed_ms`) and whether the tool cut it or it was an error, in `tool_calls`; and on the request itself, which round of the tool conversation it was
 (`need_round`) and whether it was the request that had to answer because the tool calls or the room for their results were used up (`need_limit_hit`). The two columns keep their first names, which a
-rename would have to migrate; `need_cannot_tell` is no longer written. Never what the model wrote as the
+rename would have to migrate. Never what the model wrote as the
 arguments, never what came back, and never a tool name the model made up (an off-menu name is stored as `(not on the menu)`).
 Per stage: start and end. Per request: start and end, reviewer, model, role, what it was about, prompt
 and reply size in characters, prompt and reply tokens, the latency (submission to the final token, measured
@@ -75,8 +75,9 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
-# 11: tool_calls.elapsed_ms (10: requests.need_cannot_tell). A file at the old version is only migrated when its version differs, so a
-# new column bumps this.
+# 11: tool_calls.elapsed_ms. A file at the old version is only migrated when its version differs, so a new column bumps this.
+# Version 10 added requests.need_cannot_tell, which nothing reads or writes any more: a file that has it keeps it and its old
+# values, and a new file is made without it. Dropping a column from the schema needs no new version.
 SCHEMA_VERSION = 11
 
 # A locked database costs a run at most this long, once, when it closes.
@@ -217,8 +218,7 @@ CREATE TABLE IF NOT EXISTS requests (
     problem_summary TEXT,
     log_ref TEXT,
     need_round INTEGER,
-    need_limit_hit INTEGER,
-    need_cannot_tell INTEGER
+    need_limit_hit INTEGER
 );
 CREATE TABLE IF NOT EXISTS tool_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -289,7 +289,6 @@ _ADDED_COLUMNS = (
     ("classifications", "scores", "TEXT"),
     ("requests", "need_round", "INTEGER"),
     ("requests", "need_limit_hit", "INTEGER"),
-    ("requests", "need_cannot_tell", "INTEGER"),
     ("tool_calls", "shown_chars", "INTEGER"),
     ("tool_calls", "elapsed_ms", "INTEGER"),
 )
@@ -509,12 +508,6 @@ class _NullHandle:
     def note(self, text: str, detail: tuple = ()) -> None:
         pass
 
-    def need(self, round_number: int, limit_hit: bool = False) -> None:
-        pass
-
-    def cannot_tell(self) -> None:
-        pass
-
     def tool_round(self, round_number: int, limit_hit: bool = False) -> None:
         pass
 
@@ -632,15 +625,6 @@ class _Request:
         except Exception as exc:
             _warn(f"could not record a note ({type(exc).__name__}: {exc})")
 
-    def need(self, round_number: int, limit_hit: bool = False) -> None:
-        """Marks this request as one of the `need:` loop's: `round_number` is 0 for the first ask and n for the ask made after n
-        rounds of lookups; `limit_hit` is true when the reply to it still only asked, after the round limit."""
-        try:
-            self._row["need_round"] = int(round_number)
-            self._row["need_limit_hit"] = 1 if limit_hit else 0
-        except Exception as exc:
-            _warn(f"could not record a need round ({type(exc).__name__}: {exc})")
-
     def tool_round(self, round_number: int, limit_hit: bool = False) -> None:
         """Marks this request as one of a tool conversation's: `round_number` is 0 for the first request and n for the request made
         after n rounds of tool calls; `limit_hit` is true for the request that had to answer because the tool calls or the room
@@ -652,17 +636,9 @@ class _Request:
         except Exception as exc:
             _warn(f"could not record a tool round ({type(exc).__name__}: {exc})")
 
-    def cannot_tell(self) -> None:
-        """Marks this request's reply as a verifier's "cannot tell" verdict: not a vote but a request to look something up
-        (with or without lookups named). Counted per request, so a run can say how many replies used the answer."""
-        try:
-            self._row["need_cannot_tell"] = 1
-        except Exception as exc:
-            _warn(f"could not record a cannot-tell answer ({type(exc).__name__}: {exc})")
-
     def tool_call(self, tool: str, result_chars: int, *, truncated: bool = False, error: bool = False, round_number: int = 0,
                   shown_chars: Optional[int] = None, elapsed_ms: Optional[int] = None) -> None:
-        """One lookup this request's reply asked for: the tool's name (a fixed name, never text the model wrote), how many
+        """One tool call this request's reply made: the tool's name (a fixed name, never text the model wrote), how many
         characters came back, whether the tool cut it (`truncated`) or it was an error, and how many of those characters reached the
         model (`shown_chars`; None when not known): the reference budget can cut a result the tool did not, and `truncated` does not
         say so. `elapsed_ms` is how long the tool took to run, None for a call that was not run. Written to `tool_calls` when the run
@@ -1091,13 +1067,13 @@ class RunRecorder:
                         req.get("reply_tokens"), req.get("reasoning_tokens"), req.get("latency_ms"), req.get("ttft_ms"),
                         req.get("inter_token_ms"), req.get("tokens_per_second"), req.get("generation_ms"), req.get("stop_reason"),
                         req["outcome"], req.get("problems") or 0, summarize_problems(req.get("problem_texts") or []), req["id"],
-                        req.get("need_round"), req.get("need_limit_hit"), req.get("need_cannot_tell"),
+                        req.get("need_round"), req.get("need_limit_hit"),
                     ))
                 conn.executemany(
                     "INSERT INTO requests (id, run_id, stage, setup_id, reviewer, model, role, subject_kind, subject_id, started_at, "
                     "ended_at, wall_s, prompt_chars, reply_chars, prompt_tokens, reply_tokens, reasoning_tokens, latency_ms, ttft_ms, "
-                    "inter_token_ms, tokens_per_second, generation_ms, stop_reason, outcome, problems, problem_summary, log_ref, need_round, need_limit_hit, need_cannot_tell) "
-                    "VALUES (" + ", ".join("?" * 30) + ")",
+                    "inter_token_ms, tokens_per_second, generation_ms, stop_reason, outcome, problems, problem_summary, log_ref, need_round, need_limit_hit) "
+                    "VALUES (" + ", ".join("?" * 29) + ")",
                     request_rows,
                 )
                 conn.executemany(
