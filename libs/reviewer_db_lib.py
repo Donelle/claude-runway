@@ -77,7 +77,9 @@ from typing import Callable, Optional
 
 # 11: tool_calls.elapsed_ms. A file at the old version is only migrated when its version differs, so a new column bumps this.
 # Version 10 added requests.need_cannot_tell, which nothing reads or writes any more: a file that has it keeps it and its old
-# values, and a new file is made without it. Dropping a column from the schema needs no new version.
+# values, and a new file is made without it. Dropping a column from the schema needs no new version. A server still running the
+# code that wrote the column cannot record into a file without it (a new one, or one migrated from below version 10) until it
+# is restarted; its reviews still work, since recording fails open.
 SCHEMA_VERSION = 11
 
 # A locked database costs a run at most this long, once, when it closes.
