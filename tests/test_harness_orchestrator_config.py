@@ -427,6 +427,92 @@ class JudgePromptTests(Base):
         self.assertIn("cannot be read", problems[0])
 
 
+class JudgeFindingsTests(Base):
+    """`testing.judge.findings`: what the run is expected to find, `"all"` or a list of changes with their defects."""
+
+    def setUp(self):
+        super().setUp()
+        self.write("Say which item it is.\n", "j.md")
+
+    def config(self, findings, **testing):
+        return a_config({"caller": {"model": "gemma"}, "judge": judge_node(findings=findings), **testing})
+
+    def test_none_given_is_none_and_all_is_all(self):
+        self.assertIsNone(self.load(a_config({"caller": {"model": "gemma"}, "judge": judge_node()})).judge.findings)
+        self.assertEqual(self.load(self.config("all")).judge.findings, configs.ALL)
+
+    def test_a_list_is_read_in_order_and_an_entry_with_no_defects_means_every_defect_of_its_change(self):
+        got = self.load(self.config([{"key": "change-13"}, {"key": "change-02", "defects": ["F2"]}])).judge.findings
+        self.assertEqual(got, (("change-13", ("F11", "F12")), ("change-02", ("F2",))))
+
+    def test_a_list_may_narrow_a_change_to_some_of_its_defects(self):
+        self.assertEqual(self.load(self.config([{"key": "change-13", "defects": ["F12"]}])).judge.findings,
+                         (("change-13", ("F12",)),))
+
+    def test_it_is_not_there_for_the_judge_command_to_find_in_a_reviewers_file_a_session_gets(self):
+        test = self.load(self.config("all"))
+        self.assertEqual(sorted(test.reviewers_doc), ["reviewers", "rubric"])
+        self.assertNotIn("findings", json.dumps(test.reviewers_doc))
+        self.assertNotIn("judge", json.dumps(test.reviewers_doc))
+
+    def test_a_word_other_than_all_is_refused(self):
+        for bad in ("every", "ALL", ""):
+            with self.subTest(value=bad):
+                self.assert_one_problem(self.config(bad), "testing.judge.findings", '"all"')
+
+    def test_what_is_neither_all_nor_a_non_empty_list_is_refused(self):
+        for bad in ([], {}, 3, None, True):
+            with self.subTest(value=bad):
+                self.assert_one_problem(self.config(bad), "testing.judge.findings", "non-empty list")
+
+    def test_an_entry_that_is_not_an_object_or_has_other_keys_is_refused(self):
+        self.assert_one_problem(self.config(["change-02"]), "testing.judge.findings[0]", "must be an object")
+        self.assert_one_problem(self.config([{"key": "change-02", "defect": ["F2"]}]), "testing.judge.findings[0]",
+                                "unknown key", "'defect'")
+
+    def test_a_key_that_is_not_one_of_the_runs_changes_or_is_named_twice_is_refused(self):
+        self.assert_one_problem(self.config([{"key": "change-13"}], changes=["change-02"]), "testing.judge.findings[0]",
+                                "'change-13'", "testing.changes")
+        for bad in (None, 7, "change-99"):
+            with self.subTest(key=bad):
+                self.assert_one_problem(self.config([{"key": bad}]), "testing.judge.findings[0]", "key must be a change")
+        self.assert_one_problem(self.config([{"key": "change-02"}, {"key": "change-02"}]), "testing.judge.findings[1]",
+                                "change-02", "more than once")
+
+    def test_a_clean_change_is_refused_because_it_has_no_defect_to_expect(self):
+        self.assert_one_problem(self.config([{"key": "change-06"}]), "testing.judge.findings[0]", "clean change")
+
+    def test_defects_must_be_ids_the_change_has_each_named_once(self):
+        self.assert_one_problem(self.config([{"key": "change-13", "defects": ["F2"]}]), "testing.judge.findings[0]", "no defect 'F2'",
+                                "F11, F12")
+        self.assert_one_problem(self.config([{"key": "change-13", "defects": ["F11", "F11"]}]), "testing.judge.findings[0]",
+                                "more than once")
+        for bad in ([], "F11", [3], None):
+            with self.subTest(defects=bad):
+                self.assert_one_problem(self.config([{"key": "change-13", "defects": bad}]), "testing.judge.findings[0]",
+                                        "non-empty list of defect ids")
+
+    def test_every_problem_is_reported_not_only_the_first(self):
+        found = self.problems(self.config([{"key": "change-06"}, {"key": "change-13", "defects": ["F2"]}]))
+        self.assertEqual(len(found), 2, found)
+
+    def test_findings_needs_the_judge_node_it_is_a_key_of(self):
+        data = a_config({"caller": {"model": "gemma"}, "judge": {"findings": "all"}})
+        found = self.problems(data)
+        self.assertTrue(any("testing.judge.model" in line for line in found), found)
+
+    def test_the_judge_command_reads_it_and_checks_it_against_the_change_list(self):
+        settings, problems = configs.judge_settings(self.write(self.config([{"key": "change-13"}])))
+        self.assertEqual((settings.findings, problems), ((("change-13", ("F11", "F12")),), []))
+        settings, problems = configs.judge_settings(self.write(self.config("all"), "all.json"))
+        self.assertEqual((settings.findings, problems), (configs.ALL, []))
+        _settings, problems = configs.judge_settings(self.write(self.config([{"key": "change-13", "defects": ["F2"]}]), "bad.json"))
+        self.assertIn("no defect 'F2'", problems[0])
+        # Its own testing.changes narrows what a key may name.
+        _settings, problems = configs.judge_settings(self.write(self.config([{"key": "change-13"}], changes=["change-02"]), "n.json"))
+        self.assertIn("testing.changes", problems[0])
+
+
 class JudgeNodeProblemTests(Base):
     def test_a_judge_without_a_prompt_file_is_refused(self):
         node = judge_node()
@@ -675,6 +761,19 @@ class RepositoryConfigTests(unittest.TestCase):
             if "classifier" in test.stages and "reasoning" not in test.stages:
                 with self.subTest(config=path.name):
                     self.assertGreaterEqual(test.runs, 2)
+
+class RepositoryJudgeTests(unittest.TestCase):
+    """What `testing.judge.findings` says in the configs in the repository."""
+
+    def test_a_config_that_lists_defects_names_ones_its_change_has(self):
+        by_id = {change.change_id: change for change in changesets.load_change_set()}
+        for path in configs.discover():
+            findings = configs.load(path).judge.findings
+            if isinstance(findings, tuple):
+                for change, ids in findings:
+                    with self.subTest(config=path.name, change=change):
+                        self.assertEqual(set(ids) - {defect.id for defect in by_id[change].defects}, set())
+
 
 class RepositoryFindingsTests(unittest.TestCase):
     """`harness/live-tests/findings/`: what a session is given, which must not say which finding is right."""

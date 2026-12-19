@@ -4,78 +4,174 @@
     "verifier",
     "classifier"
   ],
-  "rubric": [
+   "rubric": [
     {
-      "name": "F1",
+      "name": "empty-treated-as-missing",
       "level": "high",
       "score": 0.5,
-      "definition": "An empty namespace_set is not None, so the oplog is queried with ns in an empty list and matches nothing, where an empty set is meant to select every namespace."
+      "definition": "An empty collection, string or zero is told apart from a missing value (None, null, nil) by an identity or null check, so the empty case takes the wrong branch and produces an empty or wrong result where the empty value was meant to behave like \"nothing set\"."
     },
     {
-      "name": "F2",
+      "name": "guard-skips-unrelated-action",
       "level": "high",
       "score": 0.5,
-      "definition": "The client certificate is set only when verify is true, so with verify=False a given cert is silently not sent, although verify is about the server's certificate."
+      "definition": "A condition combines two unrelated flags, or one control decides what another should, so an action that does not depend on the second flag is skipped (or taken) when that flag has a particular value."
     },
     {
-      "name": "F3",
+      "name": "construct-breaks-call-sites",
       "level": "high",
       "score": 0.5,
-      "definition": "IF_LOG now expands to a ternary expression, so it cannot be followed by a block in curly braces: IF_LOG(severity) { ... } no longer compiles."
+      "definition": "A macro, function signature or syntax form is changed so that call sites written in an ordinary way, such as followed by a block in braces or by an else, no longer compile or no longer mean what they did."
     },
     {
-      "name": "F4",
+      "name": "sequence-exhausted-unhandled",
       "level": "high",
       "score": 0.5,
-      "definition": "next() in the list comprehension raises StopIteration when fewer documents than chunk_size are left, so the first batch raises it to the caller and a partly filled last batch is lost."
+      "definition": "A next(), pop, read or index is taken from an iterator, generator or queue that can run out before the loop expects, and the end of the sequence is not handled, so an exception escapes or the last partial batch is lost."
     },
     {
-      "name": "F5",
+      "name": "missing-bounds-check",
       "level": "high",
       "score": 0.5,
-      "definition": "A sequence with no parameters (ESC[m) now calls reset(), which indexes p.lines[p.row] with no bounds check, so one after the last line panics with index out of range."
+      "definition": "An index or key is used on a list, slice or map without first checking that it is inside the bounds, so a value one past the end, or an empty collection, raises an index error or panics."
     },
     {
-      "name": "F7",
+      "name": "off-by-one",
       "level": "high",
       "score": 0.5,
-      "definition": "When the body has no tell(), self.pos keeps the file position of an earlier request, so a reused HTTPDigestAuth treats a body that is not a file as one and calls seek on it."
+      "definition": "A length, index or range comparison uses < where <= is needed (or the reverse), or extends to index rather than index + 1, so the boundary element is dropped, duplicated or placed one position too far."
     },
     {
-      "name": "F8",
+      "name": "name-not-in-scope",
       "level": "high",
       "score": 0.5,
-      "definition": "Splitting on the quote with getline drops the empty part after a quote at the end of the message, so a trailing quote is not doubled and is lost from the CSV field."
+      "definition": "A variable, attribute or function is used in a place where it is not defined (a parameter of another function, a renamed field, a name that exists only on another object), so the line raises a NameError, AttributeError or compile error when it runs."
     },
     {
-      "name": "F9",
+      "name": "state-left-from-earlier-call",
       "level": "high",
       "score": 0.5,
-      "definition": "primary_conn is a parameter of __init__ and is not defined in run() (the connection is self.primary_connection), so authenticating again after a lost connection raises NameError."
+      "definition": "An object that is reused keeps a value (a file position, a counter, a cached result) from an earlier call because the new path does not reset it, so a later call acts on stale state."
     },
     {
-      "name": "F10",
+      "name": "null-used-before-check",
       "level": "high",
       "score": 0.5,
-      "definition": "The output name is now always filled in and the choice between file and stdout depends only on istty, so --output is ignored when stdout is not a terminal, and reading from - names the file -.svg."
+      "definition": "A value that can be None, null or nil is passed to len(), indexed or dereferenced before it is checked, so the call raises a TypeError or a null dereference instead of reporting the intended error."
     },
     {
-      "name": "F11",
+      "name": "one-side-normalised",
       "level": "high",
       "score": 0.5,
-      "definition": "The list is extended only when its length is below the index, so an index equal to the length raises IndexError, and extending to index + 1 before appending puts the new sub-document one place too far."
+      "definition": "Only one side of a comparison, lookup or match is converted (lower-cased, trimmed, escaped, decoded), so keys, prefixes or delimiters that differ only in case, whitespace or escaping never match."
     },
     {
-      "name": "F12",
+      "name": "edge-of-split-lost",
       "level": "high",
       "score": 0.5,
-      "definition": "len(where) is taken before the path is checked, so when the path leads to None it raises TypeError instead of the intended error."
+      "definition": "Splitting, joining or escaping text drops or merges the empty piece at the start or end of the input (a trailing delimiter, an empty last field), so the output differs from the input by a missing or collapsed character."
     },
     {
-      "name": "F13",
+      "name": "wrong-condition-logic",
       "level": "high",
       "score": 0.5,
-      "definition": "The URL is lower-cased but the adapter's prefix is not, so an adapter mounted on a prefix with upper-case letters never matches."
+      "definition": "A boolean condition is inverted, or and/or (or < and <=) is swapped, so the branch runs for the opposite set of inputs, or never runs."
+    },
+    {
+      "name": "zero-or-negative-divisor",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A division, modulo, allocation size or loop count uses a value that can be zero or negative with no check, so it raises a divide-by-zero error or misbehaves for that input."
+    },
+    {
+      "name": "wrong-variable-used",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A similarly named variable, a loop variable from an outer scope or an earlier value is used where another was meant (a copy-paste slip), so the result is computed from the wrong data."
+    },
+    {
+      "name": "error-swallowed",
+      "level": "high",
+      "score": 0.5,
+      "definition": "An exception or error return is caught or ignored without being handled or re-raised, so the caller carries on with missing or invalid data."
+    },
+    {
+      "name": "change-applied-to-one-copy",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A rule is changed in one of several places that implement the same logic (two branches, two call sites, a sibling function), so the copies now disagree for some input."
+    },
+    {
+      "name": "wrong-or-missing-return",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A function returns the wrong value, nothing, or None on some path (a missing return, the original instead of the converted value), so the caller gets an unexpected result."
+    },
+    {
+      "name": "argument-misuse",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A function or library call is given arguments in the wrong order, of the wrong type or units, or in a form the callee does not accept, so it fails or returns the wrong thing."
+    },
+    {
+      "name": "type-or-encoding-mismatch",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A value is used as a different type or encoding than it holds (bytes as text, a string where a number is needed, a number compared as text), so the comparison or operation is wrong or raises."
+    },
+    {
+      "name": "unsanitised-input-reaches-sink",
+      "level": "high",
+      "score": 0.5,
+      "definition": "Text from a user, request or file reaches a command, query, path, regex or HTML output without being escaped or validated, so crafted input changes what runs or is read."
+    },
+    {
+      "name": "mutate-while-iterating",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A list, dict or set is added to or removed from while it is being looped over, so elements are skipped or repeated, or an exception is raised."
+    },
+    {
+      "name": "resource-not-released",
+      "level": "moderate",
+      "score": 0.6,
+      "definition": "A file, connection, lock or handle opened or acquired in a function is not closed or released on every path, including the path that raises, so handles leak when the function is called repeatedly."
+    },
+    {
+      "name": "inconsistent-state-on-error",
+      "level": "moderate",
+      "score": 0.6,
+      "definition": "An error part-way through leaves related data half updated (one list changed and another not, a counter advanced and its record not written), so later reads see values that disagree."
+    },
+    {
+      "name": "shared-state-without-lock",
+      "level": "moderate",
+      "score": 0.6,
+      "definition": "Data shared between threads or requests is read and written without a lock or an atomic step, so concurrent callers can see or produce a half-updated or lost value."
+    },
+    {
+      "name": "setting-accepted-but-ignored",
+      "level": "moderate",
+      "score": 0.6,
+      "definition": "A parameter, option or configuration value is read or accepted but not used on some path, so setting it has no effect there or the default applies silently."
+    },
+    {
+      "name": "unbounded-input-or-loop",
+      "level": "moderate",
+      "score": 0.6,
+      "definition": "Input of unbounded size is read whole, or a loop or recursion has no limit or exit for some input, so a large or malformed input exhausts memory or never ends."
+    },
+    {
+      "name": "speculative-risk",
+      "level": "low",
+      "score": 0.7,
+      "definition": "The claim says something could be unchecked, unsafe or a risk, or that a style or naming issue exists, but names no input that makes the code return a wrong result or crash."
+    },
+    {
+      "name": "unused-or-dead-code",
+      "level": "low",
+      "score": 0.7,
+      "definition": "A variable, parameter, import or branch is defined but never used, or can never run, and no input makes the code return a wrong result."
     }
   ],
   "reviewers": [
@@ -89,8 +185,12 @@
         "reasoning"
       ],
       "loadOnDemand": true,
-      "contextLength": 8192,
-      "replyFormat": "lines"
+      "contextLength": 16384,
+      "tools": [
+        "read_file",
+        "grep"
+      ],
+      "contextShare": 0.6
     },
     {
       "name": "reviewer-reuse",
@@ -102,20 +202,44 @@
         "reasoning"
       ],
       "loadOnDemand": true,
-      "contextLength": 8192,
-      "replyFormat": "lines"
+      "contextLength": 16384,
+      "tools": [
+        "read_file",
+        "grep"
+      ],
+      "contextShare": 0.6
     },
     {
-      "name": "verifier-2",
-      "model": "deepseek-r1-distill-qwen-7b",
-      "prompt": "You confirm a reported defect with a concrete failing input, or reject it.",
+      "name": "verifier-1",
+      "model": "qwen2.5-7b-instruct",
+      "promptFile": "../prompts/verifier-tools.md",
       "active": true,
       "type": [
         "verifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 8192,
-      "replyFormat": "lines"
+      "contextLength": 32768,
+      "contextShare": 0.4,
+      "tools": [
+        "read_file",
+        "grep"
+      ]
+    },
+    {
+      "name": "verifier-2",
+      "model": "llama-3.2-3b-instruct",
+      "promptFile": "../prompts/verifier-tools.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "contextShare": 0.4,
+      "tools": [
+        "read_file",
+        "grep"
+      ]
     },
     {
       "name": "classifier",
@@ -126,12 +250,12 @@
         "classifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 8192
+      "contextLength": 16384
     }
   ],
   "testing": {
     "changes": [
-      "change-01",
+     "change-01",
       "change-02",
       "change-03",
       "change-04",
@@ -149,13 +273,15 @@
     "runs": 1,
     "caller": {
       "model": "google/gemma-4-12b",
-      "promptFile": "../prompts/caller-gemma-4-12b.md"
+      "promptFile": "../prompts/caller-gemma-4-12b.md",
+      "temperature": 0.1
     },
     "judge": {
       "model": "google/gemma-4-12b",
       "contextLength": 16384,
       "timeoutSeconds": 90,
-      "promptFile": "../prompts/judge-gemma-4-12b.md"
+      "promptFile": "../prompts/judge-gemma-4-12b.md",
+      "findings": "all"
     }
   }
 }

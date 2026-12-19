@@ -514,7 +514,7 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
         report = judging.read_report(folder)
     except judging.NotJudgeable as exc:
         raise CannotRun(str(exc)) from exc
-    settings, why = configs.judge_settings(Path(report["run"]["config_path"]))
+    settings, why = configs.judge_settings(Path(report["run"]["config_path"]), setup.change_list)
     if why:
         raise CannotRun("; ".join(why))
     if not settings.prompt:
@@ -525,7 +525,7 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
     if problem and not allow_same:
         raise CannotRun(problem)
     change_set = changesets.load_change_set(setup.change_list)
-    if not judging.findings_of(report):
+    if not judging.rows_for(report, settings.findings):
         raise CannotRun("the run's report lists no finding, so there is nothing to judge")
     try:
         with control.MachineLock(setup.lock_path) as lock:  # no run is active, so none is using the memory or the models
@@ -547,7 +547,8 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
                 asker = setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens,
                                           settings.temperature)
                 result = judging.build(report, change_set, model, asker, settings.prompt, settings.prompt_file,
-                                       stop=lambda: control.stop_requested(folder), temperature=settings.temperature)
+                                       stop=lambda: control.stop_requested(folder), temperature=settings.temperature,
+                                       expected=settings.findings)
             finally:
                 # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
                 try:
@@ -568,7 +569,7 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
         return EXIT_STOPPED
     found = result["counts"]
     setup.out(f"judged {found['findings']} finding(s): {judging.readings_text(found)}")
-    setup.out(f"defects: {judging.defects_text(result['defects'])}")
+    setup.out(f"defects: {judging.defects_text(result['defects'], result['expected'] is not None)}")
     if result["rubric"] is not None:
         setup.out(f"the rubric: {judging.rubric_counts_text(result['rubric'])}")
     setup.out(f"judge: {markdown}")

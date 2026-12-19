@@ -101,8 +101,8 @@ class AskFailed(Exception):
 
 
 def read_report(folder: Path) -> dict:
-    """The `report.json` of a run's folder. Raises `NotJudgeable` for one that is not there, cannot be read, or is of a run with
-    no reasoning stage, which raised no finding of its own."""
+    """The `report.json` of a run's folder. Raises `NotJudgeable` for one that is not there or cannot be read. A run with no
+    reasoning stage is judged too: it starts from fixed findings, which are known defects' claims."""
     path = Path(folder) / reports.REPORT_JSON
     try:
         report = json.loads(path.read_text(encoding="utf-8"))
@@ -115,9 +115,6 @@ def read_report(folder: Path) -> dict:
         raise NotJudgeable(f"{path} is not there: the run has no report (was it stopped before the report was made?)") from None
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise NotJudgeable(f"{path} cannot be read as a run's report ({type(exc).__name__}: {exc})") from exc
-    if "reasoning" not in stages:
-        raise NotJudgeable(f"{report['run'].get('config')} runs {', '.join(stages)}: only a run with a reasoning stage raises "
-                           "findings to judge")
     return report
 
 
@@ -165,6 +162,23 @@ def findings_of(report: Mapping) -> list:
                  if found["status"] == REJECTED]
         rows += [row(found["finding"], UNGROUNDED, note=found["reason"]) for found in result["ungrounded"]]
     return rows
+
+
+def expected_defects(expected: object) -> Optional[dict]:
+    """What `testing.judge.findings` says, as `{change: [defect ids]}`: None for none or for `"all"`, which stands for every
+    change and defect and so restricts nothing. `expected` is the config's own value (`"all"`, or pairs of a change and its
+    defect ids) or already such a mapping."""
+    if expected is None or expected == "all":
+        return None
+    return {change: list(ids) for change, ids in (expected.items() if isinstance(expected, Mapping) else expected)}
+
+
+def rows_for(report: Mapping, expected: object = None) -> list:
+    """`findings_of(report)`, with the findings of a change that the expectation does not list left out: nothing is compared
+    for it, so they are not judged (and so are not "not judged" either)."""
+    rows = findings_of(report)
+    listed = expected_defects(expected)
+    return rows if listed is None else [row for row in rows if row["change"] in listed]
 
 
 # ---------------------------------------------------------------------------
@@ -300,19 +314,30 @@ def rubric_counts(compared: Sequence) -> dict:
             for verdict in (AGREE, DIFFER, NO_RUBRIC_ANSWER, NOT_JUDGED)}
 
 
-def defects_found(report: Mapping, compared: Sequence, changes: Sequence) -> list:
+def defects_found(report: Mapping, compared: Sequence, changes: Sequence, expected: object = None) -> list:
     """For each known defect of the run's changes, in how many of its reviews it was `found` (a finding the pipeline kept
     states it), `thrown_away` (only a finding it threw away does), `missed` (none does) or `not_known`: none does, but the
-    review gave no result, lost a reviewer or holds a finding that was not judged."""
+    review gave no result, lost a reviewer or holds a finding that was not judged. With `expected` listing changes (and their
+    defects), only those are counted. A review is whole, so that a defect can be `missed`, when what it raised was counted
+    whole; a run with no reasoning stage raised nothing, so its review is whole when its result is complete."""
     by_id = {change.change_id: change for change in changes}
+    listed = expected_defects(expected)
+    reasoned = "reasoning" in report["run"]["stages"]
     found: dict = {}
     for item in report["reviews"]:
+        if listed is not None and item["change"] not in listed:
+            continue
         change = by_id.get(item["change"])
         rows = [row for row in compared if row["review"] == item["key"]]
-        raised = item["scores"]["before"]
-        whole = (item["result"] is not None and raised is not None and raised["scored"] and not raised["partial"]
-                 and not any(row["reading"] == NOT_JUDGED for row in rows))
+        if reasoned:
+            raised = item["scores"]["before"]
+            whole = item["result"] is not None and raised is not None and raised["scored"] and not raised["partial"]
+        else:
+            whole = item["result"] is not None and bool(item["result"]["complete"])
+        whole = whole and not any(row["reading"] == NOT_JUDGED for row in rows)
         for defect in change.defects if change else ():
+            if listed is not None and defect.id not in listed[item["change"]]:
+                continue
             entry = found.setdefault(defect.id, {"id": defect.id, "change": item["change"], "claim": defect.claim,
                                                  "reviews": 0, "found": 0, "thrown_away": 0, "missed": 0, "not_known": 0})
             stating = [row for row in rows if row["judge"].get("match") == defect.id]
@@ -329,13 +354,14 @@ def readings_text(found: Mapping) -> str:
             f"{found['not_judged']} not judged")
 
 
-def defects_text(defects: Sequence) -> str:
-    """How many known defects were found in at least one review, and why the others were not."""
+def defects_text(defects: Sequence, expected: bool = False) -> str:
+    """How many known defects (`expected` ones, when the config listed them) were found in at least one review, and why the
+    others were not."""
     seen = [defect for defect in defects if defect["found"]]
     others = [defect for defect in defects if not defect["found"]]
     lost = [defect for defect in others if defect["thrown_away"]]
     unknown = [defect for defect in others if not defect["thrown_away"] and defect["not_known"]]
-    return (f"{len(seen)} of {len(defects)} found" + (f" ({', '.join(defect['id'] for defect in seen)})" if seen else "")
+    return (f"{len(seen)} of {len(defects)}{' expected defects' if expected else ''} found" + (f" ({', '.join(defect['id'] for defect in seen)})" if seen else "")
             + (f"; stated only by a finding the pipeline threw away: {', '.join(defect['id'] for defect in lost)}" if lost else "")
             + (f"; not known: {', '.join(defect['id'] for defect in unknown)}" if unknown else ""))
 
@@ -357,15 +383,19 @@ def own_model_problem(model: str, report: Mapping) -> Optional[str]:
 
 
 def build(report: Mapping, changes: Sequence, model: str, ask: Callable[[str, str], str], system: str, prompt_file: str,
-          stop: Callable[[], bool] = lambda: False, temperature: float = 0) -> dict:
+          stop: Callable[[], bool] = lambda: False, temperature: float = 0, expected: object = None) -> dict:
     """The judge's result for a run's report: its model, the `temperature` it was asked at, its prompt (the file, and a hash of the text so that results from
     different wordings can be told apart), the counts, the known defects and every finding. `rubric` is None for a run with no
-    classifier stage: there is no answer to compare."""
-    rows = findings_of(report)
+    classifier stage: there is no answer to compare. `expected` is `testing.judge.findings`: None (none given: every change and known
+    defect is covered, and none is called expected), `"all"` (the same, but every known defect is an expected one), or the
+    changes and defects the run must find, in which case only those are judged. `expected` of the result says which."""
+    rows = rows_for(report, expected)
     compared = compare(rows, judge(rows, changes, ask, system, stop), changes)
+    listed = expected_defects(expected)
     return {"model": model, "temperature": temperature, "prompt": {"file": prompt_file, "sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()},
             "run": report["run"]["folder"], "config": report["run"]["config"], "counts": counts(compared),
-            "defects": defects_found(report, compared, changes),
+            "expected": expected if expected is None or expected == "all" else listed,
+            "defects": defects_found(report, compared, changes, expected),
             "rubric": rubric_counts(compared) if "classifier" in report["run"]["stages"] else None, "findings": compared}
 
 
@@ -419,7 +449,8 @@ def render(result: Mapping) -> str:
              "## What the findings are",
              f"- {found['findings']} finding(s): {readings_text(found)}.",
              f"- Give the fix's reason, but were thrown away by the pipeline: {found['thrown_away']}.", "",
-             "## The known defects", f"{defects_text(result['defects'])}.", "",
+             "## The expected defects" if result["expected"] is not None else "## The known defects",
+            f"{defects_text(result['defects'], result['expected'] is not None)}.", "",
              "| Defect | Change | Reviews | Found | Thrown away | Missed | Not known | What was wrong |", "|---|---|---|---|---|---|---|---|"]
     lines += ["| " + " | ".join([defect["id"], defect["change"], *(str(defect[key]) for key in (
         "reviews", "found", "thrown_away", "missed", "not_known")), _cell(defect["claim"], 240)]) + " |" for defect in result["defects"]]
