@@ -167,7 +167,7 @@ name.
 
 **File names.** A config that runs one stage is `[stage]-[format]-[model].json`. A config that runs more than one is
 `pipeline-[format]-[setup].json`, where the setup says which stages run (`all` for the config below that reviews every
-change); a config of one change is `pipeline-gguf-[NN].json`, where NN is that change's own number:
+change); a config of one change is `pipeline-[format]-[NN].json`, where NN is that change's own number:
 
 | Setup | Stages |
 | :--- | :--- |
@@ -180,14 +180,15 @@ removed, and the setup names above are for a config you add.
 
 Every config names its changes, its calling model and a judge. The calling model is `google/gemma-4-e2b` (Q4_K_M GGUF) in
 the 14 `pipeline-gguf-*` configs and `gemma-4-12b-coder-fable5-composer2.5` (with a `temperature` of 0.1) in
-`pipeline-mlx-all`; both use `caller-gemma-4.md` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)).
+`pipeline-mlx-all` and the 14 `pipeline-mlx-NN` configs; both use `caller-gemma-4.md` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)).
 **Never load a model of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop. The
-`pipeline-gguf-*` configs load `qwen3-coder-30b-a3b-instruct` (18.63 GB), so they are for the Windows desktop.
+`pipeline-gguf-*` configs load `qwen3-coder-30b-a3b-instruct` (18.63 GB), so they are for the Windows desktop; the
+`pipeline-mlx-*` configs use the models of `pipeline-mlx-all` and are for the MacBook.
 
 Every reviewer in these configs is loaded with a `contextLength` of 16384, except `reviewer-general` of `pipeline-mlx-all`
-(131072). They all review a change with `tools: read_file, grep`; the classifier has none.
+and of each `pipeline-mlx-NN` (131072). They all review a change with `tools: read_file, grep`; the classifier has none.
 
-`pipeline-mlx-all` reviews all 14 changes, and each `pipeline-gguf-*` config one ([A single change](#a-single-change)). A
+`pipeline-mlx-all` reviews all 14 changes, and each `pipeline-gguf-*` and `pipeline-mlx-NN` config one ([A single change](#a-single-change)). A
 config with no reasoning stage would review the five changes that have fixed findings to start from: `change-02`,
 `change-03`, `change-04`, `change-05` and `change-13` ([A verifier or classifier alone](#a-verifier-or-classifier-alone)).
 
@@ -201,6 +202,7 @@ the `review` call as text in 18 of 18 sessions, and none of them made a tool cal
 | Config | Stages | Reviewer models | Changes | Runs on |
 | :--- | :--- | :--- | :--- | :--- |
 | `pipeline-mlx-all` | all three | reasoning: `meta-llama-3.1-8b-instruct` (`reviewer-general`, `reasoning-meta-llama.md`) and `qwen3-4b-instruct-2507-mlx` (`reasoning-thinking`, `reasoning-qwen3.md`); verifier: `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5` (both `verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reasoning and verifier reviewer. Its rubric has 28 category entries | all | Apple Silicon |
+| `pipeline-mlx-01` to `-15` | all three | the same reviewers, models, prompt files and temperatures as `pipeline-mlx-all`. [One change each](#a-single-change), no `-07` | one each | Apple Silicon |
 | `pipeline-gguf-01` to `-15` | all three | reasoning: `qwen3-coder-30b-a3b-instruct` (`reviewer-general`) and `qwen/qwen3-4b-2507` (`reviewer-reuse`); verifier: `qwen2.5-7b-instruct` and `qwen/qwen3.5-9b`; classifier: `granite-3.3-8b-instruct` (all Q4_K_M GGUF). [One change each](#a-single-change), no `-07` | one each | Windows desktop |
 
 **Runs on.** MLX builds run on Apple Silicon only; GGUF builds run on any platform LM Studio runs on. An id can resolve
@@ -212,16 +214,18 @@ suffix such as `@4bit` when only one build is there; with a second one, change t
 ## A single change
 
 Reviewing the whole change set takes minutes (an earlier full MLX pipeline run took about 8, and 17 with the Gemma caller;
-one run each, not re-timed), so checking one change means paying for all 14. The 14 `pipeline-gguf-*` configs review one
-change each, through all three stages, so a prompt, parser or grounding change can be tried against one known defect in a
-short run. The number in a name is the change's own (`pipeline-gguf-08` reviews `change-08`), and there is no `change-07`,
-so no `pipeline-gguf-07`. They share the reviewers, models, prompt files, tools, caller and judge (`google/gemma-4-12b`,
-with `judge-gemma-4.md`), and differ in the change, the rubric and the judge's expected defect.
+one run each, not re-timed), so checking one change means paying for all 14. The 14 `pipeline-gguf-*` configs (Windows
+desktop) and the 14 `pipeline-mlx-NN` configs (MacBook) review one change each, through all three stages, so a prompt,
+parser or grounding change can be tried against one known defect in a short run. The number in a name is the change's own
+(`pipeline-gguf-08` and `pipeline-mlx-08` review `change-08`), and there is no `change-07`, so no `-07`. The configs of one
+format share the reviewers, models, prompt files, tools, caller and judge (`google/gemma-4-12b`, with `judge-gemma-4.md`),
+and differ in the change, the rubric and the judge's expected defect. The two formats have the same rubric and judge
+findings for the same change, since those describe the change, not the model.
 
 - **Rubric.** The change's own entry or entries first, then another change's entry (two for a clean change, which has none
   of its own and is given entries it must not match), then `change-applied-to-one-copy`, which matches no defect of the
   change set and is in every rubric as an entry a classifier must reject. The classifier is asked about only those.
-  `pipeline-gguf-01` is the exception: it has its own entry and `change-applied-to-one-copy`, with none from another change.
+  `-01` (`pipeline-gguf-01`, `pipeline-mlx-01`) is the exception: it has its own entry and `change-applied-to-one-copy`, with none from another change.
 - **Judge.** A change with a defect lists it in `testing.judge.findings`; a clean change lists none, which the judge
   refuses.
 - **Prompts.** Every one uses `reasoning-qwen3.md` for its reasoning reviewers and `verifier-base.md` for its
@@ -232,22 +236,22 @@ with `judge-gemma-4.md`), and differ in the change, the rubric and the judge's e
   changes loads it about once. Use these for a quick check of one change, and `pipeline-mlx-all` for the whole set. Not
   measured; read from `harness/orchestrator/plan_check.py`.
 
-| Config | Change | Repository | Defect | Rubric entries |
+| Configs | Change | Repository | Defect | Rubric entries |
 | :--- | :--- | :--- | :--- | :--- |
-| `pipeline-gguf-01` | `change-01` | mongo-connector | F1 | `empty-treated-as-missing`, `change-applied-to-one-copy` |
-| `pipeline-gguf-02` | `change-02` | requests | F2 | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
-| `pipeline-gguf-03` | `change-03` | plog | F3 | `macro-expansion-breaks-following-syntax`, `split-drops-trailing-empty-part`, `change-applied-to-one-copy` |
-| `pipeline-gguf-04` | `change-04` | mongo-connector | F4 | `iterator-exhaustion-escapes-batch`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
-| `pipeline-gguf-05` | `change-05` | freeze | F5 | `unchecked-index-on-new-path`, `output-choice-ignores-explicit-option`, `change-applied-to-one-copy` |
-| `pipeline-gguf-06` | `change-06` | requests | clean | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
-| `pipeline-gguf-08` | `change-08` | requests | F7 | `stale-state-from-earlier-use`, `setting-gated-on-unrelated-flag`, `change-applied-to-one-copy` |
-| `pipeline-gguf-09` | `change-09` | plog | F8 | `split-drops-trailing-empty-part`, `macro-expansion-breaks-following-syntax`, `change-applied-to-one-copy` |
-| `pipeline-gguf-10` | `change-10` | mongo-connector | F9 | `name-not-in-scope`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
-| `pipeline-gguf-11` | `change-11` | plog | clean | `macro-expansion-breaks-following-syntax`, `split-drops-trailing-empty-part`, `change-applied-to-one-copy` |
-| `pipeline-gguf-12` | `change-12` | freeze | F10 | `output-choice-ignores-explicit-option`, `unchecked-index-on-new-path`, `change-applied-to-one-copy` |
-| `pipeline-gguf-13` | `change-13` | mongo-connector | F11, F12 | `off-by-one-growing-a-sequence`, `length-taken-before-null-check`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
-| `pipeline-gguf-14` | `change-14` | requests | F13 | `case-folded-on-one-side`, `setting-gated-on-unrelated-flag`, `change-applied-to-one-copy` |
-| `pipeline-gguf-15` | `change-15` | requests | clean | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
+| `pipeline-gguf-01`, `pipeline-mlx-01` | `change-01` | mongo-connector | F1 | `empty-treated-as-missing`, `change-applied-to-one-copy` |
+| `pipeline-gguf-02`, `pipeline-mlx-02` | `change-02` | requests | F2 | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
+| `pipeline-gguf-03`, `pipeline-mlx-03` | `change-03` | plog | F3 | `macro-expansion-breaks-following-syntax`, `split-drops-trailing-empty-part`, `change-applied-to-one-copy` |
+| `pipeline-gguf-04`, `pipeline-mlx-04` | `change-04` | mongo-connector | F4 | `iterator-exhaustion-escapes-batch`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
+| `pipeline-gguf-05`, `pipeline-mlx-05` | `change-05` | freeze | F5 | `unchecked-index-on-new-path`, `output-choice-ignores-explicit-option`, `change-applied-to-one-copy` |
+| `pipeline-gguf-06`, `pipeline-mlx-06` | `change-06` | requests | clean | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
+| `pipeline-gguf-08`, `pipeline-mlx-08` | `change-08` | requests | F7 | `stale-state-from-earlier-use`, `setting-gated-on-unrelated-flag`, `change-applied-to-one-copy` |
+| `pipeline-gguf-09`, `pipeline-mlx-09` | `change-09` | plog | F8 | `split-drops-trailing-empty-part`, `macro-expansion-breaks-following-syntax`, `change-applied-to-one-copy` |
+| `pipeline-gguf-10`, `pipeline-mlx-10` | `change-10` | mongo-connector | F9 | `name-not-in-scope`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
+| `pipeline-gguf-11`, `pipeline-mlx-11` | `change-11` | plog | clean | `macro-expansion-breaks-following-syntax`, `split-drops-trailing-empty-part`, `change-applied-to-one-copy` |
+| `pipeline-gguf-12`, `pipeline-mlx-12` | `change-12` | freeze | F10 | `output-choice-ignores-explicit-option`, `unchecked-index-on-new-path`, `change-applied-to-one-copy` |
+| `pipeline-gguf-13`, `pipeline-mlx-13` | `change-13` | mongo-connector | F11, F12 | `off-by-one-growing-a-sequence`, `length-taken-before-null-check`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
+| `pipeline-gguf-14`, `pipeline-mlx-14` | `change-14` | requests | F13 | `case-folded-on-one-side`, `setting-gated-on-unrelated-flag`, `change-applied-to-one-copy` |
+| `pipeline-gguf-15`, `pipeline-mlx-15` | `change-15` | requests | clean | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
 
 ## A verifier or classifier alone
 
@@ -306,7 +310,7 @@ zero, and a count from a stage that lost a reviewer is marked partial.
 [`change_set.json`](change_set.json) holds the changes: the repository and commit of each, its known defects (what was wrong,
 the commit that fixed it, its message and the lines it changed), and which changes are clean. [The change
 set](../README.md#the-change-set) lists them and says how to add one. The rubric of a pipeline config holds category entries, not
-the list: `pipeline-mlx-all` has 28 of them, and each `pipeline-gguf-*` config the few that bear on its change. Only a classifier session is given the rubric; reasoning
+the list: `pipeline-mlx-all` has 28 of them, and each `pipeline-gguf-*` and `pipeline-mlx-NN` config the few that bear on its change. Only a classifier session is given the rubric; reasoning
 and verifier sessions get an empty one, since its entries describe the defects. The list is never mounted in a container: the Pi
 driver mounts `libs/` and `mcpservers/` of this checkout, the harness database folder and what it copies for the session, and
 nothing else.

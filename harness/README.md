@@ -107,7 +107,7 @@ in its parent, and the fix must be about it. Then:
    `live-tests/libs/`), which prints the `lines` of the entry. Name the code files to leave out tests and docs.
 2. Add the entry with the next `change-NN`, an unused `F` id, and the repository's licence. Do not use `change-07` or `F6`
    again: that entry was removed because its defect was already in the parent commit.
-3. Add the change to `pipeline-mlx-all` (`testing.changes`) and a category entry for its defect to that config's rubric. Then add `pipeline-gguf-NN`, `NN` being the change's number: copy the config of a change in the same language, set `testing.changes` to the new change, give it a rubric (its own entry, another change's entry and `change-applied-to-one-copy`) and a `testing.judge.findings` entry for it, and list it in [live-tests/README.md](live-tests/README.md#a-single-change).
+3. Add the change to `pipeline-mlx-all` (`testing.changes`) and a category entry for its defect to that config's rubric. Then add `pipeline-gguf-NN` and `pipeline-mlx-NN`, `NN` being the change's number: copy the config of a change in the same language, set `testing.changes` to the new change, give it a rubric (its own entry, another change's entry and `change-applied-to-one-copy`) and a `testing.judge.findings` entry for it, and list it in [live-tests/README.md](live-tests/README.md#a-single-change).
 
 Never change the commit of an existing entry: that changes what a recorded result was measured on.
 
@@ -161,7 +161,7 @@ For each finding the classifier answers, one rubric entry at a time, whether the
   - **Embedded Template:** Native ChatML
 
 - **Granite-3.3-8B-Instruct** (4-bit MLX)
-  - **MLX Repo:** `mlx-community/granite-3.3-8b-instruct-4bit`, LM Studio id `granite-3.3-8b-instruct`, the classifier of `pipeline-mlx-all` (check which build the id loads with `lms ls --json`)
+  - **MLX Repo:** `mlx-community/granite-3.3-8b-instruct-4bit`, LM Studio id `granite-3.3-8b-instruct`, the classifier of `pipeline-mlx-all` and the `pipeline-mlx-NN` configs (check which build the id loads with `lms ls --json`)
   - **GGUF build the live tests run on Windows:** `lmstudio-community/granite-3.3-8b-instruct-GGUF` (`Q4_K_M` \~4.9 GB), the classifier of every `pipeline-gguf-*` config
 
 ### 3. Code Verifier Models
@@ -204,14 +204,14 @@ caller is the model that calls the `review` tool; the judge is the model that sa
 
 #### Apple Silicon only (MLX)
 
-Used by `pipeline-mlx-all`. Their Hugging Face repositories, quants and sizes were not recorded: run `lms ls --json` on the Mac and fill them in.
+Used by `pipeline-mlx-all` and the `pipeline-mlx-NN` configs. Their Hugging Face repositories, quants and sizes were not recorded: run `lms ls --json` on the Mac and fill them in.
 
 | Role | LM Studio id | Hugging Face repository | Download | Live tests that run it |
 | :-- | :-- | :-- | :-- | :-- |
-| **Reviewer** | `meta-llama-3.1-8b-instruct` | not recorded | not recorded | `pipeline-mlx-all` |
-| **Reviewer, verifier** | `qwen3-4b-instruct-2507-mlx` | not recorded | not recorded | `pipeline-mlx-all` |
-| **Verifier, caller** | `gemma-4-12b-coder-fable5-composer2.5` | not recorded | not recorded | `pipeline-mlx-all` |
-| **Classifier** | `granite-3.3-8b-instruct` | `mlx-community/granite-3.3-8b-instruct-4bit` (4-bit, as recorded for an earlier config; not re-checked) | \~4.6 GB | `pipeline-mlx-all` |
+| **Reviewer** | `meta-llama-3.1-8b-instruct` | not recorded | not recorded | `pipeline-mlx-all`, the `pipeline-mlx-NN` configs |
+| **Reviewer, verifier** | `qwen3-4b-instruct-2507-mlx` | not recorded | not recorded | `pipeline-mlx-all`, the `pipeline-mlx-NN` configs |
+| **Verifier, caller** | `gemma-4-12b-coder-fable5-composer2.5` | not recorded | not recorded | `pipeline-mlx-all`, the `pipeline-mlx-NN` configs |
+| **Classifier** | `granite-3.3-8b-instruct` | `mlx-community/granite-3.3-8b-instruct-4bit` (4-bit, as recorded for an earlier config; not re-checked) | \~4.6 GB | `pipeline-mlx-all`, the `pipeline-mlx-NN` configs |
 
 #### Any platform (GGUF)
 
