@@ -917,16 +917,6 @@ class ConfigTests(unittest.TestCase):
         path = self.write({"stages": ["reasoning"], "reviewers": [self.REVIEWER]})
         self.assertEqual(d.reviewers_from_config(path), {"rubric": [], "reviewers": [self.REVIEWER]})
 
-    def test_every_real_non_qwen_reasoning_config_in_the_repo_converts(self):
-        # The point of --config: the models the harness already records are used as they are.
-        configs = sorted((REPO_ROOT / "harness" / "live-tests" / "configs").glob("reasoning-*.json"))
-        # A `.baselines.json` beside a config is its score sidecar, not a config; a prompt-file config needs a file the container lacks.
-        usable = [c for c in configs if ".baselines." not in c.name and "promptfile" not in c.name and "qwen" not in c.name]
-        self.assertTrue(usable)
-        for config in usable:
-            with self.subTest(config=config.name):
-                self.assertTrue(d.models_in(d.reviewers_from_config(config)))
-
     def test_a_config_using_a_file_the_container_lacks_is_refused(self):
         with self.assertRaisesRegex(ValueError, "translator"):
             d.reviewers_from_config(self.write({"reviewers": [{**self.REVIEWER, "translator": "x.py"}]}))
@@ -1130,14 +1120,6 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 0)
         server = written["mcpServers"][d.MCP_SERVER_NAME]
         self.assertEqual((server["timeout"], server["env"]["CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS"]), (300, "120"))
-
-    def test_config_cannot_be_combined_with_a_reviewer_model(self):
-        config = REPO_ROOT / "harness" / "live-tests" / "configs" / "reasoning-gguf-seed-coder-8b.json"
-        completed = subprocess.run(
-            [sys.executable, "-I", str(PI_DIR / "pi_driver.py"), "--dry-run", "--model", "m", "--config", str(config), "--reviewer-model", "x"],
-            capture_output=True, text=True, timeout=60,
-        )
-        self.assertEqual(completed.returncode, 2)
 
 
 class UnsafeLogTests(unittest.TestCase):

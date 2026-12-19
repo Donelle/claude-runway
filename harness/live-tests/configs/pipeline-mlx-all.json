@@ -179,7 +179,7 @@
       "name": "reviewer-general",
       "model": "meta-llama-3.1-8b-instruct",
       "prompt": "You review a code change for mistakes it introduces. Look for any issues with variable usage, control flow, and edge cases.",
-      "promptFile": "../prompts/reasoning-llama-tools.md",
+      "promptFile": "../prompts/reasoning-meta-llama.md",
       "active": true,
       "type": [
         "reasoning"
@@ -198,7 +198,7 @@
       "name": "reasoning-thinking",
       "model": "qwen3-4b-instruct-2507-mlx",
       "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
-      "promptFile": "../prompts/reasoning-qwen3-tools.md",
+      "promptFile": "../prompts/reasoning-qwen3.md",
       "active": true,
       "type": [
         "reasoning"
@@ -214,7 +214,7 @@
     {
       "name": "verifier-1",
       "model": "qwen3-4b-instruct-2507-mlx",
-      "promptFile": "../prompts/verifier-tools.md",
+      "promptFile": "../prompts/verifier-base.md",
       "active": true,
       "type": [
         "verifier"
@@ -231,7 +231,7 @@
     {
       "name": "verifier-2",
       "model": "gemma-4-12b-coder-fable5-composer2.5",
-      "promptFile": "../prompts/verifier-tools.md",
+      "promptFile": "../prompts/verifier-base.md",
       "active": true,
       "type": [
         "verifier"
@@ -277,14 +277,14 @@
     "runs": 1,
     "caller": {
       "model": "gemma-4-12b-coder-fable5-composer2.5",
-      "promptFile": "../prompts/caller-gemma-4-12b.md",
+      "promptFile": "../prompts/caller-gemma-4.md",
       "temperature": 0.1
     },
     "judge": {
       "model": "google/gemma-4-12b",
       "contextLength": 16384,
       "timeoutSeconds": 90,
-      "promptFile": "../prompts/judge-gemma-4-12b.md"
+      "promptFile": "../prompts/judge-gemma-4.md"
     }
   }
 }

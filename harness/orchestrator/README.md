@@ -147,17 +147,17 @@ terminal you use, run:
 ```powershell
 $py = ".venv\Scripts\python.exe"
 $orch = "harness\live-tests\orchestrate.py"
-$cfg = "pipeline-gguf-all-01"
+$cfg = "pipeline-gguf-01"
 ```
 
-The config reviews six changes 3 times each, so the `run` commands below give `--runs 1` to keep the checks short.
+The config reviews one change once, so `--runs 1` below is what it already does; keep it if you point `$cfg` at a config that reviews more.
 
 | Step | Command | What to see |
 | :-- | :-- | :-- |
 | Note the commit | `git rev-parse --short HEAD` and `git status --short` | A commit id, and nothing from the second |
 | Start Docker Desktop and build the image | `docker build -t claude-runway-pi:dev harness/pi` | The build succeeds |
 | Start LM Studio's server | `lms server status` | It is running |
-| Check the models | `lms ls` | `google/gemma-4-12b`, `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `llama-3.2-3b-instruct`. The builds the checks expect are GGUF `Q4_K_M` for the first three (`../live-tests/README.md`) |
+| Check the models | `lms ls` | `google/gemma-4-e2b` (the caller), `qwen3-coder-30b-a3b-instruct`, `qwen/qwen3-4b-2507`, `qwen2.5-7b-instruct`, `qwen/qwen3.5-9b` and `granite-3.3-8b-instruct` (the reviewers), and `llama-3.2-3b-instruct`. `google/gemma-4-12b` is the judge and is not loaded by a run. The builds the checks expect are GGUF `Q4_K_M` for all but the last (`../live-tests/README.md`) |
 | Start with nothing loaded | `lms ps` | `No models are currently loaded`. If a model is there and you do not need it, unload it: `lms unload <id>` |
 
 **Keep everything else off LM Studio until you are done.** That includes Claude Code sessions with this toolkit's
@@ -187,7 +187,6 @@ lms ps
 - `budget: 29.84 GiB (detected: the largest NVIDIA card's 31.84 GiB less 2.00 GiB)`. Check it against your card's memory,
   and note it if it differs. `--memory-gb` and `CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB` both replace the detected figure,
   so use neither for this check.
-- Three models, each at context 16384; `2 load(s), 10.66 GiB loaded in all`; `everything fits at once`.
 - It ends `plan only: nothing was loaded`, the exit code is 0, and `lms ps` still shows nothing.
 
 ### One normal run first

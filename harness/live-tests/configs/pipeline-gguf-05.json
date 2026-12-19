@@ -1,0 +1,125 @@
+{
+  "stages": [
+    "reasoning",
+    "verifier",
+    "classifier"
+  ],
+  "rubric": [
+    {
+      "name": "unchecked-index-on-new-path",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A newly reachable path (for example an input with no parameters) calls code that indexes a sequence by a stored position with no bounds check, so a position at or past the end raises out of range or panics."
+    },
+    {
+      "name": "output-choice-ignores-explicit-option",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A default is now always filled in and the choice between destinations rests on one environment check such as a terminal test, so an explicit option is ignored in some environments and a placeholder input name ends up in the output name."
+    },
+    {
+      "name": "change-applied-to-one-copy",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A rule is changed in one of several places that implement the same logic (two branches, two call sites, a sibling function), so the copies now disagree for some input."
+    }
+  ],
+  "reviewers": [
+    {
+      "name": "reviewer-general",
+      "model": "qwen3-coder-30b-a3b-instruct",
+      "promptFile": "../prompts/reasoning-qwen3.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "tools": [
+        "read_file",
+        "grep"
+      ],
+      "contextShare": 0.6
+    },
+    {
+      "name": "reviewer-reuse",
+      "model": "qwen/qwen3-4b-2507",
+      "promptFile": "../prompts/reasoning-qwen3.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "tools": [
+        "read_file",
+        "grep"
+      ],
+      "contextShare": 0.6
+    },
+    {
+      "name": "verifier-1",
+      "model": "qwen2.5-7b-instruct",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "contextShare": 0.1,
+      "tools": [
+        "read_file",
+        "grep"
+      ]
+    },
+    {
+      "name": "verifier-2",
+      "model": "qwen/qwen3.5-9b",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "contextShare": 0.4,
+      "tools": [
+        "read_file",
+        "grep"
+      ]
+    },
+    {
+      "name": "classifier",
+      "model": "granite-3.3-8b-instruct",
+      "prompt": "You check whether a reported defect falls under a category's definition.",
+      "active": true,
+      "type": [
+        "classifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384
+    }
+  ],
+  "testing": {
+    "changes": [
+      "change-05"
+    ],
+    "runs": 1,
+    "caller": {
+      "model": "google/gemma-4-e2b",
+      "promptFile": "../prompts/caller-gemma-4.md"
+    },
+    "judge": {
+      "model": "google/gemma-4-12b",
+      "contextLength": 16384,
+      "timeoutSeconds": 90,
+      "promptFile": "../prompts/judge-gemma-4.md",
+      "findings": [
+        {
+          "key": "change-05"
+        }
+      ]
+    }
+  }
+}

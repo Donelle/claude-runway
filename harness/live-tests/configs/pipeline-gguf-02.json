@@ -1,0 +1,125 @@
+{
+  "stages": [
+    "reasoning",
+    "verifier",
+    "classifier"
+  ],
+  "rubric": [
+    {
+      "name": "setting-gated-on-unrelated-flag",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A setting is applied only inside a branch guarded by a flag that controls something else, so with that flag off the setting is silently dropped although the two have nothing to do with each other."
+    },
+    {
+      "name": "stale-state-from-earlier-use",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A field set for one input is not cleared when the next input lacks that property, so a reused object takes the old value and treats a different kind of input as the earlier kind."
+    },
+    {
+      "name": "change-applied-to-one-copy",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A rule is changed in one of several places that implement the same logic (two branches, two call sites, a sibling function), so the copies now disagree for some input."
+    }
+  ],
+  "reviewers": [
+    {
+      "name": "reviewer-general",
+      "model": "qwen3-coder-30b-a3b-instruct",
+      "promptFile": "../prompts/reasoning-qwen3.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "tools": [
+        "read_file",
+        "grep"
+      ],
+      "contextShare": 0.6
+    },
+    {
+      "name": "reviewer-reuse",
+      "model": "qwen/qwen3-4b-2507",
+      "promptFile": "../prompts/reasoning-qwen3.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "tools": [
+        "read_file",
+        "grep"
+      ],
+      "contextShare": 0.6
+    },
+    {
+      "name": "verifier-1",
+      "model": "qwen2.5-7b-instruct",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "contextShare": 0.1,
+      "tools": [
+        "read_file",
+        "grep"
+      ]
+    },
+    {
+      "name": "verifier-2",
+      "model": "qwen/qwen3.5-9b",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "contextShare": 0.4,
+      "tools": [
+        "read_file",
+        "grep"
+      ]
+    },
+    {
+      "name": "classifier",
+      "model": "granite-3.3-8b-instruct",
+      "prompt": "You check whether a reported defect falls under a category's definition.",
+      "active": true,
+      "type": [
+        "classifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384
+    }
+  ],
+  "testing": {
+    "changes": [
+      "change-02"
+    ],
+    "runs": 1,
+    "caller": {
+      "model": "google/gemma-4-e2b",
+      "promptFile": "../prompts/caller-gemma-4.md"
+    },
+    "judge": {
+      "model": "google/gemma-4-12b",
+      "contextLength": 16384,
+      "timeoutSeconds": 90,
+      "promptFile": "../prompts/judge-gemma-4.md",
+      "findings": [
+        {
+          "key": "change-02"
+        }
+      ]
+    }
+  }
+}

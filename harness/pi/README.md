@@ -12,7 +12,7 @@ A development tool, not product code. CI does not run it (it needs Docker, LM St
 docker build -t claude-runway-pi:dev harness/pi          # once; or add --build below
 .venv/bin/python harness/pi/pi_driver.py \
     --model <caller model> \
-    --config harness/live-tests/configs/reasoning-gguf-seed-coder-8b.json
+    --config harness/live-tests/configs/pipeline-gguf-01.json
 ```
 
 - `--model` is the model **Pi** calls the tool with (the caller). It must be one LM Studio lists (`lms ls`) and it must make tool calls reliably. Load it first, with the context you pass to `--context-length` (default 16384); see "Before and after" below.
