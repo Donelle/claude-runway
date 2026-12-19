@@ -79,7 +79,7 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping, Optional, Union
+from typing import Callable, Mapping, Optional, Sequence, Union
 
 # The server's own fixed levels, lowest to highest. The user picks one per
 # rubric entry; an entry with any other level is a configuration error.
@@ -873,10 +873,13 @@ def advisories(config: ReviewersConfig) -> list:
     return notes
 
 
-def tool_support_problems(config: "ReviewersConfig", model_details: Callable[[str], Optional[dict]]) -> "tuple[list, list]":
+def tool_support_problems(
+    config: "ReviewersConfig", model_details: Callable[[str], Optional[dict]], roles: Optional[Sequence[str]] = None,
+) -> "tuple[list, list]":
     """`(errors, warnings)` for the active reviewers that have `tools`. `model_details(model)` is what LM Studio lists for a
     model (its `/api/v0/models` entry, as `ModelLoader.model_details` returns it), or None when it cannot be asked or the model
-    is not listed.
+    is not listed. With `roles`, only reviewers that have one of those roles are looked at (a review run passes the roles of the
+    steps it will run, so a reviewer it will never call cannot refuse it); without, every active reviewer is, as `doctor` does.
 
     A listed model that does not report `tool_use` cannot call tools natively: an error naming the reviewer and the model. A
     model that is not listed cannot be checked: a warning, since LM Studio may simply not have it loaded or downloaded yet.
@@ -886,6 +889,8 @@ def tool_support_problems(config: "ReviewersConfig", model_details: Callable[[st
     checked: dict = {}
     for reviewer in config.active_reviewers():
         if not reviewer.tools:
+            continue
+        if roles is not None and not any(role in reviewer.roles for role in roles):
             continue
         if reviewer.model not in checked:
             checked[reviewer.model] = model_details(reviewer.model)

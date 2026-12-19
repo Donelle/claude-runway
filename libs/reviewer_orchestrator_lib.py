@@ -336,14 +336,22 @@ def refusal(state: RunState, action: object) -> Optional[str]:
     return None
 
 
-def _check_tool_support(state: RunState) -> None:
-    """Refuses the run when an active reviewer has `tools` and its model does not report `tool_use` in LM Studio, before any model
-    is loaded: such a reviewer cannot call tools, and running it without them would be a different review than the file asks for.
-    A model LM Studio does not list cannot be checked, and is a note on the result. Nothing is asked of LM Studio when no active
-    reviewer has `tools`."""
-    if not any(reviewer.tools for reviewer in state.config.active_reviewers()):
+# The steps that send tools, and the reviewer role each is run by. GROUND and CLASSIFY send none.
+_TOOL_STEP_ROLES = {REASON: "reasoning", VERIFY: "verifier"}
+
+
+def _check_tool_support(state: RunState, policy: Optional[Policy] = None) -> None:
+    """Refuses the run when a reviewer that will run has `tools` and its model does not report `tool_use` in LM Studio, before any
+    model is loaded: such a reviewer cannot call tools, and running it without them would be a different review than the file asks
+    for. Only the reviewers of the steps this run will do are looked at (the policy's plan, less the steps the caller supplied): a
+    review that starts from supplied findings is not refused over a reasoner it never calls. A policy with no plan is checked
+    for every role. A model LM Studio does not list cannot be checked, and is a note on the result. Nothing is asked of LM Studio
+    when none of those reviewers has `tools`."""
+    plan = getattr(policy, "plan", None)
+    roles = None if plan is None else tuple(_TOOL_STEP_ROLES[step] for step in plan if step in _TOOL_STEP_ROLES and step not in state.supplied)
+    if not any(reviewer.tools and (roles is None or any(role in reviewer.roles for role in roles)) for reviewer in state.config.active_reviewers()):
         return
-    errors, warnings = tool_support_problems(state.config, state.loader.model_details)
+    errors, warnings = tool_support_problems(state.config, state.loader.model_details, roles)
     for warning in warnings:
         state.notes.append(warning)
     if errors:
@@ -351,7 +359,7 @@ def _check_tool_support(state: RunState) -> None:
 
 
 def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
-    _check_tool_support(state)
+    _check_tool_support(state, policy)
     # The preflight exists to report a model that is not loaded before minutes of reasoning. A run that starts from supplied findings
     # has no reasoning to wait for, and the stage that does run checks its own resident models (`run_stages`) before any request.
     for role in () if REASON in state.supplied else getattr(policy, "preflight_roles", ()):

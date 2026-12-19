@@ -643,6 +643,51 @@ class ToolSupport(unittest.TestCase):
             orch._check_tool_support(state)
         self.assertIn("'model-a'", str(caught.exception))
 
+    def test_with_roles_only_reviewers_of_those_roles_are_checked(self):
+        asked = []
+
+        def details(model):
+            asked.append(model)
+            return {"capabilities": []}
+
+        mixed = config(reviewer(name="reasoner", roles=("reasoning",), model="model-r"), reviewer(name="verifier", roles=("verifier",), model="model-v"))
+        errors, _ = cfglib.tool_support_problems(mixed, details, ("reasoning",))
+        self.assertEqual((len(errors), asked), (1, ["model-r"]))
+        self.assertIn("'reasoner'", errors[0])
+        asked.clear()
+        self.assertEqual(len(cfglib.tool_support_problems(mixed, details)[0]), 2)  # no roles: every reviewer, as doctor does
+        self.assertEqual(cfglib.tool_support_problems(mixed, details, ()), ([], []))  # no step uses tools: nothing is looked at
+
+    def _refusing_state(self, *reviewers, supplied=()):
+        stub_loader = mock.Mock()
+        stub_loader.model_details.return_value = {"capabilities": []}
+        state = orch.RunState(config=config(*reviewers), loader=stub_loader, client=None, repo_root=Path("."), head="0" * 40, diff="",
+                              max_reviewers=1)
+        state.supplied = supplied
+        return state, stub_loader
+
+    def test_a_review_is_not_refused_over_a_reviewer_it_will_not_call(self):
+        reasoner = reviewer(name="reasoner", roles=("reasoning",), model="model-r")
+        verifier = reviewer(name="verifier", roles=("verifier",), model="model-v")
+        classifier = reviewer(name="clf", roles=("classifier",), model="model-c")
+        # A reasoning review runs the reasoning step only: the verifier and the classifier are never called.
+        state, loader = self._refusing_state(verifier, classifier)
+        orch._check_tool_support(state, orch.RulesPolicy("reasoning"))
+        loader.model_details.assert_not_called()
+        # The same reviewers are checked when the review runs their step.
+        state, _ = self._refusing_state(verifier)
+        with self.assertRaises(ConfigError) as caught:
+            orch._check_tool_support(state, orch.RulesPolicy("verifier"))
+        self.assertIn("'verifier'", str(caught.exception))
+        # A review that starts from supplied findings does not run the reasoner, so its model is not checked either.
+        state, loader = self._refusing_state(reasoner, supplied=(orch.REASON, orch.GROUND))
+        orch._check_tool_support(state, orch.RulesPolicy("classifier"))
+        loader.model_details.assert_not_called()
+        # The classifier step sends no tools, so a classifier is never what a run is refused over.
+        state, loader = self._refusing_state(classifier, supplied=(orch.REASON, orch.GROUND, orch.VERIFY))
+        orch._check_tool_support(state, orch.RulesPolicy("classifier"))
+        loader.model_details.assert_not_called()
+
     def test_the_orchestrator_notes_a_model_it_could_not_check_and_asks_nothing_without_tools(self):
         stub_loader = mock.Mock()
         stub_loader.model_details.return_value = None
