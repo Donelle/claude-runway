@@ -167,12 +167,11 @@ class TheReport(unittest.TestCase):
             judging.read_report(self.folder(report))
         self.assertIn("config_path", str(caught.exception))
 
-    def test_a_run_without_a_reasoning_stage_is_refused_and_one_without_a_classifier_is_not(self):
-        with self.assertRaises(judging.NotJudgeable) as caught:
-            judging.read_report(self.folder(a_report(stages=("verifier", "classifier"))))
-        self.assertIn("reasoning", str(caught.exception))
-        for stages in (("reasoning",), ("reasoning", "verifier"), ("reasoning", "classifier")):
-            judging.read_report(self.folder(a_report(stages=stages)))
+    def test_a_run_with_no_reasoning_stage_is_read_too_because_it_starts_from_fixed_findings(self):
+        for stages in (("verifier", "classifier"), ("verifier",), ("classifier",), ("reasoning",), ("reasoning", "verifier"),
+                       ("reasoning", "classifier")):
+            with self.subTest(stages=stages):
+                self.assertEqual(judging.read_report(self.folder(a_report(stages=stages)))["run"]["stages"], list(stages))
 
 
 class WhatTheJudgeIsAsked(unittest.TestCase):
@@ -368,6 +367,94 @@ class WhichDefectsWereFound(unittest.TestCase):
         text = judging.defects_text([{**base, "id": "F1", "found": 1}, {**base, "id": "F2", "thrown_away": 1},
                                      {**base, "id": "F3", "not_known": 1}, {**base, "id": "F4", "missed": 1}])
         self.assertEqual(text, "1 of 4 found (F1); stated only by a finding the pipeline threw away: F2; not known: F3")
+
+
+class FixedFindingRuns(unittest.TestCase):
+    """A run with no reasoning stage starts from fixed findings: nothing was raised, so a review is whole when its result is."""
+
+    def a_run(self, *reviews, stages=("classifier",)):
+        return a_report(*reviews, stages=stages)
+
+    def a_review(self, key="change-01/run-1", change="change-01", complete=True, **parts):
+        outcome = result(**parts)
+        outcome["complete"] = complete
+        return {"key": key, "change": change, "result": outcome, "scores": {"before": None}}
+
+    def states(self, report, rows_and_matches, expected=None):
+        rows = [item for item, _match in rows_and_matches]
+        compared = compare(rows, *(match for _item, match in rows_and_matches))
+        return {d["id"]: next(key for key in ("found", "thrown_away", "missed", "not_known") if d[key])
+                for d in judging.defects_found(report, compared, CHANGES, expected)}
+
+    def test_the_findings_of_a_classifier_only_and_of_a_verifier_only_run_are_read(self):
+        classified_run = self.a_run(self.a_review(classification=[classified("the swap", "F1", "high")]))
+        self.assertEqual([r["outcome"] for r in judging.findings_of(classified_run)], [judging.CLASSIFIED])
+        verified = [{"finding": finding("the swap"), "status": "confirmed"},
+                    {"finding": finding("a wrong one", start=11), "status": "rejected"}]
+        verifier_run = self.a_run(self.a_review(verification=verified), stages=("verifier",))
+        self.assertEqual([r["outcome"] for r in judging.findings_of(verifier_run)], [judging.KEPT, judging.REJECTED_BY_VERIFIERS])
+
+    def test_a_defect_no_kept_finding_states_is_missed_in_a_whole_review_and_not_known_otherwise(self):
+        whole = self.a_run(self.a_review())
+        self.assertEqual(self.states(whole, [(row(), "F1")]), {"F1": "found", "F2": "missed"})
+        for said, item in (("incomplete", self.a_review(complete=False)),
+                           ("no result", {"key": "change-01/run-1", "change": "change-01", "result": None, "scores": {"before": None}})):
+            with self.subTest(said):
+                self.assertEqual(self.states(self.a_run(item), []), {"F1": "not_known", "F2": "not_known"})
+        self.assertEqual(self.states(whole, [(row(), "?")]), {"F1": "not_known", "F2": "not_known"})  # one was not judged
+
+    def test_a_finding_thrown_away_is_not_missed_in_such_a_run_either(self):
+        report = self.a_run(self.a_review())
+        self.assertEqual(self.states(report, [(row(judging.REJECTED_BY_VERIFIERS), "F1")]), {"F1": "thrown_away", "F2": "missed"})
+
+
+class WhatTheRunIsExpectedToFind(unittest.TestCase):
+    """`testing.judge.findings`: `"all"`, or the changes and defects a run must find."""
+
+    def report(self):
+        return a_report(review("change-01/run-1", "change-01", result(classification=[classified("the swap", "F1", "high")])),
+                        review("change-03/run-1", "change-03", result(classification=[classified("never marked", "F5", "high",
+                                                                                                  file="libs/b.py")])))
+
+    def build(self, expected, *replies):
+        return judging.build(self.report(), CHANGES, "seed-coder", replying(*replies), SYSTEM, "p.md", expected=expected)
+
+    def test_with_none_given_nothing_is_called_expected_and_everything_is_judged(self):
+        got = self.build(None, "MATCH: F1\nREASON: x", "MATCH: F5\nREASON: y")
+        self.assertIsNone(got["expected"])
+        self.assertEqual(sorted(d["id"] for d in got["defects"]), ["F1", "F2", "F5"])
+        self.assertIn("## The known defects", judging.render(got))
+        self.assertNotIn("expected", judging.defects_text(got["defects"]))
+
+    def test_all_judges_everything_and_calls_every_known_defect_expected(self):
+        got = self.build("all", "MATCH: F1\nREASON: x", "MATCH: F5\nREASON: y")
+        self.assertEqual(got["expected"], "all")
+        self.assertEqual(got["counts"]["findings"], 2)
+        self.assertEqual(sorted(d["id"] for d in got["defects"]), ["F1", "F2", "F5"])
+        self.assertIn("2 of 3 expected defects found (F1, F5)", judging.render(got))
+        self.assertIn("## The expected defects", judging.render(got))
+
+    def test_a_list_judges_only_the_listed_changes_and_counts_only_the_listed_defects(self):
+        ask = replying("MATCH: F1\nREASON: x")
+        got = judging.build(self.report(), CHANGES, "seed-coder", ask, SYSTEM, "p.md", expected=(("change-01", ("F1",)),))
+        self.assertEqual(got["expected"], {"change-01": ["F1"]})
+        self.assertEqual(len(ask.asked), 1)  # nothing was asked of change-03's finding
+        self.assertEqual([r["review"] for r in got["findings"]], ["change-01/run-1"])
+        self.assertEqual(got["counts"]["findings"], 1)
+        self.assertEqual([(d["id"], d["found"]) for d in got["defects"]], [("F1", 1)])  # F2 of change-01 is not expected
+        self.assertIn("1 of 1 expected defects found (F1)", judging.render(got))
+
+    def test_a_listed_defect_that_was_not_found_is_missed_and_an_unlisted_change_is_not_reported_missing(self):
+        got = self.build({"change-01": ["F1", "F2"]}, "MATCH: F1\nREASON: x")
+        self.assertEqual({d["id"]: (d["found"], d["missed"]) for d in got["defects"]}, {"F1": (1, 0), "F2": (0, 1)})
+        self.assertNotIn("F5", [d["id"] for d in got["defects"]])
+
+    def test_the_rows_of_a_list_are_the_listed_changes_findings_and_an_unlisted_one_leaves_none(self):
+        report = self.report()
+        self.assertEqual([r["change"] for r in judging.rows_for(report, {"change-03": ["F5"]})], ["change-03"])
+        self.assertEqual(len(judging.rows_for(report, "all")), 2)
+        self.assertEqual(len(judging.rows_for(report, None)), 2)
+        self.assertEqual(judging.rows_for(report, {"change-05": []}), [])
 
 
 class TheJudgeMustNotGradeItsOwnWork(unittest.TestCase):

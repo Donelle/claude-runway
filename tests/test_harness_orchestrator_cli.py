@@ -1185,14 +1185,51 @@ class JudgeCommandTests(Base):
         self.assertIn("defects: 0 of 1 found", self.text())
         self.assertNotIn("the rubric", self.text())
 
-    def test_a_run_with_no_reasoning_stage_is_refused_and_says_so(self):
+    def fixed_run(self, **over):
+        """A finished classifier-only run, which starts from the fixed findings of change-02 (the real bug and nothing else)."""
         path = self.root / "findings" / "classifier" / "change-02.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps(findings_document([HIT], ["confirmed"])), encoding="utf-8")
-        folder = self.full_run(stages=("classifier",))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(findings_document([HIT], ["unchecked"])), encoding="utf-8")
+        return self.full_run(stages=("classifier",), **over)
+
+    def test_a_run_with_no_reasoning_stage_is_judged_over_every_defect_with_none_called_expected(self):
+        folder = self.fixed_run()
+        self.replies = {"the real bug": "MATCH: F1\nREASON: it is the inverted test"}
+        self.assertEqual(self.judge(folder), 0, self.text())
+        result = self.judged(folder)
+        self.assertEqual((result["counts"]["findings"], result["counts"]["not_judged"], result["expected"]), (1, 0, None))
+        self.assertEqual([(d["id"], d["found"]) for d in result["defects"]], [("F1", 1)])
+        self.assertIn("defects: 1 of 1 found (F1)", self.text())
+        self.assertTrue((folder / "judge.md").is_file())
+        self.assert_ran_cleanly()
+
+    def test_all_says_every_known_defect_is_expected_and_a_missed_one_is_reported_with_exit_0(self):
+        folder = self.fixed_run(findings="all")
+        self.replies = {"the real bug": "MATCH: none\nREASON: it says something else"}
+        self.assertEqual(self.judge(folder), 0, self.text())  # a defect that was not found is a result, not a problem
+        result = self.judged(folder)
+        self.assertEqual(result["expected"], "all")
+        self.assertEqual([(d["id"], d["found"], d["missed"]) for d in result["defects"]], [("F1", 0, 1)])
+        self.assertIn("defects: 0 of 1 expected defects found", self.text())
+        self.assertIn("## The expected defects", (folder / "judge.md").read_text(encoding="utf-8"))
+
+    def test_a_list_judges_only_the_listed_changes(self):
+        folder = self.fixed_run(findings=[{"key": "change-02"}])
+        self.replies = {"the real bug": "MATCH: F1\nREASON: it is the inverted test"}
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.judged(folder)["expected"], {"change-02": ["F1"]})
+        self.assertIn("defects: 1 of 1 expected defects found (F1)", self.text())
+
+    def test_the_expectation_is_checked_against_the_change_list_before_anything_is_loaded(self):
+        folder = self.fixed_run()
+        config = Path(json.loads((folder / "report.json").read_text(encoding="utf-8"))["run"]["config_path"])
+        data = json.loads(config.read_text(encoding="utf-8"))
+        data["testing"]["judge"]["findings"] = [{"key": "change-02", "defects": ["F9"]}]
+        config.write_text(json.dumps(data), encoding="utf-8")
         self.assertEqual(self.judge(folder), 2)
-        self.assertIn("only a run with a reasoning stage", self.text())
+        self.assertIn("no defect 'F9'", self.text())
         self.assertEqual(self.asked, [])
+        self.assertEqual(self.lm.loaded_ids(), set())
 
     def test_a_finding_the_judge_cannot_be_read_for_makes_the_exit_code_1_and_the_model_is_still_unloaded(self):
         folder = self.full_run()

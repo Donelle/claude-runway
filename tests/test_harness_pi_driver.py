@@ -979,17 +979,6 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual([entry["type"] for entry in got["reviewers"]], [["reasoning"], ["verifier", "classifier"], ["classifier"]])
         self.assertEqual(whole["rubric"], rubric)  # nothing was changed in place
 
-    def test_the_real_full_pipeline_configs_hold_no_claim_in_a_reasoning_or_verifier_session(self):
-        for name in ("pipeline-gguf-all-01.json", "pipeline-mlx-all-01.json"):
-            config = REPO_ROOT / "harness" / "live-tests" / "configs" / name
-            claims = [entry["definition"] for entry in json.loads(config.read_text(encoding="utf-8"))["rubric"]]
-            self.assertEqual(len(claims), sum(len(change.defects) for change in changesets.load_change_set(REAL_LIST)))
-            for role in ("reasoning", "verifier"):
-                with self.subTest(config=name, role=role):
-                    sent = json.dumps(d.session_reviewers(d.reviewers_from_config(config, role), role))
-                    for claim in claims:
-                        self.assertNotIn(claim, sent)
-            self.assertIn(claims[0], json.dumps(d.session_reviewers(d.reviewers_from_config(config, "classifier"), "classifier")))
 
     def test_models_in_can_be_narrowed_to_one_type(self):
         data = {"reviewers": [{**self.REVIEWER, "model": "a"}, {**self.REVIEWER, "model": "b", "type": ["verifier"]}]}

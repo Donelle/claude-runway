@@ -15,7 +15,7 @@ context of 16384 (`orchestrator_memory.CALLER_CONTEXT`) and the driver's own pro
 machine, so it is not a setting here. `caller.promptFile`, relative to the config's folder, is what the calling model is
 told instead of that prompt; it must hold `{type}` and `{params}`, which are filled in for each session.
 `judge` is the model that judges a finished
-run that has a reasoning stage (`orchestrate.py judge`, `orchestrator_judge.py`) and how: `model`, the `contextLength` it is loaded with
+run (`orchestrate.py judge`, `orchestrator_judge.py`) and how: `model`, the `contextLength` it is loaded with
 and `promptFile`, in the same way as the caller's but with no placeholders, the prompt it is given. These three are
 required when `judge` is there. The most tokens one reply may take is worked out for each request from the context, as the
 reviewers' is (`reasoning_reviewer_lib.output_limit_for`): a model that thinks before it answers (the common case) spends
@@ -24,6 +24,12 @@ replaces that limit. `timeoutSeconds`, optional, is how long one request may tak
 ended by it and its finding is "not judged"); the command line's `--timeout` replaces it, and with neither the command's
 own limit applies. A run never loads the judge, so none of it is part of what a run needs; each machine and format names
 its own model, as it does `caller.model`.
+
+`judge.findings`, optional, says which defects the run is expected to find, so `judge.json` and `judge.md` can say for each
+whether it was found: `"all"` (every change the run reviews, every known defect of each) or a list of `{"key": "change-13",
+"defects": ["F11"]}` entries, one per change the run is meant to find defects in. `defects` left off means every known defect
+of that change; a change not listed has no expectation and the judge skips its findings. It is read here, on the host, and
+never reaches a session. It works with or without a reasoning stage.
 
 `caller.temperature` and `judge.temperature`, both optional, are held to the reviewers' rule (a number of 0 or more, no
 maximum). With none the judge is asked at 0, and Pi sends the calling model no temperature, so it runs at what LM Studio
@@ -49,7 +55,7 @@ import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Optional
+from typing import Callable, Mapping, Optional, Sequence, Union
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
@@ -77,7 +83,10 @@ REVIEWER_KEYS = ("reviewers", "rubric")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge")
 CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature")
-JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature")
+JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature", "findings")
+FINDINGS_ENTRY_KEYS = ("key", "defects")
+# What `testing.judge.findings` says for every change and every known defect.
+ALL = "all"
 OPTIONAL_JUDGE_KEYS = ("maxReplyTokens", "timeoutSeconds")
 # A prompt is passed to Pi as one command-line argument.
 MAX_CALLER_PROMPT_BYTES = 20_000
@@ -116,6 +125,9 @@ class JudgeSettings:
     prompt: str = ""  # its text
     timeout_seconds: int = 0  # 0: not set, so the command's own limit for one request applies
     temperature: float = 0  # not set is 0
+    # `testing.judge.findings`: None when not given, `ALL`, or `((change, (defect ids...)), ...)` in the order written, with
+    # an entry that left `defects` off already holding every known defect of its change.
+    findings: Union[None, str, tuple] = None
 
 
 @dataclass(frozen=True)
@@ -238,10 +250,67 @@ def _changes(testing: dict, known: tuple, problems: list) -> tuple:
     return tuple(value)
 
 
-def _judge(data: object, folder: Path, problems: list) -> JudgeSettings:
+def _findings(value: object, change_set: Sequence, changes: Sequence, problems: list) -> Union[None, str, tuple]:
+    """`testing.judge.findings`: `ALL`, or `((change, (defect ids...)), ...)` with each entry's missing `defects` filled in
+    from the change list. A problem is added for each thing wrong (it names the entry), and what is wrong is left out."""
+    prefix = "testing.judge.findings"
+    if isinstance(value, str):
+        if value == ALL:
+            return ALL
+        problems.append(f'{prefix} must be "{ALL}" or a list of entries with a key and optionally defects (got {value!r})')
+        return None
+    if not isinstance(value, list) or not value:
+        problems.append(f'{prefix} must be "{ALL}" or a non-empty list of entries with a key and optionally defects '
+                        f"(got {value!r})")
+        return None
+    by_id = {change.change_id: change for change in change_set}
+    resolved: list = []
+    named: set = set()
+    for number, entry in enumerate(value):
+        where = f"{prefix}[{number}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{where} must be an object with a key and optionally defects (got {type(entry).__name__})")
+            continue
+        unknown = sorted(set(entry) - set(FINDINGS_ENTRY_KEYS))
+        if unknown:
+            problems.append(f"{where}: unknown key(s) {', '.join(map(repr, unknown))} (allowed: {', '.join(FINDINGS_ENTRY_KEYS)})")
+        key = entry.get("key")
+        if not isinstance(key, str) or key not in changes:
+            problems.append(f"{where}: key must be a change in testing.changes ({', '.join(changes)}) (got {key!r})")
+            continue
+        if key in named:
+            problems.append(f"{where}: {key} is named more than once")
+            continue
+        named.add(key)
+        change = by_id.get(key)
+        if change is None:
+            continue  # an unknown change is already a problem of testing.changes
+        if change.clean:
+            problems.append(f"{where}: {key} is a clean change, which has no defect to expect")
+            continue
+        known = tuple(defect.id for defect in change.defects)
+        if "defects" not in entry:
+            resolved.append((key, known))
+            continue
+        listed = entry["defects"]
+        if not isinstance(listed, list) or not listed or not all(isinstance(item, str) for item in listed):
+            problems.append(f"{where}: defects of {key} must be a non-empty list of defect ids, or left off for all of them "
+                            f"(got {listed!r})")
+            continue
+        wrong = [item for item in dict.fromkeys(listed) if item not in known]
+        if wrong:
+            problems.append(f"{where}: {key} has no defect {', '.join(map(repr, wrong))}; its defects are {', '.join(known)}")
+        if len(set(listed)) != len(listed):
+            problems.append(f"{where}: defects of {key} names a defect more than once")
+        if not wrong and len(set(listed)) == len(listed):
+            resolved.append((key, tuple(listed)))
+    return tuple(resolved)
+
+
+def _judge(data: object, folder: Path, problems: list, change_set: Sequence, changes: Sequence) -> JudgeSettings:
     """`testing.judge` of a config's content, empty when there is none. `model`, `contextLength` and `promptFile` are
-    required and `maxReplyTokens`, `timeoutSeconds` and `temperature` are optional (0 when absent); a problem is added for
-    each key that is missing or wrong."""
+    required and `maxReplyTokens`, `timeoutSeconds`, `temperature` and `findings` are optional (0 or None when absent); a
+    problem is added for each key that is missing or wrong. `changes` are the changes `findings` may name."""
     testing = data.get("testing") if isinstance(data, dict) else None
     if not isinstance(testing, dict) or "judge" not in testing:
         return JudgeSettings()
@@ -275,19 +344,29 @@ def _judge(data: object, folder: Path, problems: list) -> JudgeSettings:
         problems.append("testing.judge.promptFile is required: the judge's prompt is a file, not wording kept in code")
         written, text = "", ""
     temperature = validate_temperature(node, "testing.judge", problems)
+    findings = _findings(node["findings"], change_set, changes, problems) if "findings" in node else None
     return JudgeSettings(model.strip(), numbers["contextLength"], numbers["maxReplyTokens"], written, text,
-                         numbers["timeoutSeconds"], temperature or 0)
+                         numbers["timeoutSeconds"], temperature or 0, findings)
 
 
-def judge_settings(path: Path) -> tuple:
+def judge_settings(path: Path, change_list: Optional[Path] = None) -> tuple:
     """`(testing.judge of the config at path, problems)`: empty settings when it names none or the file cannot be read as a
-    config. The judge command asks only this, so a run's own checks (fixtures, reviewers) are not repeated for it."""
+    config. The judge command asks only this, so a run's own checks (fixtures, reviewers) are not repeated for it. `findings`
+    is checked against the change list and the config's own `testing.changes` (every change of the list when it has none)."""
     problems: list = []
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return JudgeSettings(), problems
-    return _judge(data, Path(path).parent, problems), problems
+    try:
+        change_set = changesets.load_change_set(change_list)
+    except changesets.ChangeSetError as exc:
+        return JudgeSettings(), [str(exc)]
+    known = tuple(change.change_id for change in change_set)
+    testing = data.get("testing") if isinstance(data, dict) else None
+    written = testing.get("changes") if isinstance(testing, dict) else None
+    changes = tuple(written) if isinstance(written, list) and all(isinstance(item, str) for item in written) else known
+    return _judge(data, Path(path).parent, problems, change_set, changes), problems
 
 
 def _testing(data: dict, known_changes: tuple, problems: list) -> tuple:
@@ -451,13 +530,13 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
         # The driver's loader drops what it does not know without a word, so a misspelt key would just be ignored.
         problems.append(f"invalid: unknown key(s) {', '.join(map(repr, unknown))} (allowed: {', '.join(CONFIG_KEYS)})")
     try:
-        known = tuple(change.change_id for change in changesets.load_change_set(change_list))
+        change_set = changesets.load_change_set(change_list)
+        known = tuple(change.change_id for change in change_set)
     except changesets.ChangeSetError as exc:
         raise NotRunnable([*problems, str(exc)]) from exc
     changes, config_runs, max_running = _testing(data, known, problems)
     runs = config_runs if runs is None else runs
     caller = _caller(data, path.parent, problems)
-    judge = _judge(data, path.parent, problems)
     written = _written_stages(data, problems)
 
     doc: Optional[dict] = None
@@ -491,6 +570,8 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
         supplied = _fixed_findings(folder, stages[0], tuple(c for c in changes if c in known), problems)
         if stages[0] == "verifier" and supplied:
             must_drop = _must_drop(folder, supplied, problems)
+    # After the changes are settled: a run with no reasoning stage and no `testing.changes` reviews the ones with fixed findings.
+    judge = _judge(data, path.parent, problems, change_set, changes)
     longest = f"{'x' * LONGEST_RUN_FOLDER_NAME}-{max(changes, key=len, default='')}-r{runs}"
     too_long = _review_id_problem(longest)
     if too_long:
