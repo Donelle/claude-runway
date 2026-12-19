@@ -2,8 +2,8 @@
 The tool executor of the `codebase-reviewer` server, and the in-process repo tools it runs.
 
 Why it exists. The local models that review a change see only the diff, so when they need more of the repository they have
-to guess. This module is the one place that reads it for them. Everything that later needs a lookup goes through the same
-executor: the feedback loop where a reviewer asks for more context, the MCP client and native tool calls.
+to guess. This module is the one place that reads it for them. Everything that needs a lookup goes through the same
+executor: the reviewers' native tool calls (`reviewer_native_tools_lib`) today, and an MCP client later.
 
 **Programming-language agnostic, by rule.** The tool facilitates a review that the MODELS do, so nothing here interprets
 code as any particular language: no keyword or builtin lists, no notion of what a definition, a call or a function looks

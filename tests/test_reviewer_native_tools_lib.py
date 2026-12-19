@@ -2,7 +2,7 @@
 """
 Tests for native tool calls in the codebase-reviewer: libs/reviewer_native_tools_lib.py, the `tools` and `maxToolCalls` reviewer
 keys, `complete`'s `tools` and `history` arguments, the verifier and reasoning stages, the recorder, the `tool_use` check of the
-orchestrator and of `doctor`.
+orchestrator and of `doctor`, the executor the orchestrator builds, and which instructions a `promptFile` replaces.
 
 Stdlib only (unittest), no network, no LM Studio: the model is a scripted OpenAI-shaped client (tests/fake_oai_client.py) behind the
 real `openai_lib.complete`, LM Studio's REST API is tests/fake_lmstudio.py, and the tool executor is a stub that records its calls,
@@ -39,6 +39,7 @@ from reasoning_reviewer_lib import (  # noqa: E402
     ReviewError,
     build_system_prompt,
     chunk_chars_for,
+    instructions_from_file,
     prompt_hash_of,
     run_reasoning_review,
 )
@@ -48,6 +49,8 @@ from reviewer_tools_lib import ToolExecutor, ToolResult  # noqa: E402
 from verifier_reviewer_lib import (  # noqa: E402
     CONFIRMED,
     UNCHECKED,
+    VERIFY_INSTRUCTIONS,
+    VERIFY_OUTPUT_FORMAT,
     build_verifier_message,
     build_verifier_prompt,
     code_window,
@@ -391,6 +394,7 @@ class VerifierStage(unittest.TestCase):
         verify(rev, client, executor)
         self.assertEqual(len(client.calls), 1)
         self.assertNotIn("tools", client.calls[0])
+        self.assertEqual(client.calls[0]["messages"][0]["content"], build_verifier_prompt(rev))
         room = chunk_chars_for(rev, build_verifier_prompt(rev)) - len(build_verifier_message(finding(), ""))
         self.assertEqual(client.calls[0]["messages"][1]["content"], build_verifier_message(finding(), code_window(SOURCE, 2, 2, room)))
         self.assertEqual(executor.calls, [])
@@ -586,6 +590,59 @@ class ConfigKeys(unittest.TestCase):
         self.assertNotEqual(prompt_hash_of(quarter, True), prompt_hash_of(half, True))
         self.assertNotEqual(prompt_hash_of(quarter, True), prompt_hash_of(few, True))
         self.assertNotEqual(prompt_hash_of(quarter, True), prompt_hash_of(quarter, False))
+        self.assertEqual(prompt_hash_of(quarter, False), prompt_hash_of(half, False))
+        self.assertEqual(prompt_hash_of(quarter, False), hash_text(load_prompt(quarter)))
+        # Naming tools changes nothing until a request is made with them.
+        self.assertEqual(prompt_hash_of(quarter), prompt_hash_of(reviewer(tools=())))
+
+
+FILE_TEXT = "FILE-LENS: you verify one claim. Reply with a verdict, and call a tool if you need one."
+
+
+class PromptFile(unittest.TestCase):
+    """A promptFile carries the instructions, so the server adds none after it (a verifier only when verifier is its only type)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "lens.md"
+        self.path.write_text(FILE_TEXT, encoding="utf-8")
+
+    def rev(self, **kw):
+        return reviewer(prompt_file=str(self.path), **kw)
+
+    def test_which_reviewers_get_their_instructions_from_the_file(self):
+        self.assertFalse(instructions_from_file(reviewer(), "verifier"))
+        self.assertFalse(instructions_from_file(reviewer(roles=("reasoning",)), "reasoning"))
+        self.assertTrue(instructions_from_file(self.rev(), "verifier"))
+        self.assertTrue(instructions_from_file(self.rev(roles=("reasoning",)), "reasoning"))
+        # shared with a reasoning role: its reply instructions would not suit the verifier, so the verifier keeps the built-ins
+        self.assertFalse(instructions_from_file(self.rev(roles=("reasoning", "verifier")), "verifier"))
+        self.assertTrue(instructions_from_file(self.rev(roles=("reasoning", "verifier")), "reasoning"))
+        self.assertFalse(instructions_from_file(self.rev(roles=("verifier", "classifier")), "verifier"))
+
+    def test_a_verifier_only_reviewer_with_a_file_gets_its_lens_and_file_and_nothing_built_in(self):
+        system = build_verifier_prompt(self.rev())
+        self.assertEqual(system, "check it\n\n" + FILE_TEXT)  # inline prompt first, then the file, as always merged
+        self.assertNotIn(VERIFY_INSTRUCTIONS, system)
+        self.assertNotIn(VERIFY_OUTPUT_FORMAT, system)
+
+    def test_a_verifier_that_shares_its_file_with_a_reasoning_role_is_as_it_always_was(self):
+        system = build_verifier_prompt(self.rev(roles=("reasoning", "verifier")))
+        self.assertEqual(system, "\n\n".join(["check it\n\n" + FILE_TEXT, VERIFY_INSTRUCTIONS, VERIFY_OUTPUT_FORMAT]))
+
+    def test_a_verifier_without_a_file_is_as_it_always_was(self):
+        self.assertEqual(build_verifier_prompt(reviewer(tools=())),
+                         "\n\n".join(["check it", VERIFY_INSTRUCTIONS, VERIFY_OUTPUT_FORMAT]))
+
+    def test_a_file_reviewer_with_tools_is_still_a_separate_recorded_setup(self):
+        # The recorder tells a request with tools apart from a plain one by hashing the tools in, whoever wrote the instructions.
+        self.assertNotEqual(prompt_hash_of(self.rev(), True), prompt_hash_of(self.rev(), False))
+
+    def test_two_context_shares_are_two_recorded_setups_with_tools_and_one_without(self):
+        quarter, half = self.rev(share=0.25), self.rev(share=0.5)
+        self.assertNotEqual(prompt_hash_of(quarter, True), prompt_hash_of(half, True))
+        # Without tools the share does nothing, and the hash is what it always was: the prompt alone.
         self.assertEqual(prompt_hash_of(quarter, False), prompt_hash_of(half, False))
         self.assertEqual(prompt_hash_of(quarter, False), hash_text(load_prompt(quarter)))
 
@@ -839,15 +896,53 @@ class Recording(unittest.TestCase):
         self.assertEqual(self.rows("SELECT COUNT(*) AS n FROM tool_calls")[0]["n"], 0)
         self.assertEqual(self.rows("PRAGMA user_version")[0][0], db.SCHEMA_VERSION)
 
-    def test_a_version_9_file_gets_the_cannot_tell_column(self):
-        db.connect(self.db_path).close()
+    def test_a_new_file_has_no_cannot_tell_column_and_records_a_run(self):
+        self.record([VERDICT], StubExecutor())
+        self.assertNotIn("need_cannot_tell", {r["name"] for r in self.rows("PRAGMA table_info(requests)")})
+        self.assertEqual(self.rows("SELECT COUNT(*) AS n FROM requests")[0]["n"], 1)
+
+    def test_a_file_that_still_has_the_cannot_tell_column_keeps_its_old_values_and_records_new_runs(self):
+        self.record([VERDICT], StubExecutor())
         conn = sqlite3.connect(str(self.db_path))
-        conn.execute("ALTER TABLE requests DROP COLUMN need_cannot_tell")
-        conn.execute("PRAGMA user_version=9")
+        conn.execute("ALTER TABLE requests ADD COLUMN need_cannot_tell INTEGER")
+        conn.execute("UPDATE requests SET need_cannot_tell = 1")
         conn.commit()
         conn.close()
-        db.connect(self.db_path).close()
-        self.assertIn("need_cannot_tell", {r["name"] for r in self.rows("PRAGMA table_info(requests)")})
+        self.record([VERDICT], StubExecutor())
+        self.assertEqual([r["need_cannot_tell"] for r in self.rows("SELECT need_cannot_tell FROM requests ORDER BY rowid")], [1, None])
+
+
+class OrchestratorExecutor(unittest.TestCase):
+    def state(self, *reviewers):
+        return orch.RunState(config=config(*reviewers), loader=None, client=None, repo_root=Path("."), head="0" * 40, diff="",
+                             max_reviewers=1)
+
+    def test_no_executor_is_built_when_no_active_reviewer_has_tools(self):
+        state = self.state(reviewer(tools=()))
+        self.assertIsNone(orch._executor(state, "verifier"))
+
+    def test_one_executor_is_built_once_for_a_reviewer_with_tools(self):
+        state = self.state(reviewer())
+        first = orch._executor(state, "verifier")
+        self.assertIsInstance(first, ToolExecutor)
+        self.assertIs(orch._executor(state, "verifier"), first)
+
+    def test_only_the_role_asked_about_decides(self):
+        state = self.state(reviewer(roles=("verifier",)))
+        self.assertIsNone(orch._executor(state, "reasoning"))
+
+    def test_the_steps_hand_the_executor_to_the_stages(self):
+        stub = StubExecutor()
+        state = self.state(reviewer(roles=("reasoning", "verifier")))
+        state.executor = stub
+        with mock.patch.object(orch, "run_reasoning_review") as run_reasoning:
+            run_reasoning.return_value = mock.Mock(groups=[])
+            orch.reason(state, mock.Mock())
+        self.assertIs(run_reasoning.call_args.kwargs["executor"], stub)
+        state.grounded, state.read = [], lambda p: None
+        with mock.patch.object(orch, "verify_step") as run_verify:
+            orch.verify(state, mock.Mock())
+        self.assertIs(run_verify.call_args.kwargs["executor"], stub)
 
 
 if __name__ == "__main__":
