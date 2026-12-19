@@ -22,7 +22,7 @@
     {
       "name": "reviewer-general",
       "model": "qwen3-coder-30b-a3b-instruct",
-      "promptFile": "../prompts/reasoning-qwen3-python.md",
+      "promptFile": "../prompts/reasoning-qwen3.md",
       "active": true,
       "type": [
         "reasoning"
@@ -38,7 +38,7 @@
     {
       "name": "reviewer-reuse",
       "model": "qwen/qwen3-4b-2507",
-      "promptFile": "../prompts/reasoning-qwen3-python.md",
+      "promptFile": "../prompts/reasoning-qwen3.md",
       "active": true,
       "type": [
         "reasoning"
@@ -54,7 +54,7 @@
     {
       "name": "verifier-1",
       "model": "qwen2.5-7b-instruct",
-      "promptFile": "../prompts/verifier-qwen3-python.md",
+      "promptFile": "../prompts/verifier-base.md",
       "active": true,
       "type": [
         "verifier"
@@ -70,7 +70,7 @@
     {
       "name": "verifier-2",
       "model": "qwen/qwen3.5-9b",
-      "promptFile": "../prompts/verifier-qwen3-python.md",
+      "promptFile": "../prompts/verifier-base.md",
       "active": true,
       "type": [
         "verifier"
@@ -108,7 +108,7 @@
       "model": "google/gemma-4-12b",
       "contextLength": 16384,
       "timeoutSeconds": 90,
-      "promptFile": "../prompts/judge-gemma-4-12b.md",
+      "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [
         {
           "key": "change-01"

@@ -44,11 +44,16 @@ model is told can change as we learn what suits it, with no code change: a `prom
 
 | File | What it is |
 |---|---|
-| [`reasoning-lines-example.md`](reasoning-lines-example.md) | The standard file: the lens used in the first reply-format experiments, the built-in plain-lines reply instructions, verbatim, and one worked example reply whose quote contains double quotes. No shipped config uses it. Copy it to `reasoning-<model>.md` to start a prompt for a model. |
-| [`reasoning-qwen2.5-coder-7b-instruct.md`](reasoning-qwen2.5-coder-7b-instruct.md) | The base file for Qwen2.5-Coder-7B as a reasoning reviewer, GGUF and MLX: when to report a defect, the reply format and one worked example. It does not say what to look for: each reviewer that uses it says that in its inline `prompt`, which comes first. So two reviewers can share the file and look for different things, as `reviewer` and `reviewer-reuse` do in `pipeline-mlx-all-01`. |
-| [`reasoning-seed-coder.md`](reasoning-seed-coder.md) | Written for Seed-Coder-8B as a reasoning reviewer: report a defect only when the input and the wrong result can be named, the reply format (finding blocks, each with a `failing_input` line) and one worked example. Like the Qwen file it does not say what to look for: the reviewer's inline `prompt` does. Used by `reviewer-general` in `pipeline-mlx-all-02`. |
+| [`reasoning-model-example.md`](reasoning-model-example.md) | A starting point for a reasoning reviewer that reads the repository with `read_file` and `grep`: when to report a defect, the order to work in, the finding-block reply format and one worked example reply. Copy it to `reasoning-<model>.md` to start a prompt for a model. |
+| [`reasoning-qwen3.md`](reasoning-qwen3.md) | For Qwen3 models as reasoning reviewers with the two tools: the tools, when to call them, the finding-block reply and one worked example. Language-neutral. Used by `reasoning-thinking` in the `pipeline-mlx-NN` configs, and by both reasoning reviewers of every `pipeline-gguf-*` config. |
+| [`reasoning-qwen3-python.md`](reasoning-qwen3-python.md) | The Qwen3 file for Python changes. It sets the bar for a finding (a literal failing input, followed line by line), lists where defects in Python tend to be (places to look, not defects to report) and gives two worked replies. No shipped config uses it now. |
+| [`reasoning-meta-llama.md`](reasoning-meta-llama.md) | For `meta-llama-3.1-8b-instruct` as a reasoning reviewer with the two tools. Used by `reviewer-general` in the `pipeline-mlx-NN` configs. |
+| [`verifier-model-example.md`](verifier-model-example.md) | A starting point for a verifier that reads the repository with the two tools: judge one claim, assume it wrong until the code proves it, and reply with a JSON verdict. Copy it to `verifier-<model>.md`. |
+| [`verifier-base.md`](verifier-base.md) | The verifier prompt with no language in it. Used by both verifiers in the `pipeline-mlx-NN` configs, and by both verifiers of every `pipeline-gguf-*` config. |
+| [`verifier-qwen3-python.md`](verifier-qwen3-python.md) | The verifier prompt for Python changes: what a true finding is and is not, in Python code. No shipped config uses it now. |
 
-A test keeps the reply instructions in `reasoning-lines-example.md` equal to the built-in text, so the copy cannot drift. A file for one model may word them differently: the test checks that it names every field the reader looks for and that its worked example can be read.
+The files that are not for Python do not say what to look for: the reviewer's inline `prompt` does where a config has one (the
+`pipeline-mlx-NN` reasoning reviewers do, and it comes first); the GGUF reasoning reviewers have none.
 
 ## The model builds
 
@@ -56,25 +61,19 @@ A test keeps the reply instructions in `reasoning-lines-example.md` equal to the
 
 The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF runs on any platform LM Studio runs on, Apple Silicon included.** A machine without Apple Silicon can only run the GGUF rows, and a result on an MLX build does not describe the GGUF build of the same model. An id is not a format: the id in a row is what `lms ls` showed for the build in that row, and the same id on another machine may load a different build.
 
-**Apple Silicon only (MLX)**
+**Apple Silicon only (MLX).** The `pipeline-mlx-NN` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5`, and `granite-3.3-8b-instruct` as its classifier. Their sources, formats and quants were not recorded here: run `lms ls --json` on the Mac and add them.
 
-| Config | LM Studio id | Source (`path`) | Format | Quant | Size |
+**Any platform (GGUF).** The `pipeline-gguf-*` configs, from `lms ls --json` on the Windows desktop:
+
+| LM Studio id | Source (`path`) | Format | Quant | Size | Role |
 |---|---|---|---|---|---|
-| `reasoning-mlx-qwen-7b` | `qwen2.5-coder-7b-instruct-mlx` | `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` | MLX | 4-bit | 4.30 GB |
-
-**Any platform (GGUF)**
-
-| Config | LM Studio id | Source (`path`) | Format | Quant | Size |
-|---|---|---|---|---|---|
-| `reasoning-gguf-seed-coder-8b` | `seed-coder-8b-instruct` | `unsloth/Seed-Coder-8B-Instruct-GGUF` (`Seed-Coder-8B-Instruct-Q4_K_S.gguf`) | GGUF | Q4_K_S | 4.84 GB |
-
-**Verifier builds.** The two DeepSeek-Qwen verifier builds are MLX builds (Apple Silicon only) and the DeepSeek-Llama one a GGUF build (any platform), as confirmed on 2026-11-22. `lms ls --json` paths and the GGUF quant were not recorded for them, so the table gives only the id and the format. The Mellum build is `mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit` (MLX, 6-bit, 9.88 GB).
-
-| Config | LM Studio id | Format |
-|---|---|---|
-| `verifier-mlx-deepseek-7b` | `deepseek-r1-distill-qwen-7b` (the 4-bit build was `@4bit` with two builds installed) | MLX |
-| `verifier-gguf-deepseek-llama-8b` | `deepseek-r1-distill-llama-8b` | GGUF |
-| `pipeline-mlx-all-01`, `pipeline-mlx-all-02` | `mellum2.1-12b-a2.5b-thinking` | MLX |
+| `qwen3-coder-30b-a3b-instruct` | `lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF` (`Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf`) | GGUF | Q4_K_M | 18.63 GB | reasoning (`reviewer-general`) |
+| `qwen/qwen3-4b-2507` | `qwen/qwen3-4b-2507` | GGUF | Q4_K_M | 2.50 GB | reasoning (`reviewer-reuse`) |
+| `qwen2.5-7b-instruct` | `lmstudio-community/Qwen2.5-7B-Instruct-GGUF` (`Qwen2.5-7B-Instruct-Q4_K_M.gguf`) | GGUF | Q4_K_M | 4.68 GB | verifier (`verifier-1`) |
+| `qwen/qwen3.5-9b` | `qwen/qwen3.5-9b` | GGUF | Q4_K_M | 6.55 GB | verifier (`verifier-2`) |
+| `granite-3.3-8b-instruct` | `lmstudio-community/granite-3.3-8b-instruct-GGUF` (`granite-3.3-8b-instruct-Q4_K_M.gguf`) | GGUF | Q4_K_M | 4.94 GB | classifier |
+| `google/gemma-4-e2b` | `google/gemma-4-e2b` | GGUF | Q4_K_M | 4.41 GB | calling model |
+| `google/gemma-4-12b` | `google/gemma-4-12b` | GGUF | Q4_K_M | 7.56 GB | judge |
 
 To compare the two reply formats for a model, run a reasoning config once with each `replyFormat` (see "Reply formats" in [the live tests](../README.md#reply-formats-lines-and-json)). The report's `Readable` column says how many replies could be read.
 
@@ -87,8 +86,7 @@ The config setting is described in [the live tests](../README.md#a-config).
 | File | What it is |
 |---|---|
 | [`caller-model-example.md`](caller-model-example.md) | A starting point for any model, with no model's own call format in it. Copy it to `caller-<model>.md`. It loads and fills in for every stage. |
-| [`caller-gemma-4-12b.md`](caller-gemma-4-12b.md) | What every shipped config uses; `google/gemma-4-12b` is its caller in all but `pipeline-mlx-all-02`. An exact copy of the example. |
-| [`caller-qwen2.5-coder-7b.md`](caller-qwen2.5-coder-7b.md) | For `qwen2.5-coder-7b-instruct-mlx` as the caller. No shipped config uses it now. It ends with the exact line Qwen has to reply with. |
+| [`caller-gemma-4.md`](caller-gemma-4.md) | What every shipped config uses: `google/gemma-4-e2b` is the caller in the `pipeline-gguf-*` configs and `gemma-4-12b-coder-fable5-composer2.5` in the `pipeline-mlx-NN` configs. An exact copy of the example. The file for `qwen2.5-coder-7b-instruct-mlx` as the caller was removed; the measurements below are of it. |
 
 ### What the example does, and why
 
@@ -108,7 +106,7 @@ The config setting is described in [the live tests](../README.md#a-config).
 
 ### What was measured
 
-On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with the configs `reasoning-mlx-qwen-7b` and `classifier-mlx-granite-3.3-8b`. A pass is a session whose `review` call ran. The samples are small. In a later run of `pipeline-mlx-all-01` on the change set (then with one reasoning reviewer and DeepSeek as the verifier), with the prompt as it is, 30 of 32 sessions passed; the other two wrote a `[TOOL_RESULT]` block of their own.
+These measurements were made with configs that have since been removed (`reasoning-mlx-qwen-7b`, `classifier-mlx-granite-3.3-8b`, `classifier-gguf-granite-3.3-8b`, `pipeline-mlx-all-01`), so they cannot be repeated as they were. On the Mac, caller `qwen2.5-coder-7b-instruct-mlx` (4-bit MLX), with `reasoning-mlx-qwen-7b` and `classifier-mlx-granite-3.3-8b`. A pass is a session whose `review` call ran. The samples are small. In a later run of `pipeline-mlx-all-01` on the change set (then with one reasoning reviewer and DeepSeek as the verifier), with the prompt as it is, 30 of 32 sessions passed; the other two wrote a `[TOOL_RESULT]` block of their own.
 
 | Wording | Sessions passed |
 |---|---|
@@ -141,5 +139,4 @@ The judge ([the judge](../../README.md#the-judge-what-each-finding-states)) is g
 | File | What it is |
 |---|---|
 | [`judge-model-example.md`](judge-model-example.md) | A starting point for any judge model, with no model's own format in it. Copy it to `judge-<model>.md` and name the copy in `testing.judge.promptFile`. It holds no id or claim of the change list. |
-| [`judge-gemma-4-12b.md`](judge-gemma-4-12b.md) | Judge prompt for gemma-4-12b model. |
-| [`judge-seed-coder-8b-reasoning.md`](judge-seed-coder-8b-reasoning.md) | Judge prompt for the seed-coder-8b-reasoning model. No shipped config names it now: on one live run that model left 3 of 6 findings unjudged (two timeouts, one unreadable reply). |
+| [`judge-gemma-4.md`](judge-gemma-4.md) | Judge prompt for `google/gemma-4-12b`, the judge of every shipped config. |

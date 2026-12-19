@@ -1,0 +1,132 @@
+{
+  "stages": [
+    "reasoning",
+    "verifier",
+    "classifier"
+  ],
+  "rubric": [
+    {
+      "name": "setting-gated-on-unrelated-flag",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A setting is applied only inside a branch guarded by a flag that controls something else, so with that flag off the setting is silently dropped although the two have nothing to do with each other."
+    },
+    {
+      "name": "stale-state-from-earlier-use",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A field set for one input is not cleared when the next input lacks that property, so a reused object takes the old value and treats a different kind of input as the earlier kind."
+    },
+    {
+      "name": "change-applied-to-one-copy",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A rule is changed in one of several places that implement the same logic (two branches, two call sites, a sibling function), so the copies now disagree for some input."
+    }
+  ],
+  "reviewers": [
+    {
+      "name": "reviewer-general",
+      "model": "meta-llama-3.1-8b-instruct",
+      "prompt": "You review a code change for mistakes it introduces. Look for any issues with variable usage, control flow, and edge cases.",
+      "promptFile": "../prompts/reasoning-meta-llama.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "tools": [
+        "read_file",
+        "grep"
+      ],
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 131072,
+      "temperature": 0.2
+    },
+    {
+      "temperature": 0.2,
+      "name": "reasoning-thinking",
+      "model": "qwen3-4b-instruct-2507-mlx",
+      "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
+      "promptFile": "../prompts/reasoning-qwen3.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "contextShare": 0.4,
+      "tools": [
+        "read_file",
+        "grep"
+      ]
+    },
+    {
+      "name": "verifier-1",
+      "model": "qwen3-4b-instruct-2507-mlx",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "temperature": 0.2,
+      "contextShare": 0.4,
+      "tools": [
+        "read_file",
+        "grep"
+      ]
+    },
+    {
+      "name": "verifier-2",
+      "model": "gemma-4-12b-coder-fable5-composer2.5",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "temperature": 0.2,
+      "contextShare": 0.4,
+      "tools": [
+        "read_file",
+        "grep"
+      ]
+    },
+    {
+      "name": "classifier",
+      "model": "granite-3.3-8b-instruct",
+      "prompt": "You check whether a reported defect falls under a category's definition.",
+      "active": true,
+      "type": [
+        "classifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384
+    }
+  ],
+  "testing": {
+    "changes": [
+      "change-02"
+    ],
+    "runs": 1,
+    "caller": {
+      "model": "gemma-4-12b-coder-fable5-composer2.5",
+      "promptFile": "../prompts/caller-gemma-4.md",
+      "temperature": 0.1
+    },
+    "judge": {
+      "model": "google/gemma-4-12b",
+      "contextLength": 16384,
+      "timeoutSeconds": 90,
+      "promptFile": "../prompts/judge-gemma-4.md",
+      "findings": [
+        {
+          "key": "change-02"
+        }
+      ]
+    }
+  }
+}

@@ -85,7 +85,7 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
    - the run ended `0` or `1`, so there is a report (not `2` or `3`);
    - the report lists at least one finding (otherwise the command says there is nothing to judge: report that, it is not an error).
 
-   **A. Start it in the background** (`run_in_background`), passing the run folder's NAME under `logs/`, which is the last part of the report's path (for example `20261206-214202-pipeline-mlx-all-01`), never the whole path: an unquoted Windows path loses its backslashes in bash, and a path with a space becomes two arguments:
+   **A. Start it in the background** (`run_in_background`), passing the run folder's NAME under `logs/`, which is the last part of the report's path (for example `20261219-180035-pipeline-mlx-02`), never the whole path: an unquoted Windows path loses its backslashes in bash, and a path with a space becomes two arguments:
    ```bash
    PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
    $PYTHON harness/live-tests/orchestrate.py judge <run-folder> # --porcelain

@@ -41,13 +41,105 @@ load a model that takes the memory the run needs, and a run is then refused.
 
 ## A config
 
-A config is a reviewers file (`reviewers`, `rubric`) with `stages` (left out: every stage an active reviewer has) and
-`testing`:
+A config is one JSON file in `configs/`. It holds a reviewers file (`reviewers`, `rubric`), `stages` and `testing`. This is
+`pipeline-gguf-02`, cut to one reviewer of each kind (the file has two reasoning and two verifier reviewers, and a rubric
+of three entries):
 
 ```json
-"testing": {"changes": ["change-02"], "runs": 1, "maxRunning": 1,
-            "caller": {"model": "<id from lms ls>"}}
+{
+  "stages": [
+    "reasoning",
+    "verifier",
+    "classifier"
+  ],
+  "rubric": [
+    {
+      "name": "setting-gated-on-unrelated-flag",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A setting is applied only inside a branch guarded by a flag that controls something else, ..."
+    }
+  ],
+  "reviewers": [
+    {
+      "name": "reviewer-general",
+      "model": "qwen3-coder-30b-a3b-instruct",
+      "promptFile": "../prompts/reasoning-qwen3.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "tools": [
+        "read_file",
+        "grep"
+      ],
+      "contextShare": 0.6
+    },
+    {
+      "name": "verifier-1",
+      "model": "qwen2.5-7b-instruct",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384,
+      "tools": [
+        "read_file",
+        "grep"
+      ],
+      "contextShare": 0.1
+    },
+    {
+      "name": "classifier",
+      "model": "granite-3.3-8b-instruct",
+      "prompt": "You check whether a reported defect falls under a category's definition.",
+      "active": true,
+      "type": [
+        "classifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384
+    }
+  ],
+  "testing": {
+    "changes": [
+      "change-02"
+    ],
+    "runs": 1,
+    "caller": {
+      "model": "google/gemma-4-e2b",
+      "promptFile": "../prompts/caller-gemma-4.md"
+    },
+    "judge": {
+      "model": "google/gemma-4-12b",
+      "contextLength": 16384,
+      "timeoutSeconds": 90,
+      "promptFile": "../prompts/judge-gemma-4.md",
+      "findings": [
+        {
+          "key": "change-02"
+        }
+      ]
+    }
+  }
+}
 ```
+
+- **`stages`** (left out: every stage an active reviewer has) are the stages the run goes through.
+- **`reviewers`** are the review tool's own reviewers, described in full in
+  [the codebase reviewer's reviewers file](../../docs/codebase-reviewer.md). The ones the shipped configs use: `name`,
+  `model`, `prompt` and/or `promptFile`, `active`, `type`, `loadOnDemand`, `contextLength`, `tools` (`read_file`, `grep`,
+  which needs a model that reports `tool_use`), `contextShare` (the share of the reviewer's context kept for what its tool
+  calls return, 0.25 if left out) and `temperature`. A `promptFile` is relative to the config's folder, and the Pi driver refuses one it will not copy into a
+  container; a `translator` and a `definitionFile` are refused.
+- **`rubric`** holds the entries a classifier checks a finding against: `name`, `level`, `score` (the average probability a
+  finding needs to match) and `definition`. **Only a classifier session is given it**; a reasoning or verifier session gets an
+  empty one, because its entries describe the defects. A classifier with an empty rubric is refused.
+- **`testing`** is for the orchestrator and never reaches a session:
 
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
@@ -57,7 +149,7 @@ A config is a reviewers file (`reviewers`, `rubric`) with `stages` (left out: ev
 | `maxRunning` | How many sessions run at once | 1 |
 | `judge` | How `orchestrate.py judge` judges a finished run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0), which `judge.json` and `judge.md` name; and `findings`, the defects the run is expected to find: `"all"` (every change it reviews, every known defect), or a list of `{"key": "change-13"}` entries, which expect every known defect of the change, or `{"key": "change-02", "defects": ["F2"]}` for only those; a change not listed has no expectation and its findings are not judged. It is refused when it is another string, a `key` is not in `testing.changes`, is named twice or is a clean change, a defect is not the change's or is named twice, or an entry has other keys. It never reaches a session. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
 
-The memory budget belongs to the machine, so it is not a config setting (see `../orchestrator/README.md`). Neither
+The memory budget belongs to the machine, so it is not a config setting (see [../orchestrator/README.md](../orchestrator/README.md)). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
 (at the top or under `testing`); a `translator`, `definitionFile` or a `promptFile` the Pi driver will not copy into a
 container; no `caller.model`; an unknown change; a selected stage with no active reviewer; fixed findings that are missing
@@ -65,14 +157,17 @@ or that the review tool would refuse; or anything the review tool's own validato
 on the machine: a model that is not downloaded or does not fit the memory budget, or one already loaded with too little
 context. It loads nothing.
 
-**To add a test**, put a config in `configs/`. **To try other models**, copy a config, change the model ids to ones
-`lms ls` shows, and run it. A model's id is what LM Studio lists, and it can change when a second build of the same model
-is installed, so name the build in the config's file name.
+**To add a test**, put a config in `configs/`, name it as [The configs that ship](#the-configs-that-ship) says and add
+a row for it to the table there (to test a new change, see "Adding a change" in [the harness README](../README.md)).
+**To try other models**, copy a config, change the model ids to ones `lms ls` shows, and run it. A model's id is what LM
+Studio lists, and it can change when a second build of the same model is installed, so name the build in the config's file
+name.
 
 ## The configs that ship
 
-**File names.** A config that runs one stage is `[stage]-[format]-[model].json`, such as `reasoning-gguf-seed-coder-8b`.
-A config that runs more than one is `pipeline-[format]-[setup]-[number].json`, where the setup says which stages run:
+**File names.** A config that runs one stage is `[stage]-[format]-[model].json`. A config that runs more than one is
+`pipeline-[format]-[setup].json`, where the setup says which stages run (`all` for the configs below, which run all three
+stages); a config of one change is `pipeline-[format]-[NN].json`, where NN is that change's own number:
 
 | Setup | Stages |
 | :--- | :--- |
@@ -80,76 +175,90 @@ A config that runs more than one is `pipeline-[format]-[setup]-[number].json`, w
 | `reason-verifier` | reasoning, verifier |
 | `verifier-classifier` | verifier, classifier |
 
-`[format]` is `gguf` or `mlx`. The number tells apart configs of one format and setup. When adding a second one, take
-the next number.
+`[format]` is `gguf` or `mlx`. Only the three-stage configs ship now (below): the ones that ran one or two stages were
+removed, and the setup names above are for a config you add.
 
-Every config names its changes and its calling model. One with a classifier and no reasoning stage reviews each change
-twice, the fewest that lets its averages be compared between runs; every other config reviews it once. The calling model is
-`google/gemma-4-12b` in all of them (the 4-bit MLX build on the Mac, the Q4_K_M GGUF build on Windows) but
-`pipeline-mlx-all-02`, which names `gemma-4-12b-coder-fable5-composer2.5`; each has a
-prompt file of its own ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)). **Never load a model
-of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop.
+Every config names its changes, its calling model and a judge. The calling model is `google/gemma-4-e2b` (Q4_K_M GGUF) in
+the 14 `pipeline-gguf-*` configs and `gemma-4-12b-coder-fable5-composer2.5` (with a `temperature` of 0.1) in
+the 14 `pipeline-mlx-NN` configs; both use `caller-gemma-4.md` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)).
+**Never load a model of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop. The
+`pipeline-gguf-*` configs load `qwen3-coder-30b-a3b-instruct` (18.63 GB), so they are for the Windows desktop; the
+`pipeline-mlx-*` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5` and
+`granite-3.3-8b-instruct`, and are for the MacBook.
 
-The pipeline configs and `verifier-gguf-seed-coder-8b` load their reviewers with a `contextLength` of 16384, the others
-with 8192.
+Every reviewer in these configs is loaded with a `contextLength` of 16384, except `reviewer-general` of each `pipeline-mlx-NN`
+(131072). They all review a change with `tools: read_file, grep`; the classifier has none.
 
-A config with a reasoning stage reviews all 14 changes and names a judge. One without reviews the five changes that have fixed
-findings to start from: `change-02`, `change-03`, `change-04`, `change-05` and `change-13`.
+Each `pipeline-gguf-*` and `pipeline-mlx-NN` config reviews one change ([A single change](#a-single-change)). A
+config with no reasoning stage would review the five changes that have fixed findings to start from: `change-02`,
+`change-03`, `change-04`, `change-05` and `change-13` ([A verifier or classifier alone](#a-verifier-or-classifier-alone)).
 
-The MLX configs used `qwen2.5-coder-7b-instruct-mlx` as the caller before. With it, 2 of the 32 sessions of a
-`pipeline-mlx-all-01` run on the change set ended with a made-up tool result and no `review` call. With
-`google/gemma-4-12b`, all 34 sessions of the same pipeline made the call, and so did 30 of 30 reasoning sessions. That is
-one run each, and the Gemma run took longer (17 minutes against 8). Both pipeline runs were made when that config had one
-reasoning reviewer and DeepSeek as its verifier, so they do not describe the setup in the table below. The GGUF build of Qwen was worse: on the Windows desktop `qwen2.5-coder-7b-instruct` wrote the `review` call as text in 18 of 18
-sessions, and none of them made a tool call.
+An earlier MLX pipeline config used `qwen2.5-coder-7b-instruct-mlx` as the caller. With it, 2 of the 32 sessions of a run on
+the change set ended with a made-up tool result and no `review` call. With `google/gemma-4-12b`, all 34 sessions of the same
+pipeline made the call, and so did 30 of 30 reasoning sessions. That is one run each, and the Gemma run took longer (17
+minutes against 8). Both runs were made when that config had one reasoning reviewer and DeepSeek as its verifier, so they do
+not describe the configs below. The GGUF build of Qwen was worse: on the Windows desktop `qwen2.5-coder-7b-instruct` wrote
+the `review` call as text in 18 of 18 sessions, and none of them made a tool call.
 
 | Config | Stages | Reviewer models | Changes | Runs on |
 | :--- | :--- | :--- | :--- | :--- |
-| `reasoning-gguf-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | all | any platform |
-| `reasoning-gguf-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (Q4_K_S GGUF) | all | any platform |
-| `reasoning-mlx-qwen-7b` | reasoning | `qwen2.5-coder-7b-instruct-mlx` | all | Apple Silicon |
-| `reasoning-mlx-seed-coder-8b` | reasoning | `seed-coder-8b-instruct` (6-bit MLX) | all | Apple Silicon |
-| `pipeline-gguf-all-01` | all three | `qwen2.5-coder-7b-instruct`, `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` (all Q4_K_M GGUF) | all | any platform |
-| `pipeline-gguf-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct` and `deepseek-r1-distill-qwen-7b` | all | any platform |
-| `pipeline-gguf-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `granite-3.3-8b-instruct` | the five | any platform |
-| `pipeline-mlx-all-01` | all three | `qwen2.5-coder-7b-instruct-mlx` (two reasoning reviewers, `reviewer` and `reviewer-reuse`, and the classifier) and `mellum2.1-12b-a2.5b-thinking` (6-bit MLX, the verifier). `pipeline-gguf-all-01` has one reasoning reviewer, so the two are not one setup in two formats | all | Apple Silicon |
-| `pipeline-mlx-all-02` | all three | reasoning: `seed-coder-8b-instruct` (`reviewer-general`, with `reasoning-seed-coder.md`), `qwen3-4b-instruct-2507-mlx` (`reviewer-thinking`) and `qwen2.5-coder-7b-instruct-mlx` (`reviewer-reuse`); verifier: `mellum2.1-12b-a2.5b-thinking` and `deepseek-r1-distill-qwen-7b`; classifier: `granite-3.3-8b-instruct`. Sets a `temperature` on every reasoning and verifier reviewer (0.5 to 0.7) and on the calling model (0.1) | all | Apple Silicon |
-| `pipeline-mlx-reason-verifier-01` | reasoning, verifier | `qwen2.5-coder-7b-instruct-mlx` and `deepseek-r1-distill-qwen-7b` | all | Apple Silicon |
-| `pipeline-mlx-mellum-tools-01` | reasoning, verifier | `mellum2.1-12b-a2.5b-thinking` (9.88 GB MLX) as both, each with `tools: read_file, grep` (native tool calls; the model reports `tool_use`). Not run yet | all | Apple Silicon |
-| `pipeline-mlx-mellum-no-tools-01` | reasoning, verifier | The same two reviewers without `tools`, to compare with the one above. Not run yet | all | Apple Silicon |
-| `pipeline-mlx-verifier-classifier-01` | verifier, classifier | `deepseek-r1-distill-qwen-7b` and `qwen2.5-coder-7b-instruct-mlx` | the five | Apple Silicon |
-| `verifier-mlx-deepseek-7b` | verifier | `deepseek-r1-distill-qwen-7b` | the five | Apple Silicon |
-| `verifier-mlx-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (6-bit MLX), no complete run yet | the five | Apple Silicon |
-| `verifier-gguf-deepseek-llama-8b` | verifier | `deepseek-r1-distill-llama-8b` (Q4_K_S GGUF) | the five | any platform |
-| `verifier-gguf-seed-coder-8b` | verifier | `seed-coder-8b-reasoning` (Q4_K_S GGUF), no complete run yet | the five | any platform |
-| `classifier-mlx-qwen-7b-4bit` | classifier | `qwen2.5-coder-7b-instruct-mlx` | the five | Apple Silicon |
-| `classifier-mlx-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (4-bit MLX) | the five | Apple Silicon |
-| `classifier-gguf-qwen-7b` | classifier | `qwen2.5-coder-7b-instruct` (Q4_K_M GGUF) | the five | any platform |
-| `classifier-gguf-granite-3.3-8b` | classifier | `granite-3.3-8b-instruct` (Q4_K_M GGUF) | the five | any platform |
+| `pipeline-mlx-01` to `-15` | all three | reasoning: `meta-llama-3.1-8b-instruct` (`reviewer-general`, `reasoning-meta-llama.md`) and `qwen3-4b-instruct-2507-mlx` (`reasoning-thinking`, `reasoning-qwen3.md`); verifier: `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5` (both `verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reasoning and verifier reviewer. [One change each](#a-single-change), no `-07` | one each | Apple Silicon |
+| `pipeline-gguf-01` to `-15` | all three | reasoning: `qwen3-coder-30b-a3b-instruct` (`reviewer-general`) and `qwen/qwen3-4b-2507` (`reviewer-reuse`); verifier: `qwen2.5-7b-instruct` and `qwen/qwen3.5-9b`; classifier: `granite-3.3-8b-instruct` (all Q4_K_M GGUF). [One change each](#a-single-change), no `-07` | one each | Windows desktop |
 
 **Runs on.** MLX builds run on Apple Silicon only; GGUF builds run on any platform LM Studio runs on. An id can resolve
-to a different build on another machine: `qwen2.5-coder-7b-instruct` has been an 8-bit MLX build on the Mac and is a
-Q4_K_M GGUF build on the Windows desktop. So the same
-config can test different builds on the two machines. The same goes for two configs on one machine:
-`reasoning-gguf-seed-coder-8b` and `reasoning-mlx-seed-coder-8b` name one id, `seed-coder-8b-instruct`, so on a Mac
-that has only the 6-bit MLX build, the GGUF config runs that build too, and its result is not a GGUF result.
-`verifier-gguf-seed-coder-8b` and `verifier-mlx-seed-coder-8b` share `seed-coder-8b-reasoning` the same way, the GGUF
-and MLX Granite configs share `granite-3.3-8b-instruct`, and the GGUF pipelines share
-`deepseek-r1-distill-qwen-7b` with every MLX pipeline but `pipeline-mlx-all-01`. Check with `lms ls --json` before recording one. `prompts/README.md` maps the builds the live tests run to their
-source and quant. The models for each role are in `../README.md` ("Recommended models").
+to a different build on another machine, so the same config can test different builds on the two machines. Check with
+`lms ls --json` before recording a result.  [prompts/README.md](prompts/README.md) maps the builds the live tests run to their source and
+quant. The models for each role are in [../README.md](../README.md) ("Recommended models"). LM Studio lists a model's id without a
+suffix such as `@4bit` when only one build is there; with a second one, change the id to what `lms ls` shows.
 
-On the Windows desktop (RTX 5090), with nothing loaded, `--plan-only` shows all three models of `pipeline-gguf-all-01` fitting in the detected 29.84 GiB budget
-(estimates: 9.74 GiB for the calling model, 5.33 GiB for each Qwen-based model and 6.40 GiB for Granite).
+## A single change
 
-**Every pipeline config but `pipeline-mlx-all-01`, and `verifier-mlx-deepseek-7b`, use the same verifier id** (`pipeline-mlx-all-02` uses it for one of its two verifiers, beside Mellum), so it means whichever build of that
-model is installed. LM Studio
-lists it without a suffix such as `@4bit` when only one build is there; with a second one, change the id to what `lms ls`
-shows.
+Reviewing the whole change set takes minutes (an earlier full MLX pipeline run took about 8, and 17 with the Gemma caller;
+one run each, not re-timed), so checking one change means paying for all 14. The 14 `pipeline-gguf-*` configs (Windows
+desktop) and the 14 `pipeline-mlx-NN` configs (MacBook) review one change each, through all three stages, so a prompt,
+parser or grounding change can be tried against one known defect in a short run. The number in a name is the change's own
+(`pipeline-gguf-08` and `pipeline-mlx-08` review `change-08`), and there is no `change-07`, so no `-07`. The configs of one
+format share the reviewers, models, prompt files, tools, caller and judge (`google/gemma-4-12b`, with `judge-gemma-4.md`),
+and differ in the change, the rubric and the judge's expected defect. The two formats have the same rubric and judge
+findings for the same change, since those describe the change, not the model.
+
+- **Rubric.** The change's own entry or entries first, then another change's entry (two for a clean change, which has none
+  of its own and is given entries it must not match), then `change-applied-to-one-copy`, which matches no defect of the
+  change set and is in every rubric as an entry a classifier must reject. The classifier is asked about only those.
+  `-01` (`pipeline-gguf-01`, `pipeline-mlx-01`) is the exception: it has its own entry and `change-applied-to-one-copy`, with none from another change.
+- **Judge.** A change with a defect lists it in `testing.judge.findings`; a clean change lists none, because the key is
+  refused for a clean change.
+- **Prompts.** The `pipeline-gguf-*` configs use `reasoning-qwen3.md` for their reasoning reviewers and `verifier-base.md`
+  for their verifiers, whatever the change's language. In the `pipeline-mlx-NN` configs `reviewer-general` uses
+  `reasoning-meta-llama.md`, `reasoning-thinking` uses `reasoning-qwen3.md` and both verifiers use `verifier-base.md`.
+  `reasoning-qwen3-python.md` and `verifier-qwen3-python.md` are used by no shipped config now.
+- **Cost.** A run takes the models through the stages for its one review. On a machine where they do not all fit at once
+  (`orchestrate.py run <config> --plan-only` says which), 14 single runs load each model 14 times where one run of all
+  changes would load it about once. Use these for a quick check of one change. Not
+  measured; read from `harness/orchestrator/plan_check.py`.
+
+| Configs | Change | Repository | Defect | Rubric entries |
+| :--- | :--- | :--- | :--- | :--- |
+| `pipeline-gguf-01`, `pipeline-mlx-01` | `change-01` | mongo-connector | F1 | `empty-treated-as-missing`, `change-applied-to-one-copy` |
+| `pipeline-gguf-02`, `pipeline-mlx-02` | `change-02` | requests | F2 | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
+| `pipeline-gguf-03`, `pipeline-mlx-03` | `change-03` | plog | F3 | `macro-expansion-breaks-following-syntax`, `split-drops-trailing-empty-part`, `change-applied-to-one-copy` |
+| `pipeline-gguf-04`, `pipeline-mlx-04` | `change-04` | mongo-connector | F4 | `iterator-exhaustion-escapes-batch`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
+| `pipeline-gguf-05`, `pipeline-mlx-05` | `change-05` | freeze | F5 | `unchecked-index-on-new-path`, `output-choice-ignores-explicit-option`, `change-applied-to-one-copy` |
+| `pipeline-gguf-06`, `pipeline-mlx-06` | `change-06` | requests | clean | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
+| `pipeline-gguf-08`, `pipeline-mlx-08` | `change-08` | requests | F7 | `stale-state-from-earlier-use`, `setting-gated-on-unrelated-flag`, `change-applied-to-one-copy` |
+| `pipeline-gguf-09`, `pipeline-mlx-09` | `change-09` | plog | F8 | `split-drops-trailing-empty-part`, `macro-expansion-breaks-following-syntax`, `change-applied-to-one-copy` |
+| `pipeline-gguf-10`, `pipeline-mlx-10` | `change-10` | mongo-connector | F9 | `name-not-in-scope`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
+| `pipeline-gguf-11`, `pipeline-mlx-11` | `change-11` | plog | clean | `macro-expansion-breaks-following-syntax`, `split-drops-trailing-empty-part`, `change-applied-to-one-copy` |
+| `pipeline-gguf-12`, `pipeline-mlx-12` | `change-12` | freeze | F10 | `output-choice-ignores-explicit-option`, `unchecked-index-on-new-path`, `change-applied-to-one-copy` |
+| `pipeline-gguf-13`, `pipeline-mlx-13` | `change-13` | mongo-connector | F11, F12 | `off-by-one-growing-a-sequence`, `length-taken-before-null-check`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
+| `pipeline-gguf-14`, `pipeline-mlx-14` | `change-14` | requests | F13 | `case-folded-on-one-side`, `setting-gated-on-unrelated-flag`, `change-applied-to-one-copy` |
+| `pipeline-gguf-15`, `pipeline-mlx-15` | `change-15` | requests | clean | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
 
 ## A verifier or classifier alone
 
-A config with no reasoning stage tests that reviewer type's code. Its sessions start from **fixed findings** instead of
-ones a model raised:
+A config with no reasoning stage tests that reviewer type's code. No shipped config is one now: the verifier,
+classifier and verifier-classifier configs were removed, and the files below stay for one you add. Its sessions start from
+**fixed findings** instead of ones a model raised:
 
 ```
 findings/verifier/<change>.json     what a verifier run is given: known defects, wrong claims, and one wrong quote
@@ -170,7 +279,7 @@ the run incomplete (exit 1).
 | every review ran with no stage errors | every such run | a reviewer failed or reported a problem, or a stage has no result |
 | grounding kept every valid quote and dropped each wrong one | a verifier run | a finding was dropped that should not be, one in `expected.json` was kept, one is missing, or the results hold one that was not given or hold one more often than it was given |
 | every finding given to the classifiers got a usable answer | a run with a classifier | one came back unchecked, an answer is missing, or an answer is for a finding the classifiers were not given. After a verifier they are given what it did not reject |
-| each average repeats from run to run (within 0.1) | a run with a classifier | an entry's average for one finding moved more than that between runs. With one run it is "not checked", so a classifier config needs at least 2 runs (the ones that ship set 2) |
+| each average repeats from run to run (within 0.1) | a run with a classifier | an entry's average for one finding moved more than that between runs. With one run it is "not checked", so a classifier config with no reasoning stage needs at least 2 runs |
 
 A verifier run lists what stands after verification, and a classifier run lists how each finding was classified.
 
@@ -201,8 +310,8 @@ zero, and a count from a stage that lost a reviewer is marked partial.
 
 [`change_set.json`](change_set.json) holds the changes: the repository and commit of each, its known defects (what was wrong,
 the commit that fixed it, its message and the lines it changed), and which changes are clean. [The change
-set](../README.md#the-change-set) lists them and says how to add one. A full pipeline run's config (`pipeline-*-all-01`) holds a
-rubric with one `high` entry for each known defect, taken from the list. Only a classifier session is given the rubric; reasoning
+set](../README.md#the-change-set) lists them and says how to add one. The rubric of a pipeline config holds category entries, not
+the list: each `pipeline-gguf-*` and `pipeline-mlx-NN` config has the few that bear on its change. Only a classifier session is given the rubric; reasoning
 and verifier sessions get an empty one, since its entries describe the defects. The list is never mounted in a container: the Pi
 driver mounts `libs/` and `mcpservers/` of this checkout, the harness database folder and what it copies for the session, and
 nothing else.

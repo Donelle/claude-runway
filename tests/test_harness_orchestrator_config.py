@@ -195,10 +195,6 @@ class CallerPromptTests(Base):
     def test_a_file_in_the_checkout_but_outside_the_prompt_folder_is_refused(self):
         self.assert_one_problem(self.with_prompt(str(configs.REPO_ROOT / "README.md")), "is in the checkout")
 
-    def test_the_shipped_prompt_for_qwen_is_usable(self):
-        path = configs.HERE / "prompts" / "caller-qwen2.5-coder-7b.md"
-        self.assertEqual(self.load(self.with_prompt(str(path))).caller_prompt, path.read_text(encoding="utf-8"))
-
 
 class ReviewTests(Base):
     def test_one_review_for_each_change_and_run_with_its_own_id(self):
@@ -748,11 +744,6 @@ class RepositoryConfigTests(unittest.TestCase):
                 self.assertEqual(test.changes, tuple(testing["changes"]))
                 self.assertTrue(test.demand().stages)
                 self.assertEqual(bool(test.supplied), "reasoning" not in test.stages)
-
-    def test_there_is_a_gguf_config_for_every_kind_of_run(self):
-        stages = {configs.load(path).stages for path in configs.discover() if "-gguf-" in path.name}
-        self.assertEqual(stages, {("reasoning",), ("verifier",), ("classifier",), ("reasoning", "verifier"),
-                                  ("verifier", "classifier"), STAGES})
 
     def test_a_classifier_config_runs_more_than_once_so_that_its_averages_can_be_compared(self):
         # With no reasoning stage the classifiers start from fixed findings, so their averages are compared between runs.

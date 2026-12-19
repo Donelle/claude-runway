@@ -12,7 +12,7 @@ A development tool, not product code. CI does not run it (it needs Docker, LM St
 docker build -t claude-runway-pi:dev harness/pi          # once; or add --build below
 .venv/bin/python harness/pi/pi_driver.py \
     --model <caller model> \
-    --config harness/live-tests/configs/reasoning-gguf-seed-coder-8b.json
+    --config harness/live-tests/configs/pipeline-gguf-01.json
 ```
 
 - `--model` is the model **Pi** calls the tool with (the caller). It must be one LM Studio lists (`lms ls`) and it must make tool calls reliably. Load it first, with the context you pass to `--context-length` (default 16384); see "Before and after" below.
@@ -113,7 +113,7 @@ Which reviewer model to use is not a question for this kit: `harness/README.md` 
 
 ### Callers, measured on Windows (NVIDIA RTX 5090, 32 GB VRAM)
 
-**Historical.** Measured on a made-up case that is gone: these runs used other test code and are not comparable with runs on the change set. 4 runs per caller, so this is a first measurement, not a ranking. Every model is a GGUF build, loaded beforehand at 16384 context with full GPU offload, with the default prompt, caps of 10 turns, 30 tool calls and 240 seconds, and Pi's own sampling. The reviewer is `seed-coder-8b-instruct` (`reasoning-gguf-seed-coder-8b.json`). A run is **clean** when the driver exited 0 and a review actually ran. Seconds include the reviewer's time.
+**Historical.** Measured on a made-up case that is gone: these runs used other test code and are not comparable with runs on the change set. 4 runs per caller, so this is a first measurement, not a ranking. Every model is a GGUF build, loaded beforehand at 16384 context with full GPU offload, with the default prompt, caps of 10 turns, 30 tool calls and 240 seconds, and Pi's own sampling. The reviewer is `seed-coder-8b-instruct` (`reasoning-gguf-seed-coder-8b.json`, since removed). A run is **clean** when the driver exited 0 and a review actually ran. Seconds include the reviewer's time.
 
 | Tier | Weights | Caller | Clean | Failed calls before the review | Seconds |
 | :-- | :-- | :-- | :-- | :-- | :-- |
