@@ -21,7 +21,8 @@ Two halves, both importable without `openai` installed:
 
 import math
 import threading
-from typing import Any, Optional, Tuple
+from dataclasses import dataclass
+from typing import Any, Optional, Sequence, Tuple
 
 
 # Every client built here is BOUNDED: a finite timeout and no retries. A
@@ -175,6 +176,56 @@ def _usage_from(response) -> Optional[dict]:
         return None
 
 
+# The tool calls the last complete() reply on this thread made, on the same kind of side channel: the return type stays the
+# reply text (empty when the model only called tools). Cleared at the start of every call, like the others.
+_tool_state = threading.local()
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """One native tool call a reply made: the server's id for it (the tool's result goes back under it), the tool's name and
+    its arguments exactly as the model wrote them (a JSON text that may not be valid JSON)."""
+
+    id: str
+    name: str
+    arguments: str
+
+
+def take_tool_calls() -> Optional[Tuple[ToolCall, ...]]:
+    """Return and clear the native tool calls of this thread's last complete() reply, or None when it made none (or complete()
+    was replaced by a test stub, or the request failed)."""
+    calls = getattr(_tool_state, "calls", None)
+    _tool_state.calls = None
+    return calls
+
+
+def _tool_calls_from(response) -> Optional[Tuple[ToolCall, ...]]:
+    """The tool calls of an OpenAI-shaped response, or None when there are none. Duck-typed, never raises. A call with no
+    usable name is kept (as an empty name) so that it still gets an answer under its id: a model that sent one expects a result."""
+    try:
+        raw = getattr(response.choices[0].message, "tool_calls", None)
+        if not raw:
+            return None
+        calls = []
+        for number, item in enumerate(raw, start=1):
+            function = getattr(item, "function", None)
+            name = getattr(function, "name", None)
+            arguments = getattr(function, "arguments", None)
+            call_id = getattr(item, "id", None)
+            calls.append(
+                ToolCall(
+                    id=call_id if isinstance(call_id, str) and call_id else f"call_{number}",
+                    name=name if isinstance(name, str) else "",
+                    arguments=arguments if isinstance(arguments, str) else "",
+                )
+            )
+        return tuple(calls)
+    except Exception:
+        # A response shaped in a way this does not expect is read as having no tool calls: the reply text is still used, and
+        # nothing about the request fails because of what a model or a runtime put in a field this only inspects.
+        return None
+
+
 def take_failure_kind() -> Optional[str]:
     """Return and clear why this thread's last complete() call failed (the
     kind half of take_failure(); see there for the values). Reading clears the
@@ -242,7 +293,15 @@ def _cut_off_from(response, max_tokens: int, usage: Optional[dict]) -> Optional[
 
 
 def complete(
-    oai_client, model: str, system: str, content: str, max_tokens: Optional[int] = None, temperature: float = 0
+    oai_client,
+    model: str,
+    system: str,
+    content: str,
+    max_tokens: Optional[int] = None,
+    temperature: float = 0,
+    *,
+    tools: Optional[Sequence[dict]] = None,
+    history: Optional[Sequence[dict]] = None,
 ) -> Optional[str]:
     """Returns the completion text, or None if the request failed for any reason
     (connection error, model not found, timeout, HTTP 400, etc.) -- callers must
@@ -261,21 +320,31 @@ def complete(
     model's thinking in it); left out, no limit is sent. A reply it stopped is
     reported by take_cut_off().
 
-    `temperature` is sent as given; 0, the default, makes the model repeat itself."""
+    `temperature` is sent as given; 0, the default, makes the model repeat itself.
+
+    `tools` (OpenAI function definitions) lets the model call them natively; without it no `tools` parameter is sent at all,
+    so a caller that never passes it makes the request it always made. The calls a reply made are reported by
+    take_tool_calls(), and the reply text is then usually empty. `history` is the conversation after the user message
+    (the assistant's tool calls and the tool results that answer them), in OpenAI message form, for the next request of a
+    tool conversation."""
     _failure_state.kind = None
     _failure_state.detail = None
     _usage_state.usage = None
     _usage_state.cut_off = None
+    _tool_state.calls = None
     limit = {} if max_tokens is None else {"max_tokens": max_tokens}
+    offered = {"tools": list(tools)} if tools else {}
     try:
         response = oai_client.chat.completions.create(
             model=model,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": content},
+                *(history or ()),
             ],
             temperature=temperature,
             **limit,
+            **offered,
         )
     except CompletionTimeout:
         _failure_state.kind = "timeout"
@@ -295,6 +364,8 @@ def complete(
         return None
     usage = _usage_from(response)
     _usage_state.usage = usage
+    if offered:
+        _tool_state.calls = _tool_calls_from(response)
     if max_tokens is not None:
         _usage_state.cut_off = _cut_off_from(response, max_tokens, usage)
     return response.choices[0].message.content or ""

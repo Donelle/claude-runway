@@ -2,6 +2,7 @@
 `Reply` and records the keyword arguments of every request. Shaped like LM Studio's native `/api/v0` answer, where
 `stats.stop_reason` says why generation stopped. No network."""
 
+import json
 import threading
 import types
 from dataclasses import dataclass
@@ -16,6 +17,13 @@ class Reply:
     stop_reason: Optional[str] = "eosFound"
     finish_reason: str = "stop"
     reasoning_tokens: Optional[int] = None
+    # Native tool calls the reply makes, as (id, name, arguments text) triples.
+    tool_calls: tuple = ()
+
+    @classmethod
+    def calling(cls, *calls, content: str = "") -> "Reply":
+        """A reply that calls tools: each call is a (name, arguments dict) pair, answered under the id `call_<n>`."""
+        return cls(content, tool_calls=tuple((f"call_{n}", name, json.dumps(args)) for n, (name, args) in enumerate(calls, start=1)))
 
     @classmethod
     def cut_off(cls, content: str = "", reasoning_tokens: Optional[int] = None) -> "Reply":
@@ -37,8 +45,13 @@ class FakeOpenAIClient:
         answer = self._replies(kwargs)
         reply = Reply(answer) if isinstance(answer, str) else answer
         details = {"reasoning_tokens": reply.reasoning_tokens} if reply.reasoning_tokens is not None else None
+        calls = [
+            types.SimpleNamespace(id=call_id, type="function", function=types.SimpleNamespace(name=name, arguments=arguments))
+            for call_id, name, arguments in reply.tool_calls
+        ] or None
+        message = types.SimpleNamespace(content=reply.content, tool_calls=calls)
         return types.SimpleNamespace(
-            choices=[types.SimpleNamespace(message=types.SimpleNamespace(content=reply.content), finish_reason=reply.finish_reason)],
+            choices=[types.SimpleNamespace(message=message, finish_reason=reply.finish_reason)],
             usage={"prompt_tokens": 10, "completion_tokens": 20, "completion_tokens_details": details},
             stats={"stop_reason": reply.stop_reason} if reply.stop_reason else {},
         )

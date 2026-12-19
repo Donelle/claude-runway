@@ -400,6 +400,35 @@ class ReasoningAndVerifierRecording(IsolatedEnv):
         self.assertIn("rejected: the constant is intended", text)
         self.assertLess(text.index("grounding | 1 of 2"), text.index("verifier | v (model-v)"))
 
+    def _verify_with_reply(self, reply, session_id):
+        config = ReviewersConfig(rubric=(), reviewers=(reviewer("v", model="model-v", roles=("verifier",)),))
+        kept = Finding(file="a.py", line_start=1, line_end=1, cls="output", claim="constant", failing_input="any", quote="x = 1",
+                       reviewers=("quoting",))
+        rec = db.RunRecorder(source="test", review_type="verifier", session_id=session_id)
+        with rec:
+            review = verify_findings(config, ModelLoader(BASE, http=FakeLmStudio(loaded=["model-v"])), FakeClient([reply]),
+                                     [kept], lambda path: "x = 1\n", 1, recorder=rec)
+        return review, rec
+
+    def test_a_verifier_reply_that_cannot_be_read_is_shown_in_the_session_log_only(self):
+        review, rec = self._verify_with_reply("The claim holds: SECRET_FROM_THE_REPLY", "sess-vu")
+        text = self._session_log(rec)
+        self.assertIn("the unreadable reply, 38 characters", text)
+        self.assertIn("The claim holds: SECRET_FROM_THE_REPLY", text)
+        self.assertIn("problem: reviewer 'v': the reply was not JSON", text)
+        self.assertEqual(self.rows("SELECT problem_summary FROM requests")[0]["problem_summary"], "the reply was not JSON")
+        self.assertNotIn("SECRET_FROM_THE_REPLY", "".join(review.errors))
+
+    def test_a_long_unreadable_verifier_reply_shows_its_start_and_its_end(self):
+        reply = "START" + "x" * 1000 + "END"
+        _, rec = self._verify_with_reply(reply, "sess-vl")
+        text = self._session_log(rec)
+        self.assertIn("the unreadable reply, 1008 characters", text)
+        self.assertIn("START", text)
+        self.assertIn("END", text)
+        self.assertIn("408 characters left out", text)
+        self.assertNotIn("x" * 500, text)
+
     def test_the_timing_lm_studio_reports_is_recorded_with_the_request(self):
         config = ReviewersConfig(rubric=(), reviewers=(reviewer(),))
         stats = {"tokens_per_second": 50.0, "time_to_first_token": 0.2, "generation_time": 1.5, "stop_reason": "eosFound"}

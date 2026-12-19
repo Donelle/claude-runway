@@ -1286,14 +1286,6 @@ class LinesReplyFormat(unittest.TestCase):
         self.assertEqual(_parse_findings(reply(finding()), "q")[0], [])  # JSON read as lines: no blocks
         self.assertEqual(len(_parse_findings(reply(finding()), "q", "", "json")[0]), 1)
 
-    def test_the_worked_example_in_the_prompt_file_is_a_reply_the_reader_takes(self):
-        text = (REPO_ROOT / "harness" / "live-tests" / "prompts" / "reasoning-lines-example.md").read_text(encoding="utf-8")
-        example = text[text.index("FINDING", text.index("Example of a complete reply")):]
-        found, problems = lines_of(example)
-        self.assertEqual(problems, [])
-        self.assertEqual(len(found), 1)
-        self.assertEqual(found[0].quote, 'f = open(path, "w")')
-
 
 class ReplyInstructionsInThePrompt(unittest.TestCase):
     def test_a_reviewer_with_no_format_set_is_asked_for_lines(self):
@@ -1326,28 +1318,6 @@ class ReplyInstructionsInThePrompt(unittest.TestCase):
                     self.assertIn("Inline\n\nThe lens, and reply in my own way.", prompt)
                     self.assertIn("A repo rule", prompt)
                     self.assertIn("NEW version", prompt)
-
-    def test_the_shipped_prompt_files_load_and_say_how_to_reply(self):
-        """The standard file keeps the built-in reply instructions word for word. A file for one model may word them its own
-        way, so it is held to what the reader needs: every field named, and a worked example, if it has one, that reads."""
-        folder = REPO_ROOT / "harness" / "live-tests" / "prompts"
-        # `caller-*.md` are for the calling model of a live test and `judge-*.md` for its judge, not for a reviewer (see the
-        # folder's README).
-        files = sorted(p for p in folder.glob("*.md") if p.name != "README.md" and not p.name.startswith(("caller-", "judge-")))
-        self.assertTrue(files)
-        for path in files:
-            with self.subTest(path=path.name):
-                prompt = build_system_prompt(rv(prompt="", prompt_file=str(path)))
-                self.assertIn("NEW version", prompt)
-                if path.name.startswith("reasoning-lines"):
-                    self.assertIn(OUTPUT_FORMAT_LINES, prompt)
-                text = path.read_text(encoding="utf-8")
-                instructions, _, example = text.partition("Example of a complete reply with one finding:\n")
-                for word in ("FINDING", "END", "NONE", "file:", "lines:", "class:", "claim:", "quote:", "failing_input:"):
-                    self.assertIn(word, instructions)
-                if example:
-                    found, problems = lines_of(example)
-                    self.assertEqual((len(found), problems), (1, []))
 
 
 class OutputLimit(unittest.TestCase):

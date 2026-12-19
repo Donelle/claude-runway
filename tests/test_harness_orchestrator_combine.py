@@ -338,7 +338,7 @@ class CombiningVerifiers(unittest.TestCase):
 
     def test_a_verifier_that_kept_asking_is_said(self):
         verified, _ = combine.combine_verification(self.pair({}, {}, self.FINDINGS[:1], gave_up=[0]))
-        self.assertIn("kept asking", verified[0].note)
+        self.assertIn("used up its tool calls or its room", verified[0].note)
 
     def test_findings_over_the_limit_say_so(self):
         many = [finding(f"claim {n}", line=n + 1) for n in range(MAX_VERIFIED_FINDINGS + 1)]
