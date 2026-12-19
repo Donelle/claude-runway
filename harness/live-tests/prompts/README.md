@@ -45,11 +45,11 @@ model is told can change as we learn what suits it, with no code change: a `prom
 | File | What it is |
 |---|---|
 | [`reasoning-model-example.md`](reasoning-model-example.md) | A starting point for a reasoning reviewer that reads the repository with `read_file` and `grep`: when to report a defect, the order to work in, the finding-block reply format and one worked example reply. Copy it to `reasoning-<model>.md` to start a prompt for a model. |
-| [`reasoning-qwen3.md`](reasoning-qwen3.md) | For Qwen3 models as reasoning reviewers with the two tools: the tools, when to call them, the finding-block reply and one worked example. Language-neutral. Used by `reasoning-thinking` in `pipeline-mlx-all` and the `pipeline-mlx-NN` configs, and by both reasoning reviewers of every `pipeline-gguf-*` config. |
+| [`reasoning-qwen3.md`](reasoning-qwen3.md) | For Qwen3 models as reasoning reviewers with the two tools: the tools, when to call them, the finding-block reply and one worked example. Language-neutral. Used by `reasoning-thinking` in the `pipeline-mlx-NN` configs, and by both reasoning reviewers of every `pipeline-gguf-*` config. |
 | [`reasoning-qwen3.md`](reasoning-qwen3.md) | The Qwen3 file for Python changes. It sets the bar for a finding (a literal failing input, followed line by line), lists where defects in Python tend to be (places to look, not defects to report) and gives two worked replies. No shipped config uses it now. |
-| [`reasoning-meta-llama.md`](reasoning-meta-llama.md) | For `meta-llama-3.1-8b-instruct` as a reasoning reviewer with the two tools. Used by `reviewer-general` in `pipeline-mlx-all` and the `pipeline-mlx-NN` configs. |
+| [`reasoning-meta-llama.md`](reasoning-meta-llama.md) | For `meta-llama-3.1-8b-instruct` as a reasoning reviewer with the two tools. Used by `reviewer-general` in the `pipeline-mlx-NN` configs. |
 | [`verifier-model-example.md`](verifier-model-example.md) | A starting point for a verifier that reads the repository with the two tools: judge one claim, assume it wrong until the code proves it, and reply with a JSON verdict. Copy it to `verifier-<model>.md`. |
-| [`verifier-base.md`](verifier-base.md) | The verifier prompt with no language in it. Used by both verifiers in `pipeline-mlx-all` and the `pipeline-mlx-NN` configs, and by both verifiers of every `pipeline-gguf-*` config. |
+| [`verifier-base.md`](verifier-base.md) | The verifier prompt with no language in it. Used by both verifiers in the `pipeline-mlx-NN` configs, and by both verifiers of every `pipeline-gguf-*` config. |
 | [`verifier-base.md`](verifier-base.md) | The verifier prompt for Python changes: what a true finding is and is not, in Python code. No shipped config uses it now. |
 
 The files that are not for Python do not say what to look for: the reviewer's inline `prompt` does, and it comes first.
@@ -60,7 +60,7 @@ The files that are not for Python do not say what to look for: the reviewer's in
 
 The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF runs on any platform LM Studio runs on, Apple Silicon included.** A machine without Apple Silicon can only run the GGUF rows, and a result on an MLX build does not describe the GGUF build of the same model. An id is not a format: the id in a row is what `lms ls` showed for the build in that row, and the same id on another machine may load a different build.
 
-**Apple Silicon only (MLX).** `pipeline-mlx-all` and the `pipeline-mlx-NN` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5`, and `granite-3.3-8b-instruct` as its classifier. Their sources, formats and quants were not recorded here: run `lms ls --json` on the Mac and add them.
+**Apple Silicon only (MLX).** The `pipeline-mlx-NN` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5`, and `granite-3.3-8b-instruct` as its classifier. Their sources, formats and quants were not recorded here: run `lms ls --json` on the Mac and add them.
 
 **Any platform (GGUF).** The `pipeline-gguf-*` configs, from `lms ls --json` on the Windows desktop:
 
@@ -85,7 +85,7 @@ The config setting is described in [the live tests](../README.md#a-config).
 | File | What it is |
 |---|---|
 | [`caller-model-example.md`](caller-model-example.md) | A starting point for any model, with no model's own call format in it. Copy it to `caller-<model>.md`. It loads and fills in for every stage. |
-| [`caller-gemma-4.md`](caller-gemma-4.md) | What every shipped config uses: `google/gemma-4-e2b` is the caller in the `pipeline-gguf-*` configs and `gemma-4-12b-coder-fable5-composer2.5` in `pipeline-mlx-all` and the `pipeline-mlx-NN` configs. An exact copy of the example. The file for `qwen2.5-coder-7b-instruct-mlx` as the caller was removed; the measurements below are of it. |
+| [`caller-gemma-4.md`](caller-gemma-4.md) | What every shipped config uses: `google/gemma-4-e2b` is the caller in the `pipeline-gguf-*` configs and `gemma-4-12b-coder-fable5-composer2.5` in the `pipeline-mlx-NN` configs. An exact copy of the example. The file for `qwen2.5-coder-7b-instruct-mlx` as the caller was removed; the measurements below are of it. |
 
 ### What the example does, and why
 

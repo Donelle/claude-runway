@@ -180,15 +180,16 @@ removed, and the setup names above are for a config you add.
 
 Every config names its changes, its calling model and a judge. The calling model is `google/gemma-4-e2b` (Q4_K_M GGUF) in
 the 14 `pipeline-gguf-*` configs and `gemma-4-12b-coder-fable5-composer2.5` (with a `temperature` of 0.1) in
-`pipeline-mlx-all` and the 14 `pipeline-mlx-NN` configs; both use `caller-gemma-4.md` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)).
+the 14 `pipeline-mlx-NN` configs; both use `caller-gemma-4.md` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)).
 **Never load a model of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop. The
 `pipeline-gguf-*` configs load `qwen3-coder-30b-a3b-instruct` (18.63 GB), so they are for the Windows desktop; the
-`pipeline-mlx-*` configs use the models of `pipeline-mlx-all` and are for the MacBook.
+`pipeline-mlx-*` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5` and
+`granite-3.3-8b-instruct`, and are for the MacBook.
 
-Every reviewer in these configs is loaded with a `contextLength` of 16384, except `reviewer-general` of `pipeline-mlx-all`
-and of each `pipeline-mlx-NN` (131072). They all review a change with `tools: read_file, grep`; the classifier has none.
+Every reviewer in these configs is loaded with a `contextLength` of 16384, except `reviewer-general` of each `pipeline-mlx-NN`
+(131072). They all review a change with `tools: read_file, grep`; the classifier has none.
 
-`pipeline-mlx-all` reviews all 14 changes, and each `pipeline-gguf-*` and `pipeline-mlx-NN` config one ([A single change](#a-single-change)). A
+Each `pipeline-gguf-*` and `pipeline-mlx-NN` config reviews one change ([A single change](#a-single-change)). A
 config with no reasoning stage would review the five changes that have fixed findings to start from: `change-02`,
 `change-03`, `change-04`, `change-05` and `change-13` ([A verifier or classifier alone](#a-verifier-or-classifier-alone)).
 
@@ -201,8 +202,7 @@ the `review` call as text in 18 of 18 sessions, and none of them made a tool cal
 
 | Config | Stages | Reviewer models | Changes | Runs on |
 | :--- | :--- | :--- | :--- | :--- |
-| `pipeline-mlx-all` | all three | reasoning: `meta-llama-3.1-8b-instruct` (`reviewer-general`, `reasoning-meta-llama.md`) and `qwen3-4b-instruct-2507-mlx` (`reasoning-thinking`, `reasoning-qwen3.md`); verifier: `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5` (both `verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reasoning and verifier reviewer. Its rubric has 28 category entries | all | Apple Silicon |
-| `pipeline-mlx-01` to `-15` | all three | the same reviewers, models, prompt files and temperatures as `pipeline-mlx-all`. [One change each](#a-single-change), no `-07` | one each | Apple Silicon |
+| `pipeline-mlx-01` to `-15` | all three | reasoning: `meta-llama-3.1-8b-instruct` (`reviewer-general`, `reasoning-meta-llama.md`) and `qwen3-4b-instruct-2507-mlx` (`reasoning-thinking`, `reasoning-qwen3.md`); verifier: `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5` (both `verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reasoning and verifier reviewer. [One change each](#a-single-change), no `-07` | one each | Apple Silicon |
 | `pipeline-gguf-01` to `-15` | all three | reasoning: `qwen3-coder-30b-a3b-instruct` (`reviewer-general`) and `qwen/qwen3-4b-2507` (`reviewer-reuse`); verifier: `qwen2.5-7b-instruct` and `qwen/qwen3.5-9b`; classifier: `granite-3.3-8b-instruct` (all Q4_K_M GGUF). [One change each](#a-single-change), no `-07` | one each | Windows desktop |
 
 **Runs on.** MLX builds run on Apple Silicon only; GGUF builds run on any platform LM Studio runs on. An id can resolve
@@ -233,7 +233,7 @@ findings for the same change, since those describe the change, not the model.
   shipped config now.
 - **Cost.** A run takes the models through the stages for its one review. On a machine where they do not all fit at once
   (`orchestrate.py run <config> --plan-only` says which), 14 single runs load each model 14 times where one run of all
-  changes loads it about once. Use these for a quick check of one change, and `pipeline-mlx-all` for the whole set. Not
+  changes loads it about once. Use these for a quick check of one change. Not
   measured; read from `harness/orchestrator/plan_check.py`.
 
 | Configs | Change | Repository | Defect | Rubric entries |
@@ -310,7 +310,7 @@ zero, and a count from a stage that lost a reviewer is marked partial.
 [`change_set.json`](change_set.json) holds the changes: the repository and commit of each, its known defects (what was wrong,
 the commit that fixed it, its message and the lines it changed), and which changes are clean. [The change
 set](../README.md#the-change-set) lists them and says how to add one. The rubric of a pipeline config holds category entries, not
-the list: `pipeline-mlx-all` has 28 of them, and each `pipeline-gguf-*` and `pipeline-mlx-NN` config the few that bear on its change. Only a classifier session is given the rubric; reasoning
+the list: each `pipeline-gguf-*` and `pipeline-mlx-NN` config has the few that bear on its change. Only a classifier session is given the rubric; reasoning
 and verifier sessions get an empty one, since its entries describe the defects. The list is never mounted in a container: the Pi
 driver mounts `libs/` and `mcpservers/` of this checkout, the harness database folder and what it copies for the session, and
 nothing else.
