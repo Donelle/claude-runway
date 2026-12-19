@@ -36,7 +36,7 @@ Override: `CLAUDE_RUNWAY_MEMORY_EVENTS_DB`. Schema version: 1. Code: `libs/memor
 
 ### codebase-reviewer.db
 
-Override: `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB`. Schema version: 10. Code: `libs/reviewer_db_lib.py`. Written by the `codebase-reviewer` server, read by its `review_report` tool and `tools/codebase_reviewer_report.py`. It uses SQLite's WAL mode, because several sessions share it.
+Override: `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB`. Schema version: 11. Code: `libs/reviewer_db_lib.py`. Written by the `codebase-reviewer` server, read by its `review_report` tool and `tools/codebase_reviewer_report.py`. It uses SQLite's WAL mode, because several sessions share it.
 
 | Table | Columns | One row per |
 |---|---|---|
