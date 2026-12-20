@@ -37,11 +37,16 @@ from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
 from reasoning_reviewer_lib import (  # noqa: E402
     Finding,
     ReviewError,
+    CHARS_PER_TOKEN_GUESS,
+    REPLY_RESERVE_DIVISOR,
     build_system_prompt,
     chunk_chars_for,
     instructions_from_file,
     prompt_hash_of,
+    request_reserve,
     run_reasoning_review,
+    tool_overhead,
+    tool_reserve,
 )
 from reviewer_db_lib import hash_text  # noqa: E402
 from reviewer_repo_fixture import build_repo_with  # noqa: E402
@@ -462,6 +467,92 @@ class VerifierStage(unittest.TestCase):
         system = build_verifier_prompt(rev)
         plain = chunk_chars_for(rev, system)
         self.assertEqual(chunk_chars_for(rev, system, reserve=native.tool_budget(rev, plain)), plain - plain // 2)
+
+
+class TheToolDefinitionsTakeContext(unittest.TestCase):
+    """The `tools` parameter is part of what the model is sent, so a request is sized with it: the system prompt, the code and
+    the definitions together stay inside the context, not just the prompt and the code."""
+
+    CONTEXT = 4096
+
+    def usable_chars(self):
+        return (self.CONTEXT - self.CONTEXT // REPLY_RESERVE_DIVISOR) * CHARS_PER_TOKEN_GUESS
+
+    def sent_chars(self, call):
+        """Everything one request carries that the model has to hold: every message and the tool definitions."""
+        return sum(len(str(m.get("content") or "")) for m in call["messages"]) + len(json.dumps(call.get("tools", [])))
+
+    def big_result(self, rev, system, executor):
+        """A tool result that fills the conversation's room for results to within a little more than the least that still lets
+        the model be offered the tools again: the worst follow-up request the sizing has to allow for."""
+        room = tool_reserve(rev, system, executor) - native._FINAL_ROOM - len(native._LABEL) - 250
+        return ToolResult("r" * room)
+
+    def test_the_overhead_is_the_definitions_the_reviewer_is_offered_and_nothing_without_tools(self):
+        rev = reviewer(roles=("reasoning",), tools=("grep",))
+        self.assertEqual(tool_overhead(rev, StubExecutor()), len(json.dumps(native.tool_definitions(("grep",)))))
+        self.assertGreater(tool_overhead(reviewer(roles=("reasoning",)), StubExecutor()), tool_overhead(rev, StubExecutor()))
+        self.assertEqual(tool_overhead(reviewer(roles=("reasoning",), tools=()), StubExecutor()), 0)
+        self.assertEqual(tool_overhead(reviewer(roles=("reasoning",)), None), 0)  # no executor: no tools are offered
+
+    def test_the_share_for_results_is_taken_after_the_definitions_and_both_come_out_of_the_diffs_room(self):
+        rev = reviewer(roles=("reasoning",), context=self.CONTEXT, share=0.5)
+        system = build_system_prompt(rev)
+        executor = StubExecutor()
+        overhead = tool_overhead(rev, executor)
+        left = chunk_chars_for(rev, system, reserve=overhead)
+        self.assertEqual(tool_reserve(rev, system, executor), left // 2)
+        self.assertEqual(request_reserve(rev, system, executor), overhead + left // 2)
+        self.assertEqual(request_reserve(reviewer(roles=("reasoning",), tools=()), system, executor), 0)
+
+    BIG_DIFF = ("diff --git a/big.py b/big.py\n--- a/big.py\n+++ b/big.py\n@@ -0,0 +1,400 @@\n"
+                + "".join(f"+value_{i} = compute({i}) + padding_padding_padding_padding\n" for i in range(400)))
+
+    def test_a_reasoning_follow_up_with_a_full_set_of_results_and_its_definitions_fits_the_context(self):
+        rev = reviewer(roles=("reasoning",), context=self.CONTEXT)
+        executor = StubExecutor()
+        system = build_system_prompt(rev) + "\n\n" + native.tool_notice(rev)
+        executor.results["read_file"] = self.big_result(rev, system, executor)
+        client = scripted(Reply.calling(("read_file", {"path": "big.py"})), "NONE")
+        run_reasoning_review(config(rev), loader(), client, self.BIG_DIFF, "/unused", 1, executor=executor)
+        first, follow_up = client.calls[:2]
+        self.assertIn("tools", follow_up)  # the room left was enough to be offered the tools again
+        self.assertGreater(len(follow_up["messages"][-1]["content"]), 500)  # and the result is a big one
+        for call in (first, follow_up):
+            self.assertLessEqual(self.sent_chars(call), self.usable_chars(), self.sent_chars(call))
+
+    def test_an_explicit_chunk_size_is_cut_to_leave_room_for_the_definitions_too(self):
+        rev = reviewer(roles=("reasoning",), context=self.CONTEXT)
+        executor = StubExecutor()
+        system = build_system_prompt(rev) + "\n\n" + native.tool_notice(rev)
+        executor.results["read_file"] = self.big_result(rev, system, executor)
+        client = scripted(Reply.calling(("read_file", {"path": "big.py"})), "NONE")
+        run_reasoning_review(config(rev), loader(), client, self.BIG_DIFF, "/unused", 1, executor=executor, chunk_chars=100_000)
+        for call in client.calls[:2]:
+            self.assertLessEqual(self.sent_chars(call), self.usable_chars(), self.sent_chars(call))
+
+    def test_a_verifier_follow_up_with_a_full_set_of_results_and_its_definitions_fits_the_context(self):
+        rev = reviewer(context=self.CONTEXT)
+        executor = StubExecutor()
+        system = build_verifier_prompt(rev) + "\n\n" + native.tool_notice(rev)
+        executor.results["read_file"] = self.big_result(rev, system, executor)
+        # The cited line has long neighbours, so its window has to shrink to the room the verifier has.
+        filler = "".join(f"line_{i} = '" + "p" * 600 + "'\n" for i in range(40))
+        text = filler + "def run(cmd):\n    return subprocess.run(cmd, shell=True)\n" + filler
+        client = scripted(Reply.calling(("read_file", {"path": "a.py"})), VERDICT)
+        verify(rev, client, executor, files={"a.py": text})
+        first, follow_up = client.calls[:2]
+        self.assertIn("tools", follow_up)
+        for call in (first, follow_up):
+            self.assertLessEqual(self.sent_chars(call), self.usable_chars(), self.sent_chars(call))
+
+    def test_a_reviewer_run_without_tools_is_sized_as_it_always_was(self):
+        rev = reviewer(roles=("reasoning",), tools=(), context=self.CONTEXT)
+        system = build_system_prompt(rev)
+        client = scripted("NONE")
+        run_reasoning_review(config(rev), loader(), client, self.BIG_DIFF, "/unused", 1, executor=StubExecutor())
+        self.assertNotIn("tools", client.calls[0])
+        self.assertLessEqual(len(client.calls[0]["messages"][1]["content"]), chunk_chars_for(rev, system))
 
 
 class ReasoningStage(unittest.TestCase):

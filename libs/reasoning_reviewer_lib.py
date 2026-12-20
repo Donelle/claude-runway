@@ -43,7 +43,15 @@ from codebase_reviewer_config_lib import DEFAULT_REPLY_FORMAT, Reviewer, Reviewe
 from lmstudio_model_loader_lib import ModelLoader
 from reply_translator_lib import TranslatorError, translate
 from reviewer_db_lib import NULL_RECORDER, hash_text
-from reviewer_native_tools_lib import CALLED, NativeToolSession, no_room_warning, room_is_usable, tool_budget, tool_notice
+from reviewer_native_tools_lib import (
+    CALLED,
+    NativeToolSession,
+    no_room_warning,
+    room_is_usable,
+    tool_budget,
+    tool_definitions,
+    tool_notice,
+)
 from reviewer_scheduler_lib import run_stages
 
 # Sizing. A token count depends on the model's vocabulary, which is not known
@@ -577,7 +585,7 @@ def chunk_chars_for(reviewer: Reviewer, system_prompt: str, override: Optional[i
     if override is not None and max(override, 1) <= room:
         return max(override, 1)
     if room < MIN_CHUNK_CHARS:
-        kept = f" and {reserve} kept for what its lookups return" if reserve else ""
+        kept = f" and {reserve} kept for its tool definitions and what its lookups return" if reserve else ""
         raise ReviewError(
             f"reviewer {reviewer.name!r}: its prompt and rules take about {len(system_prompt)} characters{kept}, "
             f"which leaves under {MIN_CHUNK_CHARS} for the diff in a {context}-token context; "
@@ -642,12 +650,28 @@ def with_tool_notice(reviewer: Reviewer, system: str, executor: object) -> str:
     return system + "\n\n" + tool_notice(reviewer)
 
 
-def tool_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
-    """The characters of `reviewer`'s room reserved for what its tool calls return (`contextShare` of what its system prompt
-    leaves), 0 for a reviewer without tools. `system` is the prompt as it will be sent, notice included."""
+def tool_overhead(reviewer: Reviewer, executor: object) -> int:
+    """The characters the tool definitions add to every request that offers them, 0 for a reviewer without tools. The `tools`
+    parameter is rendered into the model's prompt by LM Studio, so it takes context like the system prompt does: it is kept out
+    of the room before the share for results is taken, and out of the diff's room as well. The last request of a conversation
+    carries no definitions; sizing counts them anyway, so no request is bigger than the sizing allowed."""
     if not tools_enabled(reviewer, executor):
         return 0
-    return tool_budget(reviewer, chunk_chars_for(reviewer, system))
+    return len(json.dumps(tool_definitions(reviewer.tools)))
+
+
+def tool_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
+    """The characters of `reviewer`'s room reserved for what its tool calls return (`contextShare` of what its system prompt
+    and its tool definitions leave), 0 for a reviewer without tools. `system` is the prompt as it will be sent, notice included."""
+    if not tools_enabled(reviewer, executor):
+        return 0
+    return tool_budget(reviewer, chunk_chars_for(reviewer, system, reserve=tool_overhead(reviewer, executor)))
+
+
+def request_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
+    """Everything of `reviewer`'s room that sizing keeps back from the diff for its tools: the definitions every request
+    carries (`tool_overhead`) and the share for results (`tool_reserve`). 0 for a reviewer without tools."""
+    return tool_overhead(reviewer, executor) + tool_reserve(reviewer, system, executor)
 
 
 def tools_unavailable(reviewer: Reviewer, executor: object) -> Optional[str]:
@@ -1431,7 +1455,7 @@ def run_reasoning_review(
     chunk_counts: dict = {}
 
     def chunks_for(reviewer: Reviewer, system: str) -> list:
-        size = chunk_chars_for(reviewer, system, chunk_chars, reserve=tool_reserve(reviewer, system, executor))
+        size = chunk_chars_for(reviewer, system, chunk_chars, reserve=request_reserve(reviewer, system, executor))
         chunks = chunk_diff(diff_text, size)
         if len(chunks) > MAX_CHUNKS:
             raise ReviewError(

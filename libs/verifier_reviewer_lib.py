@@ -61,6 +61,7 @@ from reasoning_reviewer_lib import (
     prompt_hash_of,
     run_reasoning_review,
     split_diff,
+    tool_overhead,
     tool_reserve,
     tools_enabled,
     tools_unavailable,
@@ -548,7 +549,8 @@ def _verify_one(
         # No result could be shown, so offering tools would only waste calls: run it as a verifier without them, and say so.
         no_room = no_room_warning(reviewer, reference)
         use_tools, system, reference = False, plain, 0
-    budget = chunk_chars_for(reviewer, system, reserve=reference)
+    # The definitions every request offering tools carries come out of the room too, besides the share kept for results.
+    budget = chunk_chars_for(reviewer, system, reserve=reference + (tool_overhead(reviewer, executor) if use_tools else 0))
     result = VerifierResult(reviewer=reviewer.name)
     unavailable = tools_unavailable(reviewer, executor)
     if unavailable:
