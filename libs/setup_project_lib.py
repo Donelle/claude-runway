@@ -337,16 +337,15 @@ def build_mcp_servers(
     would otherwise build a collection name with a leading stray hyphen
     (`-<sanitized-project>`).
 
-    `memory_bank_collection`, if blank, defaults to the template's own
-    literal `"memory-bank"` -- the ONE collection every project's
+    `memory_bank_collection`, if blank, defaults to
+    `runway_defaults.MEMORY_BANK_COLLECTION_DEFAULT` (`"memory-bank"`) -- the ONE collection every project's
     memory-bank server shares, deliberately NOT derived from
     `collection_name` the same way `COLLECTION_NAME` is: every project on a
     machine needs to agree on this exact string for their memories to
     actually be shared/found across projects, so treating it as per-project
     the way `collection_name` is would defeat the whole point. Never left
     blank in the generated env block for the same reason `compact_collection`
-    isn't (see that paragraph above) -- `os.environ.get("MEMORY_BANK_COLLECTION",
-    "memory-bank")`'s own fallback only fires when the key is genuinely
+    isn't (see that paragraph above) -- the server's own `MEMORY_BANK_COLLECTION_DEFAULT` fallback only fires when the key is genuinely
     ABSENT, not present-but-empty. Written into the `memory-bank` block only:
     the `codebase-indexer` block once carried a copy purely to refuse
     indexing code into it, but the indexer now refuses every existing

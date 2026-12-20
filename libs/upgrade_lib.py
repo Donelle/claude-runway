@@ -209,7 +209,7 @@ def _apply_memory_bank_server_missing(
     indexer dropped its copy still has one, and with no memory-bank block it
     is the only record of a custom name; see
     `codebase-indexer-memory-bank-collection-dropped`, which waits for this),
-    falling back to the template's own `"memory-bank"` default when it is
+    falling back to `runway_defaults.MEMORY_BANK_COLLECTION_DEFAULT` when it is
     missing, as it is on every newer install. `MEMORY_BANK_ID` defaults to the
     project's own `COLLECTION_NAME` -- the issue's own specified default,
     matching what a fresh `init` run does when `--memory-bank-id` isn't

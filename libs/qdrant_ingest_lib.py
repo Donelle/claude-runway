@@ -132,8 +132,8 @@ MANIFEST_FILES_KEY = "files"
 # is merely richer must not do that.
 MANIFEST_PRESERVED_KEY = "preserved_untracked"
 
-# Built-in fallbacks for ingest_env_defaults() below -- what both the MCP
-# server and the CLI use when the matching env var is unset or blank.
+# ingest_env_defaults() below falls back to libs/runway_defaults.py (QDRANT_URL_DEFAULT,
+# EMBEDDING_MODEL_DEFAULT) when the matching env var is unset or blank.
 
 
 def parse_csv_set(value: Optional[str]) -> Optional[set]:

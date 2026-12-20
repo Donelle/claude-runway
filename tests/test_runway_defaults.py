@@ -3,7 +3,7 @@ Tests for libs/runway_defaults.py: each shared default is written once.
 
 Three things are held here:
   - a GUARD: a moved literal does not reappear in another source file, so a
-    copy cannot silently disagree with the shared one (issue #194);
+    copy cannot silently disagree with the shared one;
   - a DRIFT check: what `build_mcp_servers` writes into a generated .mcp.json
     equals the shared defaults, since a stale copy there changes what a
     user's servers do, not only this repository's tools;
@@ -11,8 +11,10 @@ Three things are held here:
     holds only while `runway_defaults` stays stdlib-only.
 """
 
+import ast
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -26,26 +28,17 @@ from setup_project_lib import build_mcp_servers  # noqa: E402
 
 SCANNED_DIRS = ("libs", "tools", "mcpservers", "hooks", "harness")
 
-# Places that may spell a default out because they are documentation, not code:
-# a usage example or an example config inside a docstring. Keyed by file so a
-# new, real copy anywhere else still fails.
-ALLOWED_FILES = {
-    "libs/runway_defaults.py",
-    "mcpservers/compress_mcp_server.py",  # docstring and example config
-    "mcpservers/codebase_indexer_mcp_server.py",  # docstring example config
-    "tools/ingest_to_qdrant.py",  # usage example in the module docstring
-}
-
-# Each literal that moved into runway_defaults, as a substring a stray copy
-# would contain. The memory-bank collection is matched by its two code forms
-# only, because `"memory-bank"` is also the server's key and a label.
+# Each literal that moved into runway_defaults, as a pattern a stray copy would
+# match. The memory-bank collection is matched by its code forms only (a
+# fallback, an env default, a comparison), because "memory-bank" is also the
+# server's key, a source value and a label.
 MOVED_LITERALS = {
-    "LM Studio URL": "localhost:1234",
-    "Qdrant URL": "localhost:6333",
-    "embedding model": "all-MiniLM-L6-v2",
-    "memory-bank collection (fallback)": 'or "memory-bank"',
-    "memory-bank collection (comparison)": 'value == "memory-bank"',
-    "memory-bank collection (env default)": 'MEMORY_BANK_COLLECTION", "memory-bank"',
+    "LM Studio URL": re.compile(r"localhost:1234"),
+    "Qdrant URL": re.compile(r"localhost:6333"),
+    "embedding model": re.compile(r"all-MiniLM-L6-v2"),
+    "memory-bank collection (fallback)": re.compile(r"""\b(?:or|else)\s+["']memory-bank["']"""),
+    "memory-bank collection (comparison)": re.compile(r"""\bvalue\s*==\s*["']memory-bank["']"""),
+    "memory-bank collection (env default)": re.compile(r"""MEMORY_BANK_COLLECTION["']\s*,\s*["']memory-bank["']"""),
 }
 
 
@@ -55,23 +48,35 @@ def _source_files():
             yield path
 
 
+def _code_without_module_docstring(path):
+    """The file's text minus its module docstring's lines, which is where usage examples and example configs live."""
+    text = path.read_text(encoding="utf-8")
+    body = ast.parse(text).body
+    first = body[0] if body else None
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+        lines = text.split("\n")
+        del lines[first.lineno - 1 : first.end_lineno]
+        return "\n".join(lines)
+    return text
+
+
 class NoCopyOfAMovedDefault(unittest.TestCase):
     def test_each_moved_literal_is_written_only_in_runway_defaults(self):
         offenders = []
         for path in _source_files():
             rel = path.relative_to(REPO_ROOT).as_posix()
-            if rel in ALLOWED_FILES:
+            if rel == "libs/runway_defaults.py":
                 continue
-            text = path.read_text(encoding="utf-8")
-            for label, literal in MOVED_LITERALS.items():
-                if literal in text:
-                    offenders.append(f"{rel}: {label} ({literal})")
+            text = _code_without_module_docstring(path)
+            for label, pattern in MOVED_LITERALS.items():
+                if pattern.search(text):
+                    offenders.append(f"{rel}: {label}")
         self.assertEqual(offenders, [], "a default is retyped; import it from libs/runway_defaults.py instead")
 
     def test_the_module_still_holds_every_literal(self):
         text = (REPO_ROOT / "libs" / "runway_defaults.py").read_text(encoding="utf-8")
         for label in ("LM Studio URL", "Qdrant URL", "embedding model"):
-            self.assertIn(MOVED_LITERALS[label], text)
+            self.assertRegex(text, MOVED_LITERALS[label])
         self.assertEqual(runway_defaults.MEMORY_BANK_COLLECTION_DEFAULT, "memory-bank")
 
 
@@ -86,10 +91,15 @@ class GeneratedConfigMatchesTheDefaults(unittest.TestCase):
             home_dir=Path("/home/user"),
         )
 
-    def test_lmstudio_url(self):
-        self.assertEqual(
-            self.servers["local-compress"]["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"], runway_defaults.LMSTUDIO_URL_DEFAULT
-        )
+    def test_lmstudio_url_in_every_server_that_carries_one(self):
+        urls = {
+            name: s["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"]
+            for name, s in self.servers.items()
+            if "CLAUDE_RUNWAY_LMSTUDIO_URL" in s.get("env", {})
+        }
+        self.assertTrue(urls)
+        for name, url in urls.items():
+            self.assertEqual(url, runway_defaults.LMSTUDIO_URL_DEFAULT, name)
 
     def test_qdrant_url_in_every_server_that_carries_one(self):
         urls = {name: s["env"]["QDRANT_URL"] for name, s in self.servers.items() if "QDRANT_URL" in s.get("env", {})}
