@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT
+
 
 def default_collection_name(repo_path: Path) -> str:
     """
@@ -251,7 +253,7 @@ CODEBASE_REVIEWER_BLOCK: dict = {
         "REVIEWERS_FILE": "",
         "MAX_REVIEWERS": "3",
         "MAX_REVIEW_ROUNDS": "3",
-        "QDRANT_URL": "http://localhost:6333",
+        "QDRANT_URL": QDRANT_URL_DEFAULT,
         "QDRANT_API_KEY": "",
     },
 }
@@ -264,12 +266,12 @@ def build_mcp_servers(
     venv_python: Path,
     tools_repo_dir: Path,
     home_dir: Path,
-    qdrant_url: str = "http://localhost:6333",
+    qdrant_url: str = QDRANT_URL_DEFAULT,
     qdrant_api_key: str = "",
     collection_description: str = "",
     include_extensions: str = "",
     exclude_dirs: str = "",
-    lmstudio_url: str = "http://localhost:1234/v1",
+    lmstudio_url: str = LMSTUDIO_URL_DEFAULT,
     lmstudio_model: str = "",
     track_savings: bool = False,
     savings_db: str = "",
@@ -335,16 +337,15 @@ def build_mcp_servers(
     would otherwise build a collection name with a leading stray hyphen
     (`-<sanitized-project>`).
 
-    `memory_bank_collection`, if blank, defaults to the template's own
-    literal `"memory-bank"` -- the ONE collection every project's
+    `memory_bank_collection`, if blank, defaults to
+    `runway_defaults.MEMORY_BANK_COLLECTION_DEFAULT` (`"memory-bank"`) -- the ONE collection every project's
     memory-bank server shares, deliberately NOT derived from
     `collection_name` the same way `COLLECTION_NAME` is: every project on a
     machine needs to agree on this exact string for their memories to
     actually be shared/found across projects, so treating it as per-project
     the way `collection_name` is would defeat the whole point. Never left
     blank in the generated env block for the same reason `compact_collection`
-    isn't (see that paragraph above) -- `os.environ.get("MEMORY_BANK_COLLECTION",
-    "memory-bank")`'s own fallback only fires when the key is genuinely
+    isn't (see that paragraph above) -- the server's own `MEMORY_BANK_COLLECTION_DEFAULT` fallback only fires when the key is genuinely
     ABSENT, not present-but-empty. Written into the `memory-bank` block only:
     the `codebase-indexer` block once carried a copy purely to refuse
     indexing code into it, but the indexer now refuses every existing
@@ -458,7 +459,7 @@ def build_mcp_servers(
     if compact_embedding_model:
         compact["env"]["COMPACT_EMBEDDING_MODEL"] = compact_embedding_model
 
-    resolved_memory_bank_collection = memory_bank_collection or "memory-bank"
+    resolved_memory_bank_collection = memory_bank_collection or MEMORY_BANK_COLLECTION_DEFAULT
     resolved_memory_bank_id = memory_bank_id or collection_name
 
     indexer = servers["codebase-indexer"]
@@ -1920,12 +1921,12 @@ def run_setup(
     collection_name: Optional[str] = None,
     venv_python: Optional[Path] = None,
     windows: bool = False,
-    qdrant_url: str = "http://localhost:6333",
+    qdrant_url: str = QDRANT_URL_DEFAULT,
     qdrant_api_key: str = "",
     collection_description: str = "",
     include_extensions: str = "",
     exclude_dirs: str = "",
-    lmstudio_url: str = "http://localhost:1234/v1",
+    lmstudio_url: str = LMSTUDIO_URL_DEFAULT,
     lmstudio_model: str = "",
     track_savings: bool = False,
     savings_db: str = "",
@@ -2022,7 +2023,7 @@ def run_setup(
     # Same fallback build_mcp_servers applies internally -- computed here too
     # so the collision check below (and any other caller) can compare against
     # the SAME resolved value rather than re-deriving/guessing it.
-    resolved_memory_bank_collection = memory_bank_collection or "memory-bank"
+    resolved_memory_bank_collection = memory_bank_collection or MEMORY_BANK_COLLECTION_DEFAULT
     resolved_memory_bank_id = memory_bank_id or resolved_collection_name
 
     mcp_template = load_json(templates_dir / "mcp.json.template")

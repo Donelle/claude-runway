@@ -26,12 +26,13 @@ import os
 from typing import Optional
 
 from openai_lib import OpenAIClient, build_openai_client, is_bounded_timeout
+from runway_defaults import LMSTUDIO_URL
 
 # The client type callers annotate with; the translation of the SDK's timeout
 # into the library's CompletionTimeout is libs/openai_lib.py's.
 LMStudioClient = OpenAIClient
 
-DEFAULT_BASE_URL = os.environ.get("CLAUDE_RUNWAY_LMSTUDIO_URL", "http://localhost:1234/v1")
+DEFAULT_BASE_URL = LMSTUDIO_URL
 
 # Per-request budget for every LM Studio completion call, in seconds. A
 # non-streaming completion only returns once generation finishes, so this is

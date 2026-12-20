@@ -11,7 +11,7 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 | `qdrant_connector` | Async Qdrant client wrapper: point format, collection creation, find and store | none | `codebase-indexer` server, `tools/ingest_to_qdrant.py`, `qdrant_batch_store` |
 | `qdrant_batch_store` | Batched embed and upsert, and the `metadata.file_path` index | `qdrant_connector`, `qdrant_retry` | `codebase-indexer` server, `tools/ingest_to_qdrant.py`, `qdrant_index_prep` |
 | `qdrant_embeddings` | The FastEmbed embedding provider and vector names | `qdrant_ingest_lib` | `codebase-indexer` server, `compact` server, `memory-bank` server, `tools/ingest_to_qdrant.py` |
-| `qdrant_ingest_lib` | File selection and chunking, and the ingestion settings | none | `codebase-indexer` server, `compact` server, `memory-bank` server, `tools/ingest_to_qdrant.py`, `qdrant_embeddings`, `sync_manifest_lib`, `upgrade_lib` |
+| `qdrant_ingest_lib` | File selection and chunking, and the ingestion settings | `runway_defaults` | `codebase-indexer` server, `compact` server, `memory-bank` server, `tools/ingest_to_qdrant.py`, `qdrant_embeddings`, `sync_manifest_lib`, `upgrade_lib` |
 | `qdrant_index_prep` | Prepares a collection before a full index | `memory_bank_lib`, `qdrant_batch_store`, `qdrant_model_check`, `qdrant_retry` | `codebase-indexer` server, `tools/ingest_to_qdrant.py` |
 | `sync_manifest_lib` | Reads, writes and locks the sync manifest | `qdrant_ingest_lib` | `codebase-indexer` server, `tools/ingest_to_qdrant.py` |
 | `qdrant_code_index_marker` | Marks the collections the indexer owns and refuses the others | `memory_bank_lib`, `qdrant_compact_marker`, `qdrant_retry` | `codebase-indexer` server, `tools/ingest_to_qdrant.py` |
@@ -26,7 +26,7 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 | Library | What it does | Imports | Imported by |
 |---|---|---|---|
 | `local_compress_lib` | Chunking and summarizing through the local model | `credential_redaction_lib`, `lmstudio_client`, `openai_lib` | `compact` server, `local-compress` server, `hooks/compress_output.py`, `hooks/redirect_webfetch_to_fetch_url.py` |
-| `lmstudio_client` | LM Studio's URL, request timeout and client | `openai_lib` | `codebase-reviewer` server, `compact` server\*, `local-compress` server, `hooks/compress_output.py`, `local_compress_lib` |
+| `lmstudio_client` | LM Studio's URL, request timeout and client | `openai_lib`, `runway_defaults` | `codebase-reviewer` server, `compact` server\*, `local-compress` server, `hooks/compress_output.py`, `local_compress_lib` |
 | `openai_lib` | Calls to an OpenAI-compatible endpoint | none | `classifier_reviewer_lib`, `lmstudio_client`, `local_compress_lib`, `reasoning_reviewer_lib`, `reviewer_native_tools_lib`, `verifier_reviewer_lib` |
 | `lmstudio_model_loader_lib` | Loads and unloads LM Studio models | none | `codebase-reviewer` server, `classifier_reviewer_lib`, `doctor_lib`, `reasoning_reviewer_lib`, `reviewer_orchestrator_lib`, `reviewer_scheduler_lib`, `verifier_reviewer_lib` |
 | `credential_redaction_lib` | Finds and redacts credential-shaped text | none | `classifier_reviewer_lib`, `local_compress_lib`, `reasoning_reviewer_lib`, `verifier_reviewer_lib` |
@@ -85,9 +85,9 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 
 | Library | What it does | Imports | Imported by |
 |---|---|---|---|
-| `setup_project_lib` | Writes a project's `.mcp.json`, `settings.json` and `CLAUDE.md` | none | `tools/setup_project.py`, `doctor_lib`, `upgrade_lib` |
-| `upgrade_lib` | Migrates an already configured project | `qdrant_ingest_lib`, `setup_project_lib` | `tools/setup_project.py` |
+| `setup_project_lib` | Writes a project's `.mcp.json`, `settings.json` and `CLAUDE.md` | `runway_defaults` | `tools/setup_project.py`, `doctor_lib`, `upgrade_lib` |
+| `upgrade_lib` | Migrates an already configured project | `qdrant_ingest_lib`, `runway_defaults`, `setup_project_lib` | `tools/setup_project.py` |
 | `doctor_lib` | Checks a project's configuration | `codebase_reviewer_config_lib`, `lmstudio_model_loader_lib`, `runway_defaults`, `setup_project_lib` | `tools/doctor.py` |
 | `version_lib` | The version the CLIs report | none | `tools/doctor.py`, `tools/ingest_to_qdrant.py`, `tools/setup_project.py` |
 | `mcp_tool_introspect` | Counts a server's tools and schema size | none | `codebase-indexer` server, `memory-bank` server, `tools/report_tool_counts.py` |
-| `runway_defaults` | The default LM Studio URL | none | `doctor_lib`, `harness/` |
+| `runway_defaults` | The LM Studio and Qdrant URLs, embedding model and memory-bank collection defaults, written once | none | `doctor_lib`, `lmstudio_client`, `qdrant_ingest_lib`, `setup_project_lib`, `upgrade_lib`, the compact and memory-bank servers, `tools/`, `harness/` |

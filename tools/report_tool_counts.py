@@ -61,6 +61,7 @@ sys.path.insert(0, LIBS_DIR)
 sys.path.insert(0, MCPSERVERS_DIR)
 
 from mcp_tool_introspect import describe_tools, tool_count  # noqa: E402
+from runway_defaults import EMBEDDING_MODEL_DEFAULT, QDRANT_URL_DEFAULT  # noqa: E402
 
 
 def _report_repo_server(module_name: str) -> tuple:
@@ -77,9 +78,9 @@ def _report_repo_server(module_name: str) -> tuple:
     already sets for the identical reason, so this mirrors an already-
     established pattern rather than inventing a new one.
     """
-    os.environ.setdefault("QDRANT_URL", "http://localhost:6333")
+    os.environ.setdefault("QDRANT_URL", QDRANT_URL_DEFAULT)
     os.environ.setdefault("COLLECTION_NAME", "report-tool-counts-placeholder")
-    os.environ.setdefault("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+    os.environ.setdefault("EMBEDDING_MODEL", EMBEDDING_MODEL_DEFAULT)
 
     module = __import__(module_name)
     mcp = module.mcp

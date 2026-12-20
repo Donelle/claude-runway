@@ -51,6 +51,7 @@ from qdrant_ingest_lib import ensure_persistent_fastembed_cache
 from qdrant_retry import call_with_retry
 from qdrant_model_check import check_embedding_model_mismatch
 from qdrant_credentials import resolve_qdrant_credentials
+from runway_defaults import EMBEDDING_MODEL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT
 from mcp_tool_introspect import tool_count
 from session_id_lib import SessionIdStrategy, session_id as _resolve_session_id
 import memory_bank_lib as mb
@@ -62,14 +63,14 @@ ensure_persistent_fastembed_cache()
 
 # Same env var names the qdrant/codebase-indexer servers already read, so a
 # single project .mcp.json keeps every Qdrant-talking server aligned.
-DEFAULT_QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
+DEFAULT_QDRANT_URL = os.environ.get("QDRANT_URL", QDRANT_URL_DEFAULT)
 DEFAULT_QDRANT_API_KEY = os.environ.get("QDRANT_API_KEY")
-DEFAULT_EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
+DEFAULT_EMBEDDING_MODEL = os.environ.get("EMBEDDING_MODEL", EMBEDDING_MODEL_DEFAULT)
 
 # The ONE shared collection every project's memory-bank tools write into --
 # deliberately NOT derived from this project's own MEMORY_BANK_ID below (see
 # libs/memory_bank_lib.py's docstring).
-DEFAULT_MEMORY_BANK_COLLECTION = os.environ.get("MEMORY_BANK_COLLECTION", "memory-bank")
+DEFAULT_MEMORY_BANK_COLLECTION = os.environ.get("MEMORY_BANK_COLLECTION", MEMORY_BANK_COLLECTION_DEFAULT)
 
 # A plain identifier for THIS project -- doesn't have to match any real
 # Qdrant collection name, used purely to resolve this project's `repo` tag

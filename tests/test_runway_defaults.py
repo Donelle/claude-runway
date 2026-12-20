@@ -1,0 +1,138 @@
+"""
+Tests for libs/runway_defaults.py: each shared default is written once.
+
+Three things are held here:
+  - a GUARD: a moved literal does not reappear in another source file, so a
+    copy cannot silently disagree with the shared one;
+  - a DRIFT check: what `build_mcp_servers` writes into a generated .mcp.json
+    equals the shared defaults, since a stale copy there changes what a
+    user's servers do, not only this repository's tools;
+  - ISOLATION: `doctor_lib` still does not load the compression stack, which
+    holds only while `runway_defaults` stays stdlib-only.
+"""
+
+import ast
+import json
+import os
+import re
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, str(REPO_ROOT / "libs"))
+
+import runway_defaults  # noqa: E402
+from setup_project_lib import build_mcp_servers  # noqa: E402
+
+SCANNED_DIRS = ("libs", "tools", "mcpservers", "hooks", "harness")
+
+# Each literal that moved into runway_defaults, as a pattern a stray copy would
+# match. The memory-bank collection is matched by its code forms only (a
+# fallback, an env default, a comparison), because "memory-bank" is also the
+# server's key, a source value and a label.
+MOVED_LITERALS = {
+    "LM Studio URL": re.compile(r"localhost:1234"),
+    "Qdrant URL": re.compile(r"localhost:6333"),
+    "embedding model": re.compile(r"all-MiniLM-L6-v2"),
+    "memory-bank collection (fallback)": re.compile(r"""\b(?:or|else)\s+["']memory-bank["']"""),
+    "memory-bank collection (comparison)": re.compile(r"""\bvalue\s*==\s*["']memory-bank["']"""),
+    "memory-bank collection (env default)": re.compile(r"""MEMORY_BANK_COLLECTION["']\s*,\s*["']memory-bank["']"""),
+}
+
+
+def _source_files():
+    for name in SCANNED_DIRS:
+        for path in sorted((REPO_ROOT / name).rglob("*.py")):
+            yield path
+
+
+def _code_without_module_docstring(path):
+    """The file's text minus its module docstring's lines, which is where usage examples and example configs live."""
+    text = path.read_text(encoding="utf-8")
+    body = ast.parse(text).body
+    first = body[0] if body else None
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant) and isinstance(first.value.value, str):
+        lines = text.split("\n")
+        del lines[first.lineno - 1 : first.end_lineno]
+        return "\n".join(lines)
+    return text
+
+
+class NoCopyOfAMovedDefault(unittest.TestCase):
+    def test_each_moved_literal_is_written_only_in_runway_defaults(self):
+        offenders = []
+        for path in _source_files():
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel == "libs/runway_defaults.py":
+                continue
+            text = _code_without_module_docstring(path)
+            for label, pattern in MOVED_LITERALS.items():
+                if pattern.search(text):
+                    offenders.append(f"{rel}: {label}")
+        self.assertEqual(offenders, [], "a default is retyped; import it from libs/runway_defaults.py instead")
+
+    def test_the_module_still_holds_every_literal(self):
+        text = (REPO_ROOT / "libs" / "runway_defaults.py").read_text(encoding="utf-8")
+        for label in ("LM Studio URL", "Qdrant URL", "embedding model"):
+            self.assertRegex(text, MOVED_LITERALS[label])
+        self.assertEqual(runway_defaults.MEMORY_BANK_COLLECTION_DEFAULT, "memory-bank")
+
+
+class GeneratedConfigMatchesTheDefaults(unittest.TestCase):
+    def setUp(self):
+        template = json.loads((REPO_ROOT / "templates" / "mcp.json.template").read_text(encoding="utf-8"))
+        self.servers = build_mcp_servers(
+            template,
+            collection_name="my-project",
+            venv_python=Path("/v/bin/python"),
+            tools_repo_dir=Path("/t"),
+            home_dir=Path("/home/user"),
+        )
+
+    def test_lmstudio_url_in_every_server_that_carries_one(self):
+        urls = {
+            name: s["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"]
+            for name, s in self.servers.items()
+            if "CLAUDE_RUNWAY_LMSTUDIO_URL" in s.get("env", {})
+        }
+        self.assertTrue(urls)
+        for name, url in urls.items():
+            self.assertEqual(url, runway_defaults.LMSTUDIO_URL_DEFAULT, name)
+
+    def test_qdrant_url_in_every_server_that_carries_one(self):
+        urls = {name: s["env"]["QDRANT_URL"] for name, s in self.servers.items() if "QDRANT_URL" in s.get("env", {})}
+        self.assertTrue(urls)
+        for name, url in urls.items():
+            self.assertEqual(url, runway_defaults.QDRANT_URL_DEFAULT, name)
+
+    def test_embedding_model_in_every_server_that_carries_one(self):
+        models = {
+            name: s["env"]["EMBEDDING_MODEL"] for name, s in self.servers.items() if "EMBEDDING_MODEL" in s.get("env", {})
+        }
+        self.assertTrue(models)
+        for name, model in models.items():
+            self.assertEqual(model, runway_defaults.EMBEDDING_MODEL_DEFAULT, name)
+
+    def test_memory_bank_collection(self):
+        self.assertEqual(
+            self.servers["memory-bank"]["env"]["MEMORY_BANK_COLLECTION"], runway_defaults.MEMORY_BANK_COLLECTION_DEFAULT
+        )
+
+
+class DoctorStaysLight(unittest.TestCase):
+    def test_importing_doctor_lib_does_not_load_the_compression_stack(self):
+        # A fresh interpreter: this process has already imported plenty.
+        code = (
+            "import sys; sys.path.insert(0, sys.argv[1]);"
+            "import doctor_lib;"
+            "bad = [m for m in ('local_compress_lib', 'savings_ledger') if m in sys.modules];"
+            "sys.exit(1 if bad else 0)"
+        )
+        result = subprocess.run([sys.executable, "-I", "-c", code, str(REPO_ROOT / "libs")], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -105,6 +105,7 @@ from setup_project_lib import (  # noqa: E402
     run_setup,
     venv_python_path,
 )
+from runway_defaults import LMSTUDIO_URL_DEFAULT, QDRANT_URL_DEFAULT  # noqa: E402
 from upgrade_lib import is_project_configured, run_upgrade  # noqa: E402
 from version_lib import get_version, version_string  # noqa: E402
 
@@ -249,9 +250,6 @@ _QDRANT_MCP_JSON_COMMIT_CAUTION = (
 )
 
 
-_DEFAULT_LMSTUDIO_URL = "http://localhost:1234/v1"
-
-
 def _hook_env_reminders(args: argparse.Namespace) -> list:
     """
     --track-savings/--lmstudio-model/--lmstudio-url/--savings-db only reach
@@ -278,7 +276,7 @@ def _hook_env_reminders(args: argparse.Namespace) -> list:
     # where the override is still written). See _metrics_db_reminder.
     if args.lmstudio_model:
         reminders.append(f"CLAUDE_RUNWAY_LMSTUDIO_MODEL={args.lmstudio_model}")
-    if args.lmstudio_url != _DEFAULT_LMSTUDIO_URL:
+    if args.lmstudio_url != LMSTUDIO_URL_DEFAULT:
         reminders.append(f"CLAUDE_RUNWAY_LMSTUDIO_URL={args.lmstudio_url}")
     return reminders
 
@@ -1110,7 +1108,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Qdrant collection name; defaults to a slug derived from the target repo's directory name",
     )
-    init.add_argument("--qdrant-url", default="http://localhost:6333")
+    init.add_argument("--qdrant-url", default=QDRANT_URL_DEFAULT)
     init.add_argument(
         "--qdrant-api-key",
         default="",
@@ -1142,7 +1140,7 @@ def parse_args() -> argparse.Namespace:
     init.add_argument("--collection-description", default="", help="Short one-line hint for cb_indexer_list_collections")
     init.add_argument("--include-extensions", default="", help="e.g. '.py,.md' -- blank uses the built-in defaults")
     init.add_argument("--exclude-dirs", default="", help="e.g. 'fixtures,generated' -- added to the built-in excludes")
-    init.add_argument("--lmstudio-url", default="http://localhost:1234/v1")
+    init.add_argument("--lmstudio-url", default=LMSTUDIO_URL_DEFAULT)
     init.add_argument(
         "--lmstudio-model",
         default="",

@@ -54,7 +54,7 @@ from typing import Mapping, Optional
 
 from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, load_reviewers_file, read_settings, tool_support_problems
 from lmstudio_model_loader_lib import ModelLoader
-from runway_defaults import LMSTUDIO_URL
+from runway_defaults import LMSTUDIO_URL, LMSTUDIO_URL_DEFAULT
 from setup_project_lib import (
     LEGACY_COMPRESS_HOOK_SCRIPT,
     MalformedConfigError,
@@ -63,7 +63,7 @@ from setup_project_lib import (
     read_config_object,
 )
 
-DEFAULT_LMSTUDIO_URL = "http://localhost:1234/v1"
+DEFAULT_LMSTUDIO_URL = LMSTUDIO_URL_DEFAULT
 _AUTO_DETECT_MODEL = "(auto-detect -- no model pinned)"
 
 # Every CLAUDE_RUNWAY_* var docs/environment-variables.md's table marks "both" -- i.e.

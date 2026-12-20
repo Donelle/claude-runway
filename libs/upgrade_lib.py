@@ -46,6 +46,7 @@ from typing import Callable, Optional
 # Flat import, matching every other libs/*.py module's own convention (see
 # setup_project_lib.py's module docstring for why: libs/ is added to
 # sys.path directly by callers, not treated as a real Python package).
+from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT
 from qdrant_ingest_lib import MANIFEST_FILENAME, is_old_format_manifest
 from setup_project_lib import (
     CLAUDE_MD_FILENAME,
@@ -208,7 +209,7 @@ def _apply_memory_bank_server_missing(
     indexer dropped its copy still has one, and with no memory-bank block it
     is the only record of a custom name; see
     `codebase-indexer-memory-bank-collection-dropped`, which waits for this),
-    falling back to the template's own `"memory-bank"` default when it is
+    falling back to `runway_defaults.MEMORY_BANK_COLLECTION_DEFAULT` when it is
     missing, as it is on every newer install. `MEMORY_BANK_ID` defaults to the
     project's own `COLLECTION_NAME` -- the issue's own specified default,
     matching what a fresh `init` run does when `--memory-bank-id` isn't
@@ -234,10 +235,10 @@ def _apply_memory_bank_server_missing(
     qdrant_env = _compact_server_env(mcp_json)
     indexer_env = servers.get("codebase-indexer", {}).get("env", {})
 
-    qdrant_url = qdrant_env.get("QDRANT_URL") or "http://localhost:6333"
+    qdrant_url = qdrant_env.get("QDRANT_URL") or QDRANT_URL_DEFAULT
     qdrant_api_key = qdrant_env.get("QDRANT_API_KEY") or ""
     collection_name = qdrant_env.get("COLLECTION_NAME") or indexer_env.get("COLLECTION_NAME") or "project"
-    memory_bank_collection = indexer_env.get("MEMORY_BANK_COLLECTION") or "memory-bank"
+    memory_bank_collection = indexer_env.get("MEMORY_BANK_COLLECTION") or MEMORY_BANK_COLLECTION_DEFAULT
 
     template = load_json(Path(ctx.tools_repo_dir) / "templates" / "mcp.json.template")
     generated = build_mcp_servers(
@@ -291,7 +292,7 @@ def _indexer_memory_bank_copy_droppable(mcp_json: dict) -> bool:
     if not isinstance(env, dict) or _INDEXER_MEMORY_BANK_KEY not in env:
         return False
     value = env.get(_INDEXER_MEMORY_BANK_KEY)
-    if not value or value == "memory-bank":
+    if not value or value == MEMORY_BANK_COLLECTION_DEFAULT:
         return True
     memory_bank = servers.get("memory-bank")
     memory_bank_env = memory_bank.get("env") if isinstance(memory_bank, dict) else None
@@ -648,7 +649,7 @@ def _apply_qdrant_server_replaced(
     # for in the other Qdrant-using blocks, so an authenticated install whose
     # key lives only in local-compress (or the indexer) keeps it instead of
     # having the moved compact tools write an empty one.
-    qdrant_url = _first_qdrant_env_str(servers, "QDRANT_URL", old_key) or "http://localhost:6333"
+    qdrant_url = _first_qdrant_env_str(servers, "QDRANT_URL", old_key) or QDRANT_URL_DEFAULT
     qdrant_api_key = _first_qdrant_env_str(servers, "QDRANT_API_KEY", old_key)
 
     collection_name = _env_str(old_env, "COLLECTION_NAME") or _env_str(indexer_env, "COLLECTION_NAME") or "project"
@@ -664,7 +665,7 @@ def _apply_qdrant_server_replaced(
         home_dir=Path.home(),
         qdrant_url=qdrant_url,
         qdrant_api_key=qdrant_api_key,
-        lmstudio_url=_env_str(compress_env, "CLAUDE_RUNWAY_LMSTUDIO_URL") or "http://localhost:1234/v1",
+        lmstudio_url=_env_str(compress_env, "CLAUDE_RUNWAY_LMSTUDIO_URL") or LMSTUDIO_URL_DEFAULT,
         lmstudio_model=_env_str(compress_env, "CLAUDE_RUNWAY_LMSTUDIO_MODEL"),
         compact_collection=_env_str(compress_env, "COMPACT_COLLECTION"),
         embedding_model=embedding_model,
@@ -2477,7 +2478,7 @@ def _add_codebase_reviewer_block(mcp_json: dict, ctx: MigrationContext) -> dict:
         venv_python=ctx.venv_python,
         tools_repo_dir=ctx.tools_repo_dir,
         home_dir=Path.home(),
-        qdrant_url=_env_str(qdrant_env, "QDRANT_URL").strip() or "http://localhost:6333",
+        qdrant_url=_env_str(qdrant_env, "QDRANT_URL").strip() or QDRANT_URL_DEFAULT,
         qdrant_api_key=_env_str(qdrant_env, "QDRANT_API_KEY"),
         codebase_reviewer=True,
     )
