@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from runway_defaults import LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, MEMORY_BANK_COLLECTION_DEFAULT, MEMORY_BANK_FOLLOW_REPOS_ENV, QDRANT_URL_DEFAULT, SETTINGS_JSON_FILENAME, TRACK_SAVINGS_ENV
+from runway_defaults import LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, MCP_SERVERS_KEY, MEMORY_BANK_COLLECTION_DEFAULT, MEMORY_BANK_FOLLOW_REPOS_ENV, QDRANT_URL_DEFAULT, SETTINGS_JSON_FILENAME, TRACK_SAVINGS_ENV
 
 
 def default_collection_name(repo_path: Path) -> str:
@@ -139,7 +139,7 @@ def load_existing_mcp_json(path: Path) -> dict:
     if not path.exists():
         return {}
     data = read_config_object(path)
-    servers = check_object_member(path, data, "mcpServers")
+    servers = check_object_member(path, data, MCP_SERVERS_KEY)
     # The migrations and the merge read each server block's `env` through
     # chained `.get()`s, so a server entry (or its `env`) that is not an object
     # crashes them just like a non-object `mcpServers` does.
@@ -433,7 +433,7 @@ def build_mcp_servers(
     config > template default) is `run_setup`'s job, see
     `resolve_embedding_model`.
     """
-    servers = copy.deepcopy(template["mcpServers"])
+    servers = copy.deepcopy(template[MCP_SERVERS_KEY])
     venv_python_str = venv_python.as_posix()
     # Deliberately NOT .resolve()'d here: callers (run_setup/the CLI) are
     # responsible for passing an already-absolute tools_repo_dir. Calling
@@ -582,7 +582,7 @@ def existing_embedding_model(existing_mcp: dict) -> str:
     if none is set. Tolerant
     of missing/odd-shaped blocks -- a hand-edited file may lack any of them.
     """
-    servers = existing_mcp.get("mcpServers") if isinstance(existing_mcp, dict) else None
+    servers = existing_mcp.get(MCP_SERVERS_KEY) if isinstance(existing_mcp, dict) else None
     if not isinstance(servers, dict):
         return ""
     for name in _EMBEDDING_MODEL_SERVERS:
@@ -618,7 +618,7 @@ def existing_memory_bank_model(existing_mcp: dict) -> str:
     block, or "" if there is no such block or it has no non-blank value.
     Tolerant of missing/odd-shaped blocks, like `existing_embedding_model`.
     """
-    servers = existing_mcp.get("mcpServers") if isinstance(existing_mcp, dict) else None
+    servers = existing_mcp.get(MCP_SERVERS_KEY) if isinstance(existing_mcp, dict) else None
     block = servers.get("memory-bank") if isinstance(servers, dict) else None
     env = block.get("env") if isinstance(block, dict) else None
     value = env.get("EMBEDDING_MODEL") if isinstance(env, dict) else None
@@ -647,7 +647,7 @@ def existing_memory_bank_follow(existing_mcp: dict) -> str:
     or no non-blank value. Tolerant of missing/odd-shaped blocks, like
     `existing_memory_bank_model`.
     """
-    servers = existing_mcp.get("mcpServers") if isinstance(existing_mcp, dict) else None
+    servers = existing_mcp.get(MCP_SERVERS_KEY) if isinstance(existing_mcp, dict) else None
     block = servers.get("memory-bank") if isinstance(servers, dict) else None
     env = block.get("env") if isinstance(block, dict) else None
     value = env.get(MEMORY_BANK_FOLLOW_REPOS_ENV) if isinstance(env, dict) else None
@@ -698,7 +698,7 @@ SAVINGS_TRACKER_SHELL_EXPORT_REMINDER = (
 
 
 def _mcp_server_block(mcp_json: dict, name: str) -> "Optional[dict]":
-    servers = mcp_json.get("mcpServers") if isinstance(mcp_json, dict) else None
+    servers = mcp_json.get(MCP_SERVERS_KEY) if isinstance(mcp_json, dict) else None
     block = servers.get(name) if isinstance(servers, dict) else None
     return block if isinstance(block, dict) else None
 
@@ -802,7 +802,7 @@ LEGACY_COMPACT_EMBEDDING_MODEL = "BAAI/bge-small-en"
 def _server_env(existing_mcp: dict, name: str) -> "Optional[dict]":
     """The `env` dict of the named server block in an existing `.mcp.json`, or
     None when the block or its env is missing or oddly shaped."""
-    servers = existing_mcp.get("mcpServers") if isinstance(existing_mcp, dict) else None
+    servers = existing_mcp.get(MCP_SERVERS_KEY) if isinstance(existing_mcp, dict) else None
     block = servers.get(name) if isinstance(servers, dict) else None
     env = block.get("env") if isinstance(block, dict) else None
     return env if isinstance(env, dict) else None
@@ -846,7 +846,7 @@ def resolve_compact_embedding_model(existing_mcp: dict, project_model: str) -> s
     compress_value = _non_blank(_server_env(existing_mcp, "local-compress"), "EMBEDDING_MODEL")
     if compress_value:
         return compress_value
-    servers = existing_mcp.get("mcpServers") if isinstance(existing_mcp, dict) else None
+    servers = existing_mcp.get(MCP_SERVERS_KEY) if isinstance(existing_mcp, dict) else None
     if compact_key or (isinstance(servers, dict) and isinstance(servers.get("local-compress"), dict)):
         return LEGACY_COMPACT_EMBEDDING_MODEL
     return project_model
@@ -856,7 +856,7 @@ def _compact_server_block_key(existing_mcp: dict) -> str:
     """The key of this project's compact server block: `compact`, else the one
     old compact-server block found by what it launches. "" when there is
     neither, or more than one old block (nothing to pick from safely)."""
-    servers = existing_mcp.get("mcpServers") if isinstance(existing_mcp, dict) else None
+    servers = existing_mcp.get(MCP_SERVERS_KEY) if isinstance(existing_mcp, dict) else None
     if not isinstance(servers, dict):
         return ""
     if isinstance(servers.get("compact"), dict):
@@ -1034,7 +1034,7 @@ def launcher_keys(mcp_json: dict, script_names: "tuple[str, ...]") -> "list[str]
     """Keys of every server block whose `command` or one of its `args` has a
     basename (split on `/` and `\\`, version pin dropped) in `script_names`, so
     the key the user chose does not matter."""
-    servers = mcp_json.get("mcpServers") if isinstance(mcp_json, dict) else None
+    servers = mcp_json.get(MCP_SERVERS_KEY) if isinstance(mcp_json, dict) else None
     if not isinstance(servers, dict):
         return []
     found = []
@@ -1067,7 +1067,7 @@ def old_compact_server_keys(mcp_json: dict) -> "list[str]":
     while next to a `compact` block it is a general-purpose Qdrant server of
     the user's own, which `init` and `upgrade` leave alone.
     """
-    servers = mcp_json.get("mcpServers") if isinstance(mcp_json, dict) else None
+    servers = mcp_json.get(MCP_SERVERS_KEY) if isinstance(mcp_json, dict) else None
     if not isinstance(servers, dict):
         return []
     found = set(launcher_keys(mcp_json, _OWN_OLD_COMPACT_SCRIPTS))
@@ -1094,7 +1094,7 @@ def merge_mcp_json(existing: dict, generated_servers: dict, *, owned_keys: tuple
     `--qdrant-only` actually results in `local-compress` being absent.
     """
     merged = copy.deepcopy(existing)
-    servers = merged.setdefault("mcpServers", {})
+    servers = merged.setdefault(MCP_SERVERS_KEY, {})
     for key in owned_keys:
         if key not in generated_servers:
             servers.pop(key, None)
@@ -2034,12 +2034,12 @@ def run_setup(
     # the explicit > existing > template rule.
     mcp_json_path = target_repo / MCP_JSON_FILENAME
     existing_mcp = load_existing_mcp_json(mcp_json_path)
-    template_embedding_model = mcp_template["mcpServers"]["codebase-indexer"]["env"]["EMBEDDING_MODEL"]
+    template_embedding_model = mcp_template[MCP_SERVERS_KEY]["codebase-indexer"]["env"]["EMBEDDING_MODEL"]
     previous_embedding_model = existing_embedding_model(existing_mcp)
     resolved_embedding_model = resolve_embedding_model(embedding_model, existing_mcp, template_embedding_model)
     # memory-bank's model is resolved from its own sources only
     # (explicit flag > its own existing block > template default).
-    template_memory_bank_model = mcp_template["mcpServers"]["memory-bank"]["env"]["EMBEDDING_MODEL"]
+    template_memory_bank_model = mcp_template[MCP_SERVERS_KEY]["memory-bank"]["env"]["EMBEDDING_MODEL"]
     previous_memory_bank_model = existing_memory_bank_model(existing_mcp)
     resolved_memory_bank_model = resolve_memory_bank_embedding_model(
         memory_bank_embedding_model, existing_mcp, template_memory_bank_model
@@ -2122,7 +2122,7 @@ def run_setup(
     if dropped_old_compact_keys:
         existing_mcp = copy.deepcopy(existing_mcp)
         for key in dropped_old_compact_keys:
-            existing_mcp["mcpServers"].pop(key, None)
+            existing_mcp[MCP_SERVERS_KEY].pop(key, None)
     final_mcp = merge_mcp_json(existing_mcp, generated_servers)
     if include_reviewer and existing_reviewer_env is not None:
         # Custom entries the user added to the kept block (an LM Studio URL,
@@ -2135,7 +2135,7 @@ def run_setup(
         final_reviewer = copy.deepcopy(generated_servers["codebase-reviewer"])
         for key, value in existing_reviewer_env.items():
             final_reviewer["env"].setdefault(key, value)
-        final_mcp["mcpServers"]["codebase-reviewer"] = final_reviewer
+        final_mcp[MCP_SERVERS_KEY]["codebase-reviewer"] = final_reviewer
     changes = [f"mcpServers ({', '.join(sorted(generated_servers))}) -> {mcp_json_path}"]
     if dropped_old_compact_keys:
         names = ", ".join(f"'{k}'" for k in dropped_old_compact_keys)
@@ -2270,7 +2270,7 @@ def run_setup(
 
     claude_md_plan: Optional[ClaudeMdPlan] = None
     if claude_md:
-        claude_md_plan = plan_claude_md_update(target_repo, templates_dir, final_mcp.get("mcpServers", {}))
+        claude_md_plan = plan_claude_md_update(target_repo, templates_dir, final_mcp.get(MCP_SERVERS_KEY, {}))
         if claude_md_plan.content is not None:
             changes.append(describe_claude_md_plan(claude_md_plan))
 

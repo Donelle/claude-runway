@@ -69,6 +69,7 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "l
 
 import change_set_lib as changesets  # noqa: E402
 from codebase_reviewer_config_lib import ROLES, ConfigError, read_settings, validate_reviewers  # noqa: E402
+from runway_defaults import MCP_SERVERS_KEY  # noqa: E402
 
 DEFAULT_IMAGE = "claude-runway-pi:dev"
 # What the container calls the host. Docker Desktop provides the name; on Linux `--add-host ...:host-gateway` does.
@@ -715,7 +716,7 @@ def mcp_file(lmstudio_url: str, mcp_timeout: Optional[int] = None, lmstudio_time
     }
     if mcp_timeout is not None:
         server["timeout"] = mcp_timeout
-    return {"mcpServers": {MCP_SERVER_NAME: server}}
+    return {MCP_SERVERS_KEY: {MCP_SERVER_NAME: server}}
 
 
 def display_url(url: str) -> str:

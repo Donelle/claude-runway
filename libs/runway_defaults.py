@@ -30,3 +30,7 @@ MEMORY_BANK_FOLLOW_REPOS_ENV = "MEMORY_BANK_FOLLOW_REPOS"
 # latter lives under `.claude/`).
 MCP_JSON_FILENAME = ".mcp.json"
 SETTINGS_JSON_FILENAME = "settings.json"
+
+# The top-level key of a `.mcp.json` that holds its servers. Setup and upgrade write it, doctor, the servers' docs and the
+# harness's Pi config read it.
+MCP_SERVERS_KEY = "mcpServers"

@@ -54,7 +54,7 @@ from typing import Mapping, Optional
 
 from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, load_reviewers_file, read_settings, tool_support_problems
 from lmstudio_model_loader_lib import ModelLoader
-from runway_defaults import LMSTUDIO_URL, LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, SETTINGS_JSON_FILENAME, TRACK_SAVINGS_ENV
+from runway_defaults import LMSTUDIO_URL, LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, MCP_SERVERS_KEY, SETTINGS_JSON_FILENAME, TRACK_SAVINGS_ENV
 from setup_project_lib import (
     LEGACY_COMPRESS_HOOK_SCRIPT,
     MalformedConfigError,
@@ -239,7 +239,7 @@ def load_server_env(mcp_json_path: Path, server_name: str) -> Optional[dict]:
     # The parse and the top-level/`mcpServers` shape checks are the shared
     # ones `init`/`upgrade` use too, with the same messages.
     data = read_config_object(mcp_json_path)
-    mcp_servers = check_object_member(mcp_json_path, data, "mcpServers")
+    mcp_servers = check_object_member(mcp_json_path, data, MCP_SERVERS_KEY)
 
     if server_name not in mcp_servers:
         return None  # valid config, simply no such server configured

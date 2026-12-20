@@ -105,7 +105,7 @@ from setup_project_lib import (  # noqa: E402
     run_setup,
     venv_python_path,
 )
-from runway_defaults import LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, QDRANT_URL_DEFAULT, SETTINGS_JSON_FILENAME  # noqa: E402
+from runway_defaults import LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, MCP_SERVERS_KEY, QDRANT_URL_DEFAULT, SETTINGS_JSON_FILENAME  # noqa: E402
 from upgrade_lib import is_project_configured, run_upgrade  # noqa: E402
 from version_lib import get_version, version_string  # noqa: E402
 
@@ -588,7 +588,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     # Quoted per-platform via _quote_command (see its docstring) so the
     # printed command is directly copy-pasteable even if target_repo (or
     # any option value) contains a space.
-    resolved_collection_name = result.mcp_json["mcpServers"]["codebase-indexer"]["env"]["COLLECTION_NAME"]
+    resolved_collection_name = result.mcp_json[MCP_SERVERS_KEY]["codebase-indexer"]["env"]["COLLECTION_NAME"]
     # A pip/pipx/uvx install (venv_python_override set, see above) puts
     # claude-runway-ingest on PATH -- no "python /path/to/script.py" needed,
     # and no local clone whose path this reminder could even print. The
