@@ -51,7 +51,12 @@ from qdrant_ingest_lib import ensure_persistent_fastembed_cache
 from qdrant_retry import call_with_retry
 from qdrant_model_check import check_embedding_model_mismatch
 from qdrant_credentials import resolve_qdrant_credentials
-from runway_defaults import EMBEDDING_MODEL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT
+from runway_defaults import (
+    EMBEDDING_MODEL_DEFAULT,
+    MEMORY_BANK_COLLECTION_DEFAULT,
+    MEMORY_BANK_FOLLOW_REPOS_ENV,
+    QDRANT_URL_DEFAULT,
+)
 from mcp_tool_introspect import tool_count
 from session_id_lib import SessionIdStrategy, session_id as _resolve_session_id
 import memory_bank_lib as mb
@@ -88,7 +93,7 @@ DEFAULT_MEMORY_BANK_ID = os.environ.get("MEMORY_BANK_ID")
 # starts, so a change to .mcp.json applies on the next session or reconnect.
 # Parsed per call (see _follow_config), not here, so a test or a reload sees
 # whatever this constant holds.
-DEFAULT_MEMORY_BANK_FOLLOW_REPOS = os.environ.get("MEMORY_BANK_FOLLOW_REPOS", "")
+DEFAULT_MEMORY_BANK_FOLLOW_REPOS = os.environ.get(MEMORY_BANK_FOLLOW_REPOS_ENV, "")
 
 # This server has no access to Claude Code's own session_id --
 # only hooks get one, via their stdin payload (see

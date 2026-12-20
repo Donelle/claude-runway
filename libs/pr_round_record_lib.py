@@ -113,7 +113,7 @@ KNOWN LIMITS (each also in docs/metrics.md)
   - The metric is Claude's cost only. Copilot's own cost has no field on a review and is not
     recorded.
 
-Standard library plus `metrics_lib`, `pr_round_cost_lib` and `transcript_context_lib` (only to
+Standard library plus `metrics_lib`, `pr_round_cost_lib`, `runway_defaults`, `savings_ledger` and `transcript_context_lib` (only to
 read the `cwd` field for the project-name fallback; the rounds are the reader's); the `gh`
 call is injectable so the tests need no network.
 """
@@ -129,6 +129,7 @@ import metrics_lib
 import pr_round_cost_lib
 import savings_ledger
 import transcript_context_lib
+from runway_defaults import UTC_TIMESTAMP_FORMAT
 
 METRIC_ID = "pr-review-rounds"
 EVENT_ROUND = "pr_round"
@@ -246,7 +247,7 @@ def _epoch_to_iso(ts) -> Optional[str]:
     if not isinstance(ts, (int, float)) or isinstance(ts, bool):
         return None
     try:
-        return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return datetime.fromtimestamp(ts, timezone.utc).strftime(UTC_TIMESTAMP_FORMAT)
     except (OverflowError, OSError, ValueError):
         return None
 

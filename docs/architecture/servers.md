@@ -22,7 +22,7 @@ Script: `mcpservers/codebase_indexer_mcp_server.py`.
 
 Environment: `QDRANT_URL`, `QDRANT_API_KEY`, `COLLECTION_NAME`, `COLLECTION_DESCRIPTION`, `EMBEDDING_MODEL`, `INDEX_INCLUDE_EXTENSIONS`, `INDEX_EXCLUDE_DIRS`, `CLAUDE_RUNWAY_CACHE_DB`, `FASTEMBED_CACHE_PATH`.
 
-Libraries: `mcp_tool_introspect`, `memory_bank_lib`, `qdrant_batch_store`, `qdrant_code_index_marker`, `qdrant_collection_hints`, `qdrant_compact_marker`, `qdrant_connector`, `qdrant_credentials`, `qdrant_embeddings`, `qdrant_index_prep`, `qdrant_ingest_lib`, `qdrant_model_check`, `qdrant_retry`, `sync_manifest_lib`.
+Libraries: `mcp_tool_introspect`, `memory_bank_lib`, `qdrant_batch_store`, `qdrant_code_index_marker`, `qdrant_collection_hints`, `qdrant_compact_marker`, `qdrant_connector`, `qdrant_credentials`, `qdrant_embeddings`, `qdrant_index_prep`, `qdrant_ingest_lib`, `qdrant_model_check`, `qdrant_retry`, `runway_defaults`, `sync_manifest_lib`.
 
 ## memory-bank
 
@@ -69,7 +69,7 @@ Script: `mcpservers/compress_mcp_server.py`. It does not use Qdrant.
 
 Environment: `CLAUDE_RUNWAY_LMSTUDIO_URL`, `CLAUDE_RUNWAY_LMSTUDIO_MODEL`, `CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS`, `CLAUDE_RUNWAY_TRACK_SAVINGS`.
 
-Libraries: `lmstudio_client`, `local_compress_lib`, `savings_envelope_lib`, `savings_ledger`.
+Libraries: `lmstudio_client`, `local_compress_lib`, `runway_defaults`, `savings_envelope_lib`, `savings_ledger`.
 
 ## analytics
 
@@ -99,4 +99,4 @@ Script: `mcpservers/codebase_reviewer_mcp_server.py`. Opt-in. See [Codebase revi
 
 Environment: `REVIEWERS_FILE`, `MAX_REVIEWERS`, `MAX_REVIEW_ROUNDS`, `REVIEW_ID`, `REVIEW_OUTPUT_DIR`, `CLAUDE_RUNWAY_LMSTUDIO_URL`, `CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS`, `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB`, `CLAUDE_RUNWAY_METRICS_DB`, `CLAUDE_RUNWAY_TRACK_SAVINGS`, `CLAUDE_RUNWAY_SAVINGS_DB`, `CLAUDE_RUNWAY_SESSION_MARKER_TTL_HOURS`. `QDRANT_URL` and `QDRANT_API_KEY` are read into the settings, and nothing connects to Qdrant with them.
 
-Libraries: `codebase_reviewer_config_lib`, `lmstudio_client`, `lmstudio_model_loader_lib`, `reasoning_reviewer_lib`, `reviewer_db_lib`, `reviewer_files_lib`, `reviewer_orchestrator_lib`, `reviewer_report_lib`, `reviewer_scheduler_lib`.
+Libraries: `codebase_reviewer_config_lib`, `lmstudio_client`, `lmstudio_model_loader_lib`, `reasoning_reviewer_lib`, `reviewer_db_lib`, `reviewer_files_lib`, `reviewer_orchestrator_lib`, `reviewer_report_lib`, `reviewer_scheduler_lib`, `runway_defaults`.

@@ -59,10 +59,11 @@ from typing import Optional
 import session_id_lib
 # Same convention: joins events to the transcript's model and turn.
 import transcript_attribution_lib
+from runway_defaults import TRACK_SAVINGS_ENV, UTC_TIMESTAMP_FORMAT
 
 
 def tracking_enabled() -> bool:
-    return os.environ.get("CLAUDE_RUNWAY_TRACK_SAVINGS", "").strip().lower() in ("1", "true", "yes")
+    return os.environ.get(TRACK_SAVINGS_ENV, "").strip().lower() in ("1", "true", "yes")
 
 
 def resolve_db_path() -> Path:
@@ -258,7 +259,7 @@ def record_event(session_id: str, tool: str, raw_chars: int, out_chars: int, cre
     transcript turn and model (libs/transcript_attribution_lib.py).
     """
     entry = {
-        "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "ts": time.strftime(UTC_TIMESTAMP_FORMAT, time.gmtime()),
         "tool": tool,
         "raw_chars": raw_chars,
         "out_chars": out_chars,
@@ -1216,7 +1217,7 @@ def finalize_session(session_id: str, project: str, delete_jsonl: bool = True, a
     if events is None:
         events = read_session_events(session_id)
     if ended_at is None:
-        ended_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        ended_at = time.strftime(UTC_TIMESTAMP_FORMAT, time.gmtime())
     conn = _connect()
     with conn:
         result = _write_session_rows(conn, session_id, project, events, actual_tokens, ended_at,
@@ -1428,9 +1429,9 @@ def finalize_owned_session(session_id: str, project: Optional[str] = None,
             result: dict = {}
             if events:
                 if stale_before is not None:
-                    ended_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(max(mtimes)))
+                    ended_at = time.strftime(UTC_TIMESTAMP_FORMAT, time.gmtime(max(mtimes)))
                 else:
-                    ended_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    ended_at = time.strftime(UTC_TIMESTAMP_FORMAT, time.gmtime())
                 result = _write_session_rows(
                     conn, sid, project or _orphan_project(events), events,
                     actual_tokens, ended_at, accumulate=True, attribution=attribution,

@@ -64,7 +64,7 @@ KNOWN LIMITS
     one reads as a transcript with nothing in it.
 
 Standard library plus `pr_round_record_lib`, `pr_round_cost_lib`, `transcript_context_lib`,
-`autowork_cost_lib` (only its projects-folder layout) and `metrics_lib`; the `gh` call is
+`autowork_cost_lib` (only its projects-folder layout), `metrics_lib` and `runway_defaults`; the `gh` call is
 injectable so the tests need no network.
 """
 
@@ -82,6 +82,7 @@ import metrics_lib
 import pr_round_cost_lib
 import pr_round_record_lib as P
 import transcript_context_lib
+from runway_defaults import UTC_TIMESTAMP_FORMAT
 
 # Where a PR number shows in a Bash command the reviews/comments fetches use.
 # At most 9 digits: a transcript is untrusted, and `int()` of a longer run of digits can raise.
@@ -204,7 +205,7 @@ class _MemoGh:
 
 
 def _iso(ts) -> str:
-    return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(ts, timezone.utc).strftime(UTC_TIMESTAMP_FORMAT)
 
 
 def _epoch(text) -> Optional[float]:

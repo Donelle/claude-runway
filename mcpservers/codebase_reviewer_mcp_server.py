@@ -86,8 +86,9 @@ from reviewer_files_lib import prepare_results_folder, read_findings_file, write
 from reviewer_orchestrator_lib import RulesPolicy, RunState, results_of, run_orchestrated, supply_findings
 from reviewer_report_lib import ReportError, report as reviewer_report
 from reviewer_scheduler_lib import describe_plan, plan_stages
+from runway_defaults import CODEBASE_REVIEWER_SERVER
 
-mcp = MCPServer("codebase-reviewer")
+mcp = MCPServer(CODEBASE_REVIEWER_SERVER)
 
 
 def lmstudio_base_url() -> str:

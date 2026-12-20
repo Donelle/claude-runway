@@ -105,7 +105,14 @@ from setup_project_lib import (  # noqa: E402
     run_setup,
     venv_python_path,
 )
-from runway_defaults import LMSTUDIO_URL_DEFAULT, QDRANT_URL_DEFAULT  # noqa: E402
+from runway_defaults import (
+    CODEBASE_INDEXER_SERVER,
+    LMSTUDIO_URL_DEFAULT,
+    MCP_JSON_FILENAME,
+    MCP_SERVERS_KEY,
+    QDRANT_URL_DEFAULT,
+    SETTINGS_JSON_FILENAME,
+)  # noqa: E402
 from upgrade_lib import is_project_configured, run_upgrade  # noqa: E402
 from version_lib import get_version, version_string  # noqa: E402
 
@@ -319,7 +326,7 @@ def _existing_mcp_json_or_empty(target_repo: Path) -> dict:
     A malformed file is not reported here: `run_setup` reads it again right
     after and raises `MalformedConfigError` with the message the user needs."""
     try:
-        return load_existing_mcp_json(target_repo / ".mcp.json")
+        return load_existing_mcp_json(target_repo / MCP_JSON_FILENAME)
     except MalformedConfigError:
         return {}
 
@@ -588,7 +595,7 @@ def cmd_init(args: argparse.Namespace) -> None:
     # Quoted per-platform via _quote_command (see its docstring) so the
     # printed command is directly copy-pasteable even if target_repo (or
     # any option value) contains a space.
-    resolved_collection_name = result.mcp_json["mcpServers"]["codebase-indexer"]["env"]["COLLECTION_NAME"]
+    resolved_collection_name = result.mcp_json[MCP_SERVERS_KEY][CODEBASE_INDEXER_SERVER]["env"]["COLLECTION_NAME"]
     # A pip/pipx/uvx install (venv_python_override set, see above) puts
     # claude-runway-ingest on PATH -- no "python /path/to/script.py" needed,
     # and no local clone whose path this reminder could even print. The
@@ -612,7 +619,7 @@ def cmd_init(args: argparse.Namespace) -> None:
         # passed (the resolved value from what was generated), not only when
         # custom, so the reminder never depends on the two defaults agreeing.
         "--embedding-model",
-        result.generated_mcp_servers["codebase-indexer"]["env"]["EMBEDDING_MODEL"],
+        result.generated_mcp_servers[CODEBASE_INDEXER_SERVER]["env"]["EMBEDDING_MODEL"],
     ]
     if args.include_extensions:
         index_argv += ["--include-ext", args.include_extensions]
@@ -687,12 +694,12 @@ def cmd_init(args: argparse.Namespace) -> None:
     # only ever ADDS/refreshes both files, where this ordering doesn't
     # matter either way, so it's left as mcp.json-then-settings.json there.
     if args.qdrant_only and result.settings_json is not None:
-        _write_json(target_repo / ".claude" / "settings.json", result.settings_json)
-        _write_json(target_repo / ".mcp.json", result.mcp_json)
+        _write_json(target_repo / ".claude" / SETTINGS_JSON_FILENAME, result.settings_json)
+        _write_json(target_repo / MCP_JSON_FILENAME, result.mcp_json)
     else:
-        _write_json(target_repo / ".mcp.json", result.mcp_json)
+        _write_json(target_repo / MCP_JSON_FILENAME, result.mcp_json)
         if result.settings_json is not None:
-            _write_json(target_repo / ".claude" / "settings.json", result.settings_json)
+            _write_json(target_repo / ".claude" / SETTINGS_JSON_FILENAME, result.settings_json)
     # CLAUDE.md last: it only describes the servers, so if a config write
     # above failed it is left as it was rather than describing a config that
     # never landed.

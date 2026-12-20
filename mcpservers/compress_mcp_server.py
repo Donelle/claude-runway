@@ -89,6 +89,7 @@ from local_compress_lib import (
     redact_credentials,
 )
 from savings_envelope_lib import text_is_envelope
+from runway_defaults import LOCAL_COMPRESS_SERVER
 
 # savings_ledger is optional at import time (e.g. an older checkout of just
 # this file without libs/savings_ledger.py) -- fails open to "tracking off"
@@ -122,7 +123,7 @@ else:
 # article anymore."
 MAX_FETCH_URL_BYTES = 10 * 1024 * 1024
 
-mcp = MCPServer("local-compress")
+mcp = MCPServer(LOCAL_COMPRESS_SERVER)
 
 
 def _wrap_unrecorded(text: str, tool: str) -> str:

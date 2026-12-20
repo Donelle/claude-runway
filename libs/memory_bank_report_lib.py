@@ -54,6 +54,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable, Optional
+from runway_defaults import UTC_TIMESTAMP_FORMAT
 
 # Project ids excluded by default. "test-collection" is the MEMORY_BANK_ID
 # tests/test_memory_bank_mcp_server.py sets; that module once did
@@ -157,7 +158,7 @@ def dead_memory_ratio(
         # sorts before every ISO timestamp, so `MIN(event_timestamp) <= ""`
         # matches nothing. This also keeps a huge but finite value away
         # from gmtime(), which overflows the same way inf did.
-        cutoff = "" if cutoff_secs < 0 else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(cutoff_secs))
+        cutoff = "" if cutoff_secs < 0 else time.strftime(UTC_TIMESTAMP_FORMAT, time.gmtime(cutoff_secs))
     age_clause = "HAVING MIN(event_timestamp) <= ?" if cutoff is not None else ""
     age_params: tuple = (cutoff,) if cutoff is not None else ()
     # Ids are compared in a normalized form (lowercase, dashes stripped), not

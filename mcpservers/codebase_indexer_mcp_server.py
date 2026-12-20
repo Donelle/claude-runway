@@ -104,6 +104,7 @@ from qdrant_model_check import check_embedding_model_mismatch
 from qdrant_credentials import resolve_qdrant_credentials, same_endpoint
 from mcp_tool_introspect import tool_count
 import memory_bank_lib as mb
+from runway_defaults import CODEBASE_INDEXER_SERVER
 
 # Must run before any FastEmbedProvider(...) construction below (cb_indexer_index_repo,
 # cb_indexer_sync_repo, cb_indexer_find_in_collection each make their own) -- see the
@@ -701,7 +702,7 @@ def _resolve_search_limit(client: QdrantClient, collection: str, qdrant_url: str
     return DEFAULT_SEARCH_LIMIT
 
 
-mcp = MCPServer("codebase-indexer")
+mcp = MCPServer(CODEBASE_INDEXER_SERVER)
 
 
 def _log_registered_tool_count():

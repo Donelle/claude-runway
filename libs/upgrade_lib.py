@@ -46,7 +46,18 @@ from typing import Callable, Optional
 # Flat import, matching every other libs/*.py module's own convention (see
 # setup_project_lib.py's module docstring for why: libs/ is added to
 # sys.path directly by callers, not treated as a real Python package).
-from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT
+from runway_defaults import (
+    CODEBASE_INDEXER_SERVER,
+    CODEBASE_REVIEWER_SERVER,
+    LMSTUDIO_URL_DEFAULT,
+    LOCAL_COMPRESS_SERVER,
+    MCP_JSON_FILENAME,
+    MCP_SERVERS_KEY,
+    MEMORY_BANK_COLLECTION_DEFAULT,
+    QDRANT_URL_DEFAULT,
+    SETTINGS_JSON_FILENAME,
+    TRACK_SAVINGS_ENV,
+)
 from qdrant_ingest_lib import MANIFEST_FILENAME, is_old_format_manifest
 from setup_project_lib import (
     CLAUDE_MD_FILENAME,
@@ -182,7 +193,7 @@ def _apply_old_format_manifest(target_repo: Path, ctx: Optional[MigrationContext
 
 
 def _detect_memory_bank_server_missing(mcp_json: dict, settings_json: dict) -> bool:
-    return "memory-bank" not in mcp_json.get("mcpServers", {})
+    return "memory-bank" not in mcp_json.get(MCP_SERVERS_KEY, {})
 
 
 def _apply_memory_bank_server_missing(
@@ -231,9 +242,9 @@ def _apply_memory_bank_server_missing(
     make.
     """
     mcp_json = copy.deepcopy(mcp_json)
-    servers = mcp_json.setdefault("mcpServers", {})
+    servers = mcp_json.setdefault(MCP_SERVERS_KEY, {})
     qdrant_env = _compact_server_env(mcp_json)
-    indexer_env = servers.get("codebase-indexer", {}).get("env", {})
+    indexer_env = servers.get(CODEBASE_INDEXER_SERVER, {}).get("env", {})
 
     qdrant_url = qdrant_env.get("QDRANT_URL") or QDRANT_URL_DEFAULT
     qdrant_api_key = qdrant_env.get("QDRANT_API_KEY") or ""
@@ -284,8 +295,8 @@ def _indexer_memory_bank_copy_droppable(mcp_json: dict) -> bool:
     (no `env`, or no such key) does not count: `memory-bank-server-missing`
     leaves an existing block alone, so the copy may be the only record of a
     custom name and is kept until that block names its collection."""
-    servers = mcp_json.get("mcpServers", {})
-    indexer = servers.get("codebase-indexer")
+    servers = mcp_json.get(MCP_SERVERS_KEY, {})
+    indexer = servers.get(CODEBASE_INDEXER_SERVER)
     if not isinstance(indexer, dict):
         return False
     env = indexer.get("env")
@@ -327,7 +338,7 @@ def _apply_indexer_memory_bank_collection_dropped(
     if not _indexer_memory_bank_copy_droppable(mcp_json):
         return mcp_json, settings_json
     mcp_json = copy.deepcopy(mcp_json)
-    mcp_json["mcpServers"]["codebase-indexer"]["env"].pop(_INDEXER_MEMORY_BANK_KEY, None)
+    mcp_json[MCP_SERVERS_KEY][CODEBASE_INDEXER_SERVER]["env"].pop(_INDEXER_MEMORY_BANK_KEY, None)
     return mcp_json, settings_json
 
 
@@ -544,7 +555,7 @@ def _third_party_qdrant_keys(mcp_json: dict) -> "list[str]":
     whatever the user named them (found by what they launch, not by key). Empty
     once there is a `compact` block: a third-party server next to it is the
     user's own, not this toolkit's old one (see `old_compact_server_keys`)."""
-    servers = mcp_json.get("mcpServers")
+    servers = mcp_json.get(MCP_SERVERS_KEY)
     if not isinstance(servers, dict) or isinstance(servers.get(COMPACT_SERVER_KEY), dict):
         return []
     return [key for key, block in servers.items() if _launches_third_party_qdrant_server(block)]
@@ -567,7 +578,7 @@ def _env_str(env: object, key: str) -> str:
 # older config can have them in only one (the setup skill checks every one of
 # these blocks for the key for exactly that reason), and the compact tools now
 # reach Qdrant through the compact block alone.
-_QDRANT_USING_SERVERS = ("local-compress", "codebase-indexer", "memory-bank")
+_QDRANT_USING_SERVERS = (LOCAL_COMPRESS_SERVER, CODEBASE_INDEXER_SERVER, "memory-bank")
 
 
 def _first_qdrant_env_str(servers: dict, key: str, first: str) -> str:
@@ -585,7 +596,7 @@ def _with_server_key(mcp_json: dict, old_key: str, new_key: str) -> dict:
     """A copy of `mcp_json` whose `old_key` server block is keyed `new_key`
     (same position). A no-op rename when the keys are equal."""
     view = dict(mcp_json)
-    view["mcpServers"] = {(new_key if key == old_key else key): block for key, block in mcp_json["mcpServers"].items()}
+    view[MCP_SERVERS_KEY] = {(new_key if key == old_key else key): block for key, block in mcp_json[MCP_SERVERS_KEY].items()}
     return view
 
 
@@ -637,14 +648,14 @@ def _apply_qdrant_server_replaced(
         )
         return mcp_json, settings_json
     old_key = third_party_keys[0]
-    if old_key != COMPACT_SERVER_KEY and COMPACT_SERVER_KEY in mcp_json.get("mcpServers", {}):
+    if old_key != COMPACT_SERVER_KEY and COMPACT_SERVER_KEY in mcp_json.get(MCP_SERVERS_KEY, {}):
         print(f"      Not applied: .mcp.json already has a different '{COMPACT_SERVER_KEY}' block next to '{old_key}'.")
         return mcp_json, settings_json
     mcp_json = copy.deepcopy(mcp_json)
-    servers = mcp_json.setdefault("mcpServers", {})
+    servers = mcp_json.setdefault(MCP_SERVERS_KEY, {})
     old_env = servers.get(old_key, {}).get("env", {})
-    indexer_env = servers.get("codebase-indexer", {}).get("env", {})
-    compress_env = servers.get("local-compress", {}).get("env", {})
+    indexer_env = servers.get(CODEBASE_INDEXER_SERVER, {}).get("env", {})
+    compress_env = servers.get(LOCAL_COMPRESS_SERVER, {}).get("env", {})
     # The old third-party block's own values win. A value missing from it is looked
     # for in the other Qdrant-using blocks, so an authenticated install whose
     # key lives only in local-compress (or the indexer) keeps it instead of
@@ -656,7 +667,7 @@ def _apply_qdrant_server_replaced(
     embedding_model = _env_str(old_env, "EMBEDDING_MODEL") or _env_str(indexer_env, "EMBEDDING_MODEL")
 
     template = load_json(Path(ctx.tools_repo_dir) / "templates" / "mcp.json.template")
-    template_model = template["mcpServers"]["codebase-indexer"]["env"]["EMBEDDING_MODEL"]
+    template_model = template[MCP_SERVERS_KEY][CODEBASE_INDEXER_SERVER]["env"]["EMBEDDING_MODEL"]
     generated = build_mcp_servers(
         template,
         collection_name=collection_name,
@@ -678,7 +689,7 @@ def _apply_qdrant_server_replaced(
         include_compress=False,
     )
     # Same position the old block had, under the final key.
-    mcp_json["mcpServers"] = {
+    mcp_json[MCP_SERVERS_KEY] = {
         (COMPACT_SERVER_KEY if key == old_key else key): (generated[COMPACT_SERVER_KEY] if key == old_key else block)
         for key, block in servers.items()
     }
@@ -846,7 +857,7 @@ def _apply_compress_hook_renamed(mcp_json: dict, settings_json: dict, ctx: Migra
 # carries for the conversation-compact tools, served by the `compact`
 # server. tests/test_upgrade_lib.py pins that the template contains exactly it.
 COMPACT_TOOLS_MATCHER = "mcp__compact__(?:compact_store|compact_find|compact_prune)$"
-_LOCAL_COMPRESS_MATCHER = "mcp__local-compress__.*"
+_LOCAL_COMPRESS_MATCHER = f"mcp__{LOCAL_COMPRESS_SERVER}__.*"
 
 
 def _compress_hook_blocks_missing_compact_matcher(settings_json: dict) -> "list[dict]":
@@ -908,8 +919,8 @@ _TRACK_SAVINGS_TRUTHY = TRACK_SAVINGS_TRUTHY
 
 
 def _local_compress_env(mcp_json: dict) -> dict:
-    servers = mcp_json.get("mcpServers")
-    block = servers.get("local-compress") if isinstance(servers, dict) else None
+    servers = mcp_json.get(MCP_SERVERS_KEY)
+    block = servers.get(LOCAL_COMPRESS_SERVER) if isinstance(servers, dict) else None
     env = block.get("env") if isinstance(block, dict) else None
     return env if isinstance(env, dict) else {}
 
@@ -926,10 +937,10 @@ def _detect_analytics_server_missing(mcp_json: dict, settings_json: dict) -> boo
     tracker separately, before the migrations are listed (`run_upgrade`'s
     `offer_savings_fn`), and a yes turns tracking on so this one then applies.
     """
-    servers = mcp_json.get("mcpServers")
+    servers = mcp_json.get(MCP_SERVERS_KEY)
     if isinstance(servers, dict) and "analytics" in servers:
         return False
-    raw = _local_compress_env(mcp_json).get("CLAUDE_RUNWAY_TRACK_SAVINGS")
+    raw = _local_compress_env(mcp_json).get(TRACK_SAVINGS_ENV)
     return isinstance(raw, str) and raw.strip().lower() in _TRACK_SAVINGS_TRUTHY
 
 
@@ -946,10 +957,10 @@ def _existing_metrics_db(mcp_json: dict) -> str:
     silently split the data: `memory-bank` writes the custom file while
     `analytics` reads and writes the default one.
     """
-    servers = mcp_json.get("mcpServers")
+    servers = mcp_json.get(MCP_SERVERS_KEY)
     if not isinstance(servers, dict):
         return ""
-    for name in ("memory-bank", "local-compress"):
+    for name in ("memory-bank", LOCAL_COMPRESS_SERVER):
         block = servers.get(name)
         value = _env_str(block.get("env") if isinstance(block, dict) else None, "CLAUDE_RUNWAY_METRICS_DB")
         # Blank is checked on the stripped text, but the ORIGINAL is returned:
@@ -975,7 +986,7 @@ def _apply_analytics_server_missing(
     they moved, and the same metrics file `memory-bank` writes.
     """
     mcp_json = copy.deepcopy(mcp_json)
-    servers = mcp_json.setdefault("mcpServers", {})
+    servers = mcp_json.setdefault(MCP_SERVERS_KEY, {})
     compress_env = _local_compress_env(mcp_json)
     template = load_json(Path(ctx.tools_repo_dir) / "templates" / "mcp.json.template")
     generated = build_mcp_servers(
@@ -1076,7 +1087,7 @@ def _rewrite_moved_server_path(value: object) -> "Optional[str]":
 def _detect_mcp_server_scripts_moved(mcp_json: dict, settings_json: dict) -> bool:
     """True when any server block still launches one of the five scripts from
     its old `tools/` location (a bare script path in `args`)."""
-    servers = mcp_json.get("mcpServers", {})
+    servers = mcp_json.get(MCP_SERVERS_KEY, {})
     if not isinstance(servers, dict):
         return False
     for block in servers.values():
@@ -1107,7 +1118,7 @@ def _apply_mcp_server_scripts_moved(
     `<env>/src/`, so its paths are rewritten by the same rule.
     """
     mcp_json = copy.deepcopy(mcp_json)
-    servers = mcp_json.get("mcpServers", {})
+    servers = mcp_json.get(MCP_SERVERS_KEY, {})
     for block in servers.values():
         if not isinstance(block, dict) or not isinstance(block.get("args"), list):
             continue
@@ -1159,7 +1170,7 @@ def _rewrite_renamed_indexer_path(value: object) -> "Optional[str]":
 def _detect_codebase_indexer_script_renamed(mcp_json: dict, settings_json: dict) -> bool:
     """True when any server block still launches the old indexer script, from
     `mcpservers/` or from the even older `tools/`."""
-    servers = mcp_json.get("mcpServers", {})
+    servers = mcp_json.get(MCP_SERVERS_KEY, {})
     if not isinstance(servers, dict):
         return False
     for block in servers.values():
@@ -1196,7 +1207,7 @@ def _apply_codebase_indexer_script_renamed(
     pending (same pattern as `local-compress-savings-db-inert`).
     """
     mcp_json = copy.deepcopy(mcp_json)
-    servers = mcp_json.get("mcpServers", {})
+    servers = mcp_json.get(MCP_SERVERS_KEY, {})
     if not isinstance(servers, dict):
         return mcp_json, settings_json
     for block in servers.values():
@@ -1450,7 +1461,7 @@ def _compact_server_env(mcp_json: dict) -> dict:
     """The `env` of this project's compact server block: the `compact` block, or
     else the one old block found by shape. `{}` when there is none or it is
     ambiguous."""
-    servers = mcp_json.get("mcpServers")
+    servers = mcp_json.get(MCP_SERVERS_KEY)
     if not isinstance(servers, dict):
         return {}
     block = servers.get(COMPACT_SERVER_KEY)
@@ -1499,7 +1510,7 @@ def _apply_compact_server_renamed(
         )
         return mcp_json, settings_json
     old_key = keys[0]
-    if old_key != COMPACT_SERVER_KEY and COMPACT_SERVER_KEY in mcp_json["mcpServers"]:
+    if old_key != COMPACT_SERVER_KEY and COMPACT_SERVER_KEY in mcp_json[MCP_SERVERS_KEY]:
         print(
             f"      Not applied: .mcp.json already has a different '{COMPACT_SERVER_KEY}' block next to "
             f"'{old_key}'. Rename or remove one, then run upgrade again."
@@ -1507,7 +1518,7 @@ def _apply_compact_server_renamed(
         return mcp_json, settings_json
     original = mcp_json
     mcp_json = copy.deepcopy(mcp_json)
-    block = mcp_json["mcpServers"][old_key]
+    block = mcp_json[MCP_SERVERS_KEY][old_key]
     command = _rewrite_old_compact_script(block.get("command"))
     if command is not None:
         block["command"] = command
@@ -1522,8 +1533,8 @@ def _apply_compact_server_renamed(
             "Apply mcp-server-scripts-moved first."
         )
         return original, settings_json
-    mcp_json["mcpServers"] = {
-        (COMPACT_SERVER_KEY if key == old_key else key): value for key, value in mcp_json["mcpServers"].items()
+    mcp_json[MCP_SERVERS_KEY] = {
+        (COMPACT_SERVER_KEY if key == old_key else key): value for key, value in mcp_json[MCP_SERVERS_KEY].items()
     }
     return mcp_json, settings_json
 
@@ -1539,7 +1550,7 @@ def _own_compact_server_keys(mcp_json: dict) -> "list[str]":
 
 
 def _detect_compact_server_dead_env(mcp_json: dict, settings_json: dict) -> bool:
-    servers = mcp_json.get("mcpServers")
+    servers = mcp_json.get(MCP_SERVERS_KEY)
     keys = _own_compact_server_keys(mcp_json)
     # An install with more than one old compact block (of either shape) is
     # waiting on the user; changing one of its blocks would be a partial migration.
@@ -1557,7 +1568,7 @@ def _apply_compact_server_dead_env(
     if not _detect_compact_server_dead_env(mcp_json, settings_json):
         return mcp_json, settings_json
     mcp_json = copy.deepcopy(mcp_json)
-    env = mcp_json["mcpServers"][_own_compact_server_keys(mcp_json)[0]]["env"]
+    env = mcp_json[MCP_SERVERS_KEY][_own_compact_server_keys(mcp_json)[0]]["env"]
     for key in _COMPACT_DEAD_ENV_KEYS:
         env.pop(key, None)
     return mcp_json, settings_json
@@ -1681,8 +1692,8 @@ def _old_compact_key_for_settings(target_repo: Path, ctx: "Optional[MigrationCon
     """
     if ctx is not None and ctx.compact_old_key:
         return ctx.compact_old_key
-    mcp_json = _read_json_object(Path(target_repo) / ".mcp.json")
-    servers = mcp_json.get("mcpServers") if mcp_json is not None else None
+    mcp_json = _read_json_object(Path(target_repo) / MCP_JSON_FILENAME)
+    servers = mcp_json.get(MCP_SERVERS_KEY) if mcp_json is not None else None
     if mcp_json is None or not isinstance(servers, dict):
         return None
     keys = find_old_compact_server_keys(mcp_json)
@@ -1759,7 +1770,7 @@ def _local_settings_with_compact_renamed(local_json: dict, old_key: str) -> dict
 def _settings_files(target_repo: Path) -> "list[tuple[Path, Callable[[dict, str], dict]]]":
     claude_dir = Path(target_repo) / ".claude"
     return [
-        (claude_dir / "settings.json", _settings_with_compact_renamed),
+        (claude_dir / SETTINGS_JSON_FILENAME, _settings_with_compact_renamed),
         (claude_dir / "settings.local.json", _local_settings_with_compact_renamed),
     ]
 
@@ -1787,8 +1798,8 @@ def _apply_compact_server_settings_renamed(target_repo: Path, ctx: "Optional[Mig
     old_key = _old_compact_key_for_settings(target_repo, ctx)
     if old_key is None:
         return
-    mcp_json = _read_json_object(Path(target_repo) / ".mcp.json")
-    servers = mcp_json.get("mcpServers") if mcp_json is not None else None
+    mcp_json = _read_json_object(Path(target_repo) / MCP_JSON_FILENAME)
+    servers = mcp_json.get(MCP_SERVERS_KEY) if mcp_json is not None else None
     if mcp_json is None or not isinstance(servers, dict) or not isinstance(servers.get(COMPACT_SERVER_KEY), dict):
         return
     if find_old_compact_server_keys(mcp_json):
@@ -2322,7 +2333,7 @@ def _unrecognised_qdrant_block_note(mcp_json: dict) -> str:
     this message; nothing is migrated by key. Only `command` is shown, never
     `env`, which can hold a `QDRANT_API_KEY`. "" when there is no such block.
     """
-    servers = mcp_json.get("mcpServers")
+    servers = mcp_json.get(MCP_SERVERS_KEY)
     block = servers.get(_PRE_RENAME_BLOCK_KEY) if isinstance(servers, dict) else None
     if not isinstance(block, dict):
         return ""
@@ -2344,7 +2355,7 @@ def _has_compact_server(mcp_json: dict) -> bool:
     `mcp-server-qdrant`, version pin allowed, found by shape whatever its key),
     which is an
     install `upgrade` renames to `compact`."""
-    return COMPACT_SERVER_KEY in mcp_json.get("mcpServers", {}) or bool(find_old_compact_server_keys(mcp_json))
+    return COMPACT_SERVER_KEY in mcp_json.get(MCP_SERVERS_KEY, {}) or bool(find_old_compact_server_keys(mcp_json))
 
 
 def is_project_configured(target_repo: "Path | str") -> bool:
@@ -2367,7 +2378,7 @@ def is_project_configured(target_repo: "Path | str") -> bool:
     plus a default `memory-bank` block, for a directory that had never been
     `init`'d.
     """
-    mcp_json_path = Path(target_repo) / ".mcp.json"
+    mcp_json_path = Path(target_repo) / MCP_JSON_FILENAME
     if not mcp_json_path.exists():
         return False
     return _has_compact_server(load_existing_mcp_json(mcp_json_path))
@@ -2421,8 +2432,8 @@ def _savings_offer_applies(mcp_json: dict) -> bool:
     on. A project with tracking already on is not asked: it is simply missing
     the block, and `analytics-server-missing` offers that on its own.
     """
-    servers = mcp_json.get("mcpServers")
-    block = servers.get("local-compress") if isinstance(servers, dict) else None
+    servers = mcp_json.get(MCP_SERVERS_KEY)
+    block = servers.get(LOCAL_COMPRESS_SERVER) if isinstance(servers, dict) else None
     return (
         isinstance(block, dict)
         and not has_analytics_block(mcp_json)
@@ -2439,10 +2450,10 @@ def _enable_savings_tracking(mcp_json: dict) -> dict:
     `build_mcp_servers`, that `init` also uses), not by a second code path.
     """
     mcp_json = copy.deepcopy(mcp_json)
-    block = mcp_json["mcpServers"]["local-compress"]
+    block = mcp_json[MCP_SERVERS_KEY][LOCAL_COMPRESS_SERVER]
     if not isinstance(block.get("env"), dict):
         block["env"] = {}
-    block["env"]["CLAUDE_RUNWAY_TRACK_SAVINGS"] = "1"
+    block["env"][TRACK_SAVINGS_ENV] = "1"
     return mcp_json
 
 
@@ -2469,7 +2480,7 @@ def _add_codebase_reviewer_block(mcp_json: dict, ctx: MigrationContext) -> dict:
     `compact` block; every other server and `settings.json` are untouched.
     """
     mcp_json = copy.deepcopy(mcp_json)
-    servers = mcp_json.setdefault("mcpServers", {})
+    servers = mcp_json.setdefault(MCP_SERVERS_KEY, {})
     qdrant_env = _compact_server_env(mcp_json)
     template = load_json(Path(ctx.tools_repo_dir) / "templates" / "mcp.json.template")
     generated = build_mcp_servers(
@@ -2482,7 +2493,7 @@ def _add_codebase_reviewer_block(mcp_json: dict, ctx: MigrationContext) -> dict:
         qdrant_api_key=_env_str(qdrant_env, "QDRANT_API_KEY"),
         codebase_reviewer=True,
     )
-    servers["codebase-reviewer"] = generated["codebase-reviewer"]
+    servers[CODEBASE_REVIEWER_SERVER] = generated[CODEBASE_REVIEWER_SERVER]
     return mcp_json
 
 
@@ -2557,8 +2568,8 @@ def run_upgrade(
     target_repo = Path(target_repo)
     ctx = MigrationContext(tools_repo_dir=Path(tools_repo_dir), venv_python=Path(venv_python))
 
-    mcp_json_path = target_repo / ".mcp.json"
-    settings_path = target_repo / ".claude" / "settings.json"
+    mcp_json_path = target_repo / MCP_JSON_FILENAME
+    settings_path = target_repo / ".claude" / SETTINGS_JSON_FILENAME
     mcp_json = load_existing_mcp_json(mcp_json_path)
     settings_json = load_existing_settings_json(settings_path)
     # Read before anything is applied: compact-server-renamed or
