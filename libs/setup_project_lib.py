@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from runway_defaults import LMSTUDIO_URL_DEFAULT
+from runway_defaults import LMSTUDIO_URL_DEFAULT, QDRANT_URL_DEFAULT
 
 
 def default_collection_name(repo_path: Path) -> str:
@@ -253,7 +253,7 @@ CODEBASE_REVIEWER_BLOCK: dict = {
         "REVIEWERS_FILE": "",
         "MAX_REVIEWERS": "3",
         "MAX_REVIEW_ROUNDS": "3",
-        "QDRANT_URL": "http://localhost:6333",
+        "QDRANT_URL": QDRANT_URL_DEFAULT,
         "QDRANT_API_KEY": "",
     },
 }
@@ -266,7 +266,7 @@ def build_mcp_servers(
     venv_python: Path,
     tools_repo_dir: Path,
     home_dir: Path,
-    qdrant_url: str = "http://localhost:6333",
+    qdrant_url: str = QDRANT_URL_DEFAULT,
     qdrant_api_key: str = "",
     collection_description: str = "",
     include_extensions: str = "",
@@ -1922,7 +1922,7 @@ def run_setup(
     collection_name: Optional[str] = None,
     venv_python: Optional[Path] = None,
     windows: bool = False,
-    qdrant_url: str = "http://localhost:6333",
+    qdrant_url: str = QDRANT_URL_DEFAULT,
     qdrant_api_key: str = "",
     collection_description: str = "",
     include_extensions: str = "",

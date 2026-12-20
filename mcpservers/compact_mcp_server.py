@@ -59,13 +59,14 @@ from qdrant_embeddings import FastEmbedProvider
 from qdrant_ingest_lib import ensure_persistent_fastembed_cache
 from qdrant_model_check import check_embedding_model_mismatch
 from qdrant_retry import call_with_retry
+from runway_defaults import QDRANT_URL_DEFAULT
 
 # Must run before any FastEmbedProvider(...) is constructed: fastembed reads
 # FASTEMBED_CACHE_PATH at construction time, and its unset default is a
 # wipeable OS temp dir. A value the user already exported wins (setdefault).
 ensure_persistent_fastembed_cache()
 
-QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
+QDRANT_URL = os.environ.get("QDRANT_URL", QDRANT_URL_DEFAULT)
 # An empty string in .mcp.json means "no key"; normalize it so no auth header is sent.
 QDRANT_API_KEY = os.environ.get("QDRANT_API_KEY") or None
 

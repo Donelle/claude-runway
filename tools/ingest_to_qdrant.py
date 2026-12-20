@@ -111,6 +111,7 @@ from qdrant_code_index_marker import (
 )
 from qdrant_model_check import check_embedding_model_mismatch
 from qdrant_retry import call_with_retry
+from runway_defaults import QDRANT_URL_DEFAULT
 from qdrant_credentials import resolve_qdrant_credentials
 from sync_manifest_lib import (
     ManifestLock,
@@ -447,7 +448,7 @@ def parse_args():
     p.add_argument("--repo-path", required=True, help="Path to the repo to index")
     p.add_argument("--collection", required=True, help="Qdrant collection name (must match your MCP server's COLLECTION_NAME)")
     p.add_argument("--qdrant-url", default=env["qdrant_url"],
-                    help="Default: $QDRANT_URL if set, else http://localhost:6333")
+                    help=f"Default: $QDRANT_URL if set, else {QDRANT_URL_DEFAULT}")
     p.add_argument("--qdrant-api-key", default=None,
                     help="Default: $QDRANT_API_KEY if set, but only when --qdrant-url is the configured URL "
                          "($QDRANT_URL, or the built-in default). Any other --qdrant-url gets no key unless this "

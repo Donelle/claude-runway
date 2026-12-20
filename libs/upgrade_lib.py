@@ -46,7 +46,7 @@ from typing import Callable, Optional
 # Flat import, matching every other libs/*.py module's own convention (see
 # setup_project_lib.py's module docstring for why: libs/ is added to
 # sys.path directly by callers, not treated as a real Python package).
-from runway_defaults import LMSTUDIO_URL_DEFAULT
+from runway_defaults import LMSTUDIO_URL_DEFAULT, QDRANT_URL_DEFAULT
 from qdrant_ingest_lib import MANIFEST_FILENAME, is_old_format_manifest
 from setup_project_lib import (
     CLAUDE_MD_FILENAME,
@@ -235,7 +235,7 @@ def _apply_memory_bank_server_missing(
     qdrant_env = _compact_server_env(mcp_json)
     indexer_env = servers.get("codebase-indexer", {}).get("env", {})
 
-    qdrant_url = qdrant_env.get("QDRANT_URL") or "http://localhost:6333"
+    qdrant_url = qdrant_env.get("QDRANT_URL") or QDRANT_URL_DEFAULT
     qdrant_api_key = qdrant_env.get("QDRANT_API_KEY") or ""
     collection_name = qdrant_env.get("COLLECTION_NAME") or indexer_env.get("COLLECTION_NAME") or "project"
     memory_bank_collection = indexer_env.get("MEMORY_BANK_COLLECTION") or "memory-bank"
@@ -649,7 +649,7 @@ def _apply_qdrant_server_replaced(
     # for in the other Qdrant-using blocks, so an authenticated install whose
     # key lives only in local-compress (or the indexer) keeps it instead of
     # having the moved compact tools write an empty one.
-    qdrant_url = _first_qdrant_env_str(servers, "QDRANT_URL", old_key) or "http://localhost:6333"
+    qdrant_url = _first_qdrant_env_str(servers, "QDRANT_URL", old_key) or QDRANT_URL_DEFAULT
     qdrant_api_key = _first_qdrant_env_str(servers, "QDRANT_API_KEY", old_key)
 
     collection_name = _env_str(old_env, "COLLECTION_NAME") or _env_str(indexer_env, "COLLECTION_NAME") or "project"
@@ -2478,7 +2478,7 @@ def _add_codebase_reviewer_block(mcp_json: dict, ctx: MigrationContext) -> dict:
         venv_python=ctx.venv_python,
         tools_repo_dir=ctx.tools_repo_dir,
         home_dir=Path.home(),
-        qdrant_url=_env_str(qdrant_env, "QDRANT_URL").strip() or "http://localhost:6333",
+        qdrant_url=_env_str(qdrant_env, "QDRANT_URL").strip() or QDRANT_URL_DEFAULT,
         qdrant_api_key=_env_str(qdrant_env, "QDRANT_API_KEY"),
         codebase_reviewer=True,
     )

@@ -105,7 +105,7 @@ from setup_project_lib import (  # noqa: E402
     run_setup,
     venv_python_path,
 )
-from runway_defaults import LMSTUDIO_URL_DEFAULT  # noqa: E402
+from runway_defaults import LMSTUDIO_URL_DEFAULT, QDRANT_URL_DEFAULT  # noqa: E402
 from upgrade_lib import is_project_configured, run_upgrade  # noqa: E402
 from version_lib import get_version, version_string  # noqa: E402
 
@@ -1108,7 +1108,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Qdrant collection name; defaults to a slug derived from the target repo's directory name",
     )
-    init.add_argument("--qdrant-url", default="http://localhost:6333")
+    init.add_argument("--qdrant-url", default=QDRANT_URL_DEFAULT)
     init.add_argument(
         "--qdrant-api-key",
         default="",
