@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Generator, Optional, Sequence
 
-from runway_defaults import QDRANT_URL_DEFAULT
+from runway_defaults import EMBEDDING_MODEL_DEFAULT, QDRANT_URL_DEFAULT
 
 # A complete Rust char literal, tried at a `'` in .rs files only:
 # `'x'` (one non-quote, non-backslash character) or a backslash escape --
@@ -134,7 +134,6 @@ MANIFEST_PRESERVED_KEY = "preserved_untracked"
 
 # Built-in fallbacks for ingest_env_defaults() below -- what both the MCP
 # server and the CLI use when the matching env var is unset or blank.
-FALLBACK_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 
 def parse_csv_set(value: Optional[str]) -> Optional[set]:
@@ -183,7 +182,7 @@ def ingest_env_defaults(environ=None) -> dict:
     return {
         "qdrant_url": env.get("QDRANT_URL") or QDRANT_URL_DEFAULT,
         "qdrant_api_key": env.get("QDRANT_API_KEY") or None,
-        "embedding_model": env.get("EMBEDDING_MODEL") or FALLBACK_EMBEDDING_MODEL,
+        "embedding_model": env.get("EMBEDDING_MODEL") or EMBEDDING_MODEL_DEFAULT,
         "include_extensions": env.get("INDEX_INCLUDE_EXTENSIONS") or None,
         "exclude_dirs": env.get("INDEX_EXCLUDE_DIRS") or None,
     }

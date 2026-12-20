@@ -111,7 +111,7 @@ from qdrant_code_index_marker import (
 )
 from qdrant_model_check import check_embedding_model_mismatch
 from qdrant_retry import call_with_retry
-from runway_defaults import QDRANT_URL_DEFAULT
+from runway_defaults import EMBEDDING_MODEL_DEFAULT, QDRANT_URL_DEFAULT
 from qdrant_credentials import resolve_qdrant_credentials
 from sync_manifest_lib import (
     ManifestLock,
@@ -455,7 +455,7 @@ def parse_args():
                          "flag is passed")
     p.add_argument("--embedding-model", default=env["embedding_model"],
                     help="Must match your MCP server's EMBEDDING_MODEL exactly. Default: $EMBEDDING_MODEL "
-                         "if set, else sentence-transformers/all-MiniLM-L6-v2. Only the shell environment "
+                         f"if set, else {EMBEDDING_MODEL_DEFAULT}. Only the shell environment "
                          "is read, not .mcp.json -- pass this flag (or export the var) when the project's "
                          ".mcp.json sets a different model")
     p.add_argument("--scope", choices=["code", "docs", "both"], default="both",
