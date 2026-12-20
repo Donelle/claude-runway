@@ -27,7 +27,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from runway_defaults import LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, MCP_SERVERS_KEY, MEMORY_BANK_COLLECTION_DEFAULT, MEMORY_BANK_FOLLOW_REPOS_ENV, QDRANT_URL_DEFAULT, SETTINGS_JSON_FILENAME, TRACK_SAVINGS_ENV
+from runway_defaults import (
+    CODEBASE_INDEXER_SERVER,
+    CODEBASE_REVIEWER_SERVER,
+    LMSTUDIO_URL_DEFAULT,
+    LOCAL_COMPRESS_SERVER,
+    MCP_JSON_FILENAME,
+    MCP_SERVERS_KEY,
+    MEMORY_BANK_COLLECTION_DEFAULT,
+    MEMORY_BANK_FOLLOW_REPOS_ENV,
+    QDRANT_URL_DEFAULT,
+    SETTINGS_JSON_FILENAME,
+    TRACK_SAVINGS_ENV,
+)
 
 
 def default_collection_name(repo_path: Path) -> str:
@@ -462,7 +474,7 @@ def build_mcp_servers(
     resolved_memory_bank_collection = memory_bank_collection or MEMORY_BANK_COLLECTION_DEFAULT
     resolved_memory_bank_id = memory_bank_id or collection_name
 
-    indexer = servers["codebase-indexer"]
+    indexer = servers[CODEBASE_INDEXER_SERVER]
     indexer["command"] = venv_python_str
     indexer["args"] = [f"{tools_repo_str}/mcpservers/codebase_indexer_mcp_server.py"]
     indexer["env"]["QDRANT_URL"] = qdrant_url
@@ -501,7 +513,7 @@ def build_mcp_servers(
         memory_bank["env"]["EMBEDDING_MODEL"] = memory_bank_embedding_model
 
     if include_compress:
-        compress = servers["local-compress"]
+        compress = servers[LOCAL_COMPRESS_SERVER]
         compress["command"] = venv_python_str
         compress["args"] = [f"{tools_repo_str}/mcpservers/compress_mcp_server.py"]
         compress["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"] = lmstudio_url
@@ -513,7 +525,7 @@ def build_mcp_servers(
         # inert and would only mislead `doctor` and anyone reading the config.
         compress["env"][TRACK_SAVINGS_ENV] = "1" if track_savings else ""
     else:
-        del servers["local-compress"]
+        del servers[LOCAL_COMPRESS_SERVER]
 
     # The `analytics` server (savings_summary/savings_detail/savings_trend,
     # get_metrics, record_metric) is opt-in: it is written only when savings
@@ -541,7 +553,7 @@ def build_mcp_servers(
     if codebase_reviewer:
         # Built from the constant above, not read from the template: the template
         # no longer carries the block, so `servers` has no "codebase-reviewer" key.
-        reviewer = servers["codebase-reviewer"] = copy.deepcopy(CODEBASE_REVIEWER_BLOCK)
+        reviewer = servers[CODEBASE_REVIEWER_SERVER] = copy.deepcopy(CODEBASE_REVIEWER_BLOCK)
         reviewer["command"] = venv_python_str
         reviewer["args"] = [f"{tools_repo_str}/mcpservers/codebase_reviewer_mcp_server.py"]
         reviewer["env"]["QDRANT_URL"] = qdrant_url
@@ -558,7 +570,7 @@ def build_mcp_servers(
     else:
         # A template from before this block moved out still carries it; an absent
         # key is the normal case now, so this must not raise.
-        servers.pop("codebase-reviewer", None)
+        servers.pop(CODEBASE_REVIEWER_SERVER, None)
 
     return servers
 
@@ -570,7 +582,7 @@ def build_mcp_servers(
 # removes it). `memory-bank` is deliberately NOT here: its model belongs to a
 # shared, cross-project collection and is resolved on its own, see
 # `resolve_memory_bank_embedding_model`.
-_EMBEDDING_MODEL_SERVERS = ("codebase-indexer", "compact")
+_EMBEDDING_MODEL_SERVERS = (CODEBASE_INDEXER_SERVER, "compact")
 
 
 def existing_embedding_model(existing_mcp: dict) -> str:
@@ -710,7 +722,7 @@ def has_analytics_block(mcp_json: dict) -> bool:
 
 def has_codebase_reviewer_block(mcp_json: dict) -> bool:
     """True when `mcp_json` already has a `codebase-reviewer` MCP server block."""
-    return _mcp_server_block(mcp_json, "codebase-reviewer") is not None
+    return _mcp_server_block(mcp_json, CODEBASE_REVIEWER_SERVER) is not None
 
 
 # What `init` and `upgrade` say about the one setting the reviewer server cannot
@@ -755,7 +767,7 @@ def ask_codebase_reviewer(*, default_enabled: bool = False, input_fn=None, print
 
 def local_compress_tracks_savings(mcp_json: dict) -> bool:
     """True when the `local-compress` block's `CLAUDE_RUNWAY_TRACK_SAVINGS` is a truthy string."""
-    block = _mcp_server_block(mcp_json, "local-compress")
+    block = _mcp_server_block(mcp_json, LOCAL_COMPRESS_SERVER)
     env = block.get("env") if block is not None else None
     raw = env.get(TRACK_SAVINGS_ENV) if isinstance(env, dict) else None
     return isinstance(raw, str) and raw.strip().lower() in TRACK_SAVINGS_TRUTHY
@@ -843,11 +855,11 @@ def resolve_compact_embedding_model(existing_mcp: dict, project_model: str) -> s
     compact_value = _non_blank(_server_env(existing_mcp, compact_key), "COMPACT_EMBEDDING_MODEL") if compact_key else ""
     if compact_value:
         return compact_value
-    compress_value = _non_blank(_server_env(existing_mcp, "local-compress"), "EMBEDDING_MODEL")
+    compress_value = _non_blank(_server_env(existing_mcp, LOCAL_COMPRESS_SERVER), "EMBEDDING_MODEL")
     if compress_value:
         return compress_value
     servers = existing_mcp.get(MCP_SERVERS_KEY) if isinstance(existing_mcp, dict) else None
-    if compact_key or (isinstance(servers, dict) and isinstance(servers.get("local-compress"), dict)):
+    if compact_key or (isinstance(servers, dict) and isinstance(servers.get(LOCAL_COMPRESS_SERVER), dict)):
         return LEGACY_COMPACT_EMBEDDING_MODEL
     return project_model
 
@@ -1015,7 +1027,7 @@ def build_settings_hooks(
 # file, which no flag of this run can reconstruct, so `run_setup` keeps an
 # existing block (carrying its REVIEWERS_FILE and limits over) instead of
 # letting this merge remove it.
-_OWNED_MCP_SERVER_KEYS = ("compact", "codebase-indexer", "memory-bank", "local-compress", "analytics")
+_OWNED_MCP_SERVER_KEYS = ("compact", CODEBASE_INDEXER_SERVER, "memory-bank", LOCAL_COMPRESS_SERVER, "analytics")
 
 # What an old compact-server block launches, under whatever key it was given:
 # this toolkit's pre-rename script, or the third-party console script it replaced.
@@ -1500,9 +1512,9 @@ CLAUDE_MD_REVIEWER_HEADING = "## Local review (opt-in MCP server)"
 CLAUDE_MD_SECTION_SERVERS = (
     (CLAUDE_MD_QDRANT_HEADING, "compact"),
     (CLAUDE_MD_MEMORY_BANK_HEADING, "memory-bank"),
-    (CLAUDE_MD_COMPRESS_HEADING, "local-compress"),
+    (CLAUDE_MD_COMPRESS_HEADING, LOCAL_COMPRESS_SERVER),
     (CLAUDE_MD_ANALYTICS_HEADING, "analytics"),
-    (CLAUDE_MD_REVIEWER_HEADING, "codebase-reviewer"),
+    (CLAUDE_MD_REVIEWER_HEADING, CODEBASE_REVIEWER_SERVER),
 )
 
 # A level-1 or level-2 ATX heading ends a section. A level-3+ heading inside a
@@ -2034,7 +2046,7 @@ def run_setup(
     # the explicit > existing > template rule.
     mcp_json_path = target_repo / MCP_JSON_FILENAME
     existing_mcp = load_existing_mcp_json(mcp_json_path)
-    template_embedding_model = mcp_template[MCP_SERVERS_KEY]["codebase-indexer"]["env"]["EMBEDDING_MODEL"]
+    template_embedding_model = mcp_template[MCP_SERVERS_KEY][CODEBASE_INDEXER_SERVER]["env"]["EMBEDDING_MODEL"]
     previous_embedding_model = existing_embedding_model(existing_mcp)
     resolved_embedding_model = resolve_embedding_model(embedding_model, existing_mcp, template_embedding_model)
     # memory-bank's model is resolved from its own sources only
@@ -2056,7 +2068,7 @@ def run_setup(
     # A block with no `env` (or an oddly shaped one) is an EXISTING block with
     # nothing set, so every key is absent and inherits the shell: an empty env,
     # never None (None means "no block", and takes the fresh-block path).
-    existing_reviewer_env: Optional[dict] = (_server_env(existing_mcp, "codebase-reviewer") or {}) if had_reviewer_block else None
+    existing_reviewer_env: Optional[dict] = (_server_env(existing_mcp, CODEBASE_REVIEWER_SERVER) or {}) if had_reviewer_block else None
     include_reviewer = bool(codebase_reviewer or reviewers_file.strip() or had_reviewer_block)
 
     generated_servers = build_mcp_servers(
@@ -2088,7 +2100,7 @@ def run_setup(
     )
     reviewer_file_unset = False
     if include_reviewer:
-        reviewer_env = generated_servers["codebase-reviewer"]["env"]
+        reviewer_env = generated_servers[CODEBASE_REVIEWER_SERVER]["env"]
         if existing_reviewer_env is not None:
             # Keep the existing block's state for the user's own settings,
             # key by key. A key ABSENT from the block inherits the shell's
@@ -2132,10 +2144,10 @@ def run_setup(
         # merge_mcp_json puts the generated block object itself into the
         # result, so it is copied first: editing it in place would edit
         # `generated_servers` too.
-        final_reviewer = copy.deepcopy(generated_servers["codebase-reviewer"])
+        final_reviewer = copy.deepcopy(generated_servers[CODEBASE_REVIEWER_SERVER])
         for key, value in existing_reviewer_env.items():
             final_reviewer["env"].setdefault(key, value)
-        final_mcp[MCP_SERVERS_KEY]["codebase-reviewer"] = final_reviewer
+        final_mcp[MCP_SERVERS_KEY][CODEBASE_REVIEWER_SERVER] = final_reviewer
     changes = [f"mcpServers ({', '.join(sorted(generated_servers))}) -> {mcp_json_path}"]
     if dropped_old_compact_keys:
         names = ", ".join(f"'{k}'" for k in dropped_old_compact_keys)

@@ -38,3 +38,9 @@ MCP_SERVERS_KEY = "mcpServers"
 # The UTC timestamp format every ledger, metrics and event store writes ("2026-12-20T14:03:09Z"). It sorts as text, and
 # metrics_lib checks a stored timestamp against it, so every writer must use this exact one.
 UTC_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+
+# The names of the servers setup writes into a generated .mcp.json. They are the keys under mcpServers, the `mcp__<name>__`
+# prefix of every tool, and the name each server gives itself, so setup, upgrade, doctor and the servers must agree.
+LOCAL_COMPRESS_SERVER = "local-compress"
+CODEBASE_INDEXER_SERVER = "codebase-indexer"
+CODEBASE_REVIEWER_SERVER = "codebase-reviewer"

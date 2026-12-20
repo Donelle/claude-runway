@@ -63,6 +63,9 @@ def _code_without_module_docstring(path):
 # Names and plain values that files must agree on, as the exact string a retyped copy would be. Matched against the file's
 # string constants (not its comments, docstrings or prose), so a message that mentions a name is not a copy of it.
 MOVED_CONSTANTS = {
+    "codebase-reviewer": "CODEBASE_REVIEWER_SERVER",
+    "codebase-indexer": "CODEBASE_INDEXER_SERVER",
+    "local-compress": "LOCAL_COMPRESS_SERVER",
     "%Y-%m-%dT%H:%M:%SZ": "UTC_TIMESTAMP_FORMAT",
     "mcpServers": "MCP_SERVERS_KEY",
     "settings.json": "SETTINGS_JSON_FILENAME",
@@ -99,6 +102,10 @@ class NoCopyOfAMovedDefault(unittest.TestCase):
             found = set(_string_constants(path))
             offenders.extend(f"{rel}: {value!r} (use runway_defaults.{name})" for value, name in MOVED_CONSTANTS.items() if value in found)
         self.assertEqual(offenders, [], "a shared name is retyped; import it from libs/runway_defaults.py instead")
+
+    def test_the_template_uses_the_shared_servers_key(self):
+        template = json.loads((REPO_ROOT / "templates" / "mcp.json.template").read_text(encoding="utf-8"))
+        self.assertIn(runway_defaults.MCP_SERVERS_KEY, template)
 
     def test_each_constant_holds_its_value(self):
         for value, name in MOVED_CONSTANTS.items():
@@ -157,6 +164,15 @@ class GeneratedConfigMatchesTheDefaults(unittest.TestCase):
         self.assertTrue(models)
         for name, model in models.items():
             self.assertEqual(model, runway_defaults.EMBEDDING_MODEL_DEFAULT, name)
+
+    def test_server_names(self):
+        # The reviewer is not in the default build (it is opt-in), so only the two servers every project gets.
+        for name in (runway_defaults.LOCAL_COMPRESS_SERVER, runway_defaults.CODEBASE_INDEXER_SERVER):
+            self.assertIn(name, self.servers)
+
+    def test_savings_tracking_name_in_the_blocks_that_carry_it(self):
+        carriers = [name for name, s in self.servers.items() if runway_defaults.TRACK_SAVINGS_ENV in s.get("env", {})]
+        self.assertIn(runway_defaults.LOCAL_COMPRESS_SERVER, carriers)
 
     def test_memory_bank_collection(self):
         self.assertEqual(

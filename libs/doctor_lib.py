@@ -54,7 +54,16 @@ from typing import Mapping, Optional
 
 from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, load_reviewers_file, read_settings, tool_support_problems
 from lmstudio_model_loader_lib import ModelLoader
-from runway_defaults import LMSTUDIO_URL, LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, MCP_SERVERS_KEY, SETTINGS_JSON_FILENAME, TRACK_SAVINGS_ENV
+from runway_defaults import (
+    CODEBASE_REVIEWER_SERVER,
+    LMSTUDIO_URL,
+    LMSTUDIO_URL_DEFAULT,
+    LOCAL_COMPRESS_SERVER,
+    MCP_JSON_FILENAME,
+    MCP_SERVERS_KEY,
+    SETTINGS_JSON_FILENAME,
+    TRACK_SAVINGS_ENV,
+)
 from setup_project_lib import (
     LEGACY_COMPRESS_HOOK_SCRIPT,
     MalformedConfigError,
@@ -103,7 +112,7 @@ DUAL_ENV_VARS = (
 #     block that carries the same setting, which is already checked above,
 #     so comparing it again would only report one mismatch twice.
 SERVER_DUAL_ENV_VARS = {
-    "local-compress": (
+    LOCAL_COMPRESS_SERVER: (
         "CLAUDE_RUNWAY_LMSTUDIO_URL",
         "CLAUDE_RUNWAY_LMSTUDIO_MODEL",
         TRACK_SAVINGS_ENV,
@@ -191,7 +200,7 @@ class DualEnvMismatch:
     shell_value: str
     # Which `.mcp.json` server block held the value (`local-compress`, `qdrant`
     # or `analytics`).
-    server: str = "local-compress"
+    server: str = LOCAL_COMPRESS_SERVER
 
 
 # `.mcp.json` EXISTS but its shape is invalid enough that this module can't
@@ -220,7 +229,7 @@ MalformedMcpJsonError = MalformedConfigError
 
 def load_local_compress_env(mcp_json_path: Path) -> Optional[dict]:
     """The `local-compress` server's `env` block; see `load_server_env`."""
-    return load_server_env(mcp_json_path, "local-compress")
+    return load_server_env(mcp_json_path, LOCAL_COMPRESS_SERVER)
 
 
 def load_server_env(mcp_json_path: Path, server_name: str) -> Optional[dict]:
@@ -282,7 +291,7 @@ def load_server_env(mcp_json_path: Path, server_name: str) -> Optional[dict]:
 
 
 def check_dual_env_vars(
-    mcp_env: Mapping[str, str], shell_env: Mapping[str, str], *, home_dir: Path, server: str = "local-compress"
+    mcp_env: Mapping[str, str], shell_env: Mapping[str, str], *, home_dir: Path, server: str = LOCAL_COMPRESS_SERVER
 ) -> list:
     """
     Diffs every var `server` reads (`SERVER_DUAL_ENV_VARS[server]`; a server
@@ -428,16 +437,16 @@ def run_doctor(target_repo: Path, *, shell_env: Mapping[str, str], home_dir: Opt
     resolved_home = home_dir if home_dir is not None else Path.home()
     mcp_json_path = Path(target_repo) / MCP_JSON_FILENAME
     try:
-        compress_env = load_server_env(mcp_json_path, "local-compress")
+        compress_env = load_server_env(mcp_json_path, LOCAL_COMPRESS_SERVER)
         compact_env = load_server_env(mcp_json_path, "compact")
         analytics_env = load_server_env(mcp_json_path, "analytics")
-        reviewer_env = load_server_env(mcp_json_path, "codebase-reviewer")
+        reviewer_env = load_server_env(mcp_json_path, CODEBASE_REVIEWER_SERVER)
     except MalformedMcpJsonError as exc:
         return DoctorResult(mcp_json_path=mcp_json_path, local_compress_configured=False, config_error=str(exc))
     legacy_events = find_legacy_compress_hook_events(Path(target_repo))
     mismatches = []
     if compress_env is not None:
-        mismatches += check_dual_env_vars(compress_env, shell_env, home_dir=resolved_home, server="local-compress")
+        mismatches += check_dual_env_vars(compress_env, shell_env, home_dir=resolved_home, server=LOCAL_COMPRESS_SERVER)
     # The qdrant block holds the LM Studio URL/model compact_store compresses
     # with, which the shell (and the hooks) must agree with just like the
     # local-compress block's copy. Its other vars are not dual-config ones.

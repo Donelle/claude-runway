@@ -28,12 +28,13 @@ instead of guessing. Same stance as savings_ledger.parse_transcript_token_counts
 import json
 from pathlib import Path
 from typing import Iterable, Optional
+from runway_defaults import CODEBASE_INDEXER_SERVER, LOCAL_COMPRESS_SERVER
 
 # The core MCP servers this toolkit's templates always register
 # (templates/mcp.json.template). A tool name in a transcript is
 # `mcp__<server>__<tool>`. "Every always-on server" statistics (the survey's
 # per-server counts and its "all N servers" line) use this tuple alone.
-TOOLKIT_SERVERS = ("compact", "codebase-indexer", "memory-bank", "local-compress")
+TOOLKIT_SERVERS = ("compact", CODEBASE_INDEXER_SERVER, "memory-bank", LOCAL_COMPRESS_SERVER)
 
 # Servers that exist only when the user opted in, so most projects and every older
 # transcript lack them. `analytics` is written by `init --track-savings` (and offered

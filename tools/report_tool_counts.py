@@ -61,7 +61,13 @@ sys.path.insert(0, LIBS_DIR)
 sys.path.insert(0, MCPSERVERS_DIR)
 
 from mcp_tool_introspect import describe_tools, tool_count  # noqa: E402
-from runway_defaults import EMBEDDING_MODEL_DEFAULT, QDRANT_URL_DEFAULT  # noqa: E402
+from runway_defaults import (
+    CODEBASE_INDEXER_SERVER,
+    CODEBASE_REVIEWER_SERVER,
+    EMBEDDING_MODEL_DEFAULT,
+    LOCAL_COMPRESS_SERVER,
+    QDRANT_URL_DEFAULT,
+)  # noqa: E402
 
 
 def _report_repo_server(module_name: str) -> tuple:
@@ -91,12 +97,12 @@ def main() -> int:
     exit_code = 0
 
     for label, module_name in (
-        ("local-compress", "compress_mcp_server"),
+        (LOCAL_COMPRESS_SERVER, "compress_mcp_server"),
         ("analytics", "analytics_mcp_server"),
         ("compact", "compact_mcp_server"),
-        ("codebase-indexer", "codebase_indexer_mcp_server"),
+        (CODEBASE_INDEXER_SERVER, "codebase_indexer_mcp_server"),
         ("memory-bank", "memory_bank_mcp_server"),
-        ("codebase-reviewer", "codebase_reviewer_mcp_server"),
+        (CODEBASE_REVIEWER_SERVER, "codebase_reviewer_mcp_server"),
     ):
         try:
             count, chars = _report_repo_server(module_name)

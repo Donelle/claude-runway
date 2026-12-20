@@ -46,7 +46,18 @@ from typing import Callable, Optional
 # Flat import, matching every other libs/*.py module's own convention (see
 # setup_project_lib.py's module docstring for why: libs/ is added to
 # sys.path directly by callers, not treated as a real Python package).
-from runway_defaults import LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, MCP_SERVERS_KEY, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT, SETTINGS_JSON_FILENAME, TRACK_SAVINGS_ENV
+from runway_defaults import (
+    CODEBASE_INDEXER_SERVER,
+    CODEBASE_REVIEWER_SERVER,
+    LMSTUDIO_URL_DEFAULT,
+    LOCAL_COMPRESS_SERVER,
+    MCP_JSON_FILENAME,
+    MCP_SERVERS_KEY,
+    MEMORY_BANK_COLLECTION_DEFAULT,
+    QDRANT_URL_DEFAULT,
+    SETTINGS_JSON_FILENAME,
+    TRACK_SAVINGS_ENV,
+)
 from qdrant_ingest_lib import MANIFEST_FILENAME, is_old_format_manifest
 from setup_project_lib import (
     CLAUDE_MD_FILENAME,
@@ -233,7 +244,7 @@ def _apply_memory_bank_server_missing(
     mcp_json = copy.deepcopy(mcp_json)
     servers = mcp_json.setdefault(MCP_SERVERS_KEY, {})
     qdrant_env = _compact_server_env(mcp_json)
-    indexer_env = servers.get("codebase-indexer", {}).get("env", {})
+    indexer_env = servers.get(CODEBASE_INDEXER_SERVER, {}).get("env", {})
 
     qdrant_url = qdrant_env.get("QDRANT_URL") or QDRANT_URL_DEFAULT
     qdrant_api_key = qdrant_env.get("QDRANT_API_KEY") or ""
@@ -285,7 +296,7 @@ def _indexer_memory_bank_copy_droppable(mcp_json: dict) -> bool:
     leaves an existing block alone, so the copy may be the only record of a
     custom name and is kept until that block names its collection."""
     servers = mcp_json.get(MCP_SERVERS_KEY, {})
-    indexer = servers.get("codebase-indexer")
+    indexer = servers.get(CODEBASE_INDEXER_SERVER)
     if not isinstance(indexer, dict):
         return False
     env = indexer.get("env")
@@ -327,7 +338,7 @@ def _apply_indexer_memory_bank_collection_dropped(
     if not _indexer_memory_bank_copy_droppable(mcp_json):
         return mcp_json, settings_json
     mcp_json = copy.deepcopy(mcp_json)
-    mcp_json[MCP_SERVERS_KEY]["codebase-indexer"]["env"].pop(_INDEXER_MEMORY_BANK_KEY, None)
+    mcp_json[MCP_SERVERS_KEY][CODEBASE_INDEXER_SERVER]["env"].pop(_INDEXER_MEMORY_BANK_KEY, None)
     return mcp_json, settings_json
 
 
@@ -567,7 +578,7 @@ def _env_str(env: object, key: str) -> str:
 # older config can have them in only one (the setup skill checks every one of
 # these blocks for the key for exactly that reason), and the compact tools now
 # reach Qdrant through the compact block alone.
-_QDRANT_USING_SERVERS = ("local-compress", "codebase-indexer", "memory-bank")
+_QDRANT_USING_SERVERS = (LOCAL_COMPRESS_SERVER, CODEBASE_INDEXER_SERVER, "memory-bank")
 
 
 def _first_qdrant_env_str(servers: dict, key: str, first: str) -> str:
@@ -643,8 +654,8 @@ def _apply_qdrant_server_replaced(
     mcp_json = copy.deepcopy(mcp_json)
     servers = mcp_json.setdefault(MCP_SERVERS_KEY, {})
     old_env = servers.get(old_key, {}).get("env", {})
-    indexer_env = servers.get("codebase-indexer", {}).get("env", {})
-    compress_env = servers.get("local-compress", {}).get("env", {})
+    indexer_env = servers.get(CODEBASE_INDEXER_SERVER, {}).get("env", {})
+    compress_env = servers.get(LOCAL_COMPRESS_SERVER, {}).get("env", {})
     # The old third-party block's own values win. A value missing from it is looked
     # for in the other Qdrant-using blocks, so an authenticated install whose
     # key lives only in local-compress (or the indexer) keeps it instead of
@@ -656,7 +667,7 @@ def _apply_qdrant_server_replaced(
     embedding_model = _env_str(old_env, "EMBEDDING_MODEL") or _env_str(indexer_env, "EMBEDDING_MODEL")
 
     template = load_json(Path(ctx.tools_repo_dir) / "templates" / "mcp.json.template")
-    template_model = template[MCP_SERVERS_KEY]["codebase-indexer"]["env"]["EMBEDDING_MODEL"]
+    template_model = template[MCP_SERVERS_KEY][CODEBASE_INDEXER_SERVER]["env"]["EMBEDDING_MODEL"]
     generated = build_mcp_servers(
         template,
         collection_name=collection_name,
@@ -909,7 +920,7 @@ _TRACK_SAVINGS_TRUTHY = TRACK_SAVINGS_TRUTHY
 
 def _local_compress_env(mcp_json: dict) -> dict:
     servers = mcp_json.get(MCP_SERVERS_KEY)
-    block = servers.get("local-compress") if isinstance(servers, dict) else None
+    block = servers.get(LOCAL_COMPRESS_SERVER) if isinstance(servers, dict) else None
     env = block.get("env") if isinstance(block, dict) else None
     return env if isinstance(env, dict) else {}
 
@@ -949,7 +960,7 @@ def _existing_metrics_db(mcp_json: dict) -> str:
     servers = mcp_json.get(MCP_SERVERS_KEY)
     if not isinstance(servers, dict):
         return ""
-    for name in ("memory-bank", "local-compress"):
+    for name in ("memory-bank", LOCAL_COMPRESS_SERVER):
         block = servers.get(name)
         value = _env_str(block.get("env") if isinstance(block, dict) else None, "CLAUDE_RUNWAY_METRICS_DB")
         # Blank is checked on the stripped text, but the ORIGINAL is returned:
@@ -2422,7 +2433,7 @@ def _savings_offer_applies(mcp_json: dict) -> bool:
     the block, and `analytics-server-missing` offers that on its own.
     """
     servers = mcp_json.get(MCP_SERVERS_KEY)
-    block = servers.get("local-compress") if isinstance(servers, dict) else None
+    block = servers.get(LOCAL_COMPRESS_SERVER) if isinstance(servers, dict) else None
     return (
         isinstance(block, dict)
         and not has_analytics_block(mcp_json)
@@ -2439,7 +2450,7 @@ def _enable_savings_tracking(mcp_json: dict) -> dict:
     `build_mcp_servers`, that `init` also uses), not by a second code path.
     """
     mcp_json = copy.deepcopy(mcp_json)
-    block = mcp_json[MCP_SERVERS_KEY]["local-compress"]
+    block = mcp_json[MCP_SERVERS_KEY][LOCAL_COMPRESS_SERVER]
     if not isinstance(block.get("env"), dict):
         block["env"] = {}
     block["env"][TRACK_SAVINGS_ENV] = "1"
@@ -2482,7 +2493,7 @@ def _add_codebase_reviewer_block(mcp_json: dict, ctx: MigrationContext) -> dict:
         qdrant_api_key=_env_str(qdrant_env, "QDRANT_API_KEY"),
         codebase_reviewer=True,
     )
-    servers["codebase-reviewer"] = generated["codebase-reviewer"]
+    servers[CODEBASE_REVIEWER_SERVER] = generated[CODEBASE_REVIEWER_SERVER]
     return mcp_json
 
 
