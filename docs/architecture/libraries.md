@@ -37,18 +37,18 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 | Library | What it does | Imports | Imported by |
 |---|---|---|---|
 | `memory_bank_lib` | Remember, recall, forget, copy and transfer | `qdrant_model_check`, `qdrant_retry` | `codebase-indexer` server, `compact` server, `memory-bank` server, `qdrant_code_index_marker`, `qdrant_index_prep` |
-| `memory_events_lib` | Writes `memory-events.db` | `metrics_lib` | `memory-bank` server, `tools/memory_bank_report.py` |
-| `memory_bank_report_lib` | Read-only report over `memory-events.db` | none | `tools/memory_bank_report.py` |
-| `metrics_lib` | The shared metrics store | none | `analytics` server, `tools/autowork_cost.py`, `tools/backfill_pr_rounds.py`, `tools/capture_pr_rounds.py`, `tools/pr_round_report.py`, `tools/record_pr_rounds.py`, `memory_events_lib`, `pr_round_backfill_lib`, `pr_round_capture_lib`, `pr_round_record_lib`, `reviewer_db_lib`\* |
+| `memory_events_lib` | Writes `memory-events.db` | `metrics_lib`, `runway_defaults` | `memory-bank` server, `tools/memory_bank_report.py` |
+| `memory_bank_report_lib` | Read-only report over `memory-events.db` | `runway_defaults` | `tools/memory_bank_report.py` |
+| `metrics_lib` | The shared metrics store | `runway_defaults` | `analytics` server, `tools/autowork_cost.py`, `tools/backfill_pr_rounds.py`, `tools/capture_pr_rounds.py`, `tools/pr_round_report.py`, `tools/record_pr_rounds.py`, `memory_events_lib`, `pr_round_backfill_lib`, `pr_round_capture_lib`, `pr_round_record_lib`, `reviewer_db_lib`\* |
 
 ## Savings, sessions and transcripts
 
 | Library | What it does | Imports | Imported by |
 |---|---|---|---|
-| `savings_ledger` | The per-session savings ledger and `savings.db` | `session_id_lib`, `transcript_attribution_lib` | `analytics` server, `local-compress` server, `hooks/compress_output.py`, `hooks/session_end_savings.py`, `pr_round_record_lib`, `reviewer_db_lib`\* |
+| `savings_ledger` | The per-session savings ledger and `savings.db` | `runway_defaults`, `session_id_lib`, `transcript_attribution_lib` | `analytics` server, `local-compress` server, `hooks/compress_output.py`, `hooks/session_end_savings.py`, `pr_round_record_lib`, `reviewer_db_lib`\* |
 | `session_id_lib` | The ways to get or approximate a session id | none | `memory-bank` server, `hooks/record_session_id.py`, `reviewer_db_lib`\*, `savings_ledger` |
 | `cache_db` | Opens the disposable cache database | none | `hooks/redirect_webfetch_to_fetch_url.py`\*, `qdrant_collection_hints` |
-| `transcript_context_lib` | Reads a session transcript | none | `tools/context_breakdown.py`, `tools/measure_startup_context.py`, `autowork_cost_lib`, `context_breakdown_lib`, `pr_round_backfill_lib`, `pr_round_cost_lib`, `pr_round_record_lib`, `transcript_attribution_lib` |
+| `transcript_context_lib` | Reads a session transcript | `runway_defaults` | `tools/context_breakdown.py`, `tools/measure_startup_context.py`, `autowork_cost_lib`, `context_breakdown_lib`, `pr_round_backfill_lib`, `pr_round_cost_lib`, `pr_round_record_lib`, `transcript_attribution_lib` |
 | `transcript_attribution_lib` | Joins compression events to the model and turn | `transcript_context_lib` | `savings_ledger` |
 | `context_breakdown_lib` | Itemizes a subagent transcript's context | `transcript_context_lib` | `tools/context_breakdown.py` |
 | `autowork_cost_lib` | Cost of a ticket from subagent transcripts | `transcript_context_lib` | `tools/autowork_cost.py`, `tools/context_breakdown.py`, `pr_round_backfill_lib` |
@@ -57,10 +57,10 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 
 | Library | What it does | Imports | Imported by |
 |---|---|---|---|
-| `pr_round_cost_lib` | Reads the review rounds of a pull request from a transcript | `transcript_context_lib` | `pr_round_backfill_lib`, `pr_round_capture_lib`, `pr_round_record_lib` |
-| `pr_round_record_lib` | Stores review rounds in the metrics store | `metrics_lib`, `pr_round_cost_lib`, `savings_ledger`, `transcript_context_lib` | `tools/backfill_pr_rounds.py`, `tools/capture_pr_rounds.py`, `tools/record_pr_rounds.py`, `pr_round_backfill_lib`, `pr_round_capture_lib` |
-| `pr_round_capture_lib` | Records one session's rounds when it ends | `metrics_lib`, `pr_round_backfill_lib`, `pr_round_cost_lib`, `pr_round_record_lib` | `hooks/session_end_pr_rounds.py`, `tools/capture_pr_rounds.py` |
-| `pr_round_backfill_lib` | Records rounds from older transcripts | `autowork_cost_lib`, `metrics_lib`, `pr_round_cost_lib`, `pr_round_record_lib`, `transcript_context_lib` | `tools/backfill_pr_rounds.py`, `pr_round_capture_lib` |
+| `pr_round_cost_lib` | Reads the review rounds of a pull request from a transcript | `runway_defaults`, `transcript_context_lib` | `pr_round_backfill_lib`, `pr_round_capture_lib`, `pr_round_record_lib` |
+| `pr_round_record_lib` | Stores review rounds in the metrics store | `metrics_lib`, `pr_round_cost_lib`, `runway_defaults`, `savings_ledger`, `transcript_context_lib` | `tools/backfill_pr_rounds.py`, `tools/capture_pr_rounds.py`, `tools/record_pr_rounds.py`, `pr_round_backfill_lib`, `pr_round_capture_lib` |
+| `pr_round_capture_lib` | Records one session's rounds when it ends | `metrics_lib`, `pr_round_backfill_lib`, `pr_round_cost_lib`, `pr_round_record_lib`, `runway_defaults` | `hooks/session_end_pr_rounds.py`, `tools/capture_pr_rounds.py` |
+| `pr_round_backfill_lib` | Records rounds from older transcripts | `autowork_cost_lib`, `metrics_lib`, `pr_round_cost_lib`, `pr_round_record_lib`, `runway_defaults`, `transcript_context_lib` | `tools/backfill_pr_rounds.py`, `pr_round_capture_lib` |
 | `pr_round_report_lib` | Read-only report over the stored rounds | none | `tools/pr_round_report.py` |
 | `copilot_review_poll_lib` | Bounded wait for a Copilot review of one commit | none | `tools/poll_copilot_review.py` |
 
@@ -90,4 +90,4 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 | `doctor_lib` | Checks a project's configuration | `codebase_reviewer_config_lib`, `lmstudio_model_loader_lib`, `runway_defaults`, `setup_project_lib` | `tools/doctor.py` |
 | `version_lib` | The version the CLIs report | none | `tools/doctor.py`, `tools/ingest_to_qdrant.py`, `tools/setup_project.py` |
 | `mcp_tool_introspect` | Counts a server's tools and schema size | none | `codebase-indexer` server, `memory-bank` server, `tools/report_tool_counts.py` |
-| `runway_defaults` | The LM Studio and Qdrant URLs, embedding model and memory-bank collection defaults, written once | none | `doctor_lib`, `lmstudio_client`, `qdrant_ingest_lib`, `setup_project_lib`, `upgrade_lib`, the compact and memory-bank servers, `tools/`, `harness/` |
+| `runway_defaults` | The LM Studio and Qdrant URLs, embedding model and memory-bank collection defaults, plus the environment variable names, file names, `mcpServers` key, server names and UTC timestamp format that files must agree on, written once | none | `doctor_lib`, `lmstudio_client`, `memory_bank_report_lib`, `memory_events_lib`, `metrics_lib`, `pr_round_backfill_lib`, `pr_round_capture_lib`, `pr_round_cost_lib`, `pr_round_record_lib`, `qdrant_ingest_lib`, `savings_ledger`, `setup_project_lib`, `transcript_context_lib`, `upgrade_lib`, the codebase-indexer, codebase-reviewer, compact, local-compress and memory-bank servers, `tools/`, `harness/` |

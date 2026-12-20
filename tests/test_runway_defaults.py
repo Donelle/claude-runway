@@ -60,7 +60,110 @@ def _code_without_module_docstring(path):
     return text
 
 
+# Names and plain values that files must agree on, as the exact string a retyped copy would be. Matched against the file's
+# string constants (not its comments, docstrings or prose), so a message that mentions a name is not a copy of it.
+SERVER_NAMES = ("local-compress", "codebase-indexer", "codebase-reviewer")
+
+MOVED_CONSTANTS = {
+    "codebase-reviewer": "CODEBASE_REVIEWER_SERVER",
+    "codebase-indexer": "CODEBASE_INDEXER_SERVER",
+    "local-compress": "LOCAL_COMPRESS_SERVER",
+    "%Y-%m-%dT%H:%M:%SZ": "UTC_TIMESTAMP_FORMAT",
+    "mcpServers": "MCP_SERVERS_KEY",
+    "settings.json": "SETTINGS_JSON_FILENAME",
+    ".mcp.json": "MCP_JSON_FILENAME",
+    "CLAUDE_RUNWAY_TRACK_SAVINGS": "TRACK_SAVINGS_ENV",
+    "MEMORY_BANK_FOLLOW_REPOS": "MEMORY_BANK_FOLLOW_REPOS_ENV",
+}
+
+
+def _is_stored_label(node, parent):
+    """A string that is a label stored in a database, which happens to equal a server name but must not follow its rename.
+
+    Two places: `METRIC_ID = ...` (the key of a server's rows in metrics.db) and the tool argument of `record_event`
+    (the label a savings-ledger row is filed under). Everything else is a name the files must agree on.
+    """
+    if node.value not in SERVER_NAMES:
+        return False
+    if isinstance(parent, ast.Assign):
+        return any(isinstance(t, ast.Name) and t.id == "METRIC_ID" for t in parent.targets)
+    if isinstance(parent, ast.Call):
+        func = parent.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        return name == "record_event" and len(parent.args) > 1 and parent.args[1] is node
+    return False
+
+
+def _string_constants(path):
+    """Every string constant in the file except docstrings, the pieces of an f-string and stored labels."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    skip = set()
+    parents = {}
+    for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+        body = getattr(node, "body", None)
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and body:
+            first = body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                skip.add(id(first.value))
+        # The literal pieces of an f-string that formats something are message text, not a name. An f-string with no
+        # placeholder is just a string, so it is checked like one.
+        if isinstance(node, ast.JoinedStr) and any(isinstance(v, ast.FormattedValue) for v in node.values):
+            skip.update(id(v) for v in node.values)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
+            if not _is_stored_label(node, parents.get(id(node))):
+                yield node.value
+
+
 class NoCopyOfAMovedDefault(unittest.TestCase):
+    def test_each_moved_constant_is_written_only_in_runway_defaults(self):
+        offenders = []
+        for path in _source_files():
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel == "libs/runway_defaults.py":
+                continue
+            found = set(_string_constants(path))
+            offenders.extend(f"{rel}: {value!r} (use runway_defaults.{name})" for value, name in MOVED_CONSTANTS.items() if value in found)
+        self.assertEqual(offenders, [], "a shared name is retyped; import it from libs/runway_defaults.py instead")
+
+    def test_the_template_uses_the_shared_servers_key(self):
+        template = json.loads((REPO_ROOT / "templates" / "mcp.json.template").read_text(encoding="utf-8"))
+        self.assertIn(runway_defaults.MCP_SERVERS_KEY, template)
+
+    def test_the_template_spells_the_shared_env_names(self):
+        # Compared with the template itself, not with what build_mcp_servers writes: that writes the names through these
+        # constants, so it could never disagree with them.
+        template = json.loads((REPO_ROOT / "templates" / "mcp.json.template").read_text(encoding="utf-8"))
+        servers = template[runway_defaults.MCP_SERVERS_KEY]
+        for server in (runway_defaults.LOCAL_COMPRESS_SERVER, "analytics"):
+            self.assertIn(runway_defaults.TRACK_SAVINGS_ENV, servers[server]["env"], server)
+        self.assertIn(runway_defaults.MEMORY_BANK_FOLLOW_REPOS_ENV, servers["memory-bank"]["env"])
+
+    def test_a_stored_label_is_not_a_copy_of_a_server_name(self):
+        reviewer_db = REPO_ROOT / "libs" / "reviewer_db_lib.py"
+        self.assertIn("codebase-reviewer", reviewer_db.read_text(encoding="utf-8"))
+        self.assertNotIn(runway_defaults.CODEBASE_REVIEWER_SERVER, set(_string_constants(reviewer_db)))
+
+    def test_no_server_name_is_embedded_in_a_tool_name_outside_the_hooks(self):
+        # `mcp__<server>__<tool>` is how a transcript and a hook matcher spell a tool, so it has to follow the server's name:
+        # build it from the constant. The hooks are the one place that cannot (they must still run, and fail open, when
+        # libs/ cannot be imported), so they keep their literals and are not scanned here.
+        offenders = []
+        for path in _source_files():
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel == "libs/runway_defaults.py" or rel.startswith("hooks/"):
+                continue
+            # A value with whitespace is a sentence that mentions a tool, not a tool name or matcher.
+            for value in (v for v in _string_constants(path) if not re.search(r"\s", v)):
+                offenders.extend(f"{rel}: {value!r}" for name in SERVER_NAMES if f"mcp__{name}__" in value)
+        self.assertEqual(offenders, [], "a tool name retypes a server name; build it from runway_defaults instead")
+
+    def test_each_constant_holds_its_value(self):
+        for value, name in MOVED_CONSTANTS.items():
+            self.assertEqual(getattr(runway_defaults, name), value)
+
     def test_each_moved_literal_is_written_only_in_runway_defaults(self):
         offenders = []
         for path in _source_files():
@@ -114,6 +217,15 @@ class GeneratedConfigMatchesTheDefaults(unittest.TestCase):
         self.assertTrue(models)
         for name, model in models.items():
             self.assertEqual(model, runway_defaults.EMBEDDING_MODEL_DEFAULT, name)
+
+    def test_server_names(self):
+        # The reviewer is not in the default build (it is opt-in), so only the two servers every project gets.
+        for name in (runway_defaults.LOCAL_COMPRESS_SERVER, runway_defaults.CODEBASE_INDEXER_SERVER):
+            self.assertIn(name, self.servers)
+
+    def test_savings_tracking_name_in_the_blocks_that_carry_it(self):
+        carriers = [name for name, s in self.servers.items() if runway_defaults.TRACK_SAVINGS_ENV in s.get("env", {})]
+        self.assertIn(runway_defaults.LOCAL_COMPRESS_SERVER, carriers)
 
     def test_memory_bank_collection(self):
         self.assertEqual(

@@ -71,6 +71,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
+from runway_defaults import UTC_TIMESTAMP_FORMAT
 
 
 def resolve_db_path() -> Path:
@@ -226,8 +227,8 @@ class MetricsStore:
                 # original string is what actually enforces the canonical
                 # "YYYY-MM-DDTHH:MM:SSZ" shape AND real calendar validity
                 # together -- a value that round-trips has to be both.
-                parsed = datetime.strptime(event_timestamp, "%Y-%m-%dT%H:%M:%SZ")
-                if parsed.strftime("%Y-%m-%dT%H:%M:%SZ") != event_timestamp:
+                parsed = datetime.strptime(event_timestamp, UTC_TIMESTAMP_FORMAT)
+                if parsed.strftime(UTC_TIMESTAMP_FORMAT) != event_timestamp:
                     raise ValueError("not canonical (fails strict round-trip)")
             except (TypeError, ValueError):
                 print(
@@ -331,7 +332,7 @@ class MetricsStore:
                         event_type,
                         float(value),
                         metadata_json,
-                        event_timestamp or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                        event_timestamp or time.strftime(UTC_TIMESTAMP_FORMAT, time.gmtime()),
                         session_id,
                     ),
                 )
@@ -396,7 +397,7 @@ class MetricsStore:
                     "INSERT INTO metrics (metric_id, event_type, value, metadata, event_timestamp, session_id) "
                     "VALUES (?, ?, ?, ?, ?, ?)",
                     (metric_id, event_type, float(value), metadata_json,
-                     event_timestamp or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), session_id),
+                     event_timestamp or time.strftime(UTC_TIMESTAMP_FORMAT, time.gmtime()), session_id),
                 )
                 conn.commit()
                 return "written"

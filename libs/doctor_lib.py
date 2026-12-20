@@ -54,7 +54,16 @@ from typing import Mapping, Optional
 
 from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, load_reviewers_file, read_settings, tool_support_problems
 from lmstudio_model_loader_lib import ModelLoader
-from runway_defaults import LMSTUDIO_URL, LMSTUDIO_URL_DEFAULT
+from runway_defaults import (
+    CODEBASE_REVIEWER_SERVER,
+    LMSTUDIO_URL,
+    LMSTUDIO_URL_DEFAULT,
+    LOCAL_COMPRESS_SERVER,
+    MCP_JSON_FILENAME,
+    MCP_SERVERS_KEY,
+    SETTINGS_JSON_FILENAME,
+    TRACK_SAVINGS_ENV,
+)
 from setup_project_lib import (
     LEGACY_COMPRESS_HOOK_SCRIPT,
     MalformedConfigError,
@@ -85,7 +94,7 @@ _AUTO_DETECT_MODEL = "(auto-detect -- no model pinned)"
 DUAL_ENV_VARS = (
     "CLAUDE_RUNWAY_LMSTUDIO_URL",
     "CLAUDE_RUNWAY_LMSTUDIO_MODEL",
-    "CLAUDE_RUNWAY_TRACK_SAVINGS",
+    TRACK_SAVINGS_ENV,
     "CLAUDE_RUNWAY_SAVINGS_DB",
 )
 
@@ -103,10 +112,10 @@ DUAL_ENV_VARS = (
 #     block that carries the same setting, which is already checked above,
 #     so comparing it again would only report one mismatch twice.
 SERVER_DUAL_ENV_VARS = {
-    "local-compress": (
+    LOCAL_COMPRESS_SERVER: (
         "CLAUDE_RUNWAY_LMSTUDIO_URL",
         "CLAUDE_RUNWAY_LMSTUDIO_MODEL",
-        "CLAUDE_RUNWAY_TRACK_SAVINGS",
+        TRACK_SAVINGS_ENV,
     ),
     "compact": ("CLAUDE_RUNWAY_LMSTUDIO_URL", "CLAUDE_RUNWAY_LMSTUDIO_MODEL"),
     "analytics": ("CLAUDE_RUNWAY_SAVINGS_DB",),
@@ -142,7 +151,7 @@ def _normalize(var: str, raw: Optional[str], *, home_dir: Path) -> str:
         return raw if raw is not None else DEFAULT_LMSTUDIO_URL
     if var == "CLAUDE_RUNWAY_LMSTUDIO_MODEL":
         return raw if raw else _AUTO_DETECT_MODEL
-    if var == "CLAUDE_RUNWAY_TRACK_SAVINGS":
+    if var == TRACK_SAVINGS_ENV:
         return "on" if _is_truthy_track_savings(raw) else "off"
     if var == "CLAUDE_RUNWAY_SAVINGS_DB":
         return _default_savings_db_path(home_dir) if not raw else str(_expand_and_anchor(raw, home_dir))
@@ -191,7 +200,7 @@ class DualEnvMismatch:
     shell_value: str
     # Which `.mcp.json` server block held the value (`local-compress`, `qdrant`
     # or `analytics`).
-    server: str = "local-compress"
+    server: str = LOCAL_COMPRESS_SERVER
 
 
 # `.mcp.json` EXISTS but its shape is invalid enough that this module can't
@@ -220,7 +229,7 @@ MalformedMcpJsonError = MalformedConfigError
 
 def load_local_compress_env(mcp_json_path: Path) -> Optional[dict]:
     """The `local-compress` server's `env` block; see `load_server_env`."""
-    return load_server_env(mcp_json_path, "local-compress")
+    return load_server_env(mcp_json_path, LOCAL_COMPRESS_SERVER)
 
 
 def load_server_env(mcp_json_path: Path, server_name: str) -> Optional[dict]:
@@ -239,7 +248,7 @@ def load_server_env(mcp_json_path: Path, server_name: str) -> Optional[dict]:
     # The parse and the top-level/`mcpServers` shape checks are the shared
     # ones `init`/`upgrade` use too, with the same messages.
     data = read_config_object(mcp_json_path)
-    mcp_servers = check_object_member(mcp_json_path, data, "mcpServers")
+    mcp_servers = check_object_member(mcp_json_path, data, MCP_SERVERS_KEY)
 
     if server_name not in mcp_servers:
         return None  # valid config, simply no such server configured
@@ -282,7 +291,7 @@ def load_server_env(mcp_json_path: Path, server_name: str) -> Optional[dict]:
 
 
 def check_dual_env_vars(
-    mcp_env: Mapping[str, str], shell_env: Mapping[str, str], *, home_dir: Path, server: str = "local-compress"
+    mcp_env: Mapping[str, str], shell_env: Mapping[str, str], *, home_dir: Path, server: str = LOCAL_COMPRESS_SERVER
 ) -> list:
     """
     Diffs every var `server` reads (`SERVER_DUAL_ENV_VARS[server]`; a server
@@ -361,7 +370,7 @@ def find_legacy_compress_hook_events(target_repo: Path) -> list:
     top of the .mcp.json check and `.claude/settings.json` is optional
     (`--skip-hooks`). `upgrade` is the fix; this only reports.
     """
-    settings_path = Path(target_repo) / ".claude" / "settings.json"
+    settings_path = Path(target_repo) / ".claude" / SETTINGS_JSON_FILENAME
     try:
         with open(settings_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -400,7 +409,7 @@ def find_pr_round_capture_hook_state(target_repo: Path) -> str:
     Best-effort and read-only; `upgrade` (migration pr-round-capture-hook-missing)
     is the fix, this only reports.
     """
-    settings_path = Path(target_repo) / ".claude" / "settings.json"
+    settings_path = Path(target_repo) / ".claude" / SETTINGS_JSON_FILENAME
     try:
         with open(settings_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -426,18 +435,18 @@ def run_doctor(target_repo: Path, *, shell_env: Mapping[str, str], home_dir: Opt
     for tests so this stays a pure function.
     """
     resolved_home = home_dir if home_dir is not None else Path.home()
-    mcp_json_path = Path(target_repo) / ".mcp.json"
+    mcp_json_path = Path(target_repo) / MCP_JSON_FILENAME
     try:
-        compress_env = load_server_env(mcp_json_path, "local-compress")
+        compress_env = load_server_env(mcp_json_path, LOCAL_COMPRESS_SERVER)
         compact_env = load_server_env(mcp_json_path, "compact")
         analytics_env = load_server_env(mcp_json_path, "analytics")
-        reviewer_env = load_server_env(mcp_json_path, "codebase-reviewer")
+        reviewer_env = load_server_env(mcp_json_path, CODEBASE_REVIEWER_SERVER)
     except MalformedMcpJsonError as exc:
         return DoctorResult(mcp_json_path=mcp_json_path, local_compress_configured=False, config_error=str(exc))
     legacy_events = find_legacy_compress_hook_events(Path(target_repo))
     mismatches = []
     if compress_env is not None:
-        mismatches += check_dual_env_vars(compress_env, shell_env, home_dir=resolved_home, server="local-compress")
+        mismatches += check_dual_env_vars(compress_env, shell_env, home_dir=resolved_home, server=LOCAL_COMPRESS_SERVER)
     # The qdrant block holds the LM Studio URL/model compact_store compresses
     # with, which the shell (and the hooks) must agree with just like the
     # local-compress block's copy. Its other vars are not dual-config ones.

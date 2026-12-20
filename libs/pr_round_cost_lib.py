@@ -157,6 +157,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 import transcript_context_lib
+from runway_defaults import CODEBASE_REVIEWER_SERVER
 
 _TOKEN_KEYS = (
     ("input_tokens", "input_tokens"),
@@ -170,7 +171,7 @@ KIND_COPILOT = "copilot"
 KIND_LOCAL = "local"
 
 # The tool name a transcript records for the codebase-reviewer server's `review` tool.
-REVIEW_TOOL = "mcp__codebase-reviewer__review"
+REVIEW_TOOL = f"mcp__{CODEBASE_REVIEWER_SERVER}__review"
 
 # Fetch sources, one per shape of command (a whitelisted command can carry several), and
 # the one a marker gives when no whitelisted shape matched.

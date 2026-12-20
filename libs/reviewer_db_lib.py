@@ -93,6 +93,8 @@ WITHHELD = "[translator output withheld]"
 LOG_KEEP_FILES = 200
 LOG_KEEP_DAYS = 30
 
+# A stored label, not the server's name: it keys this server's rows in metrics.db, so it must not change if the server is
+# renamed. (tests/test_runway_defaults.py exempts `METRIC_ID = ...` for that reason.)
 METRIC_ID = "codebase-reviewer"
 SUMMARY_EVENT = "review"
 

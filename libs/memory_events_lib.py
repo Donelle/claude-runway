@@ -84,6 +84,7 @@ from pathlib import Path
 from typing import Optional
 
 import metrics_lib
+from runway_defaults import UTC_TIMESTAMP_FORMAT
 
 
 def tracking_enabled() -> bool:
@@ -279,7 +280,7 @@ def record_memory_event(
                     repo,
                     kind,
                     summary_created_at,
-                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    time.strftime(UTC_TIMESTAMP_FORMAT, time.gmtime()),
                     turn,
                     session_id,
                     project,
