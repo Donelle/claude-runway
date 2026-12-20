@@ -189,6 +189,28 @@ def _resolve_commit(repo_path: str, ref: str) -> str:
     return commit
 
 
+def _resolve_merge_base(repo_path: str, base_ref: str, head: str) -> Optional[str]:
+    """The merge base of `base_ref` and `head` as a full hash, or None when there is none to give.
+
+    The diff of a review is `base_ref...head`, which is the change from the merge base of the two to `head`, so the code
+    "before" the change is the merge base, not the tip of `base_ref` (a branch that moved on since it was cut would show
+    changes the review is not about). It is pinned to a hash when the run starts, as `head` is, so the lookups and the diff
+    cannot disagree even if `base_ref` moves meanwhile.
+
+    None (not an error) when git cannot say: no common ancestor, a bad ref, no git. The diff that follows fails for the same
+    reasons with git's own message, and a run that has no merge base simply has no "before" version to read."""
+    root = Path(os.path.expanduser(repo_path))
+    if base_ref.startswith("-") or any(c.isspace() or c == "\0" for c in base_ref):
+        return None
+    try:
+        done = subprocess.run(["git", "-C", str(root), "merge-base", base_ref, head],
+                              capture_output=True, timeout=GIT_TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    commit = done.stdout.decode("utf-8", errors="replace").strip()
+    return commit if done.returncode == 0 and commit else None
+
+
 def _git_diff(repo_path: str, base_ref: str, head_ref: str, context_lines: int) -> str:
     """`git diff base...head` for the repository at `repo_path`, with
     `context_lines` lines of surrounding code (so reviewers see more than the
@@ -293,13 +315,17 @@ def _run_review(review_type: str, values: dict) -> str:
         folder = prepare_results_folder(settings.results_dir) if settings.results_dir else None
         supplied = read_findings_file(values["findings_file"], review_type) if "findings_file" in values else None
         head = _resolve_commit(values["repo_path"], values["head_ref"])
-        diff = _git_diff(values["repo_path"], values["base_ref"], head, values["context_lines"])
+        base = _resolve_merge_base(values["repo_path"], values["base_ref"], head)
+        # The diff is cut from the pinned merge base when there is one: `merge_base...head` is the same change as
+        # `base_ref...head`, and it is the very commit `version: before` reads.
+        diff = _git_diff(values["repo_path"], base or values["base_ref"], head, values["context_lines"])
         state = RunState(
             config=config,
             loader=ModelLoader(lmstudio_base_url(), observer=recorder),
             client=new_client(),
             repo_root=Path(os.path.expanduser(values["repo_path"])),
             head=head,
+            base=base,
             diff=diff,
             max_reviewers=settings.max_reviewers,
             chunk_chars=values.get("chunk_chars"),

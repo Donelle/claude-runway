@@ -154,8 +154,12 @@ class SessionUnit(unittest.TestCase):
 
     def test_the_definitions_name_the_arguments_the_executor_takes(self):
         by_name = {t["function"]["name"]: t["function"]["parameters"] for t in native.tool_definitions(TOOLS)}
-        self.assertEqual(set(by_name["read_file"]["properties"]), {"path", "start_line", "end_line"})
-        self.assertEqual(set(by_name["grep"]["properties"]), {"pattern", "path_glob"})
+        self.assertEqual(set(by_name["read_file"]["properties"]), {"path", "start_line", "end_line", "version"})
+        self.assertEqual(set(by_name["grep"]["properties"]), {"pattern", "path_glob", "version"})
+        # Both tools offer the same two versions, and only the code as it was before the change is new.
+        for name in ("read_file", "grep"):
+            self.assertEqual(by_name[name]["properties"]["version"]["enum"], list(reviewer_tools_lib.VERSIONS))
+            self.assertNotIn("version", by_name[name]["required"])
         self.assertEqual([t["function"]["name"] for t in native.tool_definitions(TOOLS)], list(reviewer_tools_lib.TOOL_NAMES))
 
     def test_a_call_is_run_and_its_result_goes_back_under_its_id(self):
@@ -757,6 +761,18 @@ class ToolSupport(unittest.TestCase):
         stub_loader.model_details.reset_mock()
         orch._check_tool_support(none)
         stub_loader.model_details.assert_not_called()
+
+    def test_the_runs_executor_is_built_with_the_head_and_the_merge_base(self):
+        # `version: before` reads the commit the run pinned as the change's base; a run with none has no earlier version.
+        for base in ("1" * 40, None):
+            with self.subTest(base=base):
+                state = orch.RunState(config=config(reviewer()), loader=None, client=None, repo_root=Path("."), head="0" * 40, diff="",
+                                      max_reviewers=1, base=base)
+                executor = orch._executor(state, "verifier")
+                self.assertEqual((executor.head, executor.base), ("0" * 40, base))
+        none = orch.RunState(config=config(reviewer(tools=())), loader=None, client=None, repo_root=Path("."), head="0" * 40, diff="",
+                             max_reviewers=1, base="1" * 40)
+        self.assertIsNone(orch._executor(none, "verifier"))  # no reviewer with tools: no executor is built at all
 
     def test_doctor_reports_a_tools_reviewer_whose_model_cannot_call_tools(self):
         with tempfile.TemporaryDirectory() as tmp:

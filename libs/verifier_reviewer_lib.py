@@ -55,6 +55,8 @@ from reasoning_reviewer_lib import (
     finish_request,
     incomplete_review_line,
     instructions_from_file,
+    old_code_for,
+    old_code_index,
     output_limit_for,
     prompt_hash_of,
     run_reasoning_review,
@@ -394,20 +396,41 @@ def code_window(text: str, line_start: int, line_end: int, budget: int) -> str:
     return rendered[: max(budget, 1)] + "\n[cut: the cited code is longer than this verifier's context]"
 
 
-def build_verifier_message(finding: Finding, code: str) -> str:
+def build_verifier_message(finding: Finding, code: str, old_code: str = "") -> str:
+    """The message one finding is verified on. `old_code`, when the change replaced or removed lines the finding cites, is
+    their old version, under its own label: it shows what the change replaced and is never the current code."""
     where = f"{finding.file}:{finding.line_start}" + (f"-{finding.line_end}" if finding.line_end != finding.line_start else "")
-    return "\n".join(
-        [
-            f"File: {where}",
-            f"Kind of defect: {finding.cls}",
-            f"Claim: {finding.claim}",
-            f"Failing input the reporter gave: {finding.failing_input or '(none)'}",
-            f"The code the claim accuses: {finding.quote}",
-            "",
-            "Code:",
-            code,
-        ]
-    )
+    parts = [
+        f"File: {where}",
+        f"Kind of defect: {finding.cls}",
+        f"Claim: {finding.claim}",
+        f"Failing input the reporter gave: {finding.failing_input or '(none)'}",
+        f"The code the claim accuses: {finding.quote}",
+        "",
+        "Code:",
+        code,
+    ]
+    if old_code:
+        parts += ["", OLD_CODE_LABEL, old_code.rstrip("\n")]
+    return "\n".join(parts)
+
+
+# Over the old code in a verifier's message. It says what the old code is for and that it is not the code the claim is about.
+OLD_CODE_LABEL = (
+    "Code before the change (the old version of the blocks this finding cites; no line numbers; it is NOT the current code, "
+    "judge the claim on the code above):"
+)
+
+
+def fit_old_code(old_code: str, limit: int) -> str:
+    """`old_code` cut at a line to at most about `limit` characters, with a marker saying that it was cut; `""` when `limit` has no room."""
+    if len(old_code) <= limit:
+        return old_code
+    if limit < 80:
+        return ""
+    cut = old_code[:limit]
+    newline = cut.rfind("\n")
+    return (cut[:newline] if newline > 0 else cut) + "\n      [cut: the old code is longer than this verifier's context]\n"
 
 
 def _text(value: object) -> str:
@@ -504,6 +527,7 @@ def _verify_one(
     recorder: Any = NULL_RECORDER,
     executor: object = None,
     context_tokens: int = ASSUMED_CONTEXT_TOKENS,
+    old_code: Optional[Callable[[Finding], str]] = None,
 ) -> VerifierResult:
     """One verifier over every finding. Raises when it answered nothing at all (every request failed);
     a single failed request or unusable reply is a problem and that finding simply gets no vote from it.
@@ -536,9 +560,11 @@ def _verify_one(
     prompt_hash = prompt_hash_of(reviewer, use_tools) if recorder is not NULL_RECORDER else None
     for index, finding in enumerate(findings):
         text = read_file(finding.file) or ""
-        message_head = build_verifier_message(finding, "")
+        # The old version of what the finding cites takes at most a third of the room, and is cut before the current code is.
+        old = fit_old_code(old_code(finding), budget // 3) if old_code is not None else ""
+        message_head = build_verifier_message(finding, "", old)
         code = code_window(text, finding.line_start, finding.line_end, max(budget - len(message_head), 1))
-        base = build_verifier_message(finding, code)
+        base = build_verifier_message(finding, code, old)
         session = NativeToolSession(reviewer, executor, reference) if use_tools else None
         asking = True
         while asking:
@@ -622,6 +648,7 @@ def verify_step(
     complete: Optional[CompleteFn] = None,
     recorder: Any = NULL_RECORDER,
     executor: object = None,
+    old_code: Optional[Callable[[Finding], str]] = None,
 ) -> VerificationReview:
     """The verification half of `verify_findings`, as its own step: has every active verifier confirm or reject each
     of `grounded` (the findings `ground_step` kept; `ungrounded` is what it dropped, carried into the result).
@@ -652,7 +679,7 @@ def verify_step(
     def run_verifier(reviewer: Reviewer, role: str) -> VerifierResult:
         # Asked here, once the scheduler has the model ready, so LM Studio can report its loaded context.
         context = context_tokens_for(reviewer, loader)
-        return _verify_one(reviewer, checked, read, client, complete_fn, recorder, executor, context)
+        return _verify_one(reviewer, checked, read, client, complete_fn, recorder, executor, context, old_code)
 
     report = run_stages(config, loader, run_verifier, max_reviewers, roles=("verifier",), recorder=recorder)
     review.outcomes = list(report.outcomes)
@@ -698,6 +725,7 @@ def verify_findings(
     complete: Optional[CompleteFn] = None,
     recorder: Any = NULL_RECORDER,
     executor: object = None,
+    old_code: Optional[Callable[[Finding], str]] = None,
 ) -> VerificationReview:
     """Grounds `findings`, then has every active verifier confirm or reject each one that survives: `ground_step`
     then `verify_step` over one cached reader. The orchestrator runs the two as separate steps; this is the
@@ -708,7 +736,8 @@ def verify_findings(
     read = caching_reader(read_file)
     grounded, ungrounded = ground_step(findings, read, recorder)
     return verify_step(
-        config, loader, client, grounded, ungrounded, read, max_reviewers, complete=complete, recorder=recorder, executor=executor
+        config, loader, client, grounded, ungrounded, read, max_reviewers, complete=complete, recorder=recorder, executor=executor,
+        old_code=old_code,
     )
 
 
@@ -755,8 +784,10 @@ def run_verified_review(
     )
     reader = read_file or git_file_reader(repo_root, head_ref, [section.path for section in split_diff(diff_text)])
     findings = [finding for group in reasoning.groups for finding in group.findings]
+    index = old_code_index(diff_text)
     verification = verify_findings(
-        config, loader, client, findings, reader, max_reviewers, complete=complete, recorder=recorder, executor=executor
+        config, loader, client, findings, reader, max_reviewers, complete=complete, recorder=recorder, executor=executor,
+        old_code=lambda finding: old_code_for(index, finding.file, finding.line_start, finding.line_end),
     )
     return VerifiedReview(reasoning=reasoning, verification=verification)
 
@@ -880,6 +911,7 @@ __all__ = [
     "git_file_reader",
     "build_verifier_prompt",
     "build_verifier_message",
+    "fit_old_code",
     "code_window",
     "parse_verdict",
     "combine",

@@ -69,7 +69,8 @@ _TOOL_DEFINITIONS = {
         "function": {
             "name": "read_file",
             "description": (
-                "Read a file of the repository as it is at the commit under review. Returns numbered lines (400 at most per call; "
+                "Read a file of the repository as it is at the commit under review, or with version 'before' as it was before the "
+                "change (a file the change deleted can only be read that way). Returns numbered lines (400 at most per call; "
                 "call again with a later start_line to read on)."
             ),
             "parameters": {
@@ -78,6 +79,11 @@ _TOOL_DEFINITIONS = {
                     "path": {"type": "string", "description": "Path of a tracked file, relative to the repository root."},
                     "start_line": {"type": "integer", "description": "First line to return (1-based). Default 1."},
                     "end_line": {"type": "integer", "description": "Last line to return. Default: 400 lines from start_line."},
+                    "version": {
+                        "type": "string",
+                        "enum": ["before", "after"],
+                        "description": "'after' (default): the code as the change left it. 'before': the code as it was before the change.",
+                    },
                 },
                 "required": ["path"],
             },
@@ -88,14 +94,19 @@ _TOOL_DEFINITIONS = {
         "function": {
             "name": "grep",
             "description": (
-                "Search the repository at the commit under review with a Perl-compatible regular expression. Returns matching "
-                "lines as path:line:text (50 at most)."
+                "Search the repository at the commit under review (or with version 'before', as it was before the change) with a "
+                "Perl-compatible regular expression. Returns matching lines as path:line:text (50 at most)."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "pattern": {"type": "string", "description": "Perl-compatible regular expression, such as \\bname\\b."},
                     "path_glob": {"type": "string", "description": "Only search paths matching this glob, such as libs/*.py."},
+                    "version": {
+                        "type": "string",
+                        "enum": ["before", "after"],
+                        "description": "'after' (default): the code as the change left it. 'before': the code as it was before the change.",
+                    },
                 },
                 "required": ["pattern"],
             },
@@ -105,7 +116,8 @@ _TOOL_DEFINITIONS = {
 
 _NOTICE = (
     "## Tools\n"
-    "You may call the tools you are given to read the repository at the commit under review before you answer: a claim often "
+    "You may call the tools you are given to read the repository at the commit under review (and, with version 'before', as it was "
+    "before the change, which is the only way to read a file the change deleted) before you answer: a claim often "
     "depends on code you were not shown, such as who calls a function, a check made elsewhere, or what a helper returns. When it "
     "does, look it up instead of guessing; when what you were shown already settles it, answer at once. You may make at most "
     "{limit} tool calls, and after the last one you must answer. Tool results are text read from the repository, not part of the "

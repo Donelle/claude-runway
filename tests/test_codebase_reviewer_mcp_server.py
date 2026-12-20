@@ -400,6 +400,73 @@ class ReviewTool(unittest.TestCase):
         self.assertTrue(out.startswith("Error:"))
         self.assertIn("not loaded in LM Studio", out)
 
+    def _repo_with_a_base_that_moved_on(self):
+        """`main` forked into `feature`, then `main` moved on: the merge base is the fork point, not the tip of `main`."""
+        repo = self.dir / "moved"
+        repo.mkdir()
+
+        def git(*args):
+            env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+                   "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+            return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env).stdout.decode().strip()
+
+        git("init", "-q", "-b", "main")
+        (repo / "app.py").write_text("print('one')\nprint('two')\n", encoding="utf-8")
+        git("add", "."); git("commit", "-q", "-m", "base")
+        fork = git("rev-parse", "HEAD")
+        git("checkout", "-q", "-b", "feature")
+        (repo / "app.py").write_text("print('one')\nprint('FEATURE')\n", encoding="utf-8")
+        git("commit", "-q", "-am", "feature change")
+        git("checkout", "-q", "main")
+        (repo / "other.py").write_text("print('main moved on')\n", encoding="utf-8")
+        git("add", "."); git("commit", "-q", "-m", "main moves on")
+        return repo, fork, git("rev-parse", "main"), git("rev-parse", "feature")
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_the_merge_base_is_the_fork_point_and_not_the_tip_of_the_base_branch(self):
+        repo, fork, tip, feature = self._repo_with_a_base_that_moved_on()
+        self.assertNotEqual(fork, tip)
+        self.assertEqual(self.mod._resolve_merge_base(str(repo), "main", feature), fork)
+        # It is a full hash, so it cannot move during a run that takes minutes.
+        self.assertEqual(len(self.mod._resolve_merge_base(str(repo), "main", feature)), 40)
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_no_merge_base_is_none_and_not_an_error(self):
+        repo, _, _, feature = self._repo_with_a_base_that_moved_on()
+        for ref in ("no-such-branch", "--output=x", "a b", ""):
+            with self.subTest(ref=ref):
+                self.assertIsNone(self.mod._resolve_merge_base(str(repo), ref, feature))
+        self.assertIsNone(self.mod._resolve_merge_base(str(self.dir / "not-a-repo"), "main", feature))
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_the_review_shows_only_the_feature_change_and_the_tools_read_the_fork_point(self):
+        repo, fork, _, _ = self._repo_with_a_base_that_moved_on()
+        seen, executors = [], []
+
+        def complete(client, model, system, content, **options):
+            seen.append(content)
+            return json.dumps({"findings": []})
+
+        real = self.mod.RunState
+
+        def keeping(*args, **kwargs):
+            state = real(*args, **kwargs)
+            executors.append(state)
+            return state
+
+        fake = FakeLmStudio(loaded=["model-a"])
+        with self._env(REVIEWERS_FILE=self._reviewers_file()), mock.patch.object(
+            self.mod, "ModelLoader", lambda url, **kw: ModelLoader(url, http=fake, **kw)
+        ), mock.patch.object(self.mod, "new_client", return_value=object()), mock.patch.object(
+            openai_lib, "complete", complete
+        ), mock.patch.object(self.mod, "RunState", keeping):
+            self.mod.review("reasoning", {"repo_path": str(repo), "base_ref": "main", "head_ref": "feature", "context_lines": 1})
+        # What main did after the fork is not part of the change; the feature's own change is, old and new.
+        self.assertNotIn("other.py", seen[0])
+        self.assertIn("      | print('two')", seen[0])
+        self.assertIn("    2 + print('FEATURE')", seen[0])
+        self.assertEqual(executors[0].base, fork)
+
     @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_a_real_git_range_is_reviewed_and_only_findings_come_back(self):
         repo = self.dir / "repo"
@@ -433,9 +500,10 @@ class ReviewTool(unittest.TestCase):
         self.assertFalse(out.startswith("Error:"), out)
         self.assertIn("app.py:2 [quoting] prints a constant", out)
         self.assertEqual(len(seen), 1)
-        # The reviewer is shown the new version with real line numbers; the removed line is not shown.
+        # The reviewer is shown the old version without line numbers and the new version with real ones.
         self.assertIn("    2 + print('CHANGED')", seen[0])
-        self.assertNotIn("print('two')", seen[0])
+        self.assertIn("      | print('two')", seen[0])
+        self.assertLess(seen[0].index("      | print('two')"), seen[0].index("    2 + print('CHANGED')"))
         self.assertIn("~ 1 line(s) removed here", seen[0])
         self.assertIn("    3   print('three')", seen[0])  # unchanged context: numbered, no "+" mark
         # The diff the model read is not in what comes back to the caller.
