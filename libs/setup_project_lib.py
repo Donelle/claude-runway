@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from runway_defaults import LMSTUDIO_URL_DEFAULT
+
 
 def default_collection_name(repo_path: Path) -> str:
     """
@@ -269,7 +271,7 @@ def build_mcp_servers(
     collection_description: str = "",
     include_extensions: str = "",
     exclude_dirs: str = "",
-    lmstudio_url: str = "http://localhost:1234/v1",
+    lmstudio_url: str = LMSTUDIO_URL_DEFAULT,
     lmstudio_model: str = "",
     track_savings: bool = False,
     savings_db: str = "",
@@ -1925,7 +1927,7 @@ def run_setup(
     collection_description: str = "",
     include_extensions: str = "",
     exclude_dirs: str = "",
-    lmstudio_url: str = "http://localhost:1234/v1",
+    lmstudio_url: str = LMSTUDIO_URL_DEFAULT,
     lmstudio_model: str = "",
     track_savings: bool = False,
     savings_db: str = "",

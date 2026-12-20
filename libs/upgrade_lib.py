@@ -46,6 +46,7 @@ from typing import Callable, Optional
 # Flat import, matching every other libs/*.py module's own convention (see
 # setup_project_lib.py's module docstring for why: libs/ is added to
 # sys.path directly by callers, not treated as a real Python package).
+from runway_defaults import LMSTUDIO_URL_DEFAULT
 from qdrant_ingest_lib import MANIFEST_FILENAME, is_old_format_manifest
 from setup_project_lib import (
     CLAUDE_MD_FILENAME,
@@ -664,7 +665,7 @@ def _apply_qdrant_server_replaced(
         home_dir=Path.home(),
         qdrant_url=qdrant_url,
         qdrant_api_key=qdrant_api_key,
-        lmstudio_url=_env_str(compress_env, "CLAUDE_RUNWAY_LMSTUDIO_URL") or "http://localhost:1234/v1",
+        lmstudio_url=_env_str(compress_env, "CLAUDE_RUNWAY_LMSTUDIO_URL") or LMSTUDIO_URL_DEFAULT,
         lmstudio_model=_env_str(compress_env, "CLAUDE_RUNWAY_LMSTUDIO_MODEL"),
         compact_collection=_env_str(compress_env, "COMPACT_COLLECTION"),
         embedding_model=embedding_model,

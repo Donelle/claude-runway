@@ -2,5 +2,9 @@
 
 import os
 
-# LM Studio's OpenAI-compatible endpoint: CLAUDE_RUNWAY_LMSTUDIO_URL when set, else LM Studio's own default address.
-LMSTUDIO_URL = os.environ.get("CLAUDE_RUNWAY_LMSTUDIO_URL", "http://localhost:1234/v1")
+# LM Studio's own default address for its OpenAI-compatible endpoint. The literal, with no environment lookup: the setup and
+# upgrade code writes it into a generated .mcp.json and compares a project's config against it.
+LMSTUDIO_URL_DEFAULT = "http://localhost:1234/v1"
+
+# The address a running process uses: CLAUDE_RUNWAY_LMSTUDIO_URL when set, else LMSTUDIO_URL_DEFAULT.
+LMSTUDIO_URL = os.environ.get("CLAUDE_RUNWAY_LMSTUDIO_URL", LMSTUDIO_URL_DEFAULT)
