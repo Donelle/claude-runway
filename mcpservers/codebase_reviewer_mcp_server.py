@@ -364,7 +364,7 @@ DIFF_PARAMS = (
     Param("base_ref", str, "the base to diff against, e.g. origin/main", required=True),
     Param("head_ref", str, "the end of the range; the default is HEAD", default="HEAD"),
     Param("context_lines", int, "lines of surrounding code shown around each change (0-200)", default=20, minimum=0),
-    Param("chunk_chars", int, "characters of diff per request; default is derived from each reviewer's contextLength (for a reviewer with tools it is cut to the room left after the lookups' reserve)", minimum=1),
+    Param("chunk_chars", int, "characters of diff per request, at least 500; default is derived from each reviewer's contextLength (for a reviewer with tools it is cut to the room left after the tool definitions and the lookups' reserve)", minimum=1),
     Param("pr", int, "the pull request number being reviewed, recorded with the run's timing so it can be joined to PR metrics", minimum=1),
 )
 
@@ -502,7 +502,7 @@ def review(type: str, params: Optional[dict] = None) -> str:
       "reasoning", "verifier" and "classifier": repo_path (str, required), base_ref (str,
         required, e.g. "origin/main"), head_ref (str, default "HEAD"),
         context_lines (int, default 20: surrounding code shown around each
-        change), chunk_chars (int, optional: characters of diff per request; the
+        change), chunk_chars (int, optional: characters of diff per request, at least 500; the
         default comes from each reviewer's contextLength), pr (int, optional: the
         pull request number, recorded with the run's timing).
       "verifier" and "classifier" also take findings_file (str, optional): the PATH

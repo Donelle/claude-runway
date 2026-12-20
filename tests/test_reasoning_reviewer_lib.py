@@ -474,6 +474,41 @@ class Chunking(unittest.TestCase):
     def test_an_explicit_chunk_chars_wins(self):
         self.assertEqual(chunk_chars_for(rv(context=4096), "s" * 100, 1234), 1234)
 
+    def test_a_chunk_chars_below_the_minimum_is_refused_not_raised_to_it(self):
+        for override in (1, 100, MIN_CHUNK_CHARS - 1):
+            for reserve in (0, 200):
+                with self.subTest(override=override, reserve=reserve), self.assertRaises(ReviewError) as caught:
+                    chunk_chars_for(rv(context=32768), "s" * 100, override, reserve=reserve)
+                self.assertIn(f"chunk_chars {override} is below the minimum of {MIN_CHUNK_CHARS}", str(caught.exception))
+        self.assertEqual(chunk_chars_for(rv(context=32768), "s" * 100, MIN_CHUNK_CHARS), MIN_CHUNK_CHARS)
+
+    def test_a_chunk_is_never_over_its_limit_when_the_files_name_is_long(self):
+        # The `File:` line is repeated in every chunk and counts: it used to push a chunk over the limit by the room it took.
+        path = "d" * 150 + ".py"
+        added = "".join(f"+line {i} " + "x" * 25 + "\n" for i in range(30))
+        diff = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1,30 @@\n{added}"
+        for limit in (500, 520, 600, 900, 1500):
+            with self.subTest(limit=limit):
+                chunks = chunk_diff(diff, limit)
+                self.assertGreater(len(chunks), 1)
+                self.assertTrue(all(len(c) <= limit for c in chunks), [len(c) for c in chunks])
+
+    def test_a_file_whose_name_leaves_no_room_for_code_is_refused_and_named(self):
+        path = "d" * 300 + ".py"
+        diff = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+x\n"
+        with self.assertRaises(ReviewError) as caught:
+            chunk_diff(diff, 500)
+        self.assertIn("path is too long", str(caught.exception))
+        self.assertIn("d" * 50, str(caught.exception))
+        self.assertEqual(len(chunk_diff(diff, 900)), 1)  # with room it is fine
+        # A note-only file is refused when its note and name do not fit one request either.
+        long_path = "e" * 450 + ".py"
+        deleted = f"diff --git a/{long_path} b/{long_path}\ndeleted file mode 100644\n--- a/{long_path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        with self.assertRaises(ReviewError) as caught:
+            chunk_diff(deleted, 500)
+        self.assertIn("path is too long", str(caught.exception))
+        self.assertEqual(len(chunk_diff(deleted, 900)), 1)
+
     def test_a_context_too_small_for_its_own_prompt_is_an_error_naming_the_reviewer(self):
         with self.assertRaises(ReviewError) as caught:
             chunk_chars_for(rv(name="tiny", context=1024), "s" * 5000)
@@ -1114,6 +1149,23 @@ class RunReasoningReview(unittest.TestCase):
         result, stub, _ = self._run(config, lambda *a: reply())
         self.assertEqual(result.reviewers_run, ["on"])
         self.assertEqual({call[0] for call in stub.calls}, {"model-a"})
+
+    def test_a_chunk_chars_below_the_minimum_refuses_the_review_before_any_model_is_asked(self):
+        for chunk in (1, 100, MIN_CHUNK_CHARS - 1):
+            with self.subTest(chunk=chunk):
+                stub = StubComplete(lambda *a: reply())
+                fake = FakeLmStudio(loaded=("model-a",))
+                with self.assertRaises(ReviewError) as caught:
+                    run_reasoning_review(cfg(rv()), ModelLoader(BASE, http=fake), object(), self.diff, self.root, 1, chunk_chars=chunk, complete=stub)
+                self.assertIn("below the minimum", str(caught.exception))
+                self.assertEqual((stub.calls, fake.posts("/models/load")), ([], []))
+
+    def test_every_request_of_a_review_with_a_long_file_name_is_within_chunk_chars(self):
+        path = "d" * 150 + ".py"
+        diff = file_diff(path, [[f"+line {h}-{i}" for i in range(20)] for h in range(4)])
+        result, stub, _ = self._run(cfg(rv()), lambda *a: reply(), diff=diff, chunk_chars=600)
+        self.assertGreater(len(stub.calls), 1)
+        self.assertTrue(all(len(content) <= 600 for _, _, content in stub.calls), [len(c) for _, _, c in stub.calls])
 
     def test_each_reviewer_gets_its_own_prompt_and_the_applicable_rules(self):
         config = cfg(rv("one", "model-a", prompt="LENS-ONE"), rv("two", "model-b", prompt="LENS-TWO"))

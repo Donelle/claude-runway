@@ -400,6 +400,17 @@ class ReviewTool(unittest.TestCase):
         self.assertTrue(out.startswith("Error:"))
         self.assertIn("not loaded in LM Studio", out)
 
+    def test_a_chunk_chars_below_the_minimum_is_refused_before_any_model_runs(self):
+        fake = FakeLmStudio(loaded=[])  # nothing is loaded: if a model were asked for, this would be the error instead
+        with self._env(REVIEWERS_FILE=self._reviewers_file()), mock.patch.object(
+            self.mod, "ModelLoader", lambda url, **kw: ModelLoader(url, http=fake, **kw)
+        ), mock.patch.object(self.mod, "_git_diff", return_value="diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n+x\n"), \
+                mock.patch.object(self.mod, "_resolve_commit", return_value="0" * 40):
+            out = self.mod.review("reasoning", {"repo_path": str(self.dir), "base_ref": "main", "chunk_chars": 100})
+        self.assertTrue(out.startswith("Error:"), out)
+        self.assertIn("chunk_chars 100 is below the minimum of 500", out)
+        self.assertNotIn("not loaded in LM Studio", out)
+
     def _repo_with_a_base_that_moved_on(self):
         """`main` forked into `feature`, then `main` moved on: the merge base is the fork point, not the tip of `main`."""
         repo = self.dir / "moved"

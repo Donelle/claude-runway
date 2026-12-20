@@ -71,6 +71,9 @@ REPLY_RESERVE_DIVISOR = 4
 # leaves less room than the reply really has. The reviewer database's recorded requests run from 3.6 to 4.7 characters a token.
 OUTPUT_LIMIT_CHARS_PER_TOKEN = 5
 MIN_CHUNK_CHARS = 500
+# What a request must have left for the diff once its `File:` line is in: the labels of a block, a note and a line of code.
+# A file whose name leaves less than this in a request cannot be shown in it, and is refused instead of being sent over the limit.
+MIN_ROOM_CHARS = 250
 # A diff that needs more chunks than this per reviewer is refused with advice to
 # review a smaller range, rather than sent as hundreds of requests.
 MAX_CHUNKS = 100
@@ -519,7 +522,12 @@ def _chunks_of(title: str, blocks: list, max_chars: int) -> list:
     if not blocks:
         return []
     header = title + "\n"
-    room = max(max_chars - len(header), MIN_CHUNK_CHARS)
+    room = max_chars - len(header)
+    if room < MIN_ROOM_CHARS:
+        raise ReviewError(
+            f"{title.splitlines()[0]!r} leaves {max(room, 0)} characters for its code in a request of {max_chars} (it needs "
+            f"{MIN_ROOM_CHARS}): its path is too long for that size; raise chunk_chars or the reviewer's contextLength"
+        )
     pieces: list = []
     for block in blocks:
         if isinstance(block, _Block):
@@ -554,6 +562,11 @@ def chunk_diff(diff_text: str, max_chars: int) -> list:
             chunks.extend(_chunks_of(title, blocks, max_chars))
     current = ""
     for note in notes:
+        if len(note) > max_chars:
+            raise ReviewError(
+                f"{note.splitlines()[0]!r} is {len(note)} characters with its note, over a request of {max_chars}: "
+                "its path is too long for that size; raise chunk_chars or the reviewer's contextLength"
+            )
         if current and len(current) + len(note) > max_chars:
             chunks.append(current)
             current = ""
@@ -584,10 +597,19 @@ def old_code_for(index: dict, path: str, line_start: int, line_end: int) -> str:
     return (GAP_MARKER + "\n").join(text for first, last, text in index.get(path, ()) if low <= last and high >= first)
 
 
+def _below_minimum(chunk_chars: int) -> str:
+    return (
+        f"chunk_chars {chunk_chars} is below the minimum of {MIN_CHUNK_CHARS} characters: a request must hold its file name, "
+        "the labels of a block and some code, and a smaller limit cannot be kept to. Pass "
+        f"{MIN_CHUNK_CHARS} or more, or leave it out to size requests from each reviewer's context"
+    )
+
+
 def chunk_chars_for(reviewer: Reviewer, system_prompt: str, override: Optional[int] = None, reserve: int = 0) -> int:
     """How many characters of diff one request to `reviewer` can carry.
 
-    `override` (the caller's `chunk_chars`) wins when there is no `reserve`, exactly as given. Otherwise: the reviewer's
+    `override` (the caller's `chunk_chars`) wins when there is no `reserve`, exactly as given; one below `MIN_CHUNK_CHARS` is
+    refused with a `ReviewError`, never raised to the minimum. Otherwise: the reviewer's
     `contextLength` (or `ASSUMED_CONTEXT_TOKENS`), minus a share kept for the
     reply, at `CHARS_PER_TOKEN_GUESS` characters a token, minus the system
     prompt. Raises `ReviewError` when the prompt alone leaves less than
@@ -600,13 +622,15 @@ def chunk_chars_for(reviewer: Reviewer, system_prompt: str, override: Optional[i
     when it does not (a follow-up request carries the chunk and the tool conversation so far, so a chunk that took the reserve's room would
     send a request larger than the sizing allows). When the room left is under `MIN_CHUNK_CHARS` and the override needs cutting,
     it is refused as above."""
+    if override is not None and override < MIN_CHUNK_CHARS:
+        raise ReviewError(_below_minimum(override))
     if override is not None and not reserve:
-        return max(override, 1)
+        return override
     context = reviewer.context_length or ASSUMED_CONTEXT_TOKENS
     usable_tokens = context - context // REPLY_RESERVE_DIVISOR
     room = usable_tokens * CHARS_PER_TOKEN_GUESS - len(system_prompt) - reserve
-    if override is not None and max(override, 1) <= room:
-        return max(override, 1)
+    if override is not None and override <= room:
+        return override
     if room < MIN_CHUNK_CHARS:
         kept = f" and {reserve} kept for its tool definitions and what its lookups return" if reserve else ""
         raise ReviewError(
@@ -1473,6 +1497,8 @@ def run_reasoning_review(
     `errors` and the rest of the findings still come back."""
     if not config.active_reviewers("reasoning"):
         raise ReviewError("no active reasoning reviewer is configured; nothing to run")
+    if chunk_chars is not None and chunk_chars < MIN_CHUNK_CHARS:
+        raise ReviewError(_below_minimum(chunk_chars))  # before any model is loaded, not once per reviewer
     sections = split_diff(diff_text)
     if not sections:
         raise ReviewError("the diff is empty: there is nothing to review")
