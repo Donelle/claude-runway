@@ -16,7 +16,8 @@ file) or that the verifiers rejected, so the result says when the pipeline threw
 WHAT COMES OUT, for each finding: THE FIX'S REASON (it states a known defect), A DIFFERENT REASON ON A CHANGED LINE (it states
 none, though it names a line the fix changed), UNRELATED (neither), or NOT JUDGED. A finding on a clean change is a FALSE ALARM
 without asking: there is no known defect to state. "Unrelated" is not "wrong": the code may hold a defect nobody has listed.
-For each known defect, the result then says in how many reviews a finding that the pipeline kept stated it.
+For each known defect, the result then says in how many reviews a finding that the pipeline kept stated it. The command sets
+those counts beside a recorded baseline (`orchestrator_baselines.py`), and the result then holds that under `baselines`.
 
 THE RUBRIC. When the run had a classifier, its answer for each finding is set beside the judge's, so a person can see where the
 two disagree. The judge is not given the rubric's answer, nor what the verifiers made of the finding, so neither can lead it.
@@ -44,6 +45,7 @@ for _directory in (REPO_ROOT / "libs", HERE, HERE / "libs"):
         sys.path.insert(0, str(_directory))
 
 import change_set_lib as changesets  # noqa: E402
+import orchestrator_baselines as baselines  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
 from verifier_reviewer_lib import REJECTED  # noqa: E402
 
@@ -454,6 +456,8 @@ def render(result: Mapping) -> str:
              "| Defect | Change | Reviews | Found | Thrown away | Missed | Not known | What was wrong |", "|---|---|---|---|---|---|---|---|"]
     lines += ["| " + " | ".join([defect["id"], defect["change"], *(str(defect[key]) for key in (
         "reviews", "found", "thrown_away", "missed", "not_known")), _cell(defect["claim"], 240)]) + " |" for defect in result["defects"]]
+    if result.get("baselines"):
+        lines += ["", "## Against the baseline", *(f"- {_cell(line, 800)}" for line in baselines.lines(result["baselines"]))]
     lines += _listed("Thrown away by the pipeline, though they give the fix's reason", [row for row in findings if row["lost"]],
                      lambda row: f"{row['outcome']}; judge {_cell(_judge_with_reason(row), 300)}")
     lines += _listed("A different reason on a line the fix changed", [row for row in findings if row["reading"] == DIFFERENT_REASON],

@@ -1306,6 +1306,82 @@ class JudgeCommandTests(Base):
         self.assertEqual(self.judge(folder), 2)
         self.assertIn("could not be loaded", self.text())
 
+    def baselines_file(self, name="three"):
+        return self.root / "configs" / f"{name}.baselines.json"
+
+    def record(self):
+        """A finished run judged to have found F1, and its baselines file recorded from it."""
+        folder = self.full_run()
+        self.replies = {"the real bug": "MATCH: F1\nREASON: it is the inverted test"}
+        self.assertEqual(self.judge(folder, "--record-baselines"), 0, self.text())
+        self.assertIn(f"baselines: recorded in {self.baselines_file()}", self.text())
+        self.said.clear()
+        return folder
+
+    def test_a_run_is_recorded_and_the_next_judge_of_one_is_compared_with_it(self):
+        folder = self.record()
+        data = json.loads(self.baselines_file().read_text(encoding="utf-8"))
+        self.assertEqual((data["defects"], data["runs"], data["machine"]), ({"F1": {"found": 1, "reviews": 1}}, 1, "Darwin arm64"))
+        self.assertEqual(data["metadata"]["changes"], json.loads(self.change_list.read_text(encoding="utf-8"))["changes"][:1])
+        self.assertEqual(set(data["builds"]), {"gemma", "llama", "deepseek", "judge"})
+        self.assertNotIn("baselines", self.judged(folder))  # nothing to compare a record with
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertIn("baselines: F1 (change-02): SAME, found in 1 of 1 review(s); baseline 1 of 1", self.text())
+        self.assertIn("## Against the baseline", (folder / "judge.md").read_text(encoding="utf-8"))
+
+    def test_a_worse_result_is_reported_and_the_exit_code_is_still_0(self):
+        folder = self.record()
+        self.replies = {}
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertIn("baselines: F1 (change-02): WORSE, found in 0 of 1 review(s); baseline 1 of 1", self.text())
+        self.assertEqual(self.judged(folder)["baselines"]["defects"]["defects"][0]["verdict"], "worse")
+
+    def test_a_copy_of_a_config_is_compared_with_the_originals_file_and_both_models_are_named(self):
+        import shutil
+        shutil.rmtree(self.record())
+        swapped = [("general", "deepseek", "reasoning"), *REVIEWERS[1:]]
+        self.config("copy", testing={"judge": self.judge_node()}, reviewers=swapped)
+        self.assertEqual(self.run_config("copy"), 0, self.text())
+        folder = self.run_folder()
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertIn("baselines: not compared (the config has no baselines file)", self.text())
+        self.assertEqual(self.judge(folder, "--baselines", str(self.baselines_file())), 0, self.text())
+        self.assertIn("baselines: F1 (change-02): SAME", self.text())
+        self.assertIn("baselines: models of this run: reasoning: deepseek, llama;", self.text())
+        self.assertIn("baselines: models of the baseline: reasoning: gemma, llama;", self.text())
+        self.assertFalse(self.baselines_file("copy").exists())
+
+    def test_a_baselines_file_that_was_named_and_is_not_there_is_said_before_anything_is_loaded(self):
+        folder = self.full_run()
+        self.assertEqual(self.judge(folder, "--baselines", str(self.root / "nowhere.json")), 2)
+        self.assertIn("there is no baselines file", self.text())
+        self.assertNotIn(("load", "judge", CONTEXT), self.lm.history)
+
+    def test_comparing_and_recording_at_once_is_refused(self):
+        with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+            self.judge(self.root, "--baselines", "x", "--record-baselines")
+        self.assertIn("not allowed with", said.getvalue())
+
+    def test_a_run_that_was_not_wholly_judged_is_not_recorded_and_the_earlier_file_stays(self):
+        folder = self.record()
+        before = self.baselines_file().read_bytes()
+        self.replies = {"the real bug": "I think it is F1"}
+        self.assertEqual(self.judge(folder, "--record-baselines"), 1, self.text())
+        self.assertIn("baselines: NOT recorded (1 finding(s) were not judged)", self.text())
+        self.assertEqual(self.baselines_file().read_bytes(), before)
+
+    def test_a_run_that_raised_nothing_missed_every_defect_and_no_model_is_loaded_to_say_so(self):
+        import shutil
+        shutil.rmtree(self.record())
+        self.sessions.findings = {"general": [], "second": []}
+        folder = self.full_run()
+        loads = self.lm.history.count(("load", "judge", CONTEXT))
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertIn("lists no finding to judge, so no judge model is loaded", self.text())
+        self.assertIn("baselines: F1 (change-02): WORSE, found in 0 of 1 review(s); baseline 1 of 1", self.text())
+        self.assertEqual(self.lm.history.count(("load", "judge", CONTEXT)), loads)
+        self.assert_ran_cleanly()
+
     def test_list_shows_each_configs_judge_model_and_warns_when_it_is_not_downloaded(self):
         self.config("three", testing={"judge": self.judge_node("judge")})
         self.config("gone", testing={"judge": self.judge_node("not-here")})
