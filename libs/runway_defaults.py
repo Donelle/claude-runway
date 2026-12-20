@@ -25,3 +25,8 @@ TRACK_SAVINGS_ENV = "CLAUDE_RUNWAY_TRACK_SAVINGS"
 # The environment variable that lists the repo IDs a memory-bank server also recalls from. Setup writes it into a generated
 # .mcp.json and reads it back on a re-run; the memory-bank server reads it at start.
 MEMORY_BANK_FOLLOW_REPOS_ENV = "MEMORY_BANK_FOLLOW_REPOS"
+
+# File names setup, upgrade and doctor all open in a target project: its MCP server config and Claude Code settings (the
+# latter lives under `.claude/`).
+MCP_JSON_FILENAME = ".mcp.json"
+SETTINGS_JSON_FILENAME = "settings.json"

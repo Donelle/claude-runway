@@ -54,7 +54,7 @@ from typing import Mapping, Optional
 
 from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, load_reviewers_file, read_settings, tool_support_problems
 from lmstudio_model_loader_lib import ModelLoader
-from runway_defaults import LMSTUDIO_URL, LMSTUDIO_URL_DEFAULT, TRACK_SAVINGS_ENV
+from runway_defaults import LMSTUDIO_URL, LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, SETTINGS_JSON_FILENAME, TRACK_SAVINGS_ENV
 from setup_project_lib import (
     LEGACY_COMPRESS_HOOK_SCRIPT,
     MalformedConfigError,
@@ -361,7 +361,7 @@ def find_legacy_compress_hook_events(target_repo: Path) -> list:
     top of the .mcp.json check and `.claude/settings.json` is optional
     (`--skip-hooks`). `upgrade` is the fix; this only reports.
     """
-    settings_path = Path(target_repo) / ".claude" / "settings.json"
+    settings_path = Path(target_repo) / ".claude" / SETTINGS_JSON_FILENAME
     try:
         with open(settings_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -400,7 +400,7 @@ def find_pr_round_capture_hook_state(target_repo: Path) -> str:
     Best-effort and read-only; `upgrade` (migration pr-round-capture-hook-missing)
     is the fix, this only reports.
     """
-    settings_path = Path(target_repo) / ".claude" / "settings.json"
+    settings_path = Path(target_repo) / ".claude" / SETTINGS_JSON_FILENAME
     try:
         with open(settings_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -426,7 +426,7 @@ def run_doctor(target_repo: Path, *, shell_env: Mapping[str, str], home_dir: Opt
     for tests so this stays a pure function.
     """
     resolved_home = home_dir if home_dir is not None else Path.home()
-    mcp_json_path = Path(target_repo) / ".mcp.json"
+    mcp_json_path = Path(target_repo) / MCP_JSON_FILENAME
     try:
         compress_env = load_server_env(mcp_json_path, "local-compress")
         compact_env = load_server_env(mcp_json_path, "compact")

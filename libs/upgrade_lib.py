@@ -46,7 +46,7 @@ from typing import Callable, Optional
 # Flat import, matching every other libs/*.py module's own convention (see
 # setup_project_lib.py's module docstring for why: libs/ is added to
 # sys.path directly by callers, not treated as a real Python package).
-from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT, TRACK_SAVINGS_ENV
+from runway_defaults import LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT, SETTINGS_JSON_FILENAME, TRACK_SAVINGS_ENV
 from qdrant_ingest_lib import MANIFEST_FILENAME, is_old_format_manifest
 from setup_project_lib import (
     CLAUDE_MD_FILENAME,
@@ -1681,7 +1681,7 @@ def _old_compact_key_for_settings(target_repo: Path, ctx: "Optional[MigrationCon
     """
     if ctx is not None and ctx.compact_old_key:
         return ctx.compact_old_key
-    mcp_json = _read_json_object(Path(target_repo) / ".mcp.json")
+    mcp_json = _read_json_object(Path(target_repo) / MCP_JSON_FILENAME)
     servers = mcp_json.get("mcpServers") if mcp_json is not None else None
     if mcp_json is None or not isinstance(servers, dict):
         return None
@@ -1759,7 +1759,7 @@ def _local_settings_with_compact_renamed(local_json: dict, old_key: str) -> dict
 def _settings_files(target_repo: Path) -> "list[tuple[Path, Callable[[dict, str], dict]]]":
     claude_dir = Path(target_repo) / ".claude"
     return [
-        (claude_dir / "settings.json", _settings_with_compact_renamed),
+        (claude_dir / SETTINGS_JSON_FILENAME, _settings_with_compact_renamed),
         (claude_dir / "settings.local.json", _local_settings_with_compact_renamed),
     ]
 
@@ -1787,7 +1787,7 @@ def _apply_compact_server_settings_renamed(target_repo: Path, ctx: "Optional[Mig
     old_key = _old_compact_key_for_settings(target_repo, ctx)
     if old_key is None:
         return
-    mcp_json = _read_json_object(Path(target_repo) / ".mcp.json")
+    mcp_json = _read_json_object(Path(target_repo) / MCP_JSON_FILENAME)
     servers = mcp_json.get("mcpServers") if mcp_json is not None else None
     if mcp_json is None or not isinstance(servers, dict) or not isinstance(servers.get(COMPACT_SERVER_KEY), dict):
         return
@@ -2367,7 +2367,7 @@ def is_project_configured(target_repo: "Path | str") -> bool:
     plus a default `memory-bank` block, for a directory that had never been
     `init`'d.
     """
-    mcp_json_path = Path(target_repo) / ".mcp.json"
+    mcp_json_path = Path(target_repo) / MCP_JSON_FILENAME
     if not mcp_json_path.exists():
         return False
     return _has_compact_server(load_existing_mcp_json(mcp_json_path))
@@ -2557,8 +2557,8 @@ def run_upgrade(
     target_repo = Path(target_repo)
     ctx = MigrationContext(tools_repo_dir=Path(tools_repo_dir), venv_python=Path(venv_python))
 
-    mcp_json_path = target_repo / ".mcp.json"
-    settings_path = target_repo / ".claude" / "settings.json"
+    mcp_json_path = target_repo / MCP_JSON_FILENAME
+    settings_path = target_repo / ".claude" / SETTINGS_JSON_FILENAME
     mcp_json = load_existing_mcp_json(mcp_json_path)
     settings_json = load_existing_settings_json(settings_path)
     # Read before anything is applied: compact-server-renamed or

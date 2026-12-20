@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, MEMORY_BANK_FOLLOW_REPOS_ENV, QDRANT_URL_DEFAULT, TRACK_SAVINGS_ENV
+from runway_defaults import LMSTUDIO_URL_DEFAULT, MCP_JSON_FILENAME, MEMORY_BANK_COLLECTION_DEFAULT, MEMORY_BANK_FOLLOW_REPOS_ENV, QDRANT_URL_DEFAULT, SETTINGS_JSON_FILENAME, TRACK_SAVINGS_ENV
 
 
 def default_collection_name(repo_path: Path) -> str:
@@ -2032,7 +2032,7 @@ def run_setup(
     # embedding model (and before the warm-up below, which must warm the
     # model that will actually be written). See resolve_embedding_model for
     # the explicit > existing > template rule.
-    mcp_json_path = target_repo / ".mcp.json"
+    mcp_json_path = target_repo / MCP_JSON_FILENAME
     existing_mcp = load_existing_mcp_json(mcp_json_path)
     template_embedding_model = mcp_template["mcpServers"]["codebase-indexer"]["env"]["EMBEDDING_MODEL"]
     previous_embedding_model = existing_embedding_model(existing_mcp)
@@ -2255,12 +2255,12 @@ def run_setup(
                 f"setup_project_lib bug: unresolved placeholder(s) survived patching in settings.json: {unresolved}"
             )
 
-        settings_path = target_repo / ".claude" / "settings.json"
+        settings_path = target_repo / ".claude" / SETTINGS_JSON_FILENAME
         existing_settings = load_existing_settings_json(settings_path)
         final_settings = merge_settings_hooks(existing_settings, generated_hooks)
         changes.append(f"hooks ({', '.join(sorted(generated_hooks))}) -> {settings_path}")
     elif clean_hooks_if_unused:
-        settings_path = target_repo / ".claude" / "settings.json"
+        settings_path = target_repo / ".claude" / SETTINGS_JSON_FILENAME
         if settings_path.exists():
             existing_settings = load_existing_settings_json(settings_path)
             cleaned_settings = strip_toolkit_hooks(existing_settings)
