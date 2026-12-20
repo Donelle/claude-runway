@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT, TRACK_SAVINGS_ENV
+from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, MEMORY_BANK_FOLLOW_REPOS_ENV, QDRANT_URL_DEFAULT, TRACK_SAVINGS_ENV
 
 
 def default_collection_name(repo_path: Path) -> str:
@@ -493,7 +493,7 @@ def build_mcp_servers(
     # `track_savings`, since the memory-bank server needs it either way.
     if metrics_db:
         memory_bank["env"]["CLAUDE_RUNWAY_METRICS_DB"] = metrics_db
-    memory_bank["env"]["MEMORY_BANK_FOLLOW_REPOS"] = memory_bank_follow_repos.strip()
+    memory_bank["env"][MEMORY_BANK_FOLLOW_REPOS_ENV] = memory_bank_follow_repos.strip()
 
     if embedding_model:
         indexer["env"]["EMBEDDING_MODEL"] = embedding_model
@@ -650,7 +650,7 @@ def existing_memory_bank_follow(existing_mcp: dict) -> str:
     servers = existing_mcp.get("mcpServers") if isinstance(existing_mcp, dict) else None
     block = servers.get("memory-bank") if isinstance(servers, dict) else None
     env = block.get("env") if isinstance(block, dict) else None
-    value = env.get("MEMORY_BANK_FOLLOW_REPOS") if isinstance(env, dict) else None
+    value = env.get(MEMORY_BANK_FOLLOW_REPOS_ENV) if isinstance(env, dict) else None
     return value.strip() if isinstance(value, str) else ""
 
 

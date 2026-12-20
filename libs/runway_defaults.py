@@ -21,3 +21,7 @@ LMSTUDIO_URL = os.environ.get("CLAUDE_RUNWAY_LMSTUDIO_URL", LMSTUDIO_URL_DEFAULT
 # The environment variable that turns savings tracking on. Setup and upgrade write it into a generated .mcp.json; the
 # ledger, doctor and upgrade read it back, so a spelling that differs in one place leaves tracking silently off.
 TRACK_SAVINGS_ENV = "CLAUDE_RUNWAY_TRACK_SAVINGS"
+
+# The environment variable that lists the repo IDs a memory-bank server also recalls from. Setup writes it into a generated
+# .mcp.json and reads it back on a re-run; the memory-bank server reads it at start.
+MEMORY_BANK_FOLLOW_REPOS_ENV = "MEMORY_BANK_FOLLOW_REPOS"

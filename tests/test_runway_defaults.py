@@ -64,6 +64,7 @@ def _code_without_module_docstring(path):
 # string constants (not its comments, docstrings or prose), so a message that mentions a name is not a copy of it.
 MOVED_CONSTANTS = {
     "CLAUDE_RUNWAY_TRACK_SAVINGS": "TRACK_SAVINGS_ENV",
+    "MEMORY_BANK_FOLLOW_REPOS": "MEMORY_BANK_FOLLOW_REPOS_ENV",
 }
 
 
