@@ -64,7 +64,7 @@ KNOWN LIMITS
     one reads as a transcript with nothing in it.
 
 Standard library plus `pr_round_record_lib`, `pr_round_cost_lib`, `transcript_context_lib`,
-`autowork_cost_lib` (only its projects-folder layout) and `metrics_lib`; the `gh` call is
+`autowork_cost_lib` (only its projects-folder layout), `metrics_lib` and `runway_defaults`; the `gh` call is
 injectable so the tests need no network.
 """
 

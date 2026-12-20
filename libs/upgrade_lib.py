@@ -857,7 +857,7 @@ def _apply_compress_hook_renamed(mcp_json: dict, settings_json: dict, ctx: Migra
 # carries for the conversation-compact tools, served by the `compact`
 # server. tests/test_upgrade_lib.py pins that the template contains exactly it.
 COMPACT_TOOLS_MATCHER = "mcp__compact__(?:compact_store|compact_find|compact_prune)$"
-_LOCAL_COMPRESS_MATCHER = "mcp__local-compress__.*"
+_LOCAL_COMPRESS_MATCHER = f"mcp__{LOCAL_COMPRESS_SERVER}__.*"
 
 
 def _compress_hook_blocks_missing_compact_matcher(settings_json: dict) -> "list[dict]":

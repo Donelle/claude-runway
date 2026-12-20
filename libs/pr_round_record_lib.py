@@ -113,7 +113,7 @@ KNOWN LIMITS (each also in docs/metrics.md)
   - The metric is Claude's cost only. Copilot's own cost has no field on a review and is not
     recorded.
 
-Standard library plus `metrics_lib`, `pr_round_cost_lib` and `transcript_context_lib` (only to
+Standard library plus `metrics_lib`, `pr_round_cost_lib`, `runway_defaults`, `savings_ledger` and `transcript_context_lib` (only to
 read the `cwd` field for the project-name fallback; the rounds are the reader's); the `gh`
 call is injectable so the tests need no network.
 """

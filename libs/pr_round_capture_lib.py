@@ -50,8 +50,8 @@ SAFETY (this runs from a SessionEnd hook on every session that has it switched o
   - `capture_pr_rounds.py` runs it as `python -I`, detached, so the session end is never held up
     by `gh` calls; `deadline` bounds the work between PRs.
 
-Standard library plus `pr_round_backfill_lib`, `pr_round_cost_lib`, `pr_round_record_lib` and
-`metrics_lib`; the `gh` call is injectable so the tests need no network.
+Standard library plus `pr_round_backfill_lib`, `pr_round_cost_lib`, `pr_round_record_lib`,
+`metrics_lib` and `runway_defaults`; the `gh` call is injectable so the tests need no network.
 """
 
 import os

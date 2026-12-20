@@ -61,13 +61,13 @@ sys.path.insert(0, LIBS_DIR)
 sys.path.insert(0, MCPSERVERS_DIR)
 
 from mcp_tool_introspect import describe_tools, tool_count  # noqa: E402
-from runway_defaults import (
+from runway_defaults import (  # noqa: E402
     CODEBASE_INDEXER_SERVER,
     CODEBASE_REVIEWER_SERVER,
     EMBEDDING_MODEL_DEFAULT,
     LOCAL_COMPRESS_SERVER,
     QDRANT_URL_DEFAULT,
-)  # noqa: E402
+)
 
 
 def _report_repo_server(module_name: str) -> tuple:

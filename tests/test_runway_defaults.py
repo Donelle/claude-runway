@@ -62,6 +62,8 @@ def _code_without_module_docstring(path):
 
 # Names and plain values that files must agree on, as the exact string a retyped copy would be. Matched against the file's
 # string constants (not its comments, docstrings or prose), so a message that mentions a name is not a copy of it.
+SERVER_NAMES = ("local-compress", "codebase-indexer", "codebase-reviewer")
+
 MOVED_CONSTANTS = {
     "codebase-reviewer": "CODEBASE_REVIEWER_SERVER",
     "codebase-indexer": "CODEBASE_INDEXER_SERVER",
@@ -81,6 +83,8 @@ def _is_stored_label(node, parent):
     Two places: `METRIC_ID = ...` (the key of a server's rows in metrics.db) and the tool argument of `record_event`
     (the label a savings-ledger row is filed under). Everything else is a name the files must agree on.
     """
+    if node.value not in SERVER_NAMES:
+        return False
     if isinstance(parent, ast.Assign):
         return any(isinstance(t, ast.Name) and t.id == "METRIC_ID" for t in parent.targets)
     if isinstance(parent, ast.Call):
@@ -103,7 +107,9 @@ def _string_constants(path):
             first = body[0]
             if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
                 skip.add(id(first.value))
-        if isinstance(node, ast.JoinedStr):
+        # The literal pieces of an f-string that formats something are message text, not a name. An f-string with no
+        # placeholder is just a string, so it is checked like one.
+        if isinstance(node, ast.JoinedStr) and any(isinstance(v, ast.FormattedValue) for v in node.values):
             skip.update(id(v) for v in node.values)
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
@@ -126,10 +132,33 @@ class NoCopyOfAMovedDefault(unittest.TestCase):
         template = json.loads((REPO_ROOT / "templates" / "mcp.json.template").read_text(encoding="utf-8"))
         self.assertIn(runway_defaults.MCP_SERVERS_KEY, template)
 
+    def test_the_template_spells_the_shared_env_names(self):
+        # Compared with the template itself, not with what build_mcp_servers writes: that writes the names through these
+        # constants, so it could never disagree with them.
+        template = json.loads((REPO_ROOT / "templates" / "mcp.json.template").read_text(encoding="utf-8"))
+        servers = template[runway_defaults.MCP_SERVERS_KEY]
+        for server in (runway_defaults.LOCAL_COMPRESS_SERVER, "analytics"):
+            self.assertIn(runway_defaults.TRACK_SAVINGS_ENV, servers[server]["env"], server)
+        self.assertIn(runway_defaults.MEMORY_BANK_FOLLOW_REPOS_ENV, servers["memory-bank"]["env"])
+
     def test_a_stored_label_is_not_a_copy_of_a_server_name(self):
         reviewer_db = REPO_ROOT / "libs" / "reviewer_db_lib.py"
         self.assertIn("codebase-reviewer", reviewer_db.read_text(encoding="utf-8"))
         self.assertNotIn(runway_defaults.CODEBASE_REVIEWER_SERVER, set(_string_constants(reviewer_db)))
+
+    def test_no_server_name_is_embedded_in_a_tool_name_outside_the_hooks(self):
+        # `mcp__<server>__<tool>` is how a transcript and a hook matcher spell a tool, so it has to follow the server's name:
+        # build it from the constant. The hooks are the one place that cannot (they must still run, and fail open, when
+        # libs/ cannot be imported), so they keep their literals and are not scanned here.
+        offenders = []
+        for path in _source_files():
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel == "libs/runway_defaults.py" or rel.startswith("hooks/"):
+                continue
+            # A value with whitespace is a sentence that mentions a tool, not a tool name or matcher.
+            for value in (v for v in _string_constants(path) if not re.search(r"\s", v)):
+                offenders.extend(f"{rel}: {value!r}" for name in SERVER_NAMES if f"mcp__{name}__" in value)
+        self.assertEqual(offenders, [], "a tool name retypes a server name; build it from runway_defaults instead")
 
     def test_each_constant_holds_its_value(self):
         for value, name in MOVED_CONSTANTS.items():
