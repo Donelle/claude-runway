@@ -90,4 +90,4 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 | `doctor_lib` | Checks a project's configuration | `codebase_reviewer_config_lib`, `lmstudio_model_loader_lib`, `runway_defaults`, `setup_project_lib` | `tools/doctor.py` |
 | `version_lib` | The version the CLIs report | none | `tools/doctor.py`, `tools/ingest_to_qdrant.py`, `tools/setup_project.py` |
 | `mcp_tool_introspect` | Counts a server's tools and schema size | none | `codebase-indexer` server, `memory-bank` server, `tools/report_tool_counts.py` |
-| `runway_defaults` | The default LM Studio URL | none | `doctor_lib`, `harness/` |
+| `runway_defaults` | The LM Studio and Qdrant URLs, embedding model and memory-bank collection defaults, written once | none | `doctor_lib`, `lmstudio_client`, `qdrant_ingest_lib`, `setup_project_lib`, `upgrade_lib`, the compact and memory-bank servers, `tools/`, `harness/` |

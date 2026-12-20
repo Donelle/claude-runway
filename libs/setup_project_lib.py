@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from runway_defaults import LMSTUDIO_URL_DEFAULT, QDRANT_URL_DEFAULT
+from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT
 
 
 def default_collection_name(repo_path: Path) -> str:
@@ -460,7 +460,7 @@ def build_mcp_servers(
     if compact_embedding_model:
         compact["env"]["COMPACT_EMBEDDING_MODEL"] = compact_embedding_model
 
-    resolved_memory_bank_collection = memory_bank_collection or "memory-bank"
+    resolved_memory_bank_collection = memory_bank_collection or MEMORY_BANK_COLLECTION_DEFAULT
     resolved_memory_bank_id = memory_bank_id or collection_name
 
     indexer = servers["codebase-indexer"]
@@ -2024,7 +2024,7 @@ def run_setup(
     # Same fallback build_mcp_servers applies internally -- computed here too
     # so the collision check below (and any other caller) can compare against
     # the SAME resolved value rather than re-deriving/guessing it.
-    resolved_memory_bank_collection = memory_bank_collection or "memory-bank"
+    resolved_memory_bank_collection = memory_bank_collection or MEMORY_BANK_COLLECTION_DEFAULT
     resolved_memory_bank_id = memory_bank_id or resolved_collection_name
 
     mcp_template = load_json(templates_dir / "mcp.json.template")
