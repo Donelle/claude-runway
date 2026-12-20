@@ -45,6 +45,8 @@ from reasoning_reviewer_lib import (  # noqa: E402
     _unquote_git_path,
     build_system_prompt,
     chunk_chars_for,
+    old_code_for,
+    old_code_index,
     chunk_diff,
     chunk_file_diff,
     collect_findings,
@@ -132,13 +134,26 @@ class Chunking(unittest.TestCase):
 
     def test_a_file_that_fits_is_one_chunk_starting_with_its_file_line(self):
         section = split_diff(file_diff("a.py", [["+x"]]))[0]
-        self.assertEqual(chunk_file_diff(section, 10_000), ["File: a.py\n    1 + x\n"])
+        self.assertEqual(
+            chunk_file_diff(section, 10_000),
+            ["File: a.py\n"
+             "BEFORE (old version, no line numbers): nothing was removed here, this change only adds lines\n"
+             "AFTER (new version)\n"
+             "    1 + x\n"],
+        )
 
-    def test_a_file_is_shown_as_its_new_version_with_numbers_marks_and_a_removal_marker(self):
+    def test_a_block_is_shown_as_its_old_version_then_its_new_version_with_numbers_and_marks(self):
         chunk = chunk_file_diff(split_diff(self.MODIFIED)[0], 10_000)[0]
         self.assertEqual(
             chunk,
             "File: m.py\n"
+            "BEFORE (old version, no line numbers)\n"
+            "      | keep one\n"
+            "      | old line\n"
+            "      | old two\n"
+            "      | keep two\n"
+            "      | keep three\n"
+            "AFTER (new version)\n"
             "   10   keep one\n"
             "      ~ 2 line(s) removed here\n"
             "   11 + new line\n"
@@ -146,22 +161,32 @@ class Chunking(unittest.TestCase):
             "   13   keep three\n",
         )
 
-    def test_removed_code_is_never_shown_so_it_cannot_be_read_as_current(self):
+    def test_old_code_never_carries_a_line_number_and_never_appears_in_the_new_version(self):
         chunk = chunk_file_diff(split_diff(self.MODIFIED)[0], 10_000)[0]
-        self.assertNotIn("old line", chunk)
-        self.assertNotIn("old two", chunk)
+        before, after = chunk.split("AFTER (new version)\n")
+        for line in before.splitlines()[2:]:
+            self.assertRegex(line, r"^ {5} \| ", line)
+        self.assertIn("old line", before)
+        self.assertNotIn("old line", after)
+        self.assertNotIn("old two", after)
+        # Every numbered line is a line of the new file.
+        self.assertTrue(all(re.match(r"^ *\d+ [+ ] |^      ~ ", line) for line in after.splitlines()), after)
 
     def test_a_trailing_removal_and_the_no_newline_marker_are_handled(self):
         text = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n@@ -1,3 +1,2 @@\n keep\n-gone\n\\ No newline at end of file\n+tail\n"
         chunk = chunk_file_diff(split_diff(text)[0], 10_000)[0]
-        self.assertEqual(chunk, "File: m.py\n    1   keep\n      ~ 1 line(s) removed here\n    2 + tail\n")
+        self.assertEqual(
+            chunk,
+            "File: m.py\nBEFORE (old version, no line numbers)\n      | keep\n      | gone\n"
+            "AFTER (new version)\n    1   keep\n      ~ 1 line(s) removed here\n    2 + tail\n",
+        )
 
     def test_a_code_line_holding_a_form_feed_stays_one_numbered_line(self):
         text = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n@@ -1 +1,2 @@\n+a\x0cb\n+c\n"
         chunk = chunk_file_diff(split_diff(text)[0], 10_000)[0]
-        self.assertEqual(chunk, "File: m.py\n    1 + a\x0cb\n    2 + c\n")
+        self.assertTrue(chunk.endswith("AFTER (new version)\n    1 + a\x0cb\n    2 + c\n"), chunk)
 
-    def test_a_big_file_is_cut_at_hunk_boundaries_and_every_chunk_starts_with_its_file_line(self):
+    def test_a_big_file_is_cut_at_block_boundaries_and_every_chunk_starts_with_its_file_line(self):
         hunks = [[f"+line {h}-{i}" for i in range(20)] for h in range(6)]
         section = split_diff(file_diff("big.py", hunks))[0]
         chunks = chunk_file_diff(section, 900)
@@ -181,14 +206,39 @@ class Chunking(unittest.TestCase):
         self.assertEqual(chunk.count(GAP_MARKER), 2)
         self.assertLess(chunk.index("+ a"), chunk.index(GAP_MARKER))
 
-    def test_a_single_hunk_bigger_than_the_limit_is_cut_at_lines_and_continuations_keep_absolute_numbers(self):
+    def test_a_block_whose_pair_does_not_fit_is_cut_into_parts_and_every_part_is_labelled(self):
+        removed = [f"-old line {i:03d}" for i in range(30)]
+        added = [f"+new line {i:03d}" for i in range(30)]
+        text = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n@@ -1,30 +1,30 @@\n" + "\n".join(removed + added) + "\n"
+        section = split_diff(text)[0]
+        (whole,) = chunk_file_diff(section, 10_000)  # it fits: one request holds BEFORE and AFTER
+        self.assertLess(whole.index("BEFORE"), whole.index("AFTER"))
+        chunks = chunk_file_diff(section, 700)
+        self.assertGreater(len(chunks), 2)
+        for chunk in chunks:
+            self.assertTrue(chunk.startswith("File: m.py\n"))
+            body = chunk.split("\n", 1)[1]
+            # No part starts unlabelled: whatever opens a request says which side it is.
+            self.assertRegex(body, r"^(BEFORE \(old version, no line numbers|AFTER \(new version)", body[:60])
+            for line in body.splitlines():
+                self.assertTrue(line.startswith(("BEFORE", "AFTER")) or re.match(r"^ {5} \| |^ *\d+ [+ ] |^ {6}~ ", line), line)
+        joined = "".join(chunks)
+        self.assertIn("part 1 of ", joined)
+        for i in range(30):
+            self.assertEqual(joined.count(f"      | old line {i:03d}\n"), 1)
+            self.assertEqual(joined.count(f"{1 + i:>5} + new line {i:03d}\n"), 1)
+
+    def test_a_single_block_bigger_than_the_limit_is_cut_at_lines_and_continuations_keep_absolute_numbers(self):
         section = split_diff(file_diff("big.py", [[f"+line number {i:03d}" for i in range(200)]]))[0]
         chunks = chunk_file_diff(section, 1500)
         self.assertGreater(len(chunks), 1)
         for chunk in chunks:
             self.assertTrue(chunk.endswith("\n"))
             for line in chunk.splitlines():
-                self.assertTrue(line.startswith("File: ") or re.match(r"^ *\d+ [+ ] ", line), line)
+                self.assertTrue(line.startswith(("File: ", "BEFORE", "AFTER")) or re.match(r"^ *\d+ [+ ] ", line), line)
+            # Every request that holds numbered lines says they are the new version.
+            if re.search(r"^ *\d+ [+ ] ", chunk, re.MULTILINE):
+                self.assertIn("AFTER (new version", chunk)
         # The last chunk's lines are at their real positions, not restarted from 1.
         joined = "".join(chunks)
         for i in range(200):
@@ -214,35 +264,199 @@ class Chunking(unittest.TestCase):
             self.assertTrue(chunk.startswith("File: a.py\n"))
             self.assertLessEqual(len(chunk), 1000 + len("File: a.py\n"))
 
-    def test_a_deletion_only_edit_with_no_surviving_context_is_listed_not_dropped(self):
+    def test_an_over_long_old_line_continues_on_unnumbered_fragments(self):
+        long_line = "z" * 3000
+        text = f"diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-{long_line}\n+short\n"
+        chunks = chunk_file_diff(split_diff(text)[0], 800)
+        fragments = [line for chunk in chunks for line in chunk.splitlines() if "z" in line]
+        self.assertTrue(fragments[0].startswith("      | z"))
+        self.assertTrue(all(line.startswith("      > z") for line in fragments[1:]))
+        self.assertEqual("".join(line[len("      | "):] for line in fragments), long_line)
+
+    def test_no_chunk_is_over_the_limit_with_the_old_version_counted(self):
+        # The old side roughly doubles what a request carries; every size check has to count it, with an explicit limit too.
+        blocks = [[f"-old {h}-{i}" for i in range(25)] + [f"+new {h}-{i}" for i in range(25)] for h in range(8)]
+        diff = file_diff("big.py", blocks)
+        for limit in (600, 900, 2000):
+            with self.subTest(limit=limit):
+                chunks = chunk_diff(diff, limit)
+                self.assertGreater(len(chunks), 1)
+                for chunk in chunks:
+                    # `limit` is the whole request, the `File:` line included: the old code is counted, and so is the gap marker.
+                    self.assertLessEqual(len(chunk), limit, len(chunk))
+
+    def test_a_block_cut_into_parts_with_a_gap_marker_in_front_still_fits_the_limit(self):
+        out = ["diff --git a/big.py b/big.py\n--- a/big.py\n+++ b/big.py\n"]
+        for h in range(3):
+            old = "\n".join(f"-o{h}-{i:02d}" for i in range(40))
+            new = "\n".join(f"+n{h}-{i:02d}" for i in range(40))
+            out.append(f"@@ -{1 + 100 * h},40 +{1 + 100 * h},40 @@\n{old}\n{new}\n")
+        diff = "".join(out)
+        for limit in range(520, 1400, 7):
+            for chunk in chunk_diff(diff, limit):
+                self.assertLessEqual(len(chunk), limit, (limit, len(chunk)))
+
+    def test_a_note_about_an_empty_side_never_becomes_a_request_with_no_code(self):
+        # A new file bigger than one chunk: its BEFORE side is only a note, which rides on the first part of AFTER.
+        body = "".join(f"+line {i} " + "x" * 40 + "\n" for i in range(300))
+        new = f"diff --git a/n.py b/n.py\nnew file mode 100644\n--- /dev/null\n+++ b/n.py\n@@ -0,0 +1,300 @@\n{body}"
+        chunks = chunk_file_diff(split_diff(new)[0], 2000)
+        self.assertGreater(len(chunks), 3)
+        self.assertIn("BEFORE (old version, no line numbers): nothing was removed here", chunks[0])
+        self.assertIn("AFTER (new version, part 1 of ", chunks[0])
+        self.assertIn("    1 + line 0", chunks[0])
+        # The other note: lines removed and none left beside them, in a block too big for one request.
+        old = "\n".join(f"-removed line {i:03d} " + "y" * 40 for i in range(60))
+        gone = f"diff --git a/d.py b/d.py\n--- a/d.py\n+++ b/d.py\n@@ -5,60 +4,0 @@\n{old}\n"
+        chunks = chunk_file_diff(split_diff(gone)[0], 900)
+        self.assertGreater(len(chunks), 2)
+        self.assertIn("nothing remains here, this change only removes lines (after line 4)", chunks[-1])
+        self.assertIn("      | removed line", chunks[-1])
+
+    def test_no_request_is_ever_without_code_or_over_its_limit_over_many_random_changes(self):
+        import random
+        rng = random.Random(267)
+        for case in range(300):
+            out = ["diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n"]
+            old_line = new_line = 1
+            for _ in range(rng.randint(1, 4)):
+                before = [f"-old {rng.random():.6f}" for _ in range(rng.randint(0, 25))]
+                after = [f"+new {rng.random():.6f}" for _ in range(rng.randint(0, 25))]
+                context = [f" ctx {rng.random():.6f}" for _ in range(rng.randint(0, 3))]
+                if not before and not after:
+                    after = ["+only"]
+                body = context + before + after
+                out.append(f"@@ -{old_line},{len(context) + len(before)} +{new_line},{len(context) + len(after)} @@\n" + "\n".join(body) + "\n")
+                old_line += len(context) + len(before) + 20
+                new_line += len(context) + len(after) + 20
+            limit = rng.choice([520, 600, 750, 1000, 1700])
+            for chunk in chunk_diff("".join(out), limit):
+                with self.subTest(case=case, limit=limit):
+                    self.assertLessEqual(len(chunk), limit)
+                    self.assertTrue(re.search(r"^( {5} \| |\s*\d+ [+ ] )", chunk, re.MULTILINE), chunk)
+
+    def test_a_deletion_only_edit_with_no_surviving_context_lists_the_old_lines_and_says_nothing_remains(self):
         text = "diff --git a/auth.py b/auth.py\n--- a/auth.py\n+++ b/auth.py\n@@ -5,2 +4,0 @@ def f():\n-    if not user.is_admin:\n-        raise Forbidden\n"
         self.assertEqual(
             chunk_file_diff(split_diff(text)[0], 10_000),
-            ["File: auth.py\n      ~ 2 line(s) removed after line 4:\n      -     if not user.is_admin:\n      -         raise Forbidden\n"],
+            ["File: auth.py\nBEFORE (old version, no line numbers)\n      |     if not user.is_admin:\n      |         raise Forbidden\n"
+             "AFTER (new version): nothing remains here, this change only removes lines (after line 4)\n"],
         )
 
-    def test_a_deletion_with_context_is_still_only_a_marker(self):
-        chunk = chunk_file_diff(split_diff(self.MODIFIED)[0], 10_000)[0]
-        self.assertIn("~ 2 line(s) removed here", chunk)
-        self.assertNotIn("old line", chunk)
+    def test_a_deletion_with_context_says_its_new_side_only_removes_lines(self):
+        text = "diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n@@ -1,3 +1,2 @@\n a\n-b\n c\n"
+        (chunk,) = chunk_file_diff(split_diff(text)[0], 10_000)
+        self.assertEqual(
+            chunk,
+            "File: m.py\nBEFORE (old version, no line numbers)\n      | a\n      | b\n      | c\n"
+            "AFTER (new version, this change only removes lines)\n    1   a\n      ~ 1 line(s) removed here\n    2   c\n",
+        )
 
-    def test_a_pure_deletion_hunk_after_another_hunk_keeps_its_gap_marker(self):
+    def test_a_pure_deletion_block_after_another_block_keeps_its_gap_marker(self):
         text = ("diff --git a/m.py b/m.py\n--- a/m.py\n+++ b/m.py\n@@ -1 +1,2 @@\n x\n+y\n"
                 "@@ -20,2 +21,0 @@\n-guard one\n-guard two\n")
         (chunk,) = chunk_file_diff(split_diff(text)[0], 10_000)
-        self.assertEqual(chunk.splitlines()[3:], [GAP_MARKER, "      ~ 2 line(s) removed after line 21:", "      - guard one", "      - guard two"])
+        self.assertEqual(
+            chunk.splitlines()[5:],
+            [GAP_MARKER, "BEFORE (old version, no line numbers)", "      | guard one", "      | guard two",
+             "AFTER (new version): nothing remains here, this change only removes lines (after line 21)"],
+        )
 
     def test_a_new_file_is_marked_as_one(self):
         text = "diff --git a/n.py b/n.py\nnew file mode 100644\n--- /dev/null\n+++ b/n.py\n@@ -0,0 +1 @@\n+x\n"
-        self.assertEqual(chunk_file_diff(split_diff(text)[0], 10_000), ["File: n.py\n(new file)\n    1 + x\n"])
+        (chunk,) = chunk_file_diff(split_diff(text)[0], 10_000)
+        self.assertTrue(chunk.startswith("File: n.py\n(new file)\nBEFORE (old version, no line numbers): nothing was removed"), chunk)
+        self.assertTrue(chunk.endswith("AFTER (new version)\n    1 + x\n"))
+
+    def test_a_deleted_file_is_one_note_whose_old_text_is_read_with_the_tools(self):
+        deleted = "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"
+        self.assertEqual(
+            chunk_file_diff(split_diff(deleted)[0], 10_000),
+            ['File: gone.py\n(deleted file, 2 line(s); its old text is not shown here; with the tools, read it with read_file or grep and version "before")\n'],
+        )
+
+    def test_the_note_of_a_deleted_file_does_not_tell_a_reviewer_without_tools_to_use_them(self):
+        deleted = "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        (chunk,) = chunk_file_diff(split_diff(deleted)[0], 10_000)
+        self.assertIn("with the tools, read it", chunk)  # a condition, not an order
+
+    def test_files_that_are_only_a_note_share_requests_after_the_files_with_code(self):
+        diff = file_diff("a.py", [["+one"]])
+        for i in range(120):
+            diff += f"diff --git a/d{i}.py b/d{i}.py\ndeleted file mode 100644\n--- a/d{i}.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+            if i % 40 == 0:
+                diff += file_diff(f"edited{i}.py", [["+y"]])
+        for i in range(5):
+            diff += f"diff --git a/o{i}.py b/n{i}.py\nsimilarity index 100%\nrename from o{i}.py\nrename to n{i}.py\n"
+        chunks = chunk_diff(diff, 4000)
+        # Four files with code, one request each, and then the 125 notes in a few shared requests.
+        self.assertTrue(all("(deleted file" not in c and "(renamed" not in c for c in chunks[:4]), chunks[:4])
+        self.assertLessEqual(len(chunks), 4 + 8)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 4000)
+            self.assertTrue(chunk.startswith("File: "))
+        joined = "".join(chunks[4:])
+        for i in range(120):
+            self.assertEqual(joined.count(f"File: d{i}.py\n(deleted file"), 1, i)
+        for i in range(5):
+            self.assertEqual(joined.count(f"File: n{i}.py\n(renamed from o{i}.py)"), 1, i)
+
+    def test_a_deleted_file_stays_a_single_short_note_however_big_it_was(self):
+        body = "".join(f"-line {i}\n" for i in range(5000))
+        deleted = f"diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1,5000 +0,0 @@\n{body}"
+        (chunk,) = chunk_file_diff(split_diff(deleted)[0], 2000)
+        self.assertIn("(deleted file, 5000 line(s)", chunk)
+        self.assertLess(len(chunk), 300)
+        self.assertNotIn("line 4999", chunk)
+
+    def test_a_rename_without_edits_is_shown_as_old_path_to_new_path(self):
+        renamed = "diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py\n"
+        self.assertEqual(
+            chunk_file_diff(split_diff(renamed)[0], 10_000),
+            ["File: new.py\n(renamed from old.py)\n(renamed, its text is unchanged)\n"],
+        )
+
+    def test_a_rename_with_edits_names_the_old_path_and_shows_its_blocks(self):
+        text = ("diff --git a/old.py b/new.py\nsimilarity index 90%\nrename from old.py\nrename to new.py\n"
+                "--- a/old.py\n+++ b/new.py\n@@ -1 +1 @@\n-a\n+b\n")
+        (chunk,) = chunk_file_diff(split_diff(text)[0], 10_000)
+        self.assertTrue(chunk.startswith("File: new.py\n(renamed from old.py)\nBEFORE (old version, no line numbers)\n      | a\n"), chunk)
+        self.assertIn("    1 + b\n", chunk)
+
+    def test_a_renamed_file_with_a_quoted_old_path_is_decoded(self):
+        renamed = 'diff --git "a/caf\\303\\251.py" b/new.py\nsimilarity index 100%\nrename from "caf\\303\\251.py"\nrename to new.py\n'
+        self.assertIn("(renamed from café.py)", chunk_file_diff(split_diff(renamed)[0], 10_000)[0])
 
     def test_files_with_nothing_to_read_produce_no_chunks(self):
-        deleted = "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"
         binary = "diff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n"
         mode_only = "diff --git a/s.sh b/s.sh\nold mode 100644\nnew mode 100755\n"
-        for text in (deleted, binary, mode_only):
+        # A binary file has no text to read whatever else happened to it: deleted, or renamed with changes, it is not a note.
+        deleted_binary = "diff --git a/i.png b/i.png\ndeleted file mode 100644\nindex 1..0\nBinary files a/i.png and /dev/null differ\n"
+        renamed_binary = ("diff --git a/a.png b/b.png\nsimilarity index 80%\nrename from a.png\nrename to b.png\n"
+                          "Binary files a/a.png and b/b.png differ\n")
+        for text in (binary, mode_only, deleted_binary, renamed_binary):
             with self.subTest(text=text[:30]):
                 self.assertEqual(chunk_file_diff(split_diff(text)[0], 10_000), [])
+
+    def test_the_old_code_of_the_blocks_a_finding_cites_is_found_from_the_diff_alone(self):
+        text = (self.MODIFIED + "@@ -40,2 +39,0 @@\n-guard one\n-guard two\n"
+                + "diff --git a/n.py b/n.py\nnew file mode 100644\n--- /dev/null\n+++ b/n.py\n@@ -0,0 +1 @@\n+x\n")
+        index = old_code_index(text)
+        self.assertEqual(sorted(index), ["m.py"])  # a new file has no old code
+        # Lines 10-13 are the first block; 11 alone is inside it.
+        self.assertIn("      | old line\n", old_code_for(index, "m.py", 11, 11))
+        self.assertNotIn("guard one", old_code_for(index, "m.py", 11, 11))
+        # A pure deletion is taken to be about the line it follows and the one after it.
+        self.assertIn("guard two", old_code_for(index, "m.py", 39, 39))
+        self.assertIn("guard two", old_code_for(index, "m.py", 40, 40))
+        # Lines no block covers, and files the change did not touch, have no old code.
+        self.assertEqual(old_code_for(index, "m.py", 20, 25), "")
+        self.assertEqual(old_code_for(index, "other.py", 11, 11), "")
+        # A range that spans two blocks gets both, in file order.
+        both = old_code_for(index, "m.py", 12, 40)
+        self.assertLess(both.index("old line"), both.index("guard one"))
+        # ... with the gap marker between them, so the lines skipped in between are not run together.
+        self.assertIn("keep three\n" + GAP_MARKER + "\n      | guard one", both)
 
     def test_chunk_diff_covers_every_file_in_order(self):
         diff = file_diff("a.py", [["+one"]]) + file_diff("b.py", [["+two"]])
@@ -259,6 +473,41 @@ class Chunking(unittest.TestCase):
 
     def test_an_explicit_chunk_chars_wins(self):
         self.assertEqual(chunk_chars_for(rv(context=4096), "s" * 100, 1234), 1234)
+
+    def test_a_chunk_chars_below_the_minimum_is_refused_not_raised_to_it(self):
+        for override in (1, 100, MIN_CHUNK_CHARS - 1):
+            for reserve in (0, 200):
+                with self.subTest(override=override, reserve=reserve), self.assertRaises(ReviewError) as caught:
+                    chunk_chars_for(rv(context=32768), "s" * 100, override, reserve=reserve)
+                self.assertIn(f"chunk_chars {override} is below the minimum of {MIN_CHUNK_CHARS}", str(caught.exception))
+        self.assertEqual(chunk_chars_for(rv(context=32768), "s" * 100, MIN_CHUNK_CHARS), MIN_CHUNK_CHARS)
+
+    def test_a_chunk_is_never_over_its_limit_when_the_files_name_is_long(self):
+        # The `File:` line is repeated in every chunk and counts: it used to push a chunk over the limit by the room it took.
+        path = "d" * 150 + ".py"
+        added = "".join(f"+line {i} " + "x" * 25 + "\n" for i in range(30))
+        diff = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1,30 @@\n{added}"
+        for limit in (500, 520, 600, 900, 1500):
+            with self.subTest(limit=limit):
+                chunks = chunk_diff(diff, limit)
+                self.assertGreater(len(chunks), 1)
+                self.assertTrue(all(len(c) <= limit for c in chunks), [len(c) for c in chunks])
+
+    def test_a_file_whose_name_leaves_no_room_for_code_is_refused_and_named(self):
+        path = "d" * 300 + ".py"
+        diff = f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1 @@\n+x\n"
+        with self.assertRaises(ReviewError) as caught:
+            chunk_diff(diff, 500)
+        self.assertIn("path is too long", str(caught.exception))
+        self.assertIn("d" * 50, str(caught.exception))
+        self.assertEqual(len(chunk_diff(diff, 900)), 1)  # with room it is fine
+        # A note-only file is refused when its note and name do not fit one request either.
+        long_path = "e" * 450 + ".py"
+        deleted = f"diff --git a/{long_path} b/{long_path}\ndeleted file mode 100644\n--- a/{long_path}\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        with self.assertRaises(ReviewError) as caught:
+            chunk_diff(deleted, 500)
+        self.assertIn("path is too long", str(caught.exception))
+        self.assertEqual(len(chunk_diff(deleted, 900)), 1)
 
     def test_a_context_too_small_for_its_own_prompt_is_an_error_naming_the_reviewer(self):
         with self.assertRaises(ReviewError) as caught:
@@ -361,8 +610,11 @@ class PromptAssembly(unittest.TestCase):
 
     def test_the_prompt_explains_the_numbered_new_version_before_the_output_format(self):
         prompt = build_system_prompt(rv())
-        self.assertLess(prompt.index("NEW version"), prompt.index('"findings"'))
-        self.assertIn("never report on them", prompt)
+        self.assertLess(prompt.index("BEFORE"), prompt.index('"findings"'))
+        self.assertLess(prompt.index("AFTER"), prompt.index('"findings"'))
+        # The old code is for reading what the change replaced: it is never quoted and never a defect on its own.
+        self.assertIn("never quote BEFORE code", prompt)
+        self.assertIn("report what the change breaks, on an AFTER line", prompt)
 
     def test_the_output_format_asks_for_a_quote_copied_from_the_file(self):
         prompt = build_system_prompt(rv())
@@ -898,6 +1150,23 @@ class RunReasoningReview(unittest.TestCase):
         self.assertEqual(result.reviewers_run, ["on"])
         self.assertEqual({call[0] for call in stub.calls}, {"model-a"})
 
+    def test_a_chunk_chars_below_the_minimum_refuses_the_review_before_any_model_is_asked(self):
+        for chunk in (1, 100, MIN_CHUNK_CHARS - 1):
+            with self.subTest(chunk=chunk):
+                stub = StubComplete(lambda *a: reply())
+                fake = FakeLmStudio(loaded=("model-a",))
+                with self.assertRaises(ReviewError) as caught:
+                    run_reasoning_review(cfg(rv()), ModelLoader(BASE, http=fake), object(), self.diff, self.root, 1, chunk_chars=chunk, complete=stub)
+                self.assertIn("below the minimum", str(caught.exception))
+                self.assertEqual((stub.calls, fake.posts("/models/load")), ([], []))
+
+    def test_every_request_of_a_review_with_a_long_file_name_is_within_chunk_chars(self):
+        path = "d" * 150 + ".py"
+        diff = file_diff(path, [[f"+line {h}-{i}" for i in range(20)] for h in range(4)])
+        result, stub, _ = self._run(cfg(rv()), lambda *a: reply(), diff=diff, chunk_chars=600)
+        self.assertGreater(len(stub.calls), 1)
+        self.assertTrue(all(len(content) <= 600 for _, _, content in stub.calls), [len(c) for _, _, c in stub.calls])
+
     def test_each_reviewer_gets_its_own_prompt_and_the_applicable_rules(self):
         config = cfg(rv("one", "model-a", prompt="LENS-ONE"), rv("two", "model-b", prompt="LENS-TWO"))
         _, stub, _ = self._run(config, lambda *a: reply())
@@ -925,18 +1194,30 @@ class RunReasoningReview(unittest.TestCase):
         binary = "diff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n"
         deleted = "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
         result, stub, _ = self._run(cfg(rv()), lambda *a: reply(), diff=file_diff("a.py", [["+x"]]) + binary + deleted)
-        self.assertEqual(len(stub.calls), 1)
-        (warning,) = [w for w in result.warnings if "no new text" in w]
-        self.assertIn("2 changed file(s)", warning)
+        # The deleted file IS sent (as a note, under its own File: line): only the binary file has nothing to read.
+        self.assertEqual(len(stub.calls), 2)
+        self.assertIn("(deleted file, 1 line(s)", stub.calls[1][2])
+        (warning,) = [w for w in result.warnings if "no text to review" in w]
+        self.assertIn("1 changed file(s)", warning)
         self.assertIn("i.png", warning)
-        self.assertIn("gone.py", warning)
+        self.assertNotIn("gone.py", warning)
+
+    def test_a_diff_of_many_deleted_files_is_not_refused_for_its_size(self):
+        diff = file_diff("a.py", [["+x"]])
+        for i in range(120):
+            diff += f"diff --git a/d{i}.py b/d{i}.py\ndeleted file mode 100644\n--- a/d{i}.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        result, stub, _ = self._run(cfg(rv(context=16384)), lambda *a: reply(), diff=diff)
+        self.assertEqual(result.errors, [])
+        self.assertLess(len(stub.calls), 10)  # the code, and the notes together: not 121 requests
 
     def test_a_deletion_only_edit_is_sent_to_the_reviewer_with_no_warning(self):
         text = "diff --git a/auth.py b/auth.py\n--- a/auth.py\n+++ b/auth.py\n@@ -5,2 +4,0 @@\n-    if not user.is_admin:\n-        raise Forbidden\n"
         result, stub, _ = self._run(cfg(rv()), lambda *a: reply(), diff=text + file_diff("b.py", [["+y"]]))
         self.assertEqual(len(stub.calls), 2)
-        self.assertIn("      - ", stub.calls[0][2])
-        self.assertFalse([w for w in result.warnings if "no new text" in w])
+        # The removed lines are the BEFORE side, and the AFTER side says nothing remains beside them.
+        self.assertIn("      |     if not user.is_admin:", stub.calls[0][2])
+        self.assertIn("this change only removes lines (after line 4)", stub.calls[0][2])
+        self.assertFalse([w for w in result.warnings if "no text to review" in w])
 
     def test_a_diff_with_no_text_to_read_is_refused_with_the_reason(self):
         binary = "diff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n"
@@ -1317,7 +1598,7 @@ class ReplyInstructionsInThePrompt(unittest.TestCase):
                     # The inline text still merges with the file, and the rules and the input description stay.
                     self.assertIn("Inline\n\nThe lens, and reply in my own way.", prompt)
                     self.assertIn("A repo rule", prompt)
-                    self.assertIn("NEW version", prompt)
+                    self.assertIn("AFTER", prompt)
 
 
 class OutputLimit(unittest.TestCase):

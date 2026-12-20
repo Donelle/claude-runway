@@ -236,6 +236,40 @@ class ARunNeedsNoRecorder(unittest.TestCase):
         self.assertEqual(str(raised.exception), "disk gone")
 
 
+class TheVerifierIsShownWhatTheChangeReplaced(unittest.TestCase):
+    """The verify step takes the old lines from the run's own diff: nobody hands them in."""
+
+    # Line 1 replaces an old line; line 2 is a separate block that only adds.
+    REPLACED = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x = 0\n+x = 1\n@@ -1,0 +2 @@\n+y = 2\n"
+
+    def verifier_messages(self, diff):
+        messages = []
+
+        def recording(client, model, system, text, **options):
+            if "checking ONE reported defect" in system:
+                messages.append(text)
+            return VERDICT if "checking ONE reported defect" in system else TWO_FINDINGS
+
+        state = state_for(diff=diff, complete=recording)
+        orch.run_orchestrated(state, orch.RulesPolicy("verifier"))
+        return messages
+
+    def test_a_finding_on_a_replaced_line_comes_with_its_old_version(self):
+        messages = self.verifier_messages(self.REPLACED)
+        self.assertEqual(len(messages), 2)
+        first = [m for m in messages if "first constant" in m][0]
+        self.assertIn("Code before the change", first)
+        self.assertIn("      | x = 0", first)
+        self.assertIn("    1 > x = 1", first)  # the current code is still what the claim is judged on
+
+    def test_a_finding_on_a_line_nothing_replaced_comes_with_none(self):
+        messages = self.verifier_messages(self.REPLACED)
+        second = [m for m in messages if "second constant" in m][0]
+        self.assertNotIn("Code before the change", second)
+        # A diff that only adds lines has no old code for anyone.
+        self.assertFalse(any("Code before the change" in m for m in self.verifier_messages(DIFF)))
+
+
 class ModelsAreCheckedBeforeAnyStep(unittest.TestCase):
     """The resident models are checked up front, classifier's first, so a model that is not loaded is reported at once."""
 

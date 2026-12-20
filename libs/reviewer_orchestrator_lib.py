@@ -54,6 +54,8 @@ from reasoning_reviewer_lib import (
     ReasoningReview,
     ReviewError,
     format_review,
+    old_code_for,
+    old_code_index,
     run_reasoning_review,
     split_diff,
 )
@@ -125,6 +127,9 @@ class RunState:
     head: str
     diff: str
     max_reviewers: int
+    # The commit the change was cut from (the merge base of the range): what `version: before` reads. None when a run has none,
+    # and the tools then say there is no earlier version.
+    base: Optional[str] = None
     chunk_chars: Optional[int] = None
     lessons: Sequence[str] = ()
     probability_client: Optional[object] = None
@@ -163,7 +168,7 @@ class RunState:
 def _executor(state: RunState, role: str) -> object:
     """The run's tool executor when an active `role` reviewer has `tools`, else None (and none is built)."""
     if state.executor is None and any(r.tools for r in state.config.active_reviewers(role)):
-        state.executor = ToolExecutor(state.repo_root, state.head)
+        state.executor = ToolExecutor(state.repo_root, state.head, state.base)
     return state.executor
 
 
@@ -191,9 +196,13 @@ def ground(state: RunState, action: Action) -> None:
 def verify(state: RunState, action: Action) -> None:
     """Every active verifier confirms or rejects each grounded finding."""
     assert state.grounded is not None and state.read is not None
+    # What the change replaced or removed where a finding points, from the diff the run already has: shown to the verifiers as the
+    # old version of the cited lines.
+    index = old_code_index(state.diff)
     state.verification = verify_step(
         state.config, state.loader, state.client, state.grounded, state.ungrounded, state.read, state.max_reviewers,
         complete=state.complete, recorder=state.recorder, executor=_executor(state, "verifier"),
+        old_code=lambda finding: old_code_for(index, finding.file, finding.line_start, finding.line_end),
     )
 
 

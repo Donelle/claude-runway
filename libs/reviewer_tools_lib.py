@@ -13,21 +13,23 @@ and silently found nothing in C, C++, Java or C#; that was removed. See the bran
 
 The contract, which every caller relies on:
 
-  * `ToolExecutor(repo_root, head).run(name, args) -> ToolResult`: a tool name and its arguments in; result text out, with
+  * `ToolExecutor(repo_root, head, base=None).run(name, args) -> ToolResult`: a tool name and its arguments in; result text out, with
     whether it was cut (`truncated`) and whether it failed (`error`). **It never raises.** An unknown tool, bad arguments,
     a path outside the repo, a path git does not track, a file that is not at the head, a bad regex, a git timeout: each
     comes back as `ToolResult(error=True)` text a model or a log can read.
   * **Read-only, always.** Only `git show`, `git grep`, `git ls-tree` and `git ls-files` run. Nothing is written.
-  * **One pinned commit.** Every tool reads the files as they are at `head`, never the working tree, so a run that takes
+  * **Two pinned commits.** Every tool reads the files as they are at `head`, never the working tree, so a run that takes
     minutes sees the same code even when a branch moves or a file is edited, and an untracked file (a `.env`, a scratch
-    file) cannot be reached at all.
+    file) cannot be reached at all. With `base` (the merge base the change was cut from), a tool call with
+    `version: before` reads the same way at `base`: the code as it was before the change, including a file the change
+    deleted. The default is `after`, the head, and a result for `before` says so on its first line.
   * **Tracked files only, anywhere in the repo.** This is a different reader from `verifier_reviewer_lib.git_file_reader`,
     which reads only the change's own files and stays that way: grounding must refuse a finding whose quote is in a file the
     change did not touch.
   * **A cut or a failure is never silent.** A result that was shortened says where, in its text, and sets `truncated`; a
     line that was clipped says how much; a failure is an error result, never an empty answer.
 
-The tools: `read_file(path, start_line, end_line)` and `grep(pattern, path_glob)` (a Perl-compatible regular expression,
+The tools: `read_file(path, start_line, end_line, version)` and `grep(pattern, path_glob, version)` (a Perl-compatible regular expression,
 matched by `git grep -P`, so the same for every language).
 
 **Which regex syntax `grep` takes, and why it is Perl's.** `git grep -E` uses the platform's POSIX regex library: glibc
@@ -75,6 +77,10 @@ MAX_GLOB_CHARS = 200
 MAX_GREP_OUTPUT_BYTES = 400_000
 
 TOOL_NAMES = ("read_file", "grep")
+
+# The `version` argument of both tools: the code as the change left it (the head, the default) or as it was before it
+# (the merge base of the change's range).
+VERSIONS = ("before", "after")
 
 _WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
 # A backslash and what it escapes. Matched left to right in pairs, so in `\\s` (a literal backslash, then `s`) the pair is
@@ -149,17 +155,27 @@ def _cut(text: str, limit: int) -> "tuple[str, bool]":
     return (cut[:newline] if newline > 0 else cut), True
 
 
-class ToolExecutor:
-    """Runs the repo tools at one pinned commit. Build one per review run; it keeps the file list and the files it has read,
-    so a file asked for several times costs one `git show`."""
+def _usable_ref(name: str, ref: str) -> None:
+    """Raises `ReviewError` for a commit that git would read as an option, or that cannot be a commit id."""
+    # A ref that starts with `-` would be read by git as an option, and whitespace or NUL is never in a commit id.
+    if not ref or ref.startswith("-") or any(c.isspace() or c == "\0" for c in ref):
+        raise ReviewError(f"{name} {ref!r} is not a usable git ref")
 
-    def __init__(self, repo_root: "str | Path", head: str):
-        # A head that starts with `-` would be read by git as an option, and whitespace or NUL is never in a commit id.
-        if not head or head.startswith("-") or any(c.isspace() or c == "\0" for c in head):
-            raise ReviewError(f"head {head!r} is not a usable git ref")
+
+class ToolExecutor:
+    """Runs the repo tools at pinned commits: `head` (the code as the change left it) and, when given, `base` (the code as
+    it was before it). Build one per review run; it keeps each commit's file list and the files it has read, so a file asked
+    for several times costs one `git show`."""
+
+    def __init__(self, repo_root: "str | Path", head: str, base: Optional[str] = None):
+        _usable_ref("head", head)
+        if base is not None:
+            _usable_ref("base", base)
         self.root = Path(repo_root)
         self.head = head
-        self._tracked: Optional[frozenset] = None
+        self.base = base
+        # Per commit: the files of its tree, and the files read from it. Kept apart, because a path is a different file at each.
+        self._tracked: dict = {}
         self._files: dict = {}
         # Cleared the first time git says it has no PCRE2; how git was built does not change during a run.
         self._pcre = True
@@ -239,22 +255,24 @@ class ToolExecutor:
             return _Limited(0, out[:max_bytes].rsplit(b"\n", 1)[0], err, True)
         return _Limited(proc.returncode, out, err, False)
 
-    def tracked_paths(self) -> frozenset:
-        """Every file in the head commit's tree. Only an ANSWER is cached: git that is missing, too slow or failing raises
-        LookupFailed and the next call asks again, instead of an empty list making every file 'not tracked' for the run."""
-        if self._tracked is None:
-            done = self._git(["ls-tree", "-r", "-z", "--name-only", self.head])
+    def tracked_paths(self, commit: Optional[str] = None) -> frozenset:
+        """Every file in `commit`'s tree (the head by default). Only an ANSWER is cached: git that is missing, too slow or
+        failing raises LookupFailed and the next call asks again, instead of an empty list making every file 'not tracked' for the run."""
+        commit = commit or self.head
+        if commit not in self._tracked:
+            done = self._git(["ls-tree", "-r", "-z", "--name-only", commit])
             if done is None:
                 raise LookupFailed("the list of files could not be read: git timed out or is not available")
             if done.returncode != 0:
                 reason = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
                 raise LookupFailed(f"the list of files could not be read: {reason[0][:200] if reason else 'git ls-tree returned an error'}")
-            self._tracked = frozenset(p for p in done.stdout.decode("utf-8", errors="replace").split("\0") if p)
-        return self._tracked
+            self._tracked[commit] = frozenset(p for p in done.stdout.decode("utf-8", errors="replace").split("\0") if p)
+        return self._tracked[commit]
 
-    def _check_path(self, path: object) -> "tuple[str, Optional[str]]":
-        """`(clean path, None)` for a file in the head's tree, else `("", why not)`. The reasons are separate so a loop (or a
-        person reading the log) can tell a typo from a path that is not allowed."""
+    def _check_path(self, path: object, commit: Optional[str] = None) -> "tuple[str, Optional[str]]":
+        """`(clean path, None)` for a file in `commit`'s tree (the head by default), else `("", why not)`. The reasons are
+        separate so a loop (or a person reading the log) can tell a typo from a path that is not allowed."""
+        commit = commit or self.head
         if not isinstance(path, str) or not path.strip():
             return "", "path must be a non-empty string"
         if "\0" in path:
@@ -267,38 +285,42 @@ class ToolExecutor:
         if clean == ".":
             return "", f"{path!r} is the repository root, a directory, not a file"
         try:
-            tracked = self.tracked_paths()
+            tracked = self.tracked_paths(commit)
         except LookupFailed as exc:
             return "", f"{clean!r} could not be checked: {exc}"  # not 'not a tracked file': nothing is known about it
         if clean in tracked:
             return clean, None
         if any(p.startswith(clean + "/") for p in tracked):
             return "", f"{clean!r} is a directory, not a file"
+        if commit != self.head:
+            return "", f"{clean!r} is not a file of the version before the change ({commit[:12]}): it was added by the change, or never existed"
         listed = self._git(["--literal-pathspecs", "ls-files", "--error-unmatch", "--", clean])
         if listed is not None and listed.returncode == 0:
             return "", f"{clean!r} is tracked but is not in the commit under review ({self.head[:12]}): it was added or removed since"
         return "", f"{clean!r} is not a tracked file of this repository"
 
-    def _read(self, path: object) -> "tuple[Optional[str], Optional[str]]":
-        """`(text, None)` or `(None, why not)`. A file that cannot be read is not retried within a run."""
-        clean, problem = self._check_path(path)
+    def _read(self, path: object, commit: Optional[str] = None) -> "tuple[Optional[str], Optional[str]]":
+        """`(text, None)` or `(None, why not)`, from `commit` (the head by default). A file that cannot be read is not retried within a run."""
+        commit = commit or self.head
+        clean, problem = self._check_path(path, commit)
         if problem is not None:
             return None, problem
-        if clean not in self._files:
+        key = (commit, clean)
+        if key not in self._files:
             # Bounded: git is stopped once it has handed back MAX_FILE_BYTES, so a large tracked dataset or generated
             # artifact is never buffered whole before the size check (`over`) refuses it.
-            done = self._git_limited(["show", f"{self.head}:{clean}"], MAX_FILE_BYTES)
+            done = self._git_limited(["show", f"{commit}:{clean}"], MAX_FILE_BYTES)
             if done is None:
-                self._files[clean] = (None, f"git could not read {clean!r} (git is missing or timed out)")
+                self._files[key] = (None, f"git could not read {clean!r} (git is missing or timed out)")
             elif done.over:
-                self._files[clean] = (None, f"{clean!r} is larger than {MAX_FILE_BYTES} bytes and is not read")
+                self._files[key] = (None, f"{clean!r} is larger than {MAX_FILE_BYTES} bytes and is not read")
             elif done.returncode != 0:
-                self._files[clean] = (None, f"{clean!r} is not readable at the head commit")
+                self._files[key] = (None, f"{clean!r} is not readable at the {'head' if commit == self.head else 'earlier'} commit")
             elif b"\0" in done.stdout[:8000]:
-                self._files[clean] = (None, f"{clean!r} is a binary file")
+                self._files[key] = (None, f"{clean!r} is a binary file")
             else:
-                self._files[clean] = (done.stdout.decode("utf-8", errors="replace"), None)
-        return self._files[clean]
+                self._files[key] = (done.stdout.decode("utf-8", errors="replace"), None)
+        return self._files[key]
 
     def _git_lacks_pcre(self) -> bool:
         """Whether git refuses `-P` for a pattern that is certainly valid. Asked before giving up on PCRE, because the
@@ -308,40 +330,60 @@ class ToolExecutor:
 
     # -- the tools ------------------------------------------------------------------------------------------------------
 
+    def _version(self, tool: str, args: dict) -> "tuple[str, str, Optional[str]]":
+        """`(commit, stamp, why not)` for the `version` argument of `tool`. `stamp` is the first line a result states its
+        version on: empty when the argument was not given, so a call without it reads and answers exactly as it always did."""
+        if "version" not in args:
+            return self.head, "", None
+        version = args["version"]
+        if version not in VERSIONS:  # also a value that is not a string: it is never looked up in a dict or sent to git
+            return self.head, "", f"{tool}: version must be one of {', '.join(repr(v) for v in VERSIONS)} (got {version!r})"
+        if version == "after":
+            return self.head, f"[version: after, the code as the change left it ({self.head[:12]})]\n", None
+        if self.base is None:
+            return self.head, "", f"{tool}: there is no version before the change in this run, so only version 'after' can be read"
+        return self.base, f"[version: before, the code as it was before the change ({self.base[:12]})]\n", None
+
     def _tool_read_file(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, "read_file", {"path", "start_line", "end_line"})
+        problem = _unexpected(args, "read_file", {"path", "start_line", "end_line", "version"})
         if problem:
             return _error(problem)
         if "path" not in args:
             return _error("read_file needs a 'path'")
+        commit, stamp, problem = self._version("read_file", args)
+        if problem:
+            return _error(problem)
         start = args.get("start_line", 1)
         end = args.get("end_line")
         for label, value in (("start_line", start), ("end_line", end)):
             if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
                 return _error(f"{label} must be a whole number of 1 or more (got {value!r})")
-        text, problem = self._read(args["path"])
+        text, problem = self._read(args["path"], commit)
         if text is None:
             return _error(problem or "the file cannot be read")
         lines = text.split("\n")
         if lines and lines[-1] == "":
             lines.pop()
         if not lines:
-            return ToolResult("(the file is empty)")
+            return ToolResult(stamp + "(the file is empty)")
         if start > len(lines):
             return _error(f"start_line {start} is past the end of the file, which has {len(lines)} line(s)")
         last = min(end if end is not None else len(lines), len(lines))
         if last < start:
             return _error(f"end_line {end} is before start_line {start}")
         capped = min(last, start + MAX_READ_LINES - 1)
-        shown, cut = _cut(_numbered(lines[start - 1 : capped], start), MAX_TOOL_RESULT_CHARS)
+        shown, cut = _cut(_numbered(lines[start - 1 : capped], start), MAX_TOOL_RESULT_CHARS - len(stamp))
         truncated = cut or capped < last or has_line_cut(shown)
         if truncated:
             shown_last = start + shown.count("\n")
             shown += f"\n[cut: showing lines {start}-{shown_last} of {len(lines)}; ask for later lines with start_line]"
-        return ToolResult(shown, truncated=truncated)
+        return ToolResult(stamp + shown, truncated=truncated)
 
     def _tool_grep(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, "grep", {"pattern", "path_glob"})
+        problem = _unexpected(args, "grep", {"pattern", "path_glob", "version"})
+        if problem:
+            return _error(problem)
+        commit, stamp, problem = self._version("grep", args)
         if problem:
             return _error(problem)
         pattern, glob = args.get("pattern"), args.get("path_glob") or ""
@@ -360,7 +402,7 @@ class ToolExecutor:
         paths = [f":(glob){glob}"] if glob else []
 
         def search(mode: str) -> Optional[_Limited]:
-            command = ["grep", "-n", "-I", mode, "--no-color", "-e", pattern, self.head, "--", *paths]
+            command = ["grep", "-n", "-I", mode, "--no-color", "-e", pattern, commit, "--", *paths]
             return self._git_limited(command, MAX_GREP_OUTPUT_BYTES)
 
         done = None
@@ -376,20 +418,20 @@ class ToolExecutor:
         if done is None:
             return _error("grep timed out or git is not available")
         if done.returncode == 1:
-            return ToolResult("no matches")
+            return ToolResult(stamp + "no matches")
         if done.returncode != 0:
             reason = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
             return _error(f"grep failed: {reason[0][:200] if reason else 'git grep returned an error'}")
-        prefix = f"{self.head}:"
+        prefix = f"{commit}:"
         lines = [clip_line(raw[len(prefix):] if raw.startswith(prefix) else raw) for raw in done.stdout.decode("utf-8", errors="replace").split("\n") if raw]
         shown = lines[:GREP_MAX_LINES]
-        text, cut = _cut("\n".join(shown), MAX_TOOL_RESULT_CHARS)
+        text, cut = _cut("\n".join(shown), MAX_TOOL_RESULT_CHARS - len(stamp))
         # A clipped line counts: the matched text may be in the part that was left out.
         truncated = cut or done.over or len(lines) > len(shown) or has_line_cut(text)
         if truncated:
             counted = f"at least {len(lines)}" if done.over else str(len(lines))
             text += f"\n[cut: {counted} matching line(s), showing the first {text.count(chr(10)) + 1}]"
-        return ToolResult(text, truncated=truncated)
+        return ToolResult(stamp + text, truncated=truncated)
 
 
 def _error(text: str) -> ToolResult:
@@ -435,6 +477,7 @@ def _unexpected(args: dict, tool: str, allowed: set) -> Optional[str]:
 
 __all__ = [
     "TOOL_NAMES",
+    "VERSIONS",
     "MAX_TOOL_RESULT_CHARS",
     "ToolResult",
     "LookupFailed",

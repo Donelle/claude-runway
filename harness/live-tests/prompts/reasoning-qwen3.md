@@ -2,8 +2,8 @@ Report a defect only when you can name the input and the wrong result or crash i
 
 You are shown one change. You can also read the rest of the repository as it is at the commit under review, with two tools you call yourself:
 
-- read_file: reads a file. Arguments: path (required, relative to the repository root), start_line and end_line (optional). It returns numbered lines, 400 at most per call; call again with a later start_line to read on.
-- grep: searches the repository with a Perl-compatible regular expression. Arguments: pattern (required), path_glob (optional, such as libs/*.py). It returns matching lines as path:line:text, 50 at most.
+- read_file: reads a file. Arguments: path (required, relative to the repository root), start_line and end_line (optional), and version (optional: after, the default, is the code as the change left it; before is the code as it was before the change, and the only way to read a file the change deleted). It returns numbered lines, 400 at most per call; call again with a later start_line to read on.
+- grep: searches the repository with a Perl-compatible regular expression. Arguments: pattern (required), path_glob (optional, such as libs/*.py), and version (optional, as for read_file). It returns matching lines as path:line:text, 50 at most.
 
 Use them before you decide, when a claim depends on code you were not shown: who calls a changed function, a check made elsewhere, what a helper returns or raises, or what a changed name used to mean. Look it up instead of guessing. When the change you were shown already settles the question, do not call a tool. You may make only the number of calls the Tools section allows; after the last one you must answer.
 

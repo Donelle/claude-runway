@@ -190,6 +190,30 @@ def _resolve_commit(repo_path: str, ref: str) -> str:
     return commit
 
 
+def _resolve_merge_base(repo_path: str, base_ref: str, head: str) -> Optional[str]:
+    """The merge base of `base_ref` and `head` as a full hash, or None when there is none to give.
+
+    The diff of a review is `base_ref...head`, which is the change from the merge base of the two to `head`, so the code
+    "before" the change is the merge base, not the tip of `base_ref` (a branch that moved on since it was cut would show
+    changes the review is not about). It is pinned to a hash when the run starts, as `head` is, so the lookups and the diff
+    cannot disagree even if `base_ref` moves meanwhile.
+
+    None (not an error) when git ran and said there is none: no common ancestor, or a ref it does not know. The diff that follows
+    fails for the same reasons with git's own message, and a run that has no merge base simply has no "before" version to read.
+    A git that is missing or does not answer in time is a `ReviewError`, as it is for `_resolve_commit`, so the run is refused
+    and not quietly run without the earlier version."""
+    root = Path(os.path.expanduser(repo_path))
+    if base_ref.startswith("-") or any(c.isspace() or c == "\0" for c in base_ref):
+        return None
+    try:
+        done = subprocess.run(["git", "-C", str(root), "merge-base", base_ref, head],
+                              capture_output=True, timeout=GIT_TIMEOUT_SECONDS, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ReviewError(f"git merge-base could not run in {str(root)!r} ({type(exc).__name__}: {exc})") from exc
+    commit = done.stdout.decode("utf-8", errors="replace").strip()
+    return commit if done.returncode == 0 and commit else None
+
+
 def _git_diff(repo_path: str, base_ref: str, head_ref: str, context_lines: int) -> str:
     """`git diff base...head` for the repository at `repo_path`, with
     `context_lines` lines of surrounding code (so reviewers see more than the
@@ -294,13 +318,17 @@ def _run_review(review_type: str, values: dict) -> str:
         folder = prepare_results_folder(settings.results_dir) if settings.results_dir else None
         supplied = read_findings_file(values["findings_file"], review_type) if "findings_file" in values else None
         head = _resolve_commit(values["repo_path"], values["head_ref"])
-        diff = _git_diff(values["repo_path"], values["base_ref"], head, values["context_lines"])
+        base = _resolve_merge_base(values["repo_path"], values["base_ref"], head)
+        # The diff is cut from the pinned merge base when there is one: `merge_base...head` is the same change as
+        # `base_ref...head`, and it is the very commit `version: before` reads.
+        diff = _git_diff(values["repo_path"], base or values["base_ref"], head, values["context_lines"])
         state = RunState(
             config=config,
             loader=ModelLoader(lmstudio_base_url(), observer=recorder),
             client=new_client(),
             repo_root=Path(os.path.expanduser(values["repo_path"])),
             head=head,
+            base=base,
             diff=diff,
             max_reviewers=settings.max_reviewers,
             chunk_chars=values.get("chunk_chars"),
@@ -336,7 +364,7 @@ DIFF_PARAMS = (
     Param("base_ref", str, "the base to diff against, e.g. origin/main", required=True),
     Param("head_ref", str, "the end of the range; the default is HEAD", default="HEAD"),
     Param("context_lines", int, "lines of surrounding code shown around each change (0-200)", default=20, minimum=0),
-    Param("chunk_chars", int, "characters of diff per request; default is derived from each reviewer's contextLength (for a reviewer with tools it is cut to the room left after the lookups' reserve)", minimum=1),
+    Param("chunk_chars", int, "characters of diff per request, at least 500; default is derived from each reviewer's contextLength (for a reviewer with tools it is cut to the room left after the tool definitions and the lookups' reserve)", minimum=1),
     Param("pr", int, "the pull request number being reviewed, recorded with the run's timing so it can be joined to PR metrics", minimum=1),
 )
 
@@ -474,7 +502,7 @@ def review(type: str, params: Optional[dict] = None) -> str:
       "reasoning", "verifier" and "classifier": repo_path (str, required), base_ref (str,
         required, e.g. "origin/main"), head_ref (str, default "HEAD"),
         context_lines (int, default 20: surrounding code shown around each
-        change), chunk_chars (int, optional: characters of diff per request; the
+        change), chunk_chars (int, optional: characters of diff per request, at least 500; the
         default comes from each reviewer's contextLength), pr (int, optional: the
         pull request number, recorded with the run's timing).
       "verifier" and "classifier" also take findings_file (str, optional): the PATH

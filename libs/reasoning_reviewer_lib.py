@@ -5,11 +5,13 @@ collect what every reviewer found.
 
 What this module does, in the order a review uses it:
 
-  1. `split_diff` / `chunk_file_diff` cut a diff per file, then per hunk, so
-     each piece fits a reviewer's context, and show each file as its NEW version
-     with absolute line numbers (removed lines become a one-line marker). A cut
-     never lands inside a line, and every chunk starts with its `File:` line so
-     the model knows which file it is reading.
+  1. `split_diff` / `chunk_file_diff` cut a diff per file, then per changed
+     block, so each piece fits a reviewer's context, and show each block as
+     BEFORE (the old code, no line numbers) and AFTER (the new code, with
+     absolute line numbers); a pair is cut into labelled parts only when it does
+     not fit. A deleted file is a one-line note and a renamed one names its old
+     path. A cut never lands inside a line, and every chunk starts with its
+     `File:` line so the model knows which file it is reading.
   2. `instruction_files_for` gathers the repo's own review rules: the
      `.github/instructions/*.instructions.md` files whose `applyTo` matches a
      changed path (the same files Copilot reads). `build_system_prompt` puts the
@@ -41,7 +43,15 @@ from codebase_reviewer_config_lib import DEFAULT_REPLY_FORMAT, Reviewer, Reviewe
 from lmstudio_model_loader_lib import ModelLoader
 from reply_translator_lib import TranslatorError, translate
 from reviewer_db_lib import NULL_RECORDER, hash_text
-from reviewer_native_tools_lib import CALLED, NativeToolSession, no_room_warning, room_is_usable, tool_budget, tool_notice
+from reviewer_native_tools_lib import (
+    CALLED,
+    NativeToolSession,
+    no_room_warning,
+    room_is_usable,
+    tool_budget,
+    tool_definitions,
+    tool_notice,
+)
 from reviewer_scheduler_lib import run_stages
 
 # Sizing. A token count depends on the model's vocabulary, which is not known
@@ -61,6 +71,9 @@ REPLY_RESERVE_DIVISOR = 4
 # leaves less room than the reply really has. The reviewer database's recorded requests run from 3.6 to 4.7 characters a token.
 OUTPUT_LIMIT_CHARS_PER_TOKEN = 5
 MIN_CHUNK_CHARS = 500
+# What a request must have left for the diff once its `File:` line is in: the labels of a block, a note and a line of code.
+# A file whose name leaves less than this in a request cannot be shown in it, and is refused instead of being sent over the limit.
+MIN_ROOM_CHARS = 250
 # A diff that needs more chunks than this per reviewer is refused with advice to
 # review a smaller range, rather than sent as hundreds of requests.
 MAX_CHUNKS = 100
@@ -268,7 +281,9 @@ def split_diff(diff_text: str) -> list:
     return sections
 
 
-_NUMBERED_LINE = re.compile(r"^( *\d+) [+ ] ")
+# A rendered line: `<new line number> <+ or blank> <code>` (the AFTER side), or five blanks and `|` (the BEFORE side, which
+# has no line numbers). The first group is what a continuation fragment of an over-long line repeats.
+_NUMBERED_LINE = re.compile(r"^( *\d+| {5}) [+ |] ")
 
 
 def _cut_lines(text: str, limit: int) -> list:
@@ -308,101 +323,217 @@ _HUNK_LINE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 # Shown between two hunks that are not adjacent in the file.
 GAP_MARKER = "      ..."
 
+# The two labels every block carries. The old code has its own label and no line numbers: in live runs a unified diff's `-`
+# lines were taken for current code, so the old version is never shown in the diff's own shape.
+BEFORE_LABEL = "BEFORE (old version, no line numbers"
+AFTER_LABEL = "AFTER (new version"
+
+
+@dataclass(frozen=True)
+class _Block:
+    """One changed block (one hunk) of a file: the old side and the new side, each already rendered as lines.
+
+    `before` holds the hunk's old lines (unchanged context and removed lines), without numbers; `after` holds its new lines
+    with numbers (and a `~ N line(s) removed here` marker where lines went). `removed` and `added` count the changed lines,
+    so a block that only adds or only removes can say so; `removed_after` is the new line number the removal follows."""
+
+    gap: bool
+    before: tuple
+    after: tuple
+    removed: int
+    added: int
+    removed_after: int
+    # The new-file lines the block covers, inclusive. A block that removes lines and keeps none beside the removal covers the
+    # line it follows and the next, so a finding that cites either is taken to be about it.
+    first: int = 0
+    last: int = 0
+
+
+def _side_head(label: str, part: int = 1, parts: int = 1, note: str = "", tag: str = "") -> str:
+    """The label line of one side: `BEFORE (old version, no line numbers)`, with `, part i of n` when the side was cut into
+    several requests, a `tag` that says what kind of change the block is, and a note after the colon when there is nothing
+    to list."""
+    cut = f", part {part} of {parts}" if parts > 1 else ""
+    return f"{label}{tag}{cut})" + (f": {note}" if note else "") + "\n"
+
+
+def _before_side(block: _Block) -> "tuple[str, str]":
+    """`(note, text)` for the BEFORE side: the old lines, or a note saying why there are none."""
+    if not block.removed:
+        return "nothing was removed here, this change only adds lines", ""
+    return "", "".join(f"{line}\n" for line in block.before)
+
+
+def _after_side(block: _Block) -> "tuple[str, str]":
+    """`(note, text)` for the AFTER side: the numbered new lines, or a note saying why there are none."""
+    if not block.after:
+        return f"nothing remains here, this change only removes lines (after line {block.removed_after})", ""
+    return "", "".join(f"{line}\n" for line in block.after)
+
+
+def _block_pieces(block: _Block, room: int) -> list:
+    """`block` as text pieces of at most about `room` characters: ONE piece (BEFORE then AFTER) when the pair fits, else each
+    side cut at line boundaries on its own, every part under its own label (`BEFORE ..., part 2 of 3`), so a request that
+    holds only a part still says which side it is. The gap marker leads the first piece.
+
+    A side with nothing to list (a block that only adds has no old lines, one that only removes may have no new ones) is one
+    note line, and it never becomes a request of its own: it rides on the first part of the AFTER side (a BEFORE note) or the
+    last part of the BEFORE side (an AFTER note), and what it and the gap marker take is kept out of every part's room, so no
+    piece is over `room`."""
+    lead = (GAP_MARKER + "\n") if block.gap else ""
+    # A block that adds nothing says so on its AFTER side (the BEFORE side of a block that removes nothing says it in its note).
+    after_tag = ", this change only removes lines" if not block.added and block.after else ""
+    (b_note, b_text), (a_note, a_text) = _before_side(block), _after_side(block)
+    before_note = _side_head(BEFORE_LABEL, note=b_note) if not b_text else ""
+    after_note = _side_head(AFTER_LABEL, note=a_note, tag=after_tag) if not a_text else ""
+    whole = lead + (_side_head(BEFORE_LABEL, note=b_note) if not b_text else _side_head(BEFORE_LABEL) + b_text)
+    whole += _side_head(AFTER_LABEL, note=a_note, tag=after_tag) if not a_text else _side_head(AFTER_LABEL, tag=after_tag) + a_text
+    if len(whole) <= room:
+        return [whole]
+    # What is added to a part besides its label and its lines: kept out of every part's room, whichever part it lands on.
+    extra = len(lead) + len(before_note) + len(after_note)
+    pieces: list = []
+    for label, tag, text in ((BEFORE_LABEL, "", b_text), (AFTER_LABEL, after_tag, a_text)):
+        if not text:
+            continue
+        # The label line is part of every piece, so the text gets what is left of `room` after it (at least a line's worth).
+        head_room = len(_side_head(label, 999, 999, tag=tag))
+        parts = _cut_lines(text, max(room - head_room - extra, 1))
+        side = [_side_head(label, number, len(parts), tag=tag) + part for number, part in enumerate(parts, start=1)]
+        if label == AFTER_LABEL and before_note:
+            side[0] = before_note + side[0]
+        if label == BEFORE_LABEL and after_note:
+            side[-1] += after_note
+        pieces.extend(side)
+    if lead and pieces:
+        pieces[0] = lead + pieces[0]
+    return pieces
+
+
+def _removed_from(header: list) -> str:
+    """The old path a rename moved the file from, or `""`."""
+    for line in header:
+        if line.startswith("rename from "):
+            return _unquote_git_path(line[len("rename from "):])
+    return ""
+
 
 def _render_section(section: DiffSection) -> tuple:
-    """`(title, hunks)`: one file's change shown as its NEW version, with line numbers.
+    """`(title, blocks)`: one file's change shown as BEFORE and AFTER for each changed block.
 
-    Each line a reviewer sees is `<new line number> <+ or blank> <code>`: `+` for a line the
-    change added or modified, blank for unchanged context. A run of removed lines becomes one
-    `~ N line(s) removed here` marker, so a model never reads deleted code as current code (a
-    unified diff's `-` lines were taken for current code in live runs). Because every line
-    carries its own number, a hunk cut into several chunks still gives absolute positions.
+    Each block is the hunk's old side (unchanged context and removed lines, `      | <code>`, no line numbers) and its new
+    side (`<new line number> <+ or blank> <code>`: `+` for a line the change added or modified, blank for unchanged context,
+    and a `~ N line(s) removed here` marker where lines went). A block that only adds lines says its BEFORE side has nothing
+    removed; one that only removes lines and keeps no line beside the removal says its AFTER side has nothing left. Because
+    every AFTER line carries its own number, a block cut into several requests still gives absolute positions.
 
-    A hunk that only deletes lines and has no surviving line beside it (`context_lines=0`) would
-    show nothing at all, so its removed lines ARE listed, with `-`, after
-    `~ N line(s) removed after line L`: the question there is whether removing them was safe.
-
-    `hunks` is empty when the file has nothing to review: binary, mode-only, renamed without
-    edits, or deleted (no new version to read). `run_reasoning_review` reports those files."""
+    A file the change deleted is one note under its `File:` line (its old text is read with the tools' `version: before`);
+    a file renamed without edits likewise, and a rename with edits has the old path under its `File:` line. `blocks` is empty
+    when there is nothing to review: binary, or mode-only. A block is `_Block`, or plain text for a note."""
     # Split on "\n" only: str.splitlines() would also split inside a code line holding a form feed or similar.
     lines = section.text.split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     title = f"File: {section.path}"
     header = lines[: next((i for i, line in enumerate(lines) if _HUNK_LINE.match(line)), len(lines))]
-    if any(line.startswith("deleted file mode") or line.strip() == "+++ /dev/null" for line in header):
+    deleted = any(line.startswith("deleted file mode") or line.strip() == "+++ /dev/null" for line in header)
+    old_path = _removed_from(header)
+    # A binary file (deleted, renamed with changes, or new) has no text to read and no text for a tool to return: it is
+    # reported in the review's warning as not sent, whatever else happened to it.
+    if any(line.startswith(("Binary files ", "GIT binary patch")) for line in header):
         return title, []
-    if any(line.startswith("new file mode") for line in header):
+    if old_path and old_path != section.path:
+        title += f"\n(renamed from {old_path})"
+    if not deleted and any(line.startswith("new file mode") for line in header):
         title += "\n(new file)"
-    hunks: list = []
-    current: Optional[list] = None
-    removed_texts: list = []  # the removed lines of the run in progress
-    removed_in_hunk: list = []
-    new_line = 0
-    hunk_start = 0
-    numbered_in_hunk = False
-    reviewable = False
+    blocks: list = []
+    before: list = []
+    after: list = []
+    removed = added = 0  # the changed lines of the block in progress
+    run = 0  # the removed lines of the run in progress
+    new_line = block_start = 0
+    in_block = False
+    removed_total = 0
 
     def flush_run() -> None:
-        nonlocal removed_texts
-        if current is not None and removed_texts:
-            current.append(f"      ~ {len(removed_texts)} line(s) removed here")
-        removed_texts = []
+        nonlocal run
+        if run:
+            after.append(f"      ~ {run} line(s) removed here")
+        run = 0
 
     def close() -> None:
-        nonlocal numbered_in_hunk, removed_in_hunk, reviewable
-        if current is None:
+        nonlocal before, after, removed, added
+        if not in_block:
             return
         flush_run()
-        if not numbered_in_hunk and removed_in_hunk:
-            # Nothing of this hunk survives next to the removal: list what was removed.
-            lead = [current[0]] if current and current[0] == GAP_MARKER else []
-            current[:] = lead + [f"      ~ {len(removed_in_hunk)} line(s) removed after line {hunk_start}:"] + [f"      - {text}" for text in removed_in_hunk]
-            reviewable = True
-        hunks.append("\n".join(current) + "\n")
-        removed_in_hunk = []
-        numbered_in_hunk = False
+        # With nothing of the block left beside the removal, the AFTER side is empty and says where the lines were.
+        surviving = [line for line in after if not line.lstrip().startswith("~ ")]
+        last = new_line - 1 if new_line > block_start else block_start + 1
+        blocks.append(_Block(bool(blocks), tuple(before), tuple(after if surviving else ()), removed, added, block_start, block_start, last))
+        before, after, removed, added = [], [], 0, 0
 
     for line in lines:
         start = _HUNK_LINE.match(line)
         if start:
             close()
-            current = [GAP_MARKER] if hunks else []
-            new_line = hunk_start = int(start.group(1))
+            in_block = True
+            new_line = block_start = int(start.group(1))
             continue
-        if current is None or line.startswith("\\"):
+        if not in_block or line.startswith("\\"):
             continue
         if line.startswith("-"):
-            removed_texts.append(line[1:])
-            removed_in_hunk.append(line[1:])
+            before.append(f"{'':>5} | {line[1:]}")
+            removed += 1
+            removed_total += 1
+            run += 1
             continue
         flush_run()
-        mark = "+" if line.startswith("+") else " "
-        current.append(f"{new_line:>5} {mark} {line[1:]}")
-        numbered_in_hunk = True
-        reviewable = True
+        if line.startswith("+"):
+            added += 1
+            after.append(f"{new_line:>5} + {line[1:]}")
+        else:
+            before.append(f"{'':>5} | {line[1:]}")
+            after.append(f"{new_line:>5}   {line[1:]}")
         new_line += 1
     close()
-    return title, (hunks if reviewable else [])
+    if deleted:
+        size = f"{removed_total} line(s)" if removed_total else "no text lines"
+        return title, [
+            f"(deleted file, {size}; its old text is not shown here; with the tools, read it with read_file or grep and version \"before\")\n"
+        ]
+    if not blocks and old_path and old_path != section.path:
+        return title, ["(renamed, its text is unchanged)\n"]
+    return title, blocks
 
 
 def chunk_file_diff(section: DiffSection, max_chars: int) -> list:
-    """`section` as chunks of at most about `max_chars` characters, each showing the file's new
-    version with line numbers (see `_render_section`). No chunks when there is nothing to review.
+    """`section` as chunks of at most about `max_chars` characters, each showing BEFORE and AFTER for the file's changed
+    blocks (see `_render_section`). No chunks when there is nothing to review.
 
-    A file that fits is one chunk. Otherwise the cut is at hunk boundaries, and a hunk bigger
-    than the limit is cut at line boundaries (only a single line over the limit is cut inside
-    the line); every chunk starts with the `File:` line so a reviewer always knows the file. A
-    chunk is the title plus at least one piece even when that is over the limit, rather than
-    dropping the title."""
-    title, hunks = _render_section(section)
-    if not hunks:
+    A file that fits is one chunk. Otherwise the cut is between blocks, and a block whose pair does not fit is cut into
+    labelled parts (see `_block_pieces`); every chunk starts with the `File:` line so a reviewer always knows the file. A
+    chunk is the title plus at least one piece even when that is over the limit, rather than dropping the title."""
+    title, blocks = _render_section(section)
+    return _chunks_of(title, blocks, max_chars)
+
+
+def _chunks_of(title: str, blocks: list, max_chars: int) -> list:
+    """The chunks of one rendered file (`_render_section`'s answer), as `chunk_file_diff` describes them."""
+    if not blocks:
         return []
     header = title + "\n"
-    room = max(max_chars - len(header), MIN_CHUNK_CHARS)
+    room = max_chars - len(header)
+    if room < MIN_ROOM_CHARS:
+        raise ReviewError(
+            f"{title.splitlines()[0]!r} leaves {max(room, 0)} characters for its code in a request of {max_chars} (it needs "
+            f"{MIN_ROOM_CHARS}): its path is too long for that size; raise chunk_chars or the reviewer's contextLength"
+        )
     pieces: list = []
-    for hunk in hunks:
-        pieces.extend(_cut_lines(hunk, room) if len(hunk) > room else [hunk])
+    for block in blocks:
+        if isinstance(block, _Block):
+            pieces.extend(_block_pieces(block, room))
+        else:
+            pieces.extend(_cut_lines(block, room) if len(block) > room else [block])
     chunks: list = []
     current = ""
     for piece in pieces:
@@ -416,17 +547,69 @@ def chunk_file_diff(section: DiffSection, max_chars: int) -> list:
 
 
 def chunk_diff(diff_text: str, max_chars: int) -> list:
-    """Every chunk of the whole diff, in file order."""
+    """Every chunk of the whole diff: the files with code in file order, then the files that are only a note (a deleted file, a
+    rename with no edits) packed together into shared requests, each under its own `File:` line.
+
+    A note is a line or two, so one request for each would cost a model call (and a share of `MAX_CHUNKS`) that holds no code at
+    all: 120 deleted files would be 120 requests. They come last so a request that holds code is never delayed by them."""
     chunks: list = []
+    notes: list = []
     for section in split_diff(diff_text):
-        chunks.extend(chunk_file_diff(section, max_chars))
+        title, blocks = _render_section(section)
+        if blocks and not any(isinstance(block, _Block) for block in blocks):
+            notes.append(title + "\n" + "".join(blocks))
+        else:
+            chunks.extend(_chunks_of(title, blocks, max_chars))
+    current = ""
+    for note in notes:
+        if len(note) > max_chars:
+            raise ReviewError(
+                f"{note.splitlines()[0]!r} is {len(note)} characters with its note, over a request of {max_chars}: "
+                "its path is too long for that size; raise chunk_chars or the reviewer's contextLength"
+            )
+        if current and len(current) + len(note) > max_chars:
+            chunks.append(current)
+            current = ""
+        current += note
+    if current:
+        chunks.append(current)
     return chunks
+
+
+def old_code_index(diff_text: str) -> dict:
+    """For each changed file, the old side of every block that removed or replaced lines: `{path: [(first, last, text)]}`,
+    where `first` and `last` are the block's lines in the NEW file and `text` is its BEFORE side (no line numbers). A block
+    that only added lines has no old code and is left out. Built from the diff alone, no git."""
+    index: dict = {}
+    for section in split_diff(diff_text):
+        _, blocks = _render_section(section)
+        spans = [(b.first, b.last, "".join(f"{line}\n" for line in b.before)) for b in blocks if isinstance(b, _Block) and b.removed]
+        if spans:
+            index[section.path] = spans
+    return index
+
+
+def old_code_for(index: dict, path: str, line_start: int, line_end: int) -> str:
+    """The BEFORE side of every block of `path` that overlaps the new-file lines `line_start`-`line_end`, in file order, or
+    `""` when none does (a file the change did not touch, or lines it only added to)."""
+    low, high = line_start, max(line_end, line_start)
+    # Between two blocks lines were skipped: the same gap marker the request shows between blocks says so.
+    return (GAP_MARKER + "\n").join(text for first, last, text in index.get(path, ()) if low <= last and high >= first)
+
+
+def _below_minimum(chunk_chars: int) -> str:
+    return (
+        f"chunk_chars {chunk_chars} is below the minimum of {MIN_CHUNK_CHARS} characters: a request must hold its file name, "
+        "the labels of a block and some code, and a smaller limit cannot be kept to. Pass "
+        f"{MIN_CHUNK_CHARS} or more, or leave it out to size requests from each reviewer's context"
+    )
 
 
 def chunk_chars_for(reviewer: Reviewer, system_prompt: str, override: Optional[int] = None, reserve: int = 0) -> int:
     """How many characters of diff one request to `reviewer` can carry.
 
-    `override` (the caller's `chunk_chars`) wins when there is no `reserve`, exactly as given. Otherwise: the reviewer's
+    `override` (the caller's `chunk_chars`) wins when there is no `reserve`, exactly as given; one below `MIN_CHUNK_CHARS` is
+    refused with a `ReviewError`, never raised to the minimum. Otherwise: the reviewer's
     `contextLength` (or `ASSUMED_CONTEXT_TOKENS`), minus a share kept for the
     reply, at `CHARS_PER_TOKEN_GUESS` characters a token, minus the system
     prompt. Raises `ReviewError` when the prompt alone leaves less than
@@ -439,15 +622,17 @@ def chunk_chars_for(reviewer: Reviewer, system_prompt: str, override: Optional[i
     when it does not (a follow-up request carries the chunk and the tool conversation so far, so a chunk that took the reserve's room would
     send a request larger than the sizing allows). When the room left is under `MIN_CHUNK_CHARS` and the override needs cutting,
     it is refused as above."""
+    if override is not None and override < MIN_CHUNK_CHARS:
+        raise ReviewError(_below_minimum(override))
     if override is not None and not reserve:
-        return max(override, 1)
+        return override
     context = reviewer.context_length or ASSUMED_CONTEXT_TOKENS
     usable_tokens = context - context // REPLY_RESERVE_DIVISOR
     room = usable_tokens * CHARS_PER_TOKEN_GUESS - len(system_prompt) - reserve
-    if override is not None and max(override, 1) <= room:
-        return max(override, 1)
+    if override is not None and override <= room:
+        return override
     if room < MIN_CHUNK_CHARS:
-        kept = f" and {reserve} kept for what its lookups return" if reserve else ""
+        kept = f" and {reserve} kept for its tool definitions and what its lookups return" if reserve else ""
         raise ReviewError(
             f"reviewer {reviewer.name!r}: its prompt and rules take about {len(system_prompt)} characters{kept}, "
             f"which leaves under {MIN_CHUNK_CHARS} for the diff in a {context}-token context; "
@@ -512,12 +697,34 @@ def with_tool_notice(reviewer: Reviewer, system: str, executor: object) -> str:
     return system + "\n\n" + tool_notice(reviewer)
 
 
-def tool_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
-    """The characters of `reviewer`'s room reserved for what its tool calls return (`contextShare` of what its system prompt
-    leaves), 0 for a reviewer without tools. `system` is the prompt as it will be sent, notice included."""
+def tool_overhead(reviewer: Reviewer, executor: object) -> int:
+    """The characters the tool definitions add to every request that offers them, 0 for a reviewer without tools. The `tools`
+    parameter is rendered into the model's prompt by LM Studio, so it takes context like the system prompt does: it is kept out
+    of the room before the share for results is taken, and out of the diff's room as well. The last request of a conversation
+    carries no definitions; sizing counts them anyway, so no request is bigger than the sizing allowed."""
     if not tools_enabled(reviewer, executor):
         return 0
-    return tool_budget(reviewer, chunk_chars_for(reviewer, system))
+    return len(json.dumps(tool_definitions(reviewer.tools)))
+
+
+def tool_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
+    """The characters of `reviewer`'s room reserved for what its tool calls return (`contextShare` of what its system prompt
+    and its tool definitions leave), 0 for a reviewer without tools. `system` is the prompt as it will be sent, notice included."""
+    if not tools_enabled(reviewer, executor):
+        return 0
+    try:
+        room = chunk_chars_for(reviewer, system, reserve=tool_overhead(reviewer, executor))
+    except ReviewError:
+        # The prompt and the definitions together leave no room for the diff. That is no reason to refuse a reviewer that
+        # would run without tools: 0 is "no room for results", which the stages answer by running it without tools, with a warning.
+        return 0
+    return tool_budget(reviewer, room)
+
+
+def request_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
+    """Everything of `reviewer`'s room that sizing keeps back from the diff for its tools: the definitions every request
+    carries (`tool_overhead`) and the share for results (`tool_reserve`). 0 for a reviewer without tools."""
+    return tool_overhead(reviewer, executor) + tool_reserve(reviewer, system, executor)
 
 
 def tools_unavailable(reviewer: Reviewer, executor: object) -> Optional[str]:
@@ -732,12 +939,16 @@ def instruction_files_for(repo_root: "str | Path", changed_paths: Sequence[str])
 
 
 INPUT_FORMAT = """\
-Each request shows one file's change as the file's NEW version: a "File:" line, then lines with their
-line numbers on the left. A "+" after the number marks a line this change added or modified; an
-unmarked line is unchanged context. "~ N line(s) removed here" marks where lines were deleted: they
-are gone, so never report on them. A ">" in place of the "+" continues a line that was too long for one
-request. "..." means lines were skipped. When a change only deletes code, the deleted lines are listed
-with a "-": judge whether removing them is safe. Report defects that this change introduces or exposes."""
+Each request shows the change to one file, a "File:" line and then its changed blocks. Every block has two parts:
+"BEFORE" is the code as it was, with no line numbers, each line after a "|"; "AFTER" is the code as it is now, with its
+line numbers on the left. Only AFTER is the current code: never quote BEFORE code and never report a defect that is only in
+BEFORE code. Use BEFORE to see what the change replaced or removed, and report what the change breaks, on an AFTER line. In
+AFTER, a "+" after the number marks a line this change added or modified, and an unmarked line is unchanged context;
+"~ N line(s) removed here" marks where lines were deleted. A block that only adds lines says nothing was removed, and one that
+only removes lines says so. A part of a block cut across requests says "part i of n"; a ">" in place of the "+" or the "|"
+continues a line that was too long for one request. "..." means lines were skipped. A line under "File:" such as "renamed from"
+or "deleted file" says what happened to the file: a deleted file's old text is not shown, and if you have tools you can read it
+(and any old file) with version "before". Report defects that this change introduces or exposes."""
 
 OUTPUT_FORMAT = """\
 Reply with ONLY a JSON object, no other text:
@@ -1149,7 +1360,7 @@ def _chunk_default_file(chunk: str) -> str:
 
 def _review_one(
     reviewer: Reviewer,
-    chunks_for: Callable[[Reviewer, str], list],
+    chunks_for: Callable[[Reviewer, str, bool], list],
     client: object,
     complete: CompleteFn,
     instructions: Sequence[tuple],
@@ -1176,7 +1387,7 @@ def _review_one(
         # No result could be shown, so offering tools would only waste calls: run it as a reviewer without them, and say so.
         no_room = no_room_warning(reviewer, budget)
         use_tools, system, budget = False, plain, 0
-    chunks = chunks_for(reviewer, system)
+    chunks = chunks_for(reviewer, system, use_tools)
     result = ReviewerResult(reviewer=reviewer.name, chunks=len(chunks))
     unavailable = tools_unavailable(reviewer, executor)
     if unavailable:
@@ -1286,18 +1497,22 @@ def run_reasoning_review(
     `errors` and the rest of the findings still come back."""
     if not config.active_reviewers("reasoning"):
         raise ReviewError("no active reasoning reviewer is configured; nothing to run")
+    if chunk_chars is not None and chunk_chars < MIN_CHUNK_CHARS:
+        raise ReviewError(_below_minimum(chunk_chars))  # before any model is loaded, not once per reviewer
     sections = split_diff(diff_text)
     if not sections:
         raise ReviewError("the diff is empty: there is nothing to review")
     if not any(_render_section(section)[1] for section in sections):
-        raise ReviewError("the diff has no text changes to review (only binary, deleted, renamed or mode-only files)")
+        raise ReviewError("the diff has no text changes to review (only binary or mode-only files)")
     changed = [s.path for s in sections]
     instructions = instruction_files_for(repo_root, changed)
     complete_fn = complete or openai_lib.complete
     chunk_counts: dict = {}
 
-    def chunks_for(reviewer: Reviewer, system: str) -> list:
-        size = chunk_chars_for(reviewer, system, chunk_chars, reserve=tool_reserve(reviewer, system, executor))
+    def chunks_for(reviewer: Reviewer, system: str, use_tools: bool = True) -> list:
+        # A reviewer that was given no tools (no room for them) keeps nothing back for them.
+        reserve = request_reserve(reviewer, system, executor) if use_tools else 0
+        size = chunk_chars_for(reviewer, system, chunk_chars, reserve=reserve)
         chunks = chunk_diff(diff_text, size)
         if len(chunks) > MAX_CHUNKS:
             raise ReviewError(
@@ -1318,8 +1533,7 @@ def run_reasoning_review(
     if unsent:
         shown = ", ".join(unsent[:10]) + (f" and {len(unsent) - 10} more" if len(unsent) > 10 else "")
         review.warnings.append(
-            f"{len(unsent)} changed file(s) had no new text to review and were not sent: {shown} "
-            "(deleted, binary, renamed-only or mode-only files)"
+            f"{len(unsent)} changed file(s) had no text to review and were not sent: {shown} (binary or mode-only files)"
         )
     collected: list = []
     for outcome in report.outcomes:
@@ -1422,6 +1636,8 @@ __all__ = [
     "Alternate",
     "chunk_file_diff",
     "chunk_diff",
+    "old_code_index",
+    "old_code_for",
     "chunk_chars_for",
     "applies_to",
     "instruction_files_for",

@@ -180,6 +180,130 @@ class OnlyTheHeadsTrackedFilesAreVisible(RepoCase):
             self.assertLessEqual(result.text.count("\n") + 1, tools.GREP_MAX_LINES + 1)
 
 
+class TheCodeAsItWasBeforeTheChange(unittest.TestCase):
+    """`version: before` reads the merge base of the change, `after` (the default) the head."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls._tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls._tmp.name) / "repo"
+        cls.base = build_repo_with(cls.root, {
+            "app/pricing.py": "def total(items):\n    return sum(items)\n",
+            "app/legacy.py": "def legacy_total(items):\n    return 0\n",
+            "app/keep.py": "KEEP = 1\n",
+        })
+        (cls.root / "app" / "pricing.py").write_bytes(b"def total(items):\n    return sum(items) + 1\n")
+        (cls.root / "app" / "legacy.py").unlink()
+        (cls.root / "app" / "added.py").write_bytes(b"def added_total():\n    return 2\n")
+        git(cls.root, "add", "-A")
+        git(cls.root, "commit", "-q", "-m", "the change")
+        cls.head = git(cls.root, "rev-parse", "HEAD")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tmp.cleanup()
+
+    def setUp(self):
+        self.ex = tools.ToolExecutor(self.root, self.head, self.base)
+
+    def test_before_reads_the_file_as_it_was_and_says_which_version_it_is(self):
+        result = self.ex.run("read_file", {"path": "app/pricing.py", "version": "before"})
+        self.assertFalse(result.error, result.text)
+        self.assertTrue(result.text.startswith("[version: before"), result.text)
+        self.assertIn(self.base[:12], result.text.splitlines()[0])
+        self.assertIn("    2       return sum(items)", result.text)
+        self.assertNotIn("+ 1", result.text)
+
+    def test_after_and_no_version_read_the_head_and_a_call_without_version_is_unchanged(self):
+        plain = self.ex.run("read_file", {"path": "app/pricing.py"})
+        after = self.ex.run("read_file", {"path": "app/pricing.py", "version": "after"})
+        self.assertFalse(plain.text.startswith("["), plain.text)
+        self.assertIn("return sum(items) + 1", plain.text)
+        self.assertTrue(after.text.startswith("[version: after"), after.text)
+        self.assertEqual(after.text.split("\n", 1)[1], plain.text)
+
+    def test_a_file_the_change_deleted_is_readable_before_and_not_after(self):
+        before = self.ex.run("read_file", {"path": "app/legacy.py", "version": "before"})
+        self.assertFalse(before.error, before.text)
+        self.assertIn("def legacy_total(items):", before.text)
+        self.assertTrue(self.ex.run("read_file", {"path": "app/legacy.py"}).error)
+        self.assertTrue(self.ex.run("read_file", {"path": "app/legacy.py", "version": "after"}).error)
+
+    def test_a_file_the_change_added_does_not_exist_before(self):
+        result = self.ex.run("read_file", {"path": "app/added.py", "version": "before"})
+        self.assertTrue(result.error)
+        self.assertIn("not a file of the version before the change", result.text)
+        self.assertFalse(self.ex.run("read_file", {"path": "app/added.py"}).error)
+
+    def test_both_versions_of_one_path_are_cached_apart(self):
+        for _ in range(2):
+            self.assertIn("sum(items) + 1", self.ex.run("read_file", {"path": "app/pricing.py"}).text)
+            self.assertNotIn("sum(items) + 1", self.ex.run("read_file", {"path": "app/pricing.py", "version": "before"}).text)
+
+    def test_grep_before_finds_what_the_change_removed_and_labels_the_answer(self):
+        before = self.ex.run("grep", {"pattern": "legacy_total", "version": "before"})
+        self.assertFalse(before.error, before.text)
+        self.assertTrue(before.text.startswith("[version: before"), before.text)
+        self.assertIn("app/legacy.py:1:def legacy_total(items):", before.text)
+        self.assertEqual(self.ex.run("grep", {"pattern": "legacy_total"}).text, "no matches")
+        self.assertIn("app/added.py:1:def added_total", self.ex.run("grep", {"pattern": "added_total"}).text)
+        self.assertTrue(self.ex.run("grep", {"pattern": "added_total", "version": "before"}).text.endswith("no matches"))
+
+    def test_a_version_that_is_not_before_or_after_is_an_error_naming_the_two(self):
+        for bad in ("old", "", None, 1, ["before"], {"v": "before"}):
+            with self.subTest(bad=bad):
+                for name, args in (("read_file", {"path": "app/keep.py"}), ("grep", {"pattern": "KEEP"})):
+                    result = self.ex.run(name, {**args, "version": bad})
+                    self.assertTrue(result.error)
+                    self.assertIn("'before'", result.text)
+                    self.assertIn("'after'", result.text)
+
+    def test_without_a_version_before_the_change_only_after_can_be_read(self):
+        ex = tools.ToolExecutor(self.root, self.head)
+        for name, args in (("read_file", {"path": "app/keep.py"}), ("grep", {"pattern": "KEEP"})):
+            before = ex.run(name, {**args, "version": "before"})
+            self.assertTrue(before.error)
+            self.assertIn("no version before the change", before.text)
+            self.assertFalse(ex.run(name, {**args, "version": "after"}).error)
+            self.assertFalse(ex.run(name, args).error)
+
+    def test_a_base_that_git_would_read_as_an_option_is_refused_up_front(self):
+        for bad in ("--output=x", "", "a b", "a\0b"):
+            with self.assertRaises(ReviewError):
+                tools.ToolExecutor(self.root, self.head, bad)
+
+    def test_a_result_with_the_version_line_still_fits_the_result_limit(self):
+        # Eighty numbered lines of exactly 99 characters come to 7,999 characters, one under the limit: without the version line a
+        # result is whole, and with it (72 characters) the stamp must be paid for by cutting, or the result goes over the limit.
+        text = "".join("x" * 91 + "\n" for _ in range(80))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "r"
+            first = build_repo_with(repo, {"big.txt": text})
+            ex = tools.ToolExecutor(repo, first, first)
+            plain = ex.run("read_file", {"path": "big.txt"})
+            self.assertFalse(plain.truncated)
+            self.assertEqual(len(plain.text), 7999)
+            for version in ("before", "after"):
+                with self.subTest(version=version):
+                    result = ex.run("read_file", {"path": "big.txt", "version": version})
+                    self.assertTrue(result.truncated)
+                    self.assertLessEqual(len(result.text.split("\n[cut:")[0]), tools.MAX_TOOL_RESULT_CHARS)
+
+    def test_grep_with_a_version_line_still_fits_the_result_limit(self):
+        # Fifty matches of 148 characters each come to 7,990 characters: whole without the version line, over the limit with it.
+        text = "".join("match" + "x" * 143 + "\n" for _ in range(50))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "r"
+            first = build_repo_with(repo, {"big.txt": text})
+            ex = tools.ToolExecutor(repo, first, first)
+            plain = ex.run("grep", {"pattern": "match"})
+            self.assertFalse(plain.truncated)
+            self.assertEqual(len(plain.text), 7990)
+            result = ex.run("grep", {"pattern": "match", "version": "before"})
+            self.assertTrue(result.truncated)
+            self.assertLessEqual(len(result.text.split("\n[cut:")[0]), tools.MAX_TOOL_RESULT_CHARS)
+
+
 class RegexSyntax(unittest.TestCase):
     """The shorthands must mean the same on every platform, and a pattern that would not be read as meant must be an error:
     `git grep -E` said "no matches" for `\\b` on macOS, which tells a verifier the symbol is not there."""
