@@ -74,7 +74,6 @@ import time
 import uuid
 from pathlib import Path
 from typing import Callable, Optional
-from runway_defaults import CODEBASE_REVIEWER_SERVER
 
 # 11: tool_calls.elapsed_ms. A file at the old version is only migrated when its version differs, so a new column bumps this.
 # Version 10 added requests.need_cannot_tell, which nothing reads or writes any more: a file that has it keeps it and its old
@@ -94,7 +93,9 @@ WITHHELD = "[translator output withheld]"
 LOG_KEEP_FILES = 200
 LOG_KEEP_DAYS = 30
 
-METRIC_ID = CODEBASE_REVIEWER_SERVER
+# A stored label, not the server's name: it keys this server's rows in metrics.db, so it must not change if the server is
+# renamed. (tests/test_runway_defaults.py exempts `METRIC_ID = ...` for that reason.)
+METRIC_ID = "codebase-reviewer"
 SUMMARY_EVENT = "review"
 
 FINISHED = "finished"
@@ -1248,7 +1249,7 @@ class RunRecorder:
             session = savings_ledger.current_session_id(project=project)
             if not session:
                 return
-            savings_ledger.record_event(session, CODEBASE_REVIEWER_SERVER, self._diff_chars, self._result_chars, True, source=self.source,
+            savings_ledger.record_event(session, "codebase-reviewer", self._diff_chars, self._result_chars, True, source=self.source,
                                         project=project)
         except Exception as exc:
             _warn(f"could not write the savings record ({type(exc).__name__}: {exc})")

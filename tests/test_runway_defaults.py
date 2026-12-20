@@ -75,11 +75,29 @@ MOVED_CONSTANTS = {
 }
 
 
+def _is_stored_label(node, parent):
+    """A string that is a label stored in a database, which happens to equal a server name but must not follow its rename.
+
+    Two places: `METRIC_ID = ...` (the key of a server's rows in metrics.db) and the tool argument of `record_event`
+    (the label a savings-ledger row is filed under). Everything else is a name the files must agree on.
+    """
+    if isinstance(parent, ast.Assign):
+        return any(isinstance(t, ast.Name) and t.id == "METRIC_ID" for t in parent.targets)
+    if isinstance(parent, ast.Call):
+        func = parent.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        return name == "record_event" and len(parent.args) > 1 and parent.args[1] is node
+    return False
+
+
 def _string_constants(path):
-    """Every string constant in the file except docstrings and the pieces of an f-string."""
+    """Every string constant in the file except docstrings, the pieces of an f-string and stored labels."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     skip = set()
+    parents = {}
     for node in ast.walk(tree):
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
         body = getattr(node, "body", None)
         if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and body:
             first = body[0]
@@ -89,7 +107,8 @@ def _string_constants(path):
             skip.update(id(v) for v in node.values)
     for node in ast.walk(tree):
         if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
-            yield node.value
+            if not _is_stored_label(node, parents.get(id(node))):
+                yield node.value
 
 
 class NoCopyOfAMovedDefault(unittest.TestCase):
@@ -106,6 +125,11 @@ class NoCopyOfAMovedDefault(unittest.TestCase):
     def test_the_template_uses_the_shared_servers_key(self):
         template = json.loads((REPO_ROOT / "templates" / "mcp.json.template").read_text(encoding="utf-8"))
         self.assertIn(runway_defaults.MCP_SERVERS_KEY, template)
+
+    def test_a_stored_label_is_not_a_copy_of_a_server_name(self):
+        reviewer_db = REPO_ROOT / "libs" / "reviewer_db_lib.py"
+        self.assertIn("codebase-reviewer", reviewer_db.read_text(encoding="utf-8"))
+        self.assertNotIn(runway_defaults.CODEBASE_REVIEWER_SERVER, set(_string_constants(reviewer_db)))
 
     def test_each_constant_holds_its_value(self):
         for value, name in MOVED_CONSTANTS.items():
