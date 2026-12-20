@@ -73,6 +73,7 @@ import metrics_lib
 import pr_round_backfill_lib as B
 import pr_round_cost_lib
 import pr_round_record_lib as P
+from runway_defaults import UTC_TIMESTAMP_FORMAT
 
 ENABLE_ENV_VAR = "CLAUDE_RUNWAY_CAPTURE_PR_ROUNDS"
 _TRUTHY = ("1", "true", "yes")
@@ -163,7 +164,7 @@ def log_note(log_path, message: str) -> None:
     try:
         path = Path(log_path)
         path.parent.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        stamp = datetime.now(timezone.utc).strftime(UTC_TIMESTAMP_FORMAT)
         line = f"{stamp} {_clean(message, 600)}\n"
         with _log_lock(path) as held:
             if held:

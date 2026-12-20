@@ -63,6 +63,7 @@ def _code_without_module_docstring(path):
 # Names and plain values that files must agree on, as the exact string a retyped copy would be. Matched against the file's
 # string constants (not its comments, docstrings or prose), so a message that mentions a name is not a copy of it.
 MOVED_CONSTANTS = {
+    "%Y-%m-%dT%H:%M:%SZ": "UTC_TIMESTAMP_FORMAT",
     "mcpServers": "MCP_SERVERS_KEY",
     "settings.json": "SETTINGS_JSON_FILENAME",
     ".mcp.json": "MCP_JSON_FILENAME",

@@ -129,6 +129,7 @@ import metrics_lib
 import pr_round_cost_lib
 import savings_ledger
 import transcript_context_lib
+from runway_defaults import UTC_TIMESTAMP_FORMAT
 
 METRIC_ID = "pr-review-rounds"
 EVENT_ROUND = "pr_round"
@@ -246,7 +247,7 @@ def _epoch_to_iso(ts) -> Optional[str]:
     if not isinstance(ts, (int, float)) or isinstance(ts, bool):
         return None
     try:
-        return datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return datetime.fromtimestamp(ts, timezone.utc).strftime(UTC_TIMESTAMP_FORMAT)
     except (OverflowError, OSError, ValueError):
         return None
 

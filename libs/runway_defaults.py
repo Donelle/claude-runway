@@ -34,3 +34,7 @@ SETTINGS_JSON_FILENAME = "settings.json"
 # The top-level key of a `.mcp.json` that holds its servers. Setup and upgrade write it, doctor, the servers' docs and the
 # harness's Pi config read it.
 MCP_SERVERS_KEY = "mcpServers"
+
+# The UTC timestamp format every ledger, metrics and event store writes ("2026-12-20T14:03:09Z"). It sorts as text, and
+# metrics_lib checks a stored timestamp against it, so every writer must use this exact one.
+UTC_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
