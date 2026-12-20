@@ -54,7 +54,7 @@ from typing import Mapping, Optional
 
 from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, load_reviewers_file, read_settings, tool_support_problems
 from lmstudio_model_loader_lib import ModelLoader
-from runway_defaults import LMSTUDIO_URL, LMSTUDIO_URL_DEFAULT
+from runway_defaults import LMSTUDIO_URL, LMSTUDIO_URL_DEFAULT, TRACK_SAVINGS_ENV
 from setup_project_lib import (
     LEGACY_COMPRESS_HOOK_SCRIPT,
     MalformedConfigError,
@@ -85,7 +85,7 @@ _AUTO_DETECT_MODEL = "(auto-detect -- no model pinned)"
 DUAL_ENV_VARS = (
     "CLAUDE_RUNWAY_LMSTUDIO_URL",
     "CLAUDE_RUNWAY_LMSTUDIO_MODEL",
-    "CLAUDE_RUNWAY_TRACK_SAVINGS",
+    TRACK_SAVINGS_ENV,
     "CLAUDE_RUNWAY_SAVINGS_DB",
 )
 
@@ -106,7 +106,7 @@ SERVER_DUAL_ENV_VARS = {
     "local-compress": (
         "CLAUDE_RUNWAY_LMSTUDIO_URL",
         "CLAUDE_RUNWAY_LMSTUDIO_MODEL",
-        "CLAUDE_RUNWAY_TRACK_SAVINGS",
+        TRACK_SAVINGS_ENV,
     ),
     "compact": ("CLAUDE_RUNWAY_LMSTUDIO_URL", "CLAUDE_RUNWAY_LMSTUDIO_MODEL"),
     "analytics": ("CLAUDE_RUNWAY_SAVINGS_DB",),
@@ -142,7 +142,7 @@ def _normalize(var: str, raw: Optional[str], *, home_dir: Path) -> str:
         return raw if raw is not None else DEFAULT_LMSTUDIO_URL
     if var == "CLAUDE_RUNWAY_LMSTUDIO_MODEL":
         return raw if raw else _AUTO_DETECT_MODEL
-    if var == "CLAUDE_RUNWAY_TRACK_SAVINGS":
+    if var == TRACK_SAVINGS_ENV:
         return "on" if _is_truthy_track_savings(raw) else "off"
     if var == "CLAUDE_RUNWAY_SAVINGS_DB":
         return _default_savings_db_path(home_dir) if not raw else str(_expand_and_anchor(raw, home_dir))

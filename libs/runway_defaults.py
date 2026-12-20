@@ -17,3 +17,7 @@ MEMORY_BANK_COLLECTION_DEFAULT = "memory-bank"
 
 # The address a running process uses: CLAUDE_RUNWAY_LMSTUDIO_URL when set, else LMSTUDIO_URL_DEFAULT.
 LMSTUDIO_URL = os.environ.get("CLAUDE_RUNWAY_LMSTUDIO_URL", LMSTUDIO_URL_DEFAULT)
+
+# The environment variable that turns savings tracking on. Setup and upgrade write it into a generated .mcp.json; the
+# ledger, doctor and upgrade read it back, so a spelling that differs in one place leaves tracking silently off.
+TRACK_SAVINGS_ENV = "CLAUDE_RUNWAY_TRACK_SAVINGS"

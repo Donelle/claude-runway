@@ -59,10 +59,11 @@ from typing import Optional
 import session_id_lib
 # Same convention: joins events to the transcript's model and turn.
 import transcript_attribution_lib
+from runway_defaults import TRACK_SAVINGS_ENV
 
 
 def tracking_enabled() -> bool:
-    return os.environ.get("CLAUDE_RUNWAY_TRACK_SAVINGS", "").strip().lower() in ("1", "true", "yes")
+    return os.environ.get(TRACK_SAVINGS_ENV, "").strip().lower() in ("1", "true", "yes")
 
 
 def resolve_db_path() -> Path:

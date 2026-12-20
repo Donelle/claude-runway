@@ -60,7 +60,45 @@ def _code_without_module_docstring(path):
     return text
 
 
+# Names and plain values that files must agree on, as the exact string a retyped copy would be. Matched against the file's
+# string constants (not its comments, docstrings or prose), so a message that mentions a name is not a copy of it.
+MOVED_CONSTANTS = {
+    "CLAUDE_RUNWAY_TRACK_SAVINGS": "TRACK_SAVINGS_ENV",
+}
+
+
+def _string_constants(path):
+    """Every string constant in the file except docstrings and the pieces of an f-string."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    skip = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and body:
+            first = body[0]
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                skip.add(id(first.value))
+        if isinstance(node, ast.JoinedStr):
+            skip.update(id(v) for v in node.values)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip:
+            yield node.value
+
+
 class NoCopyOfAMovedDefault(unittest.TestCase):
+    def test_each_moved_constant_is_written_only_in_runway_defaults(self):
+        offenders = []
+        for path in _source_files():
+            rel = path.relative_to(REPO_ROOT).as_posix()
+            if rel == "libs/runway_defaults.py":
+                continue
+            found = set(_string_constants(path))
+            offenders.extend(f"{rel}: {value!r} (use runway_defaults.{name})" for value, name in MOVED_CONSTANTS.items() if value in found)
+        self.assertEqual(offenders, [], "a shared name is retyped; import it from libs/runway_defaults.py instead")
+
+    def test_each_constant_holds_its_value(self):
+        for value, name in MOVED_CONSTANTS.items():
+            self.assertEqual(getattr(runway_defaults, name), value)
+
     def test_each_moved_literal_is_written_only_in_runway_defaults(self):
         offenders = []
         for path in _source_files():

@@ -46,7 +46,7 @@ from typing import Callable, Optional
 # Flat import, matching every other libs/*.py module's own convention (see
 # setup_project_lib.py's module docstring for why: libs/ is added to
 # sys.path directly by callers, not treated as a real Python package).
-from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT
+from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT, TRACK_SAVINGS_ENV
 from qdrant_ingest_lib import MANIFEST_FILENAME, is_old_format_manifest
 from setup_project_lib import (
     CLAUDE_MD_FILENAME,
@@ -929,7 +929,7 @@ def _detect_analytics_server_missing(mcp_json: dict, settings_json: dict) -> boo
     servers = mcp_json.get("mcpServers")
     if isinstance(servers, dict) and "analytics" in servers:
         return False
-    raw = _local_compress_env(mcp_json).get("CLAUDE_RUNWAY_TRACK_SAVINGS")
+    raw = _local_compress_env(mcp_json).get(TRACK_SAVINGS_ENV)
     return isinstance(raw, str) and raw.strip().lower() in _TRACK_SAVINGS_TRUTHY
 
 
@@ -2442,7 +2442,7 @@ def _enable_savings_tracking(mcp_json: dict) -> dict:
     block = mcp_json["mcpServers"]["local-compress"]
     if not isinstance(block.get("env"), dict):
         block["env"] = {}
-    block["env"]["CLAUDE_RUNWAY_TRACK_SAVINGS"] = "1"
+    block["env"][TRACK_SAVINGS_ENV] = "1"
     return mcp_json
 
 

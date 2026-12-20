@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT
+from runway_defaults import LMSTUDIO_URL_DEFAULT, MEMORY_BANK_COLLECTION_DEFAULT, QDRANT_URL_DEFAULT, TRACK_SAVINGS_ENV
 
 
 def default_collection_name(repo_path: Path) -> str:
@@ -511,7 +511,7 @@ def build_mcp_servers(
         # not: this server never opens the savings database (the hooks write
         # it, the `analytics` server below reads it), so a copy here would be
         # inert and would only mislead `doctor` and anyone reading the config.
-        compress["env"]["CLAUDE_RUNWAY_TRACK_SAVINGS"] = "1" if track_savings else ""
+        compress["env"][TRACK_SAVINGS_ENV] = "1" if track_savings else ""
     else:
         del servers["local-compress"]
 
@@ -525,7 +525,7 @@ def build_mcp_servers(
         analytics = servers["analytics"]
         analytics["command"] = venv_python_str
         analytics["args"] = [f"{tools_repo_str}/mcpservers/analytics_mcp_server.py"]
-        analytics["env"]["CLAUDE_RUNWAY_TRACK_SAVINGS"] = "1"
+        analytics["env"][TRACK_SAVINGS_ENV] = "1"
         if savings_db:
             analytics["env"]["CLAUDE_RUNWAY_SAVINGS_DB"] = savings_db
         if metrics_db:
@@ -757,7 +757,7 @@ def local_compress_tracks_savings(mcp_json: dict) -> bool:
     """True when the `local-compress` block's `CLAUDE_RUNWAY_TRACK_SAVINGS` is a truthy string."""
     block = _mcp_server_block(mcp_json, "local-compress")
     env = block.get("env") if block is not None else None
-    raw = env.get("CLAUDE_RUNWAY_TRACK_SAVINGS") if isinstance(env, dict) else None
+    raw = env.get(TRACK_SAVINGS_ENV) if isinstance(env, dict) else None
     return isinstance(raw, str) and raw.strip().lower() in TRACK_SAVINGS_TRUTHY
 
 
