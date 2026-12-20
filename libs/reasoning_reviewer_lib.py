@@ -496,7 +496,7 @@ def _render_section(section: DiffSection) -> tuple:
     if deleted:
         size = f"{removed_total} line(s)" if removed_total else "no text lines"
         return title, [
-            f"(deleted file, {size}; its old text is not shown here: read it with read_file or grep and version \"before\")\n"
+            f"(deleted file, {size}; its old text is not shown here; with the tools, read it with read_file or grep and version \"before\")\n"
         ]
     if not blocks and old_path and old_path != section.path:
         return title, ["(renamed, its text is unchanged)\n"]
@@ -511,6 +511,11 @@ def chunk_file_diff(section: DiffSection, max_chars: int) -> list:
     labelled parts (see `_block_pieces`); every chunk starts with the `File:` line so a reviewer always knows the file. A
     chunk is the title plus at least one piece even when that is over the limit, rather than dropping the title."""
     title, blocks = _render_section(section)
+    return _chunks_of(title, blocks, max_chars)
+
+
+def _chunks_of(title: str, blocks: list, max_chars: int) -> list:
+    """The chunks of one rendered file (`_render_section`'s answer), as `chunk_file_diff` describes them."""
     if not blocks:
         return []
     header = title + "\n"
@@ -534,10 +539,27 @@ def chunk_file_diff(section: DiffSection, max_chars: int) -> list:
 
 
 def chunk_diff(diff_text: str, max_chars: int) -> list:
-    """Every chunk of the whole diff, in file order."""
+    """Every chunk of the whole diff: the files with code in file order, then the files that are only a note (a deleted file, a
+    rename with no edits) packed together into shared requests, each under its own `File:` line.
+
+    A note is a line or two, so one request for each would cost a model call (and a share of `MAX_CHUNKS`) that holds no code at
+    all: 120 deleted files would be 120 requests. They come last so a request that holds code is never delayed by them."""
     chunks: list = []
+    notes: list = []
     for section in split_diff(diff_text):
-        chunks.extend(chunk_file_diff(section, max_chars))
+        title, blocks = _render_section(section)
+        if blocks and not any(isinstance(block, _Block) for block in blocks):
+            notes.append(title + "\n" + "".join(blocks))
+        else:
+            chunks.extend(_chunks_of(title, blocks, max_chars))
+    current = ""
+    for note in notes:
+        if current and len(current) + len(note) > max_chars:
+            chunks.append(current)
+            current = ""
+        current += note
+    if current:
+        chunks.append(current)
     return chunks
 
 
@@ -558,7 +580,8 @@ def old_code_for(index: dict, path: str, line_start: int, line_end: int) -> str:
     """The BEFORE side of every block of `path` that overlaps the new-file lines `line_start`-`line_end`, in file order, or
     `""` when none does (a file the change did not touch, or lines it only added to)."""
     low, high = line_start, max(line_end, line_start)
-    return "".join(text for first, last, text in index.get(path, ()) if low <= last and high >= first)
+    # Between two blocks lines were skipped: the same gap marker the request shows between blocks says so.
+    return (GAP_MARKER + "\n").join(text for first, last, text in index.get(path, ()) if low <= last and high >= first)
 
 
 def chunk_chars_for(reviewer: Reviewer, system_prompt: str, override: Optional[int] = None, reserve: int = 0) -> int:
@@ -665,7 +688,13 @@ def tool_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
     and its tool definitions leave), 0 for a reviewer without tools. `system` is the prompt as it will be sent, notice included."""
     if not tools_enabled(reviewer, executor):
         return 0
-    return tool_budget(reviewer, chunk_chars_for(reviewer, system, reserve=tool_overhead(reviewer, executor)))
+    try:
+        room = chunk_chars_for(reviewer, system, reserve=tool_overhead(reviewer, executor))
+    except ReviewError:
+        # The prompt and the definitions together leave no room for the diff. That is no reason to refuse a reviewer that
+        # would run without tools: 0 is "no room for results", which the stages answer by running it without tools, with a warning.
+        return 0
+    return tool_budget(reviewer, room)
 
 
 def request_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
@@ -1307,7 +1336,7 @@ def _chunk_default_file(chunk: str) -> str:
 
 def _review_one(
     reviewer: Reviewer,
-    chunks_for: Callable[[Reviewer, str], list],
+    chunks_for: Callable[[Reviewer, str, bool], list],
     client: object,
     complete: CompleteFn,
     instructions: Sequence[tuple],
@@ -1334,7 +1363,7 @@ def _review_one(
         # No result could be shown, so offering tools would only waste calls: run it as a reviewer without them, and say so.
         no_room = no_room_warning(reviewer, budget)
         use_tools, system, budget = False, plain, 0
-    chunks = chunks_for(reviewer, system)
+    chunks = chunks_for(reviewer, system, use_tools)
     result = ReviewerResult(reviewer=reviewer.name, chunks=len(chunks))
     unavailable = tools_unavailable(reviewer, executor)
     if unavailable:
@@ -1454,8 +1483,10 @@ def run_reasoning_review(
     complete_fn = complete or openai_lib.complete
     chunk_counts: dict = {}
 
-    def chunks_for(reviewer: Reviewer, system: str) -> list:
-        size = chunk_chars_for(reviewer, system, chunk_chars, reserve=request_reserve(reviewer, system, executor))
+    def chunks_for(reviewer: Reviewer, system: str, use_tools: bool = True) -> list:
+        # A reviewer that was given no tools (no room for them) keeps nothing back for them.
+        reserve = request_reserve(reviewer, system, executor) if use_tools else 0
+        size = chunk_chars_for(reviewer, system, chunk_chars, reserve=reserve)
         chunks = chunk_diff(diff_text, size)
         if len(chunks) > MAX_CHUNKS:
             raise ReviewError(

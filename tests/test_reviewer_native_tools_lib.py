@@ -546,6 +546,39 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
         for call in (first, follow_up):
             self.assertLessEqual(self.sent_chars(call), self.usable_chars(), self.sent_chars(call))
 
+    def test_a_reasoning_reviewer_with_no_room_for_its_tools_runs_without_them_and_says_so(self):
+        # The prompt and the definitions together leave under 500 characters for the diff, but the prompt alone fits: the
+        # reviewer is not refused, it runs as one without tools.
+        rev = reviewer(roles=("reasoning",), context=2048)
+        client = scripted(FINDINGS_JSON)
+        review = reason(rev, client, StubExecutor())
+        self.assertEqual(len(client.calls), 1)
+        self.assertNotIn("tools", client.calls[0])
+        self.assertFalse([e for e in review.errors if "ReviewError" in e or "kept for its tool" in e], review.errors)
+        self.assertTrue(any("was given no tools" in w for w in review.warnings), review.warnings)
+        self.assertEqual(review.finding_count, 1)
+
+    def test_a_reviewer_that_was_given_no_tools_is_sized_like_one_without(self):
+        with_tools = reviewer(roles=("reasoning",), context=2048)
+        without = reviewer(roles=("reasoning",), tools=(), context=2048)
+        asked_with, asked_without = scripted("NONE"), scripted("NONE")
+        run_reasoning_review(config(with_tools), loader(), asked_with, self.BIG_DIFF, "/unused", 1, executor=StubExecutor())
+        run_reasoning_review(config(without), loader(), asked_without, self.BIG_DIFF, "/unused", 1, executor=StubExecutor())
+        # Nothing is held back for tools it does not have: the diff is cut into the same number of requests, of the same size.
+        self.assertEqual(len(asked_with.calls), len(asked_without.calls))
+        self.assertEqual([len(c["messages"][1]["content"]) for c in asked_with.calls],
+                         [len(c["messages"][1]["content"]) for c in asked_without.calls])
+
+    def test_a_verifier_with_no_room_for_its_tools_verifies_without_them_and_says_so(self):
+        for context in (1536, 2048):
+            with self.subTest(context=context):
+                client = scripted(VERDICT)
+                result = verify(reviewer(context=context), client, StubExecutor())
+                self.assertEqual(result.errors, [])
+                self.assertNotIn("tools", client.calls[0])
+                self.assertTrue(any("was given no tools" in w for w in result.warnings), result.warnings)
+                self.assertEqual([v.status for v in result.verified], [CONFIRMED])
+
     def test_a_reviewer_run_without_tools_is_sized_as_it_always_was(self):
         rev = reviewer(roles=("reasoning",), tools=(), context=self.CONTEXT)
         system = build_system_prompt(rev)

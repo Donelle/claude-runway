@@ -372,8 +372,34 @@ class Chunking(unittest.TestCase):
         deleted = "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"
         self.assertEqual(
             chunk_file_diff(split_diff(deleted)[0], 10_000),
-            ['File: gone.py\n(deleted file, 2 line(s); its old text is not shown here: read it with read_file or grep and version "before")\n'],
+            ['File: gone.py\n(deleted file, 2 line(s); its old text is not shown here; with the tools, read it with read_file or grep and version "before")\n'],
         )
+
+    def test_the_note_of_a_deleted_file_does_not_tell_a_reviewer_without_tools_to_use_them(self):
+        deleted = "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        (chunk,) = chunk_file_diff(split_diff(deleted)[0], 10_000)
+        self.assertIn("with the tools, read it", chunk)  # a condition, not an order
+
+    def test_files_that_are_only_a_note_share_requests_after_the_files_with_code(self):
+        diff = file_diff("a.py", [["+one"]])
+        for i in range(120):
+            diff += f"diff --git a/d{i}.py b/d{i}.py\ndeleted file mode 100644\n--- a/d{i}.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+            if i % 40 == 0:
+                diff += file_diff(f"edited{i}.py", [["+y"]])
+        for i in range(5):
+            diff += f"diff --git a/o{i}.py b/n{i}.py\nsimilarity index 100%\nrename from o{i}.py\nrename to n{i}.py\n"
+        chunks = chunk_diff(diff, 4000)
+        # Four files with code, one request each, and then the 125 notes in a few shared requests.
+        self.assertTrue(all("(deleted file" not in c and "(renamed" not in c for c in chunks[:4]), chunks[:4])
+        self.assertLessEqual(len(chunks), 4 + 8)
+        for chunk in chunks:
+            self.assertLessEqual(len(chunk), 4000)
+            self.assertTrue(chunk.startswith("File: "))
+        joined = "".join(chunks[4:])
+        for i in range(120):
+            self.assertEqual(joined.count(f"File: d{i}.py\n(deleted file"), 1, i)
+        for i in range(5):
+            self.assertEqual(joined.count(f"File: n{i}.py\n(renamed from o{i}.py)"), 1, i)
 
     def test_a_deleted_file_stays_a_single_short_note_however_big_it_was(self):
         body = "".join(f"-line {i}\n" for i in range(5000))
@@ -429,6 +455,8 @@ class Chunking(unittest.TestCase):
         # A range that spans two blocks gets both, in file order.
         both = old_code_for(index, "m.py", 12, 40)
         self.assertLess(both.index("old line"), both.index("guard one"))
+        # ... with the gap marker between them, so the lines skipped in between are not run together.
+        self.assertIn("keep three\n" + GAP_MARKER + "\n      | guard one", both)
 
     def test_chunk_diff_covers_every_file_in_order(self):
         diff = file_diff("a.py", [["+one"]]) + file_diff("b.py", [["+two"]])
@@ -1121,6 +1149,14 @@ class RunReasoningReview(unittest.TestCase):
         self.assertIn("1 changed file(s)", warning)
         self.assertIn("i.png", warning)
         self.assertNotIn("gone.py", warning)
+
+    def test_a_diff_of_many_deleted_files_is_not_refused_for_its_size(self):
+        diff = file_diff("a.py", [["+x"]])
+        for i in range(120):
+            diff += f"diff --git a/d{i}.py b/d{i}.py\ndeleted file mode 100644\n--- a/d{i}.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        result, stub, _ = self._run(cfg(rv(context=16384)), lambda *a: reply(), diff=diff)
+        self.assertEqual(result.errors, [])
+        self.assertLess(len(stub.calls), 10)  # the code, and the notes together: not 121 requests
 
     def test_a_deletion_only_edit_is_sent_to_the_reviewer_with_no_warning(self):
         text = "diff --git a/auth.py b/auth.py\n--- a/auth.py\n+++ b/auth.py\n@@ -5,2 +4,0 @@\n-    if not user.is_admin:\n-        raise Forbidden\n"
