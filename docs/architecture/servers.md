@@ -39,7 +39,7 @@ Script: `mcpservers/memory_bank_mcp_server.py`. See [Memory bank](../memory-bank
 
 Environment: `QDRANT_URL`, `QDRANT_API_KEY`, `MEMORY_BANK_ID`, `MEMORY_BANK_COLLECTION`, `MEMORY_BANK_FOLLOW_REPOS`, `EMBEDDING_MODEL`, `CLAUDE_RUNWAY_TRACK_MEMORY_EVENTS`, `CLAUDE_RUNWAY_MEMORY_EVENTS_DB`, `CLAUDE_RUNWAY_METRICS_DB`, `FASTEMBED_CACHE_PATH`.
 
-Libraries: `mcp_tool_introspect`, `memory_bank_lib`, `memory_events_lib`, `qdrant_credentials`, `qdrant_embeddings`, `qdrant_ingest_lib`, `qdrant_model_check`, `qdrant_retry`, `session_id_lib`.
+Libraries: `mcp_tool_introspect`, `memory_bank_lib`, `memory_events_lib`, `qdrant_credentials`, `qdrant_embeddings`, `qdrant_ingest_lib`, `qdrant_model_check`, `qdrant_retry`, `runway_defaults`, `session_id_lib`.
 
 ## compact
 
@@ -53,7 +53,7 @@ Script: `mcpservers/compact_mcp_server.py`. See [Session continuity](../session-
 
 Environment: `QDRANT_URL`, `QDRANT_API_KEY`, `COMPACT_COLLECTION`, `COMPACT_EMBEDDING_MODEL`, `CLAUDE_RUNWAY_LMSTUDIO_URL`, `CLAUDE_RUNWAY_LMSTUDIO_MODEL`, `CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS`, `FASTEMBED_CACHE_PATH`.
 
-Libraries: `local_compress_lib`, `memory_bank_lib`, `qdrant_compact_marker`, `qdrant_credentials`, `qdrant_embeddings`, `qdrant_ingest_lib`, `qdrant_model_check`, `qdrant_retry`, and `lmstudio_client` when `compact_store` runs.
+Libraries: `local_compress_lib`, `memory_bank_lib`, `qdrant_compact_marker`, `qdrant_credentials`, `qdrant_embeddings`, `qdrant_ingest_lib`, `qdrant_model_check`, `qdrant_retry`, `runway_defaults`, and `lmstudio_client` when `compact_store` runs.
 
 ## local-compress
 

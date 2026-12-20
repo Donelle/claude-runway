@@ -2,5 +2,18 @@
 
 import os
 
-# LM Studio's OpenAI-compatible endpoint: CLAUDE_RUNWAY_LMSTUDIO_URL when set, else LM Studio's own default address.
-LMSTUDIO_URL = os.environ.get("CLAUDE_RUNWAY_LMSTUDIO_URL", "http://localhost:1234/v1")
+# LM Studio's own default address for its OpenAI-compatible endpoint. The literal, with no environment lookup: the setup and
+# upgrade code writes it into a generated .mcp.json and compares a project's config against it.
+LMSTUDIO_URL_DEFAULT = "http://localhost:1234/v1"
+
+# Qdrant's own default address, the fallback for every server, tool and generated config that reads QDRANT_URL.
+QDRANT_URL_DEFAULT = "http://localhost:6333"
+
+# The sentence-transformers model every Qdrant-writing server and the ingest CLI embed with unless EMBEDDING_MODEL says otherwise.
+EMBEDDING_MODEL_DEFAULT = "sentence-transformers/all-MiniLM-L6-v2"
+
+# The one Qdrant collection every project's memory-bank server shares (a collection name, not the server's `.mcp.json` key).
+MEMORY_BANK_COLLECTION_DEFAULT = "memory-bank"
+
+# The address a running process uses: CLAUDE_RUNWAY_LMSTUDIO_URL when set, else LMSTUDIO_URL_DEFAULT.
+LMSTUDIO_URL = os.environ.get("CLAUDE_RUNWAY_LMSTUDIO_URL", LMSTUDIO_URL_DEFAULT)

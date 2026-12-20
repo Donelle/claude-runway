@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Generator, Optional, Sequence
 
+from runway_defaults import EMBEDDING_MODEL_DEFAULT, QDRANT_URL_DEFAULT
+
 # A complete Rust char literal, tried at a `'` in .rs files only:
 # `'x'` (one non-quote, non-backslash character) or a backslash escape --
 # `'\n'`, `'\''`, `'\\'`, `'\x41'`, `'\u{1F600}'`. Rust char literals are short
@@ -130,10 +132,8 @@ MANIFEST_FILES_KEY = "files"
 # is merely richer must not do that.
 MANIFEST_PRESERVED_KEY = "preserved_untracked"
 
-# Built-in fallbacks for ingest_env_defaults() below -- what both the MCP
-# server and the CLI use when the matching env var is unset or blank.
-FALLBACK_QDRANT_URL = "http://localhost:6333"
-FALLBACK_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+# ingest_env_defaults() below falls back to libs/runway_defaults.py (QDRANT_URL_DEFAULT,
+# EMBEDDING_MODEL_DEFAULT) when the matching env var is unset or blank.
 
 
 def parse_csv_set(value: Optional[str]) -> Optional[set]:
@@ -180,9 +180,9 @@ def ingest_env_defaults(environ=None) -> dict:
     """
     env = os.environ if environ is None else environ
     return {
-        "qdrant_url": env.get("QDRANT_URL") or FALLBACK_QDRANT_URL,
+        "qdrant_url": env.get("QDRANT_URL") or QDRANT_URL_DEFAULT,
         "qdrant_api_key": env.get("QDRANT_API_KEY") or None,
-        "embedding_model": env.get("EMBEDDING_MODEL") or FALLBACK_EMBEDDING_MODEL,
+        "embedding_model": env.get("EMBEDDING_MODEL") or EMBEDDING_MODEL_DEFAULT,
         "include_extensions": env.get("INDEX_INCLUDE_EXTENSIONS") or None,
         "exclude_dirs": env.get("INDEX_EXCLUDE_DIRS") or None,
     }
