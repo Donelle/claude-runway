@@ -439,6 +439,15 @@ class ReviewTool(unittest.TestCase):
         self.assertIsNone(self.mod._resolve_merge_base(str(self.dir / "not-a-repo"), "main", feature))
 
     @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_a_git_that_cannot_answer_refuses_the_run_instead_of_running_without_the_earlier_version(self):
+        repo, _, _, feature = self._repo_with_a_base_that_moved_on()
+        for failure in (OSError("git is gone"), subprocess.TimeoutExpired("git", 120)):
+            with self.subTest(failure=type(failure).__name__), mock.patch.object(self.mod.subprocess, "run", side_effect=failure):
+                with self.assertRaises(self.mod.ReviewError) as caught:
+                    self.mod._resolve_merge_base(str(repo), "main", feature)
+                self.assertIn("git merge-base could not run", str(caught.exception))
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
     def test_the_review_shows_only_the_feature_change_and_the_tools_read_the_fork_point(self):
         repo, fork, _, _ = self._repo_with_a_base_that_moved_on()
         seen, executors = [], []

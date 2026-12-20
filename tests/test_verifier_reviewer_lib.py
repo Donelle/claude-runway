@@ -27,8 +27,17 @@ from codebase_reviewer_config_lib import Reviewer, ReviewersConfig  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader, ModelNotLoadedError  # noqa: E402
-from reasoning_reviewer_lib import Alternate, Finding, ReasoningReview, ReviewError, collect_findings, output_limit_for  # noqa: E402
+from reasoning_reviewer_lib import (  # noqa: E402
+    Alternate,
+    Finding,
+    ReasoningReview,
+    ReviewError,
+    chunk_chars_for,
+    collect_findings,
+    output_limit_for,
+)
 from verifier_reviewer_lib import (  # noqa: E402
+    OLD_CODE_LABEL,
     CONFIRMED,
     DISPUTED,
     REJECTED,
@@ -547,7 +556,11 @@ class VerifyFindings(unittest.TestCase):
         (_, system, content), = stub.calls
         self.assertIn("[cut:", content)
         self.assertIn("    4 >     return subprocess.run(cmd, shell=True)", content)
-        self.assertLess(len(system) + len(content), 4096 * 5)
+        # The message fits the verifier's room, and the old code took no more than a third of it (plus its cut marker).
+        room = chunk_chars_for(config.reviewers[0], system)
+        self.assertLessEqual(len(content), room)
+        old_section = content.split("Code before the change", 1)[1]
+        self.assertLessEqual(len(old_section), room // 3 + len(OLD_CODE_LABEL) + 100)
 
     def test_when_every_verifier_rejects_the_finding_is_dropped_and_recorded(self):
         config = cfg(rv("v1", "model-a"), rv("v2", "model-b"))
@@ -745,6 +758,27 @@ class RunVerifiedReview(unittest.TestCase):
         self.assertIn("1 confirmed", text)
         self.assertIn("1 ungrounded", text)
         self.assertIn("finder", text)
+
+    def test_the_verifier_of_a_whole_review_is_shown_the_old_version_of_the_replaced_lines(self):
+        # The production path: the diff of the run is where the old lines come from, and nobody passes them in by hand.
+        replaced = ("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -4 +4 @@\n"
+                    "-    return subprocess.run(cmd)\n+    return subprocess.run(cmd, shell=True)\n")
+        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)))
+        stub = StubComplete(self._replies(verdict("confirmed")))
+        run_verified_review(config, ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a", "model-b"))), object(), replaced, "/unused",
+                            "HEAD", 3, complete=stub, read_file=reader({"a.py": SOURCE}))
+        (verifier_message,) = [content for model, _, content in stub.calls if model == "model-b"]
+        self.assertIn("Code before the change", verifier_message)
+        self.assertIn("      |     return subprocess.run(cmd)", verifier_message)
+        self.assertIn("    4 >     return subprocess.run(cmd, shell=True)", verifier_message)
+
+    def test_a_verifier_of_a_finding_on_added_lines_is_shown_no_old_code(self):
+        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)))
+        stub = StubComplete(self._replies(verdict("confirmed")))
+        run_verified_review(config, ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a", "model-b"))), object(), self.DIFF, "/unused",
+                            "HEAD", 3, complete=stub, read_file=reader({"a.py": SOURCE}))
+        (verifier_message,) = [content for model, _, content in stub.calls if model == "model-b"]
+        self.assertNotIn("Code before the change", verifier_message)
 
     def test_a_verifier_that_rejects_removes_the_finding(self):
         config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)))

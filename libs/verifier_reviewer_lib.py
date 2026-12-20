@@ -773,7 +773,8 @@ def run_verified_review(
     """The reasoning stage over `diff_text`, then `verify_findings` over what it found.
 
     `executor` is the `reviewer_tools_lib.ToolExecutor` that reviewers and verifiers with `tools` run their tool calls through (pass
-    `ToolExecutor(repo_root, head_ref)`; without one they run without tools and say so).
+    `ToolExecutor(repo_root, head_ref, base)`; without one they run without tools and say so, and without a `base` its tools have no
+    version `before` to read: that is the commit the change was cut from, which the orchestrated run pins and this entry point does not).
     `read_file` defaults to `git_file_reader` at `head_ref` for the files in the diff. The resident
     verifier models are checked BEFORE the reasoning stage starts, so a verifier model that is not loaded
     is reported at once and not after minutes of reasoning. Raises what `run_reasoning_review` raises."""

@@ -282,7 +282,58 @@ class Chunking(unittest.TestCase):
                 chunks = chunk_diff(diff, limit)
                 self.assertGreater(len(chunks), 1)
                 for chunk in chunks:
-                    self.assertLessEqual(len(chunk), limit + len("File: big.py\n"), len(chunk))
+                    # `limit` is the whole request, the `File:` line included: the old code is counted, and so is the gap marker.
+                    self.assertLessEqual(len(chunk), limit, len(chunk))
+
+    def test_a_block_cut_into_parts_with_a_gap_marker_in_front_still_fits_the_limit(self):
+        out = ["diff --git a/big.py b/big.py\n--- a/big.py\n+++ b/big.py\n"]
+        for h in range(3):
+            old = "\n".join(f"-o{h}-{i:02d}" for i in range(40))
+            new = "\n".join(f"+n{h}-{i:02d}" for i in range(40))
+            out.append(f"@@ -{1 + 100 * h},40 +{1 + 100 * h},40 @@\n{old}\n{new}\n")
+        diff = "".join(out)
+        for limit in range(520, 1400, 7):
+            for chunk in chunk_diff(diff, limit):
+                self.assertLessEqual(len(chunk), limit, (limit, len(chunk)))
+
+    def test_a_note_about_an_empty_side_never_becomes_a_request_with_no_code(self):
+        # A new file bigger than one chunk: its BEFORE side is only a note, which rides on the first part of AFTER.
+        body = "".join(f"+line {i} " + "x" * 40 + "\n" for i in range(300))
+        new = f"diff --git a/n.py b/n.py\nnew file mode 100644\n--- /dev/null\n+++ b/n.py\n@@ -0,0 +1,300 @@\n{body}"
+        chunks = chunk_file_diff(split_diff(new)[0], 2000)
+        self.assertGreater(len(chunks), 3)
+        self.assertIn("BEFORE (old version, no line numbers): nothing was removed here", chunks[0])
+        self.assertIn("AFTER (new version, part 1 of ", chunks[0])
+        self.assertIn("    1 + line 0", chunks[0])
+        # The other note: lines removed and none left beside them, in a block too big for one request.
+        old = "\n".join(f"-removed line {i:03d} " + "y" * 40 for i in range(60))
+        gone = f"diff --git a/d.py b/d.py\n--- a/d.py\n+++ b/d.py\n@@ -5,60 +4,0 @@\n{old}\n"
+        chunks = chunk_file_diff(split_diff(gone)[0], 900)
+        self.assertGreater(len(chunks), 2)
+        self.assertIn("nothing remains here, this change only removes lines (after line 4)", chunks[-1])
+        self.assertIn("      | removed line", chunks[-1])
+
+    def test_no_request_is_ever_without_code_or_over_its_limit_over_many_random_changes(self):
+        import random
+        rng = random.Random(267)
+        for case in range(300):
+            out = ["diff --git a/f.py b/f.py\n--- a/f.py\n+++ b/f.py\n"]
+            old_line = new_line = 1
+            for _ in range(rng.randint(1, 4)):
+                before = [f"-old {rng.random():.6f}" for _ in range(rng.randint(0, 25))]
+                after = [f"+new {rng.random():.6f}" for _ in range(rng.randint(0, 25))]
+                context = [f" ctx {rng.random():.6f}" for _ in range(rng.randint(0, 3))]
+                if not before and not after:
+                    after = ["+only"]
+                body = context + before + after
+                out.append(f"@@ -{old_line},{len(context) + len(before)} +{new_line},{len(context) + len(after)} @@\n" + "\n".join(body) + "\n")
+                old_line += len(context) + len(before) + 20
+                new_line += len(context) + len(after) + 20
+            limit = rng.choice([520, 600, 750, 1000, 1700])
+            for chunk in chunk_diff("".join(out), limit):
+                with self.subTest(case=case, limit=limit):
+                    self.assertLessEqual(len(chunk), limit)
+                    self.assertTrue(re.search(r"^( {5} \| |\s*\d+ [+ ] )", chunk, re.MULTILINE), chunk)
 
     def test_a_deletion_only_edit_with_no_surviving_context_lists_the_old_lines_and_says_nothing_remains(self):
         text = "diff --git a/auth.py b/auth.py\n--- a/auth.py\n+++ b/auth.py\n@@ -5,2 +4,0 @@ def f():\n-    if not user.is_admin:\n-        raise Forbidden\n"
@@ -353,7 +404,11 @@ class Chunking(unittest.TestCase):
     def test_files_with_nothing_to_read_produce_no_chunks(self):
         binary = "diff --git a/i.png b/i.png\nBinary files a/i.png and b/i.png differ\n"
         mode_only = "diff --git a/s.sh b/s.sh\nold mode 100644\nnew mode 100755\n"
-        for text in (binary, mode_only):
+        # A binary file has no text to read whatever else happened to it: deleted, or renamed with changes, it is not a note.
+        deleted_binary = "diff --git a/i.png b/i.png\ndeleted file mode 100644\nindex 1..0\nBinary files a/i.png and /dev/null differ\n"
+        renamed_binary = ("diff --git a/a.png b/b.png\nsimilarity index 80%\nrename from a.png\nrename to b.png\n"
+                          "Binary files a/a.png and b/b.png differ\n")
+        for text in (binary, mode_only, deleted_binary, renamed_binary):
             with self.subTest(text=text[:30]):
                 self.assertEqual(chunk_file_diff(split_diff(text)[0], 10_000), [])
 

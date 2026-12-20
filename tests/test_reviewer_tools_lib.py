@@ -273,12 +273,33 @@ class TheCodeAsItWasBeforeTheChange(unittest.TestCase):
                 tools.ToolExecutor(self.root, self.head, bad)
 
     def test_a_result_with_the_version_line_still_fits_the_result_limit(self):
-        big = "".join(f"line {i} " + "x" * 90 + "\n" for i in range(400))
+        # Eighty numbered lines of exactly 99 characters come to 7,999 characters, one under the limit: without the version line a
+        # result is whole, and with it (72 characters) the stamp must be paid for by cutting, or the result goes over the limit.
+        text = "".join("x" * 91 + "\n" for _ in range(80))
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "r"
-            first = build_repo_with(repo, {"big.txt": big})
+            first = build_repo_with(repo, {"big.txt": text})
             ex = tools.ToolExecutor(repo, first, first)
-            result = ex.run("read_file", {"path": "big.txt", "version": "before"})
+            plain = ex.run("read_file", {"path": "big.txt"})
+            self.assertFalse(plain.truncated)
+            self.assertEqual(len(plain.text), 7999)
+            for version in ("before", "after"):
+                with self.subTest(version=version):
+                    result = ex.run("read_file", {"path": "big.txt", "version": version})
+                    self.assertTrue(result.truncated)
+                    self.assertLessEqual(len(result.text.split("\n[cut:")[0]), tools.MAX_TOOL_RESULT_CHARS)
+
+    def test_grep_with_a_version_line_still_fits_the_result_limit(self):
+        # Fifty matches of 148 characters each come to 7,990 characters: whole without the version line, over the limit with it.
+        text = "".join("match" + "x" * 143 + "\n" for _ in range(50))
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "r"
+            first = build_repo_with(repo, {"big.txt": text})
+            ex = tools.ToolExecutor(repo, first, first)
+            plain = ex.run("grep", {"pattern": "match"})
+            self.assertFalse(plain.truncated)
+            self.assertEqual(len(plain.text), 7990)
+            result = ex.run("grep", {"pattern": "match", "version": "before"})
             self.assertTrue(result.truncated)
             self.assertLessEqual(len(result.text.split("\n[cut:")[0]), tools.MAX_TOOL_RESULT_CHARS)
 

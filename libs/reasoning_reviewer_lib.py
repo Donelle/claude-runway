@@ -5,11 +5,13 @@ collect what every reviewer found.
 
 What this module does, in the order a review uses it:
 
-  1. `split_diff` / `chunk_file_diff` cut a diff per file, then per hunk, so
-     each piece fits a reviewer's context, and show each file as its NEW version
-     with absolute line numbers (removed lines become a one-line marker). A cut
-     never lands inside a line, and every chunk starts with its `File:` line so
-     the model knows which file it is reading.
+  1. `split_diff` / `chunk_file_diff` cut a diff per file, then per changed
+     block, so each piece fits a reviewer's context, and show each block as
+     BEFORE (the old code, no line numbers) and AFTER (the new code, with
+     absolute line numbers); a pair is cut into labelled parts only when it does
+     not fit. A deleted file is a one-line note and a renamed one names its old
+     path. A cut never lands inside a line, and every chunk starts with its
+     `File:` line so the model knows which file it is reading.
   2. `instruction_files_for` gathers the repo's own review rules: the
      `.github/instructions/*.instructions.md` files whose `applyTo` matches a
      changed path (the same files Copilot reads). `build_system_prompt` puts the
@@ -361,25 +363,37 @@ def _after_side(block: _Block) -> "tuple[str, str]":
 def _block_pieces(block: _Block, room: int) -> list:
     """`block` as text pieces of at most about `room` characters: ONE piece (BEFORE then AFTER) when the pair fits, else each
     side cut at line boundaries on its own, every part under its own label (`BEFORE ..., part 2 of 3`), so a request that
-    holds only a part still says which side it is. The gap marker leads the first piece."""
+    holds only a part still says which side it is. The gap marker leads the first piece.
+
+    A side with nothing to list (a block that only adds has no old lines, one that only removes may have no new ones) is one
+    note line, and it never becomes a request of its own: it rides on the first part of the AFTER side (a BEFORE note) or the
+    last part of the BEFORE side (an AFTER note), and what it and the gap marker take is kept out of every part's room, so no
+    piece is over `room`."""
     lead = (GAP_MARKER + "\n") if block.gap else ""
     # A block that adds nothing says so on its AFTER side (the BEFORE side of a block that removes nothing says it in its note).
     after_tag = ", this change only removes lines" if not block.added and block.after else ""
-    sides = []
-    for label, tag, (note, text) in ((BEFORE_LABEL, "", _before_side(block)), (AFTER_LABEL, after_tag, _after_side(block))):
-        sides.append((label, tag, note, text))
-    whole = lead + "".join(_side_head(label, note=note, tag=tag) + text for label, tag, note, text in sides)
+    (b_note, b_text), (a_note, a_text) = _before_side(block), _after_side(block)
+    before_note = _side_head(BEFORE_LABEL, note=b_note) if not b_text else ""
+    after_note = _side_head(AFTER_LABEL, note=a_note, tag=after_tag) if not a_text else ""
+    whole = lead + (_side_head(BEFORE_LABEL, note=b_note) if not b_text else _side_head(BEFORE_LABEL) + b_text)
+    whole += _side_head(AFTER_LABEL, note=a_note, tag=after_tag) if not a_text else _side_head(AFTER_LABEL, tag=after_tag) + a_text
     if len(whole) <= room:
         return [whole]
+    # What is added to a part besides its label and its lines: kept out of every part's room, whichever part it lands on.
+    extra = len(lead) + len(before_note) + len(after_note)
     pieces: list = []
-    for label, tag, note, text in sides:
+    for label, tag, text in ((BEFORE_LABEL, "", b_text), (AFTER_LABEL, after_tag, a_text)):
         if not text:
-            pieces.append(_side_head(label, note=note, tag=tag))
             continue
         # The label line is part of every piece, so the text gets what is left of `room` after it (at least a line's worth).
-        head_room = len(_side_head(label, 99, 99, tag=tag))
-        parts = _cut_lines(text, max(room - head_room, 1))
-        pieces.extend(_side_head(label, number, len(parts), tag=tag) + part for number, part in enumerate(parts, start=1))
+        head_room = len(_side_head(label, 999, 999, tag=tag))
+        parts = _cut_lines(text, max(room - head_room - extra, 1))
+        side = [_side_head(label, number, len(parts), tag=tag) + part for number, part in enumerate(parts, start=1)]
+        if label == AFTER_LABEL and before_note:
+            side[0] = before_note + side[0]
+        if label == BEFORE_LABEL and after_note:
+            side[-1] += after_note
+        pieces.extend(side)
     if lead and pieces:
         pieces[0] = lead + pieces[0]
     return pieces
@@ -413,6 +427,10 @@ def _render_section(section: DiffSection) -> tuple:
     header = lines[: next((i for i, line in enumerate(lines) if _HUNK_LINE.match(line)), len(lines))]
     deleted = any(line.startswith("deleted file mode") or line.strip() == "+++ /dev/null" for line in header)
     old_path = _removed_from(header)
+    # A binary file (deleted, renamed with changes, or new) has no text to read and no text for a tool to return: it is
+    # reported in the review's warning as not sent, whatever else happened to it.
+    if any(line.startswith(("Binary files ", "GIT binary patch")) for line in header):
+        return title, []
     if old_path and old_path != section.path:
         title += f"\n(renamed from {old_path})"
     if not deleted and any(line.startswith("new file mode") for line in header):

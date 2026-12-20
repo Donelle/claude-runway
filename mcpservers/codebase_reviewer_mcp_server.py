@@ -197,16 +197,18 @@ def _resolve_merge_base(repo_path: str, base_ref: str, head: str) -> Optional[st
     changes the review is not about). It is pinned to a hash when the run starts, as `head` is, so the lookups and the diff
     cannot disagree even if `base_ref` moves meanwhile.
 
-    None (not an error) when git cannot say: no common ancestor, a bad ref, no git. The diff that follows fails for the same
-    reasons with git's own message, and a run that has no merge base simply has no "before" version to read."""
+    None (not an error) when git ran and said there is none: no common ancestor, or a ref it does not know. The diff that follows
+    fails for the same reasons with git's own message, and a run that has no merge base simply has no "before" version to read.
+    A git that is missing or does not answer in time is a `ReviewError`, as it is for `_resolve_commit`, so the run is refused
+    and not quietly run without the earlier version."""
     root = Path(os.path.expanduser(repo_path))
     if base_ref.startswith("-") or any(c.isspace() or c == "\0" for c in base_ref):
         return None
     try:
         done = subprocess.run(["git", "-C", str(root), "merge-base", base_ref, head],
                               capture_output=True, timeout=GIT_TIMEOUT_SECONDS, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ReviewError(f"git merge-base could not run in {str(root)!r} ({type(exc).__name__}: {exc})") from exc
     commit = done.stdout.decode("utf-8", errors="replace").strip()
     return commit if done.returncode == 0 and commit else None
 
