@@ -28,7 +28,7 @@ Per answer the understand stage saved (`record_answer`), in `understanding_items
 difference it is about, the status word it began with, whether every citation was found (`checked`), the answer text, the citations, how many were
 given and found, what was wrong with them, and how many times each lookup tool was run. This is the one table that holds text a model wrote, and
 only what it passed to `record_answer`: never the prompt, the model's raw reply or what a lookup returned. Those go to the DEBUG FILE
-(`codebase-reviewer-debug/<session>-<run>.log`, `RunRecorder.debug`), written whole when a run closes and never pruned, for the stages that ask for it.
+(`codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, `RunRecorder.debug`), written whole when a run closes and never pruned, for the stages that ask for it.
 Per stage: start and end. Per request: start and end, reviewer, model, role, what it was about, prompt
 and reply size in characters, prompt and reply tokens, the latency (submission to the final token, measured
 here), the time to first token and the average time between tokens (both from LM Studio's own stats, in
@@ -880,7 +880,7 @@ class RunRecorder:
     def debug(self, kind: str, text: str, *, request: str = "", reviewer: str = "", where: str = "") -> None:
         """One entry of the run's DEBUG FILE, which holds the full text of what a stage sent and got back (a system prompt, a message,
         a reply, a lookup's arguments and what it returned), for debugging. Nothing is cut and nothing is withheld. It is written when
-        the run closes, to `codebase-reviewer-debug/<session>-<run>.log`, and is never pruned: the session logs' rotation looks only in
+        the run closes, to `codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, and is never pruned: the session logs' rotation looks only in
         their own folder. Today the understand stage is the only caller. Fails open."""
         try:
             with self._lock:
@@ -1202,6 +1202,10 @@ class RunRecorder:
                 handle.write(text)
         prune_logs(folder)
 
+    def debug_file(self) -> str:
+        """The name of this run's debug file (see `debug_file_name`)."""
+        return debug_file_name(self._started, self.run_id, self.review_type)
+
     def _write_debug(self, db_path: Path) -> None:
         """The run's debug file: every entry `debug` was given, in order, whole. Nothing is written for a run that had none, so only
         a stage that asks for it makes a file."""
@@ -1218,7 +1222,7 @@ class RunRecorder:
             out.append(entry["text"])
         folder = debug_dir(db_path)
         folder.mkdir(parents=True, exist_ok=True)
-        with open(folder / debug_file_name(self.session_id, self.run_id), "w", encoding="utf-8") as handle:
+        with open(folder / self.debug_file(), "w", encoding="utf-8") as handle:
             handle.write("\n".join(out) + "\n")
 
     def render_log(self, ended: float, outcome: str, error: Optional[str], summary: dict) -> str:
@@ -1354,10 +1358,11 @@ def log_file_name(session_id: Optional[str]) -> str:
     return f"{safe or 'no-session-' + str(os.getpid())}.log"
 
 
-def debug_file_name(session_id: Optional[str], run_id: str) -> str:
-    """The debug file of a run: the session and the run, so one session's files sort together and no two runs share one."""
-    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (session_id or ""))[:100]
-    return f"{safe or 'no-session'}-{run_id}.log"
+def debug_file_name(started: float, run_id: str, review_type: str) -> str:
+    """The debug file of a run: the day it started (local time, so the folder sorts by date), the run and its review type. The run id
+    alone makes the name unique; the date and the type are for the person looking through the folder."""
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in review_type)[:40]
+    return f"{time.strftime('%Y%m%d', time.localtime(started))}-{run_id}-{safe or 'review'}.log"
 
 
 def prune_logs(folder: Path, *, keep: int = LOG_KEEP_FILES, max_age_days: float = LOG_KEEP_DAYS, now: Optional[float] = None) -> int:

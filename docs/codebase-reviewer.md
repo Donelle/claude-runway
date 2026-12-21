@@ -207,7 +207,7 @@ A reviewer that reads only a diff cannot tell what the change did to the code ar
 
 ### The debug file
 
-The understand stage also writes one **debug file** for each run, `<session id>-<run id>.log` in a `codebase-reviewer-debug` folder next to the database: every system prompt, message and raw reply, and every lookup call with its whole result, nothing cut. It is for finding out why a model answered as it did. It is **never pruned**: the session logs' limit of 200 files or 30 days does not apply to it, so delete old files yourself. Only the understand stage writes to it, and a run that has no entry makes no file. Prompts and results can hold the code under review, so treat the folder like the repository.
+The understand stage also writes one **debug file** for each run, `<yyyymmdd>-<run id>-<review type>.log` (the day the run started, e.g. `20261221-4ee588…-understand.log`) in a `codebase-reviewer-debug` folder next to the database: every system prompt, message and raw reply, and every lookup call with its whole result, nothing cut. It is for finding out why a model answered as it did. It is **never pruned**: the session logs' limit of 200 files or 30 days does not apply to it, so delete old files yourself. Only the understand stage writes to it, and a run that has no entry makes no file. Prompts and results can hold the code under review, so treat the folder like the repository.
 
 ## Verifying findings
 

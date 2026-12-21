@@ -14,6 +14,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -449,7 +450,7 @@ class Recording(Temp):
 
     def test_the_debug_file_holds_the_prompt_the_reply_and_every_tool_call_whole(self):
         _, _, rec = self.recorded()
-        path = db.debug_dir(self.db_path) / db.debug_file_name(rec.session_id, rec.run_id)
+        path = db.debug_dir(self.db_path) / rec.debug_file()
         self.assertTrue(path.is_file())
         text = path.read_text(encoding="utf-8")
         self.assertIn(und._COMMON, text)
@@ -458,9 +459,20 @@ class Recording(Temp):
         self.assertIn("Changed code of this group", text)
         self.assertIn("done", text)
 
+    def test_the_debug_file_is_named_by_day_run_and_review_type(self):
+        started = time.mktime((2026, 12, 21, 18, 5, 46, 0, 0, -1))
+        self.assertEqual(db.debug_file_name(started, "abc123", "understand"), "20261221-abc123-understand.log")
+        _, _, rec = self.recorded()
+        self.assertEqual(rec.debug_file(), db.debug_file_name(rec._started, rec.run_id, "understand"))
+
+    def test_a_review_type_that_is_not_a_plain_word_cannot_change_the_folder(self):
+        name = db.debug_file_name(0.0, "abc123", "../x/y")
+        self.assertNotIn("/", name)
+        self.assertTrue(name.endswith("-abc123-___x_y.log"))
+
     def test_the_debug_file_is_not_pruned_with_the_session_logs(self):
         _, _, rec = self.recorded()
-        path = db.debug_dir(self.db_path) / db.debug_file_name(rec.session_id, rec.run_id)
+        path = db.debug_dir(self.db_path) / rec.debug_file()
         self.assertNotEqual(db.debug_dir(self.db_path), db.log_dir(self.db_path))
         db.prune_logs(db.log_dir(self.db_path), keep=0, max_age_days=0)
         db.prune_logs(db.debug_dir(self.db_path).parent, keep=0, max_age_days=0)
@@ -470,7 +482,7 @@ class Recording(Temp):
         rec = db.RunRecorder(source="test", review_type="reasoning")
         with rec:
             pass
-        self.assertFalse((db.debug_dir(self.db_path) / db.debug_file_name(rec.session_id, rec.run_id)).exists())
+        self.assertFalse((db.debug_dir(self.db_path) / rec.debug_file()).exists())
 
     def test_the_null_recorder_accepts_everything_the_stage_sends(self):
         repo = self.repo()
