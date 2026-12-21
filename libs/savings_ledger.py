@@ -2255,7 +2255,7 @@ def _format_rate_card(rows: list) -> list:
             lines.append(_line(f"  over {model_pricing.LONG_CONTEXT_TOKENS // 1000}K input",
                                model_pricing.LONG_RATES[model]))
     if any(r is not None for r in comparison["ratios"].values()):
-        lines.append("  Same tokens at different rates, 1.00× being the models that ran; not a prediction.")
+        lines.append("  Same tokens at different rates; 1.00× is this session's actual model mix. Not a prediction.")
     else:
         lines.append("  No comparison: " + ("none of the models that ran is in the rate card." if rows
                                              else "there is no per-model split to compare."))

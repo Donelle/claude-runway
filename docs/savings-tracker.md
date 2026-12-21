@@ -80,7 +80,7 @@ GitHub Copilot rates as of 2026-12-21 · USD per 1M tokens
   claude-opus-5-5              4.00     0.20     5.00    20.00   1.08×
   claude-sonnet-5-5            2.00     0.10     2.50    10.00   0.54×
   ...
-  Same tokens at different rates, 1.00× being the models that ran; not a prediction.
+  Same tokens at different rates; 1.00× is this session's actual model mix. Not a prediction.
 ```
 
 The rates are a dated copy of [GitHub Copilot's published prices](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing), kept in `libs/model_pricing.py`; to update them, edit that file and its date. They are a reference, not what a Claude Code user is billed, so **no session or daily cost is ever shown**. The last column weighs every token the session processed at each model's rates and divides by the same tokens at the rates of the models that ran. It assumes another model would have used the same number of tokens, which it would not exactly. A model with no published rate (including fast-mode turns) is named as left out of both sides. A model with a long-context tier (Claude Haiku 5.5, over 100K) is priced per request at its tier; the whole prompt, cached tokens included, is what is compared with 100K.

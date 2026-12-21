@@ -3665,6 +3665,14 @@ class ModelUsageViews(SavingsLedgerTestCase):
             self.assertIn("left out of the comparison: claude-opus-9", text)
             self.assertNotIn("$", text)
 
+    def test_in_a_mixed_session_the_baseline_is_the_mix_not_a_model(self):
+        rows = _usage(("claude-opus-5-5", 0, 100, 0), ("claude-sonnet-5-5", 0, 100, 0))["by_model"]
+        lines = L._format_rate_card(rows)
+        ran = [line for line in lines if line.startswith(("  claude-opus-5-5 ", "  claude-sonnet-5-5 "))]
+        self.assertEqual(len(ran), 2)
+        self.assertFalse(any(line.endswith("1.00×") for line in ran), ran)
+        self.assertIn("1.00× is this session's actual model mix.", lines[-1])
+
     def test_a_rate_card_with_only_unlisted_models_says_why_there_is_no_ratio(self):
         text = "\n".join(L._format_rate_card(_usage(("claude-opus-9", 1, 1, 1))["by_model"]))
         self.assertIn("No comparison: none of the models that ran is in the rate card.", text)
@@ -3676,7 +3684,7 @@ class ModelUsageViews(SavingsLedgerTestCase):
         self.assertIn("No per-model split recorded", text)
         self.assertNotIn("for this session", text)
         self.assertIn("No comparison: there is no per-model split to compare.", text)
-        self.assertNotIn("being the models that ran", text)
+        self.assertNotIn("1.00×", text)
         self.assertNotIn("model_usage", json.loads(L.format_json(agg, summary, [], recent, [])))
 
     def test_json_and_csv_carry_the_split(self):
