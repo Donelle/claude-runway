@@ -104,10 +104,12 @@ def _related(data: object, where: str, executor: ToolExecutor, problems: list, r
 
     The entry is always checked, but at most `room` characters of it are written (and a little over, so that a cut is known to be
     needed): a context file can list a large file many times, and what is past the limit would only be thrown away. `reads` holds, for
-    every path met so far, only its line count (or why it cannot be read), so a file listed again and again, also between other
-    files, is read and split once for the check; the lines themselves are kept for the last file only (a list per large file would
-    undo the bound on memory), and read again only for an entry that still has room to be written. The executor is told not to keep
-    the text either (`keep=False`): it would otherwise hold the text of every distinct file listed until it is dropped."""
+    every path met so far, only its line count (or why it cannot be read): the check of an entry, a path listed before or not, never
+    reads a file again. The lines themselves are kept for the last file only (a list per large file would undo the bound on memory),
+    so an entry that still has room to be written, and whose file is not the last one read, reads its file again. Every such entry
+    writes at least its label out of the `room`, so the room is used up after a few dozen entries, and the reads in all are bounded by
+    that and not by the number of entries or the size of the files. The executor is told not to keep the text either (`keep=False`):
+    it would otherwise hold the text of every distinct file listed until it is dropped."""
     if not isinstance(data, dict):
         problems.append(f"{where}: must be an object (got {type_name(data)})")
         return ""
