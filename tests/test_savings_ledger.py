@@ -3746,7 +3746,9 @@ class ModelUsageViews(SavingsLedgerTestCase):
         ran = [line for line in lines if line.startswith(("  claude-opus-5-5 ", "  claude-sonnet-5-5 "))]
         self.assertEqual(len(ran), 2)
         self.assertFalse(any(line.endswith("1.00×") for line in ran), ran)
-        self.assertIn("1.00× is this session's actual model mix.", lines[-1])
+        text = "\n".join(lines)
+        self.assertIn("1.00× is this session's actual model mix.", text)
+        self.assertIn("about 30% more tokens for the same text", text)
 
     def test_a_rate_card_with_only_unlisted_models_says_why_there_is_no_ratio(self):
         text = "\n".join(L._format_rate_card(_usage(("claude-opus-9", 1, 1, 1))["by_model"], _CARD))

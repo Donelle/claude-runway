@@ -2289,6 +2289,10 @@ def _format_rate_card(rows: list, card: Optional[model_pricing.RateCard]) -> lis
             lines.append(_line(f"  over {model_pricing.LONG_CONTEXT_TOKENS // 1000}K input", card.long_rates[model]))
     if any(r is not None for r in comparison["ratios"].values()):
         lines.append("  Same tokens at different rates; 1.00× is this session's actual model mix. Not a prediction.")
+        # The pricing page's own tokenizer note. The counts are reused as they
+        # are, so the reader has to know which comparisons that skews.
+        lines.append("  Claude 4.7 and later count about 30% more tokens for the same text than earlier models,")
+        lines.append("  so a ratio between the two is off by about that much.")
     else:
         lines.append("  No comparison: " + ("none of the models that ran is in the rate card." if rows
                                              else "there is no per-model split to compare."))
