@@ -165,7 +165,7 @@ class SessionUnit(unittest.TestCase):
         for name in ("read_file", "grep"):
             self.assertEqual(by_name[name]["properties"]["version"]["enum"], list(reviewer_tools_lib.VERSIONS))
             self.assertNotIn("version", by_name[name]["required"])
-        self.assertEqual([t["function"]["name"] for t in native.tool_definitions(TOOLS)], list(reviewer_tools_lib.TOOL_NAMES))
+        self.assertEqual([t["function"]["name"] for t in native.tool_definitions(reviewer_tools_lib.TOOL_NAMES)], list(reviewer_tools_lib.TOOL_NAMES))
 
     def test_a_call_is_run_and_its_result_goes_back_under_its_id(self):
         executor = StubExecutor({"grep": ToolResult("b.py:9:run(x)")})

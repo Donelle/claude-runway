@@ -17,7 +17,8 @@ The contract, which every caller relies on:
     whether it was cut (`truncated`) and whether it failed (`error`). **It never raises.** An unknown tool, bad arguments,
     a path outside the repo, a path git does not track, a file that is not at the head, a bad regex, a git timeout: each
     comes back as `ToolResult(error=True)` text a model or a log can read.
-  * **Read-only, always.** Only `git show`, `git grep`, `git ls-tree` and `git ls-files` run. Nothing is written.
+  * **Read-only, always.** Only `git show`, `git grep`, `git ls-tree`, `git ls-files`, `git diff`, `git blame`, `git log` and
+    `git rev-parse` run. Nothing is written.
   * **Two pinned commits.** Every tool reads the files as they are at `head`, never the working tree, so a run that takes
     minutes sees the same code even when a branch moves or a file is edited, and an untracked file (a `.env`, a scratch
     file) cannot be reached at all. With `base` (the merge base the change was cut from), a tool call with
@@ -30,7 +31,17 @@ The contract, which every caller relies on:
     line that was clipped says how much; a failure is an error result, never an empty answer.
 
 The tools: `read_file(path, start_line, end_line, version)` and `grep(pattern, path_glob, version)` (a Perl-compatible regular expression,
-matched by `git grep -P`, so the same for every language).
+matched by `git grep -P`, so the same for every language), and four that do the mechanical part of understanding a change, for
+models too small to plan several lookups themselves:
+
+  * `list_changes()`: every changed file, and with it the mentions of each deleted or renamed one. That second part is the
+    "automatic lookup": it happens inside the model's own `list_changes` call, never before a model has made one.
+  * `compare(path, start_line, end_line)`: the old and the new version of a file or range, labelled BEFORE and AFTER.
+  * `find_mentions(text)`: every line holding exactly that text, before and after, with true totals.
+  * `history(path, start_line, end_line)`: the commits that last touched those lines, as of the base commit. It asks git to
+    start at the base, so a commit that is not an ancestor of it (the change's own, above all) can never appear.
+
+These four compare two versions, so in a run with no `base` each is an error that says so.
 
 **Which regex syntax `grep` takes, and why it is Perl's.** `git grep -E` uses the platform's POSIX regex library: glibc
 accepts `\\b`, `\\w` and `\\s`, while macOS's reads them as plain letters, so the same pattern found a definition on Linux and
@@ -51,13 +62,15 @@ runs git.
 Standard library only, apart from `ReviewError` from the reasoning stage.
 """
 
+import os
 import posixpath
 import re
 import subprocess
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Container, Optional, Sequence
 
 from reasoning_reviewer_lib import ReviewError
 
@@ -76,9 +89,32 @@ MAX_GLOB_CHARS = 200
 # `grep` reads at most this much git output; it shows far less (GREP_MAX_LINES lines).
 MAX_GREP_OUTPUT_BYTES = 400_000
 
-TOOL_NAMES = ("read_file", "grep")
+# `find_mentions` shows at most this many lines of each version; its totals always count every one.
+MENTION_MAX_LINES = 50
+# A longer line holding the text is shown as this many characters around it.
+MENTION_LINE_CHARS = 160
+# The per-file counts `find_mentions` works its totals out from: small (one short line a file), so the limit is only a backstop.
+MAX_COUNT_OUTPUT_BYTES = 5_000_000
+# What `list_changes` may spend on the mentions of deleted and renamed files: characters of its result, names looked up, and
+# seconds after which no further lookup is started. A change set can delete hundreds of files.
+AUTO_MENTION_CHARS = MAX_TOOL_RESULT_CHARS // 2
+AUTO_MENTION_NAMES = 60
+AUTO_MENTION_SECONDS = 10
+# `history` shows at most this many commits, each message cut to MAX_MESSAGE_CHARS.
+HISTORY_MAX_COMMITS = 20
+MAX_MESSAGE_CHARS = 1000
+# At most this many files that git treats as binary are searched again for their lines (their paths go on the command line).
+_MARKED_FILES = 100
+# Kept free in a result for the lines that say what was cut.
+_NOTE_ROOM = 300
+# The same for one name's lines, which may be one of several in a result.
+_MENTION_NOTE_ROOM = 120
+# The least `list_changes` gives the lines of one name.
+_MIN_MENTION_ROOM = 700
 
-# The `version` argument of both tools: the code as the change left it (the head, the default) or as it was before it
+TOOL_NAMES = ("read_file", "grep", "list_changes", "compare", "find_mentions", "history")
+
+# The `version` argument of `read_file` and `grep`: the code as the change left it (the head, the default) or as it was before it
 # (the merge base of the change's range).
 VERSIONS = ("before", "after")
 
@@ -112,6 +148,56 @@ class ToolResult:
     error: bool = False
 
 
+def _one_line(path: str) -> str:
+    """`path` as shown to a model: as it is, or quoted with its line break written out, so one file never looks like two lines."""
+    return repr(path) if "\n" in path or "\r" in path else path
+
+
+@dataclass(frozen=True)
+class ChangedFile:
+    """One file of the change set. `old_path` is empty for an added file and `new_path` for a deleted one; the line counts are
+    None for a file git treats as binary."""
+
+    status: str  # added, deleted, renamed or edited
+    old_path: str
+    new_path: str
+    added: Optional[int] = None
+    removed: Optional[int] = None
+
+    @property
+    def label(self) -> str:
+        return f"{_one_line(self.old_path)} -> {_one_line(self.new_path)}" if self.status == "renamed" else _one_line(self.new_path or self.old_path)
+
+
+@dataclass(frozen=True)
+class _Hunk:
+    """One changed block: `old_count` lines from `old_start` became `new_count` lines from `new_start`. For an empty side the
+    start is the line the block sits in front of."""
+
+    old_start: int
+    old_count: int
+    new_start: int
+    new_count: int
+
+
+@dataclass(frozen=True)
+class _Mentions:
+    """How many lines hold `text`: path -> count in each version. `over` says git had more files than were read."""
+
+    text: str
+    before: dict
+    after: dict
+    over: bool = False
+
+    @property
+    def totals(self) -> str:
+        least = "at least " if self.over else ""
+        return (
+            f"{least}{sum(self.before.values())} line(s) in {len(self.before)} file(s) before the change, "
+            f"{least}{sum(self.after.values())} line(s) in {len(self.after)} file(s) after it"
+        )
+
+
 class LookupFailed(Exception):
     """A lookup at the head could not give an answer: git is missing, it ran out of time, or it returned an error. Not the
     same as 'no match' (which is an answer). `ToolExecutor.run` turns it into an error result."""
@@ -134,7 +220,7 @@ def has_line_cut(text: str) -> bool:
     return bool(_LINE_CUT.search(text))
 
 
-def _numbered(lines: list, first: int, marked: Optional[range] = None) -> str:
+def _numbered(lines: list, first: int, marked: "Optional[Container[int]]" = None) -> str:
     """`lines` as `<number> <mark> <code>`, numbered from `first`: the format a reviewer already reads in a diff chunk and
     a verifier in its code window. `>` marks the lines in `marked`. A line longer than MAX_LINE_CHARS is clipped
     visibly (`clip_line`)."""
@@ -153,6 +239,11 @@ def _cut(text: str, limit: int) -> "tuple[str, bool]":
     cut = text[:limit]
     newline = cut.rfind("\n")
     return (cut[:newline] if newline > 0 else cut), True
+
+
+def _git_env() -> dict:
+    """The environment git runs in: this process's, without the variable that overrides the `-U0` of a diff."""
+    return {name: value for name, value in os.environ.items() if name != "GIT_DIFF_OPTS"}
 
 
 def _usable_ref(name: str, ref: str) -> None:
@@ -182,7 +273,14 @@ class ToolExecutor:
         self._tools: dict = {
             "read_file": self._tool_read_file,
             "grep": self._tool_grep,
+            "list_changes": self._tool_list_changes,
+            "compare": self._tool_compare,
+            "find_mentions": self._tool_find_mentions,
+            "history": self._tool_history,
         }
+        # The change set and the whole `list_changes` answer, once known: a model may ask again for every chunk of a diff.
+        self._changes: Optional[tuple] = None
+        self._listed: Optional[ToolResult] = None
 
     # -- the one entry point --------------------------------------------------------------------------------------
 
@@ -197,6 +295,8 @@ class ToolExecutor:
             if not isinstance(args, dict):
                 return _error(f"the arguments of {name} must be an object of named values (got {type(args).__name__})")
             return tool(args)
+        except LookupFailed as exc:
+            return _error(f"{name}: {exc}")
         except Exception as exc:  # the contract: a model or a loop gets text, never a traceback
             return _error(f"{name if isinstance(name, str) else 'the tool'} failed: {type(exc).__name__}: {exc}")
 
@@ -208,7 +308,7 @@ class ToolExecutor:
             return subprocess.run(
                 # quotePath off: otherwise git prints a non-ASCII path as `"\303\274.py"` and a lookup would miss the file.
                 ["git", "-c", "core.quotePath=false", "-C", str(self.root), *args],
-                capture_output=True, timeout=GIT_TIMEOUT_SECONDS, check=False,
+                capture_output=True, timeout=GIT_TIMEOUT_SECONDS, check=False, env=_git_env(),
             )
         except (OSError, subprocess.SubprocessError):
             return None
@@ -219,7 +319,8 @@ class ToolExecutor:
         repo would otherwise be read into memory before any cap applied. None when git is missing or ran out of time."""
         try:
             proc = subprocess.Popen(
-                ["git", "-c", "core.quotePath=false", "-C", str(self.root), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+                ["git", "-c", "core.quotePath=false", "-C", str(self.root), *args],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_git_env(),
             )
         except OSError:
             return None
@@ -293,11 +394,29 @@ class ToolExecutor:
         if any(p.startswith(clean + "/") for p in tracked):
             return "", f"{clean!r} is a directory, not a file"
         if commit != self.head:
-            return "", f"{clean!r} is not a file of the version before the change ({commit[:12]}): it was added by the change, or never existed"
+            why = f"{clean!r} is not a file of the version before the change ({commit[:12]}): it was added by the change, or never existed"
+            return "", why + ("; it exists after: use version 'after'" if self._exists(clean, self.head) else "")
+        if self.base is not None and self._exists(clean, self.base):
+            return "", f"no such file after the change: {clean!r}{self._renamed_to(clean)}; it exists before: use version 'before'"
         listed = self._git(["--literal-pathspecs", "ls-files", "--error-unmatch", "--", clean])
         if listed is not None and listed.returncode == 0:
             return "", f"{clean!r} is tracked but is not in the commit under review ({self.head[:12]}): it was added or removed since"
         return "", f"{clean!r} is not a tracked file of this repository"
+
+    def _exists(self, clean: str, commit: str) -> bool:
+        """Whether `clean` is a file of `commit`, for wording an error: a list that cannot be read is just 'not known to'."""
+        try:
+            return clean in self.tracked_paths(commit)
+        except LookupFailed:
+            return False
+
+    def _renamed_to(self, clean: str) -> str:
+        """` (renamed to ...)` for the old path of a rename, else nothing. Only words an error, so it never fails one."""
+        try:
+            new = next((c.new_path for c in self.changes() if c.status == "renamed" and c.old_path == clean), "")
+        except LookupFailed:
+            return ""
+        return f" (renamed to {new!r})" if new else ""
 
     def _read(self, path: object, commit: Optional[str] = None) -> "tuple[Optional[str], Optional[str]]":
         """`(text, None)` or `(None, why not)`, from `commit` (the head by default). A file that cannot be read is not retried within a run."""
@@ -433,6 +552,523 @@ class ToolExecutor:
             text += f"\n[cut: {counted} matching line(s), showing the first {text.count(chr(10)) + 1}]"
         return ToolResult(stamp + text, truncated=truncated)
 
+    # -- the change set --------------------------------------------------------------------------------------------------
+
+    def _need_base(self) -> str:
+        if self.base is None:
+            raise LookupFailed("there is no version before the change in this run, so there is nothing to compare; use read_file and grep")
+        return self.base
+
+    def _answer(self, args: list, what: str, max_bytes: Optional[int] = None) -> _Limited:
+        """The output of a git command that must succeed; raises LookupFailed naming `what` could not be read."""
+        done = self._git_limited(args, max_bytes or MAX_FILE_BYTES)
+        if done is None:
+            raise LookupFailed(f"{what} could not be read: git timed out or is not available")
+        if done.returncode != 0:
+            reason = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
+            raise LookupFailed(f"{what} could not be read: {reason[0][:200] if reason else 'git returned an error'}")
+        return done
+
+    def changes(self) -> tuple:
+        """Every `ChangedFile` between the base and the head, in git's order. Like `tracked_paths`, only an answer is cached."""
+        if self._changes is None:
+            base = self._need_base()
+            # -M said outright: whether a rename is seen must not depend on the user's git configuration.
+            diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-M", "-z"]
+            named = self._answer([*diff, "--name-status", base, self.head, "--"], "the list of changes", MAX_COUNT_OUTPUT_BYTES)
+            counted = self._answer([*diff, "--numstat", base, self.head, "--"], "the line counts of the change", MAX_COUNT_OUTPUT_BYTES)
+            if named.over or counted.over:
+                raise LookupFailed("the change set has too many files to list")
+            counts = _parse_numstat(counted.stdout.decode("utf-8", errors="replace"))
+            self._changes = _parse_name_status(named.stdout.decode("utf-8", errors="replace"), counts)
+        return self._changes
+
+    def _locate(self, path: object) -> "tuple[str, str, Optional[str]]":
+        """`(old path, new path, why not)` for a path of either version: a renamed file is found by its old and its new
+        name, a deleted one has no new path and an added one no old path."""
+        base = self._need_base()
+        # Both lists first: one that cannot be read must fail the call, not make the file look added or deleted.
+        self.tracked_paths(self.head)
+        self.tracked_paths(base)
+        clean, problem = self._check_path(path)
+        if problem is None:
+            change = next((c for c in self.changes() if c.new_path == clean), None)
+            return (change.old_path if change else clean), clean, None
+        old, no_old = self._check_path(path, base)
+        if no_old is not None:
+            return "", "", problem
+        change = next((c for c in self.changes() if c.old_path == old), None)
+        return old, (change.new_path if change else ""), None
+
+    def _lines(self, path: str, commit: Optional[str]) -> list:
+        """The lines of a file `_locate` found; raises LookupFailed when it is not readable text."""
+        text, problem = self._read(path, commit)
+        if text is None:
+            raise LookupFailed(problem or "the file cannot be read")
+        return _split_lines(text)
+
+    def _ends_line(self, path: str, commit: Optional[str]) -> bool:
+        """Whether a file `_lines` read ends with a newline."""
+        return (self._read(path, commit)[0] or "").endswith("\n")
+
+    def file_lines(self, path: object, version: object) -> "tuple[Optional[list], Optional[str]]":
+        """`(lines, None)` of a file in `version`, or `(None, why not)`: for checking a citation, where a cut would be wrong."""
+        commit, _stamp, problem = self._version("the citation", {"version": version})
+        if problem:
+            return None, problem
+        text, problem = self._read(path, commit)
+        return (None, problem) if text is None else (_split_lines(text), None)
+
+    def _hunks(self, old: str, new: str) -> list:
+        """The changed blocks between the two versions of one file."""
+        done = self._answer(
+            # No context and no joining of near blocks, whatever the user configured: each header is then exactly one block.
+            # --text: for a text file marked `-diff` or `binary` in .gitattributes (a lock file) git shows no blocks at all.
+            ["diff", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "--inter-hunk-context=0", f"{self.base}:{old}", f"{self.head}:{new}"],
+            "the changed lines", 2 * MAX_FILE_BYTES + 1_000_000,
+        )
+        if done.over:
+            raise LookupFailed("the change to this file is too large to compare; use read_file with version 'before' and 'after'")
+        return _parse_hunks(done.stdout.decode("utf-8", errors="replace"))
+
+    def _tool_list_changes(self, args: dict) -> ToolResult:
+        problem = _unexpected(args, "list_changes", set())
+        if problem:
+            return _error(problem)
+        if self._listed is not None:
+            return self._listed
+        changes = self.changes()
+        head = f"[before: {self._need_base()[:12]}, after: {self.head[:12]}]\n"
+        if not changes:
+            return ToolResult(head + "no files changed")
+        kinds = [(kind, sum(c.status == kind for c in changes)) for kind in ("added", "deleted", "renamed", "edited")]
+        head += f"{len(changes)} file(s) changed: " + ", ".join(f"{n} {kind}" for kind, n in kinds if n) + "\n"
+        mentions, cut_mentions, complete = self._mentions_of_gone(changes)
+        lines = [clip_line(f"{c.status:<8} {c.label}  {_line_counts(c)}") for c in changes]
+        text, cut = _cut("\n".join(lines), MAX_TOOL_RESULT_CHARS - len(head) - len(mentions) - _NOTE_ROOM)
+        if cut:
+            shown = text.count("\n") + 1
+            text += f"\n[cut: showing {shown} of {len(changes)} changed files]"
+        result = ToolResult(head + text + mentions, truncated=cut or cut_mentions or has_line_cut(text))
+        if complete:
+            self._listed = result
+        return result
+
+    def _mentions_of_gone(self, changes: tuple) -> "tuple[str, bool, bool]":
+        """`(text, whether anything was left out, whether every lookup worked)`: who mentions the files the change deleted or
+        renamed, in at most AUTO_MENTION_CHARS. Totals for every name first, then lines, so a common name cannot hide the rest."""
+        names: dict = {}
+        for change in changes:
+            if change.status in ("deleted", "renamed"):
+                name = posixpath.basename(change.old_path)
+                # A file moved under the same name: its name is still right everywhere, only its old path is not.
+                if name == posixpath.basename(change.new_path):
+                    name = change.old_path
+                names.setdefault(name, []).append(change)
+        if not names:
+            return "", False, True
+        out = "\n\nMentions of the deleted and renamed files (lines holding the exact name):"
+        room = AUTO_MENTION_CHARS - len(out) - _NOTE_ROOM
+        found: list = []
+        silent: list = []
+        asked, complete = 0, True
+        started = time.monotonic()
+
+        def late() -> bool:
+            return time.monotonic() - started > AUTO_MENTION_SECONDS
+
+        for name, files in names.items():
+            if asked == AUTO_MENTION_NAMES or late():
+                break
+            what = files[0].status + (f", {len(files)} files" if len(files) > 1 else "")
+            mentions = None
+            try:
+                if "\n" in name:  # git would look for each part by itself, and no one line can hold the whole
+                    line = clip_line(f"\n{name!r} ({what}): not looked up: the name holds a line break")
+                else:
+                    mentions = self._count_mentions(name)
+                    line = clip_line(f"\n{name!r} ({what}): {mentions.totals}")
+            except LookupFailed as exc:
+                complete = False
+                line = clip_line(f"\n{name!r} ({what}): not looked up: {exc}")
+            nobody = mentions is not None and not mentions.before and not mentions.after
+            # Names nobody mentions share one line: a change that deletes many files must not spend its room on zeros.
+            cost = len(repr(name)) + 2 if nobody else len(line)
+            if cost > room:
+                break
+            asked, room = asked + 1, room - cost
+            if nobody:
+                silent.append(repr(name))
+                continue
+            out += line
+            if mentions is not None:
+                found.append(mentions)
+        if silent:
+            out += "\nNo line holds these names, before or after the change: " + ", ".join(silent)
+        left_out = len(names) - asked
+        if left_out:
+            out += f"\n[{left_out} more name(s) of deleted or renamed files not looked up: call find_mentions for each that matters]"
+        cut = bool(left_out)
+        # Names something still mentions first, each with room enough for some lines: a few names shown well say more than all
+        # of them shown without a line, and every name's total is above.
+        found.sort(key=lambda m: not m.after)
+        for index, mentions in enumerate(found):
+            share = max(room // (len(found) - index), _MIN_MENTION_ROOM) - 2
+            if share > room or late():
+                cut = True
+                break
+            try:
+                detail, shortened = self._mention_lines(mentions, share)
+            except LookupFailed:
+                detail, shortened, complete = "", True, False
+            cut = cut or shortened
+            if detail:
+                out, room = f"{out}\n\n{detail}", room - len(detail) - 2
+        if cut:
+            out += "\n[not every line is shown: call find_mentions with a name to see more]"
+        return out, cut, complete
+
+    def _tool_compare(self, args: dict) -> ToolResult:
+        problem = _unexpected(args, "compare", {"path", "start_line", "end_line"})
+        if problem or "path" not in args:
+            return _error(problem or "compare needs a 'path'")
+        start, end, problem = _line_range(args)
+        if problem:
+            return _error(problem)
+        old, new, problem = self._locate(args["path"])
+        if problem:
+            return _error(problem)
+        before = self._lines(old, self.base) if old else []
+        after = self._lines(new, self.head) if new else []
+        # The range is in the lines of the version the model can see: after, unless the change deleted the file.
+        ranged = after if new else before
+        if start > max(len(ranged), 1):
+            return _error(f"start_line {start} is past the end of the file, which has {len(ranged)} line(s) {'after' if new else 'before'} the change")
+        last = min(end or len(ranged), len(ranged))
+        hunks = self._hunks(old, new) if old and new else []
+        if old and new and before != after and not hunks:
+            raise LookupFailed(f"git showed no changed lines for {new!r}, but its text differs; use read_file with version 'before' and 'after'")
+        # The same lines with a block can still differ in bytes that are not UTF-8: only the end of the file is explained here.
+        ending = bool(hunks) and before == after and self._ends_line(old, self.base) != self._ends_line(new, self.head)
+        if old and new and (ending or not hunks):
+            same = "the same lines before and after the change; only the newline at the end of the file changed" if ending else "the same text before and after the change"
+            note = f"{_one_line(new)} has {same}" + (f" (it was renamed from {_one_line(old)})" if old != new else "")
+            shown, cut = _side(after, start, last, (), MAX_TOOL_RESULT_CHARS - len(note) - _NOTE_ROOM)
+            return ToolResult(f"[{note}]\n{shown}", truncated=cut)
+        old_first, old_last = (start, last) if not new else _before_range(hunks, start, last)
+        old_marks = {n for h in hunks for n in range(h.old_start, h.old_start + h.old_count)}
+        new_marks = {n for h in hunks for n in range(h.new_start, h.new_start + h.new_count)}
+        old_head = f"BEFORE the change ({(self.base or '')[:12]})" + (f", {_one_line(old)}:" if old else ": the file did not exist; the change added it")
+        new_head = f"AFTER the change ({self.head[:12]})" + (f", {_one_line(new)}:" if new else ": the file does not exist; the change deleted it")
+        room = MAX_TOOL_RESULT_CHARS - len(old_head) - len(new_head) - _NOTE_ROOM
+        wanted = len(_numbered(before[old_first - 1 : old_last], old_first)) if old else 0
+        # Each side may have half, and what the old side does not need goes to the new one: neither can hide the other.
+        old_text, old_cut = _side(before, old_first, old_last, old_marks, max(room // 2, room - len(_numbered(after[start - 1 : last], start)))) if old else ("", False)
+        new_text, new_cut = _side(after, start, last, new_marks, max(room // 2, room - wanted)) if new else ("", False)
+        mark = "[> marks a line the change removed or added]\n" if hunks else ""
+        parts = [old_head + ("\n" + old_text if old else ""), new_head + ("\n" + new_text if new else "")]
+        return ToolResult(mark + "\n\n".join(parts), truncated=old_cut or new_cut)
+
+    # -- who mentions a text ---------------------------------------------------------------------------------------------
+
+    def _grep_text(self, options: list, text: str, commits: list, max_bytes: int, paths: Sequence[str] = ()) -> _Limited:
+        """`git grep` for the exact `text` (`-F`), in `paths` or everywhere; paths ended by NUL so that any file name can be read back."""
+        command = ["--literal-pathspecs", "grep", *options, "-F", "-z", "--no-color", "--no-column", "-e", text, *commits, "--", *paths]
+        done = self._git_limited(command, max_bytes)
+        if done is None:
+            raise LookupFailed(f"the search for {text[:100]!r} timed out or git is not available")
+        if done.returncode not in (0, 1):  # 1 is git's "no match", which is an answer
+            reason = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
+            raise LookupFailed(f"the search failed: {reason[0][:200] if reason else 'git grep returned an error'}")
+        return done
+
+    def _count_mentions(self, text: str) -> _Mentions:
+        base = self._need_base()
+        # Counted apart from the lines, so the totals are true however few lines are read or shown.
+        # `-a`: a text file marked `-diff` or `binary` in .gitattributes counts too, or a name it holds would look unused.
+        done = self._grep_text(["-c", "-a"], text, [base] if base == self.head else [base, self.head], MAX_COUNT_OUTPUT_BYTES)
+        counts: dict = {base: {}, self.head: {}}
+        # Read record by record, not line by line: a file name may hold a line break, and only the NUL ends it.
+        record = re.compile(rf"({re.escape(base)}|{re.escape(self.head)}):([^\0]+)\0(\d+)(?:\n|\Z)")
+        for found in record.finditer(done.stdout.decode("utf-8", errors="replace")):
+            counts[found[1]][found[2]] = int(found[3])
+        return _Mentions(text, counts[base], counts[self.head], done.over)
+
+    def _mention_lines(self, mentions: _Mentions, limit: int) -> "tuple[str, bool]":
+        """`(text, whether anything was left out)` in about `limit` characters: the totals, the count of each file, then the
+        lines that fit. Files outside the change set come first: they are the ones the change may have forgotten."""
+        base = self._need_base()
+        touched = {p: c.status for c in self.changes() for p in (c.old_path, c.new_path) if p}
+        out = clip_line(f"{mentions.text!r}: {mentions.totals}")
+        paths = sorted({*mentions.before, *mentions.after}, key=lambda p: (p in touched, p))
+        rows = []
+        for path in paths:
+            where = f"in the change set: {touched[path]}" if path in touched else "not in the change set"
+            rows.append(clip_line(f"  {_one_line(path)} ({where}): {mentions.before.get(path, 0)} before, {mentions.after.get(path, 0)} after"))
+        table, cut = _cut_whole("\n".join(rows), max((limit - len(out)) // 2, 0))
+        if table:
+            out += "\nLines in each file:\n" + table
+        if cut:
+            out += f"\n  [cut: {len(rows) - (table.count(chr(10)) + 1 if table else 0)} more file(s)]"
+        room = limit - len(out) - _MENTION_NOTE_ROOM
+        if room < _MENTION_NOTE_ROOM:
+            return out + "\n[cut: no room to show the lines]", True
+        sides = []
+        # What still holds the text now comes first: that is what the change may have broken.
+        for label, commit, counts in (("AFTER", self.head, mentions.after), ("BEFORE", base, mentions.before)):
+            sides.append((label, sum(counts.values()), self._mention_rows(mentions.text, commit, touched, counts) if counts else []))
+        # The first side has three quarters, or more when the second needs less or its own first line does; the second has the rest.
+        first_line = len(sides[0][2][0]) if sides[0][2] else 0
+        share = min(room, max(room * 3 // 4, room - len("\n".join(sides[1][2][:MENTION_MAX_LINES])), first_line))
+        for label, total, rows in sides:
+            shown, _ = _cut_whole("\n".join(rows[:MENTION_MAX_LINES]), share)
+            room = share = room - len(shown)
+            count = shown.count("\n") + 1 if shown else 0
+            if total:
+                out += f"\n{label}:" + (f"\n{shown}" if shown else "")
+            else:
+                out += f"\n{label}: no line holds it"
+            if count < total:
+                out += f"\n[cut: showing {count} of {total} line(s) {label.lower()}]"
+                cut = True
+        return out, cut or has_line_cut(out)
+
+    def _mention_rows(self, text: str, commit: str, touched: dict, counts: dict) -> list:
+        """The lines of `commit` holding `text` as `path:line:text`, those outside the change set first. `counts` are the files
+        known to hold it."""
+        found = self._found_rows(self._grep_text(["-n", "-I"], text, [commit], MAX_GREP_OUTPUT_BYTES), commit)
+        # What git treats as binary is read apart, so the long lines of a real binary cannot use up the output limit of the rest.
+        seen = {path for path, _number, _line in found}
+        marked = [path for path in sorted(counts) if path not in seen][:_MARKED_FILES]
+        if marked:
+            found += self._found_rows(self._grep_text(["-n", "-a"], text, [commit], MAX_GREP_OUTPUT_BYTES, marked), commit)
+        rows = []
+        for path, number, line in found:
+            shown = "[a line of a binary file, not shown]" if "\0" in line else _around(line, text)
+            rows.append((path in touched, f"{_one_line(path)}:{number}:{shown}"))
+        return [row for _touched, row in sorted(rows, key=lambda r: r[0])]
+
+    @staticmethod
+    def _found_rows(done: _Limited, commit: str) -> list:
+        """`(path, line number, line)` of each line `git grep -n -z` found in `commit`."""
+        # The path ends at the first NUL (it may hold a line break), the number at a NUL or, depending on git's version, a colon,
+        # and the line, which in a binary file may hold a NUL, at the line break.
+        record = re.compile(rf"{re.escape(commit)}:([^\0]+)\0(\d+)[\0:]([^\n]*)(?:\n|\Z)")
+        return [(m[1], m[2], m[3]) for m in record.finditer(done.stdout.decode("utf-8", errors="replace"))]
+
+    def _tool_find_mentions(self, args: dict) -> ToolResult:
+        problem = _unexpected(args, "find_mentions", {"text"})
+        if problem:
+            return _error(problem)
+        text = args.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return _error("find_mentions needs a non-empty 'text': the exact name to look for")
+        if len(text) > MAX_GREP_PATTERN_CHARS or "\0" in text or "\n" in text:
+            return _error(f"the text must be one line of at most {MAX_GREP_PATTERN_CHARS} characters")
+        mentions = self._count_mentions(text)
+        if not mentions.before and not mentions.after:
+            return ToolResult(f"no line holds {text!r}, before or after the change (the text is matched exactly, capitals included)")
+        shown, cut = self._mention_lines(mentions, MAX_TOOL_RESULT_CHARS)
+        return ToolResult(shown, truncated=cut)
+
+    # -- who last touched some lines -------------------------------------------------------------------------------------
+
+    def _tool_history(self, args: dict) -> ToolResult:
+        problem = _unexpected(args, "history", {"path", "start_line", "end_line"})
+        if problem or "path" not in args:
+            return _error(problem or "history needs a 'path'")
+        start, end, problem = _line_range(args)
+        if problem:
+            return _error(problem)
+        old, new, problem = self._locate(args["path"])
+        if problem:
+            return _error(problem)
+        if not old:
+            return _error(f"{new!r} was added by the change, so it has no history before it: use read_file to read it")
+        base = self._need_base()
+        count = len(self._lines(old, base))
+        if not count:
+            return ToolResult(f"{_one_line(old)} is empty before the change, so no commit touched a line of it")
+        if start > count:
+            return _error(f"start_line {start} is past the end of {old!r}, which has {count} line(s) before the change (history takes line numbers of the version before)")
+        last = min(end or count, count)
+        blame = self._answer(
+            # A configured ignore list would blame another commit, and one that is missing would fail the command; an empty
+            # `-c blame.ignoreRevsFile=` does not clear it. A configured text filter would change the line numbers.
+            ["blame", "--no-ignore-revs-file", "--no-textconv", "--porcelain", "-L", f"{start},{last}", base, "--", old],
+            "the history of these lines (a smaller range may work)", 2 * MAX_FILE_BYTES,
+        )
+        touched: dict = {}
+        when: dict = {}  # commit -> its time, which git gives once, under the commit's first line
+        current = ""
+        for row in blame.stdout.decode("utf-8", errors="replace").split("\n"):
+            found = _BLAME_ROW.match(row)
+            if found:
+                current = found[1]
+                touched.setdefault(current, []).append(int(found[2]))
+            elif row.startswith("committer-time "):
+                when[current] = int(row.split(" ")[1])
+        # Only the commits that will be shown are asked for: a long history would not fit on a command line.
+        newest = sorted(touched, key=lambda c: when.get(c, 0), reverse=True)[:HISTORY_MAX_COMMITS]
+        fields = self._answer(
+            ["log", "--no-walk", "--no-show-signature", "--no-color", "-z", "--date=short", "--format=%H%x00%ad%x00%B", *newest, "--"],
+            "the commit messages",
+        ).stdout.decode("utf-8", errors="replace").split("\0")
+        commits = list(zip(fields[0::3], fields[1::3], fields[2::3], strict=False))  # a last empty field follows the last NUL
+        head = f"[history of {_one_line(old)}, lines {start}-{last} as numbered before the change ({base[:12]}): {len(touched)} commit(s), newest first]"
+        shallow = self._git(["rev-parse", "--is-shallow-repository"])
+        if shallow is not None and shallow.stdout.strip() == b"true":
+            head += "\n[this clone does not hold the full history: the oldest commit shown may stand for earlier ones]"
+        blocks = []
+        clipped = False
+        for commit, date, message in commits:
+            message = message.strip()
+            if len(message) > MAX_MESSAGE_CHARS:
+                message = f"{message[:MAX_MESSAGE_CHARS]} ...[message cut: {len(message) - MAX_MESSAGE_CHARS} more characters]"
+                clipped = True
+            body = "\n".join("    " + line for line in message.split("\n"))
+            blocks.append(f"commit {commit[:12]}, {date}, last touched line(s) {_spans(touched.get(commit, []))}\n{body}")
+        text, cut = _cut("\n".join(blocks), MAX_TOOL_RESULT_CHARS - len(head) - _NOTE_ROOM)
+        if cut or blame.over or len(touched) > len(blocks):
+            text += f"\n[cut: not every commit is shown in full; ask for fewer lines than {start}-{last}]"
+            clipped = True
+        return ToolResult(f"{head}\n{text}", truncated=clipped)
+
+
+# The first line of a `git blame --porcelain` entry: the commit, the line there, the line in the version asked about.
+_BLAME_ROW = re.compile(r"([0-9a-f]{40,64}) \d+ (\d+)")
+_HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)
+_STATUS = {"A": "added", "D": "deleted", "R": "renamed"}
+
+
+def _split_lines(text: str) -> list:
+    lines = text.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _parse_name_status(text: str, counts: dict) -> tuple:
+    """`git diff --name-status -z`: a status, then one path, or two for a rename. Any other status is an edit."""
+    fields = iter(text.split("\0"))
+    out = []
+    for code in fields:
+        if not code:
+            continue
+        status = _STATUS.get(code[0], "edited")
+        old = next(fields, "")
+        new = next(fields, "") if status == "renamed" else old
+        added, removed = counts.get(new, (None, None))
+        out.append(ChangedFile(status, "" if status == "added" else old, "" if status == "deleted" else new, added, removed))
+    return tuple(out)
+
+
+def _parse_numstat(text: str) -> dict:
+    """`git diff --numstat -z` as path -> (added, removed), the new path for a rename; None for each count of a binary file."""
+    fields = iter(text.split("\0"))
+    out = {}
+    for field in fields:
+        parts = field.split("\t", 2)
+        if len(parts) != 3:
+            continue
+        added, removed, path = parts
+        if not path:  # a rename: its two paths follow as fields of their own
+            next(fields, "")
+            path = next(fields, "")
+        out[path] = (int(added), int(removed)) if added.isdigit() and removed.isdigit() else (None, None)
+    return out
+
+
+def _parse_hunks(text: str) -> list:
+    """The blocks of a diff with no context lines. A line of code starts with `+` or `-` there, so none looks like a header."""
+    out = []
+    for old, old_count, new, new_count in _HUNK_HEADER.findall(text):
+        removed, added = int(old_count or 1), int(new_count or 1)
+        # git numbers an empty side by the line BEFORE the block.
+        out.append(_Hunk(int(old) + (removed == 0), removed, int(new) + (added == 0), added))
+    return out
+
+
+def _before_range(hunks: list, start: int, end: int) -> "tuple[int, int]":
+    """The lines before the change that lines `start`-`end` after it came from, lines removed right beside them included.
+    The last is smaller than the first when there were none (all of `start`-`end` was added)."""
+
+    def moved(line: int) -> "tuple[int, int]":
+        shift = 0
+        for h in hunks:
+            if h.new_start <= line < h.new_start + h.new_count:
+                return h.old_start, h.old_start + h.old_count - 1
+            if h.new_start + h.new_count <= line:
+                shift += h.old_count - h.new_count
+        return line + shift, line + shift
+
+    first, last = moved(start)[0], moved(end)[1]
+    for h in hunks:
+        if h.new_count == 0 and start <= h.new_start <= end + 1:
+            first, last = min(first, h.old_start), max(last, h.old_start + h.old_count - 1)
+    return first, last
+
+
+def _side(lines: list, first: int, last: int, marked: Container[int], room: int) -> "tuple[str, bool]":
+    """One side of a comparison, `(text, whether it was cut)`: lines `first`-`last` numbered, in at most about `room` characters."""
+    if not lines:
+        return "(the file is empty)", False
+    if last < first:
+        return "(no such lines: the change added them)", False
+    capped = min(last, first + MAX_READ_LINES - 1)
+    text, cut = _cut(_numbered(lines[first - 1 : capped], first, marked), room)
+    if cut or capped < last:
+        shown = first + text.count("\n")
+        return f"{text}\n[cut: showing lines {first}-{shown} of {first}-{last}; compare a smaller range to see the rest]", True
+    return text, has_line_cut(text)
+
+
+def _cut_whole(text: str, limit: int) -> "tuple[str, bool]":
+    """Like `_cut`, but a first line that does not fit is left out, not shown in part."""
+    if len(text) <= limit:
+        return text, False
+    newline = text.rfind("\n", 0, max(limit, 0) + 1)
+    return (text[:newline] if newline > 0 else ""), True
+
+
+def _around(line: str, text: str) -> str:
+    """`line`, or when it is long the part of it around `text`, with what was left out said the way `clip_line` says it. Cut from
+    its start, a long line could lose the very text it was found for."""
+    if len(line) <= MENTION_LINE_CHARS:
+        return line
+    room = max(MENTION_LINE_CHARS, len(text))
+    first = min(max(line.find(text) - (room - len(text)) // 2, 0), len(line) - room)
+    return f"{'... ' if first else ''}{line[first : first + room]} ...[line cut: {len(line) - room} more characters]"
+
+
+def _line_counts(change: ChangedFile) -> str:
+    if change.added is None or change.removed is None:
+        return "(binary)"
+    return f"+{change.added} -{change.removed}"
+
+
+def _spans(numbers: list) -> str:
+    """`[1, 2, 3, 7]` as `1-3, 7`."""
+    out: list = []
+    for number in sorted(numbers):
+        if out and number == out[-1][1] + 1:
+            out[-1][1] = number
+        else:
+            out.append([number, number])
+    return ", ".join(str(a) if a == b else f"{a}-{b}" for a, b in out)
+
+
+def _line_range(args: dict) -> "tuple[int, Optional[int], Optional[str]]":
+    """`(start_line, end_line or None, why not)` from a tool's arguments."""
+    start, end = args.get("start_line", 1), args.get("end_line")
+    for label, value in (("start_line", start), ("end_line", end)):
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
+            return 1, None, f"{label} must be a whole number of 1 or more (got {value!r})"
+    start = 1 if start is None else start
+    if end is not None and end < start:
+        return 1, None, f"end_line {end} is before start_line {start}"
+    return start, end, None
+
 
 def _error(text: str) -> ToolResult:
     return ToolResult(text, error=True)
@@ -480,6 +1116,7 @@ __all__ = [
     "VERSIONS",
     "MAX_TOOL_RESULT_CHARS",
     "ToolResult",
+    "ChangedFile",
     "LookupFailed",
     "ToolExecutor",
     "clip_line",
