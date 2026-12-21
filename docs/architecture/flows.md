@@ -227,7 +227,7 @@ Code: [cr-compact](../../skills/cr-compact/SKILL.md), [cr-resume](../../skills/c
 
 ## A codebase-reviewer run
 
-One `review` call. The `type` decides which stages run: `reasoning` stops after the first, `verifier` adds grounding and verification, and `classifier` adds classification.
+One `review` call. The `type` decides which stages run: `understand` runs only the understand stage, `reasoning` stops after the reasoning stage, `verifier` adds grounding and verification, and `classifier` adds classification. Every type but `understand` runs the understand stage first when a reviewer for it is active.
 
 ```mermaid
 sequenceDiagram
@@ -249,6 +249,14 @@ sequenceDiagram
         S->>M: before any stage, are their resident models loaded?
     end
     Note over S,M: every type, each stage first checks that its resident models are loaded
+    opt an understand reviewer is active and no understanding_file was given
+        loop each group of files, each of four questions
+            S->>M: what did it do before, now, was it intended, who relied on it
+            M-->>S: tool calls, then record_answer
+            S->>G: run the lookup tool and check each citation
+        end
+        S->>D: write understanding_items, and the debug file next to the database
+    end
     loop each reasoning reviewer
         S->>M: review the diff chunk by chunk
         M-->>S: findings
@@ -282,6 +290,7 @@ sequenceDiagram
 - Within a stage, up to `MAX_REVIEWERS` reviewers run at once. A `loadOnDemand` model is loaded before its group runs and unloaded afterwards, unless the next stage uses it.
 - A reviewer with `tools` needs a model that reports `tool_use`: the check runs before any model is loaded, and a model that does not report it ends the run as refused. A verifier with `tools` calls them the same way a reasoning reviewer does.
 - With a findings file the stages before the type's own are skipped, and no savings event is written.
+- A failed understand stage does not stop the review: the result's first line says so. The reasoning reviewers are shown its differences as claims to check; the verifiers are shown only the lines and quotes it cited.
 - With `REVIEW_OUTPUT_DIR` set, the structured results are also saved there.
 
 Code: [codebase_reviewer_mcp_server.py](../../mcpservers/codebase_reviewer_mcp_server.py), [reviewer_orchestrator_lib.py](../../libs/reviewer_orchestrator_lib.py), [reviewer_scheduler_lib.py](../../libs/reviewer_scheduler_lib.py), [reviewer_db_lib.py](../../libs/reviewer_db_lib.py).

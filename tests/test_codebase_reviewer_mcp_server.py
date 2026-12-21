@@ -26,10 +26,14 @@ sys.path.insert(0, str(REPO_ROOT / "mcpservers"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import openai_lib  # noqa: E402
+import reviewer_orchestrator_lib as orchestrator_lib  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
 from reasoning_reviewer_lib import Finding, split_diff  # noqa: E402
+from reviewer_answers_lib import Answer  # noqa: E402
 from reviewer_files_lib import findings_document  # noqa: E402
+from reviewer_tools_lib import ToolExecutor, ToolResult  # noqa: E402
+from reviewer_understand_lib import DifferenceEntry, GroupResult, UnderstandingReview  # noqa: E402
 
 SERVER_PATH = REPO_ROOT / "mcpservers" / "codebase_reviewer_mcp_server.py"
 
@@ -303,7 +307,7 @@ class ReviewTool(unittest.TestCase):
         out = self.mod.review("summarizer", {"repo_path": "."})
         self.assertTrue(out.startswith("Error:"))
         self.assertIn("unknown review type 'summarizer'", out)
-        self.assertIn("known types: reasoning, verifier, classifier", out)
+        self.assertIn("known types: understand, reasoning, verifier, classifier", out)
 
     def test_the_classifier_type_takes_the_same_keys_as_the_other_two_and_shows_its_help_without_params(self):
         # The keys that describe the diff are the same for all three types; the classifier adds only the path of a findings file.
@@ -1112,6 +1116,79 @@ class AContextFile(ServerRunWithStubbedModels):
             self.assertIn("context_file (str, optional)", self.mod.review(review_type, {}))
         description = {t.name: t for t in self.mod.mcp._tool_manager.list_tools()}["review"].description
         self.assertIn("context_file", description)
+
+
+class TheUnderstandType(ServerRunWithStubbedModels):
+    """`understand` as a review type and the `understanding_file` key. The stage itself is stubbed (tests/test_reviewer_understand_lib.py
+    runs it); what is pinned here is how the server routes it, saves its results and hands a saved understanding to a later review."""
+
+    def setUp(self):
+        super().setUp()
+        data = json.loads(Path(self.reviewers_file(finder=True)).read_text(encoding="utf-8"))
+        data["reviewers"].insert(0, {"name": "reader", "model": "model-u", "prompt": "understand", "active": True, "type": ["understand"],
+                                     "loadOnDemand": False, "tools": ["read_file", "grep"]})
+        path = self.dir / "with-understand.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.with_understand = str(path)
+        self.stage_calls: list = []
+
+    def canned(self) -> UnderstandingReview:
+        answer = Answer("now", "before: a now: b", (), True, (), 1, "")
+        return UnderstandingReview(reviewer="reader", groups=[GroupResult(1, ("app.py",), differences=[DifferenceEntry(1, now=answer)])])
+
+    def run_review(self, review_type, params=None, **env):
+        def stage(*args, **kw):
+            self.stage_calls.append(kw)
+            return self.canned()
+
+        # The stage and the `tool_use` check are stubbed: the first is tested on its own, and the fake LM Studio lists no capabilities.
+        with mock.patch.object(orchestrator_lib, "understand_step", stage), mock.patch.object(
+            orchestrator_lib, "tool_support_problems", return_value=([], [])
+        ), mock.patch.object(ToolExecutor, "run", return_value=ToolResult("")):
+            return self.review(review_type, params, reviewers=self.with_understand, loaded=("model-a", "model-b", "model-c", "model-u"), **env)
+
+    def test_the_type_is_listed_with_its_keys_and_takes_no_findings_or_understanding_file(self):
+        self.assertIn("understand", self.mod.REVIEW_TYPES)
+        text = self.mod.review("understand", {})
+        self.assertIn("repo_path", text)
+        self.assertNotIn("understanding_file", text)
+        self.assertNotIn("findings_file", text)
+        self.assertIn("understanding_file (str, optional)", self.mod.review("reasoning", {}))
+
+    def test_the_stage_alone_returns_the_differences_and_saves_an_understanding_section(self):
+        out = self.run_review("understand", REVIEW_OUTPUT_DIR=str(self.results))
+        self.assertFalse(out.startswith("Error:"), out)
+        self.assertIn("Differences (understand stage", out)
+        self.assertEqual(len(self.stage_calls), 1)
+        self.assertEqual(self.requests, [])  # no reasoning, verifier or classifier request
+        saved = json.loads(next(self.results.glob("understand-*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(saved["steps"], ["understand"])
+        self.assertEqual(saved["understanding"]["groups"][0]["differences"][0]["now"]["answer"], "before: a now: b")
+        self.assertEqual(self.runs()[0]["review_type"], "understand")
+
+    def test_the_stage_alone_is_refused_when_no_understand_reviewer_is_active(self):
+        out = self.review("understand", reviewers=self.reviewers_file(finder=True), loaded=("model-a",))
+        self.assertTrue(out.startswith("Error:"), out)
+
+    def test_a_saved_understanding_skips_the_stage_in_a_later_review(self):
+        self.run_review("understand", REVIEW_OUTPUT_DIR=str(self.results))
+        saved = next(self.results.glob("understand-*.json"))
+        path = self.dir / "understanding.json"
+        path.write_text(json.dumps(json.loads(saved.read_text(encoding="utf-8"))["understanding"]), encoding="utf-8")
+        self.stage_calls.clear()
+        out = self.run_review("reasoning", {"understanding_file": str(path)})
+        self.assertFalse(out.startswith("Error:"), out)
+        self.assertEqual(self.stage_calls, [])
+        self.assertIn("shell injection", out)
+        self.assertIn("Differences (understand stage", out)
+        self.assertIn("understanding_file", json.loads(self.runs()[-1]["settings"]))
+
+    def test_a_bad_understanding_file_is_an_error_and_no_model_runs(self):
+        path = self.write_findings({"groups": [5]}, "bad-understanding.json")
+        out = self.run_review("reasoning", {"understanding_file": path})
+        self.assertTrue(out.startswith("Error:"), out)
+        self.assertIn("groups[0]", out)
+        self.assertEqual(self.requests, [])
 
 
 class ResultsFileAndReviewId(ServerRunWithStubbedModels):

@@ -50,4 +50,5 @@ Short definitions of the terms used in the code and docs. Each links to the page
 |---|---|
 | Grounding | The check that the code a finding quotes is really in the file; a finding that fails it is dropped. See [Verifying findings](../codebase-reviewer.md#verifying-findings). |
 | Rubric | Your list of problem definitions, each with a level, that findings are classified against. See [the reviewers file](../codebase-reviewer.md#the-reviewers-file). |
-| Stage | One of the three steps of a review: reasoning (raise findings), verifier (confirm or reject), classifier (match to the rubric). See [Scheduling](../codebase-reviewer.md#scheduling). |
+| Stage | One of the steps of a review: understand (answer what the change did), reasoning (raise findings), verifier (confirm or reject), classifier (match to the rubric). See [Scheduling](../codebase-reviewer.md#scheduling). |
+| Understand stage | Answers four questions about a change (before, now, intended, relied on) by reading the repository, before any defect is looked for. See [Understanding a change](../codebase-reviewer.md#understanding-a-change). |

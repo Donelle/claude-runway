@@ -12,14 +12,17 @@ What is here:
 
   * `RunState`: one per `review` call, in memory only (nothing carries across calls). Holds the inputs (config,
     loader, clients, the PINNED head commit, the diff, the recorder) and what each step produced.
-  * The steps `reason`, `ground`, `verify`, `classify` and `finish`: each `(state, action) -> None`.
+  * The steps `understand`, `reason`, `ground`, `verify`, `classify` and `finish`: each `(state, action) -> None`. `understand`
+    (`reviewer_understand_lib`) comes first in every review type and is skipped when no understand reviewer is active, so a
+    configuration without one runs as it always did.
   * `Policy.next_action(state) -> Action`, and `RulesPolicy(review_type)`.
   * `run_orchestrated(state, policy)`: asks the policy for an action, checks it, runs it, repeats; returns the
     formatted result.
 
 Invariants the loop enforces (an action that breaks one is recorded and replaced by `finish`):
 
-  * each step runs at most once, `reason` first; `ground` only after `reason`; `verify` only after `ground`, and only
+  * each step runs at most once, `understand` before `reason` (never after it: `reason` would already have run without it) and
+    `reason` before the rest; `ground` only after `reason`; `verify` only after `ground`, and only
     on grounded findings; `classify` only after `verify`, and only on findings still standing (not rejected).
   * `targets`, when an action names them, must be findings the step could take. A strict subset is refused for now:
     what becomes of the findings left out is new behaviour, and belongs to a later change.
@@ -36,7 +39,7 @@ saves when it is asked to.
 Standard library only, apart from the sibling libs. The model clients are passed in, so tests run with stubs.
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional, Protocol, Sequence, override
 
@@ -47,11 +50,12 @@ from classifier_reviewer_lib import (
     classify_findings,
     format_classified_review,
 )
-from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, tool_support_problems
+from codebase_reviewer_config_lib import UNDERSTAND_ROLE, ConfigError, ReviewersConfig, tool_support_problems
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError
 from reasoning_reviewer_lib import (
     ChangeContext,
     CompleteFn,
+    Finding,
     ReasoningReview,
     ReviewError,
     format_review,
@@ -68,9 +72,20 @@ from reviewer_files_lib import (
     classifier_section,
     reasoning_section,
     supplied_reasoning,
+    understanding_section,
     verifier_section,
 )
 from reviewer_tools_lib import ToolExecutor
+from reviewer_understand_lib import (
+    UnderstandingReview,
+    evidence_for,
+    format_differences,
+    reason_context,
+    source_texts,
+    stage_header,
+    understand_only_text,
+    understand_step,
+)
 from verifier_reviewer_lib import (
     UNCHECKED,
     VerificationReview,
@@ -84,16 +99,20 @@ from verifier_reviewer_lib import (
     verify_step,
 )
 
-# The most steps (not counting `finish`) one run may take. The rules policies use at most five; the cap is the guard for
+# The most steps (not counting `finish`) one run may take. The rules policies use at most five (the classifier type, with `understand`); the cap is the guard for
 # the policies that come later, which can choose to repeat a step.
 MAX_STEPS = 8
 
+UNDERSTAND = "understand"
 REASON = "reason"
 GROUND = "ground"
 VERIFY = "verify"
 CLASSIFY = "classify"
 FINISH = "finish"
-STEPS = (REASON, GROUND, VERIFY, CLASSIFY)
+STEPS = (UNDERSTAND, REASON, GROUND, VERIFY, CLASSIFY)
+
+# The most characters of the understand stage's evidence one finding's verifier message asks for; the verifier cuts it to its own room.
+EVIDENCE_CHARS = 4000
 
 # The stage a refused action or a hit cap is noted under in the run's record.
 NOTE_STAGE = "orchestrator"
@@ -151,6 +170,7 @@ class RunState:
     supplied: tuple = ()
 
     # What the steps produce.
+    understanding: Optional[UnderstandingReview] = None
     reasoning: Optional[ReasoningReview] = None
     findings: list = field(default_factory=list)
     read: Optional[Callable[[str], Optional[str]]] = None
@@ -176,12 +196,37 @@ def _executor(state: RunState, role: str) -> object:
     return state.executor
 
 
+def understand(state: RunState, action: Action) -> None:
+    """The active understand reviewer answers what the change did (`understand_step`). A reviewer that fails does not stop the review:
+    the stage comes back marked failed, and the result says so on its first line."""
+    state.understanding = understand_step(
+        state.config, state.loader, state.client, state.diff, state.max_reviewers,
+        executor=_executor(state, UNDERSTAND_ROLE), context=state.context, complete=state.complete, recorder=state.recorder,
+    )
+    state.recorder.note(
+        UNDERSTAND_ROLE,
+        f"{state.understanding.difference_count} difference(s) in {len(state.understanding.groups)} group(s)"
+        + (f"; failed: {', '.join(map(str, state.understanding.failed_groups))}" if state.understanding.failed_groups else "")
+        + ("; the stage failed" if state.understanding.failed else ""),
+        detail=tuple(state.understanding.problems),
+    )
+
+
+def _with_understanding(context: Optional[ChangeContext], understanding: Optional[UnderstandingReview]) -> Optional[ChangeContext]:
+    """`context` with what the understand stage found added for the reasoning reviewers, or `context` itself (the same object, or
+    None) when nothing was understood, so a run without the stage sends the requests it always did."""
+    differences, per_file = reason_context(understanding)
+    if not differences and not per_file:
+        return context
+    return replace(context or ChangeContext(), differences=differences, understood=per_file)
+
+
 def reason(state: RunState, action: Action) -> None:
     """Every active reasoning reviewer over the diff (`run_reasoning_review`)."""
     state.reasoning = run_reasoning_review(
         state.config, state.loader, state.client, state.diff, state.repo_root, state.max_reviewers,
         chunk_chars=state.chunk_chars, lessons=state.lessons, complete=state.complete, recorder=state.recorder,
-        executor=_executor(state, "reasoning"), context=state.context,
+        executor=_executor(state, "reasoning"), context=_with_understanding(state.context, state.understanding),
     )
     state.findings = [finding for group in state.reasoning.groups for finding in group.findings]
 
@@ -203,10 +248,21 @@ def verify(state: RunState, action: Action) -> None:
     # What the change replaced or removed where a finding points, from the diff the run already has: shown to the verifiers as the
     # old version of the cited lines.
     index = old_code_index(state.diff)
+    executor = _executor(state, "verifier")
+    understanding, sources = state.understanding, source_texts(state.context)
+    # Only what the understand stage cited for the finding's file, read again from the repository: never its answers or its statuses.
+    evidence: Optional[Callable[[Finding], str]] = None
+    if understanding is not None and not understanding.failed:
+        reader = executor or ToolExecutor(state.repo_root, state.head, state.base)
+
+        def evidence_of(finding: Finding) -> str:
+            return evidence_for(understanding, reader, sources, finding.file, EVIDENCE_CHARS)
+
+        evidence = evidence_of
     state.verification = verify_step(
         state.config, state.loader, state.client, state.grounded, state.ungrounded, state.read, state.max_reviewers,
-        complete=state.complete, recorder=state.recorder, executor=_executor(state, "verifier"),
-        old_code=lambda finding: old_code_for(index, finding.file, finding.line_start, finding.line_end),
+        complete=state.complete, recorder=state.recorder, executor=executor,
+        old_code=lambda finding: old_code_for(index, finding.file, finding.line_start, finding.line_end), evidence=evidence,
     )
 
 
@@ -225,6 +281,9 @@ def finish(state: RunState, action: Action) -> None:
     """Formats the result from whatever ran, and gives the run's record its counts, sizes and result text. What the loop
     had to say (`state.notes`) is added to the warnings of the last stage's result, so the caller sees it."""
     reasoning = state.reasoning
+    if reasoning is None and state.understanding is not None and UNDERSTAND in state.done:
+        _finish_understanding(state)
+        return
     if reasoning is None:
         detail = f": {'; '.join(state.notes)}" if state.notes else ""
         raise ReviewError(f"the review ended before any stage ran{detail}")
@@ -253,6 +312,11 @@ def finish(state: RunState, action: Action) -> None:
     if verification is not None:
         counts["confirmed"] = len(verification.confirmed)
     state.recorder.set_counts(**counts)
+    understanding = state.understanding
+    if understanding is not None:
+        # Its failure comes first, before any count, like every other stage's: a caller reads the first line. What it found goes last.
+        header = stage_header(understanding) if UNDERSTAND in state.done else None
+        text = (header + "\n" if header else "") + text + "\n\n" + format_differences(understanding) + _understanding_problems(understanding)
     # The savings record compares the diff the local models read with what comes back. A run that started from supplied findings
     # never sent the diff to a model (it was cut only to name the files of the change), so it claims no saving.
     state.recorder.set_sizes(len(state.diff) if REASON in state.done else None, len(text))
@@ -260,7 +324,29 @@ def finish(state: RunState, action: Action) -> None:
     state.result = text
 
 
-_STEP_FUNCTIONS: dict = {REASON: reason, GROUND: ground, VERIFY: verify, CLASSIFY: classify, FINISH: finish}
+def _understanding_problems(review: UnderstandingReview) -> str:
+    """What went wrong in the understand stage, as the end of a result lists it."""
+    lines = []
+    if review.problems:
+        lines += ["", f"Understand stage problems ({len(review.problems)}):", *(f"- {p}" for p in review.problems)]
+    if review.warnings:
+        lines += ["", "Understand stage warnings:", *(f"- {w}" for w in review.warnings)]
+    return "\n".join(lines)
+
+
+def _finish_understanding(state: RunState) -> None:
+    """The result of a review of type `understand`, which has no reasoning to report."""
+    assert state.understanding is not None
+    text = understand_only_text(state.understanding)
+    if state.notes:
+        text += "\n\nNotes:\n" + "\n".join(f"- {n}" for n in state.notes)
+    state.recorder.set_counts(chunks=len(state.understanding.groups))
+    state.recorder.set_sizes(len(state.diff), len(text))
+    state.recorder.set_result_text(text)
+    state.result = text
+
+
+_STEP_FUNCTIONS: dict = {UNDERSTAND: understand, REASON: reason, GROUND: ground, VERIFY: verify, CLASSIFY: classify, FINISH: finish}
 
 
 # ---------------------------------------------------------------------------
@@ -270,16 +356,17 @@ _STEP_FUNCTIONS: dict = {REASON: reason, GROUND: ground, VERIFY: verify, CLASSIF
 # The order each review type has always run in, and the roles whose resident models are checked up front (in this order:
 # the classifier's check came before the verifier's, which came before the reasoning stage's own).
 _RULES: dict = {
-    "reasoning": ((REASON,), ()),
-    "verifier": ((REASON, GROUND, VERIFY), ("verifier",)),
-    "classifier": ((REASON, GROUND, VERIFY, CLASSIFY), ("classifier", "verifier")),
+    "understand": ((UNDERSTAND,), ()),
+    "reasoning": ((UNDERSTAND, REASON), ()),
+    "verifier": ((UNDERSTAND, REASON, GROUND, VERIFY), ("verifier",)),
+    "classifier": ((UNDERSTAND, REASON, GROUND, VERIFY, CLASSIFY), ("classifier", "verifier")),
 }
 
 
 class RulesPolicy(Policy):
-    """Today's order for a review type: `reasoning` is reason; `verifier` is reason, ground, verify; `classifier` is
-    reason, ground, verify, classify; each then `finish`. A step whose result the caller supplied (`RunState.supplied`) is
-    skipped."""
+    """Today's order for a review type: `understand` is understand; `reasoning` is reason; `verifier` is reason, ground, verify;
+    `classifier` is reason, ground, verify, classify; each of the last three with `understand` before it when an understand reviewer
+    is active; each then `finish`. A step whose result the caller supplied (`RunState.supplied`) is skipped."""
 
     def __init__(self, review_type: str):
         if review_type not in _RULES:
@@ -290,6 +377,13 @@ class RulesPolicy(Policy):
     @override
     def next_action(self, state: RunState) -> Action:
         for name in self.plan:
+            if name == UNDERSTAND and (
+                REASON in state.supplied
+                or (self.review_type != UNDERSTAND and not state.config.active_reviewers(UNDERSTAND_ROLE))
+            ):
+                # A run with no reasoning stage has nothing to give the answers to. With no understand reviewer the other types run as
+                # they always did (a type of its own is refused by the step, which says so).
+                continue
             if name not in state.done and name not in state.supplied:
                 return Action(name)
         return Action(FINISH)
@@ -332,6 +426,10 @@ def refusal(state: RunState, action: object) -> Optional[str]:
         return f"{name} already ran; each step runs at most once"
     if name in state.supplied:
         return f"{name} is not run: its result came with the findings the caller supplied"
+    if name == UNDERSTAND and REASON in state.supplied:
+        return "understand is not run: the reasoning stage did not run, so nothing would be given its answers"
+    if name == UNDERSTAND and REASON in state.done:
+        return "understand after reason is not allowed: reason has already run without what it answers"
     if name in _NEEDS:
         needed, why = _NEEDS[name]
         if needed not in state.done and needed not in state.supplied:
@@ -350,7 +448,7 @@ def refusal(state: RunState, action: object) -> Optional[str]:
 
 
 # The steps that send tools, and the reviewer role each is run by. GROUND and CLASSIFY send none.
-_TOOL_STEP_ROLES = {REASON: "reasoning", VERIFY: "verifier"}
+_TOOL_STEP_ROLES = {UNDERSTAND: UNDERSTAND_ROLE, REASON: "reasoning", VERIFY: "verifier"}
 
 
 def _check_tool_support(state: RunState, policy: Optional[Policy] = None) -> None:
@@ -361,7 +459,11 @@ def _check_tool_support(state: RunState, policy: Optional[Policy] = None) -> Non
     for every role. A model LM Studio does not list cannot be checked, and is a note on the result. Nothing is asked of LM Studio
     when none of those reviewers has `tools`."""
     plan = getattr(policy, "plan", None)
-    roles = None if plan is None else tuple(_TOOL_STEP_ROLES[step] for step in plan if step in _TOOL_STEP_ROLES and step not in state.supplied)
+    roles = None if plan is None else tuple(
+        _TOOL_STEP_ROLES[step] for step in plan
+        # `understand` does not run when the reasoning stage was supplied (a run from a findings file), so it cannot refuse the run.
+        if step in _TOOL_STEP_ROLES and step not in state.supplied and not (step == UNDERSTAND and REASON in state.supplied)
+    )
     if not any(reviewer.tools and (roles is None or any(role in reviewer.roles for role in roles)) for reviewer in state.config.active_reviewers()):
         return
     errors, warnings = tool_support_problems(state.config, state.loader.model_details, roles)
@@ -373,6 +475,8 @@ def _check_tool_support(state: RunState, policy: Optional[Policy] = None) -> Non
 
 def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
     _check_tool_support(state, policy)
+    if UNDERSTAND in state.supplied and state.understanding is not None:
+        state.notes.append("the understanding was read from a file, and the understand stage did not run")
     if REASON in state.supplied and state.context is not None and state.context.supplied:
         state.notes.append("the context file was checked but not shown to any model: it is for the reasoning stage, which did not run")
     # The preflight exists to report a model that is not loaded before minutes of reasoning. A run that starts from supplied findings
@@ -425,6 +529,8 @@ def run_orchestrated(state: RunState, policy: Policy, *, max_steps: int = MAX_ST
 
 # The steps whose results a findings file supplies, for each review type that accepts one: the file stands in for everything before
 # the stage the type is named after (the verifier's own grounding is part of that stage: it needs the repository, not a model).
+# The understand stage is not among them, but it does not run either: a run that has no `reason` has nothing to give its answers to
+# (`RulesPolicy` skips it, `refusal` refuses it). An understanding file (`supply_understanding`) can still give the verifiers its evidence.
 _SUPPLIED_BY_FINDINGS = {"verifier": (REASON,), "classifier": (REASON, GROUND, VERIFY)}
 
 
@@ -449,6 +555,14 @@ def supply_findings(state: RunState, supplied: FindingsInput, review_type: str) 
         )
 
 
+def supply_understanding(state: RunState, understanding: UnderstandingReview) -> None:
+    """Starts `state` from an understanding the caller supplied (an understanding file, its citations already checked again) instead of
+    running the stage: the reasoning stage is shown it, the verifiers get its evidence, and `understand` is listed as supplied."""
+    state.understanding = understanding
+    if UNDERSTAND not in state.supplied:
+        state.supplied = (UNDERSTAND, *state.supplied)
+
+
 def results_of(state: RunState, *, review_type: str, run_id: str, review_id: str = "") -> dict:
     """The structured results of a finished run, as the server saves them (see `libs/reviewer_files_lib.py` for what each section
     holds): which review it was (`type`, `run_id`, and the `review_id` that groups the runs of one review when one is set), the commit
@@ -459,6 +573,8 @@ def results_of(state: RunState, *, review_type: str, run_id: str, review_id: str
         results["review_id"] = review_id
     results["head"] = state.head
     results["steps"] = list(state.done)
+    if UNDERSTAND in state.done and state.understanding is not None:
+        results["understanding"] = understanding_section(state.understanding)
     if REASON in state.done and state.reasoning is not None:
         results["reasoning"] = reasoning_section(state.reasoning)
     if (GROUND in state.done or VERIFY in state.done) and state.verification is not None:
@@ -470,6 +586,7 @@ def results_of(state: RunState, *, review_type: str, run_id: str, review_id: str
 
 __all__ = [
     "MAX_STEPS",
+    "UNDERSTAND",
     "REASON",
     "GROUND",
     "VERIFY",
@@ -480,6 +597,7 @@ __all__ = [
     "Policy",
     "RunState",
     "RulesPolicy",
+    "understand",
     "reason",
     "ground",
     "verify",
@@ -487,6 +605,7 @@ __all__ = [
     "finish",
     "refusal",
     "supply_findings",
+    "supply_understanding",
     "results_of",
     "run_orchestrated",
 ]

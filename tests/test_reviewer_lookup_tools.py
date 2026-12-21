@@ -690,5 +690,68 @@ class TheToolLoop(ChangeSet):
             self.assertIn("does not take 'zzz'", message)
 
 
+class NumberedAnswersAndStatuses(ChangeSet):
+    """What the understand stage adds to `AnswerBook`: answers kept for each difference, a status word with the citations it needs,
+    an answer checked again later, and an answer a conversation ended without saving."""
+
+    GOOD = {"path": "notes.txt", "version": "after", "start_line": 5, "end_line": 5}
+    STATUSES = {"intended": {"STATED": (1, 1), "NOT STATED": (0, 0)}}
+
+    def book(self, **kw):
+        kw.setdefault("numbered", ("now", "intended"))
+        return answers.AnswerBook(self.ex, {"description": "We drop it."}, **kw)
+
+    def test_an_answer_is_kept_for_each_difference_under_its_own_key(self):
+        book = self.book()
+        for number in (1, 2):
+            self.assertEqual(book.record({"question": "now", "difference": number, "answer": f"d{number}", "citations": [self.GOOD]}).text, "saved")
+        self.assertEqual(set(book.answers), {"now:1", "now:2"})
+        self.assertEqual(book.answers["now:2"].difference, 2)
+        self.assertEqual(answers.answer_key("now", 2), "now:2")
+        self.assertEqual(answers.answer_key("before", None), "before")
+
+    def test_a_difference_is_refused_when_missing_out_of_range_unknown_or_for_a_plain_question(self):
+        book = self.book(differences=(1, 2), statuses=self.STATUSES)
+        record = lambda **a: book.record({"question": "intended", "answer": "NOT STATED x", "citations": [], **a})  # noqa: E731
+        for args, why in (({}, "difference"), ({"difference": 3}, "difference"), ({"difference": 0}, "difference"), ({"difference": "1"}, "difference")):
+            with self.subTest(args=args):
+                refused = record(**args)
+                self.assertTrue(refused.error)
+                self.assertIn(why, refused.text)
+        self.assertTrue(book.record({"question": "before", "difference": 1, "answer": "x", "citations": [self.GOOD]}).error)
+        self.assertEqual(record(difference=2).text, "saved")
+
+    def test_a_status_word_decides_how_many_citations_and_quotes_are_needed(self):
+        book = self.book(statuses=self.STATUSES)
+        said = lambda text, *citations, n=1: book.record({"question": "intended", "difference": n, "answer": text, "citations": list(citations)})  # noqa: E731
+        self.assertTrue(said("because", n=3).error)  # no status word
+        self.assertTrue(said("STATED it said so", n=4).error)  # needs a quote of a source
+        self.assertTrue(said("STATED it said so", self.GOOD, n=5).error)  # a file line is not a quote of a source
+        self.assertEqual(said("STATED it said so", {"source": "description", "quote": "We drop it."}).text, "saved")
+        self.assertEqual(said("NOT STATED nothing", n=2).text, "saved")
+        self.assertEqual(book.answers["intended:1"].status, "STATED")
+        self.assertEqual(book.answers["intended:2"].status, "NOT STATED")
+        self.assertEqual(book.status_of("intended", "NOT STATED x"), "NOT STATED")
+        self.assertEqual(book.status_of("before", "STATED x"), "")
+
+    def test_check_gives_what_record_would_refuse_and_saves_nothing(self):
+        book = self.book(statuses=self.STATUSES)
+        self.assertEqual(book.check("intended", "STATED yes", [{"source": "description", "quote": "We drop it."}], 1), [])
+        problems = book.check("intended", "STATED yes", [{"source": "description", "quote": "We keep it."}], 1)
+        self.assertTrue(problems and "citation 1" in problems[0])
+        self.assertTrue(book.check("intended", "NOT STATED", [], 9))
+        self.assertEqual(book.answers, {})
+
+    def test_an_answer_the_conversation_ended_without_fixing_is_kept_unchecked(self):
+        book = self.book()
+        book.record({"question": "now", "difference": 1, "answer": "d1", "citations": [{"path": "nope.txt", "version": "after", "start_line": 1}]})
+        self.assertEqual(book.answers, {})
+        self.assertEqual(book.keep_unchecked(), 1)
+        kept = book.answers["now:1"]
+        self.assertEqual((kept.checked, kept.answer, kept.difference), (False, "d1", 1))
+        self.assertTrue(kept.problems)
+        self.assertEqual(book.keep_unchecked(), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

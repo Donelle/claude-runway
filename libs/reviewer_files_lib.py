@@ -40,6 +40,8 @@ from typing import Optional, Sequence
 from classifier_reviewer_lib import Classification, ClassificationReview, Rating
 from codebase_reviewer_config_lib import ConfigError, stat_if_present
 from reasoning_reviewer_lib import Alternate, Finding, FindingGroup, ReasoningReview, ReplyCount, ReviewError
+from reviewer_answers_lib import MAX_ANSWER_CHARS, MAX_CITATIONS, MAX_DIFFERENCES, QUESTIONS, Answer
+from reviewer_understand_lib import DifferenceEntry, GroupResult, UnderstandingReview
 from verifier_reviewer_lib import CONFIRMED, DISPUTED, REJECTED, UNCHECKED, Decision, VerificationReview
 
 RESULTS_VERSION = 1
@@ -482,6 +484,167 @@ def classifier_answers(entry: dict) -> dict:
     }
 
 
+def answer_to_dict(answer: Answer) -> dict:
+    """One saved answer of the understand stage. `checked` is whether every citation was found when it was saved; `problems` says which
+    were not."""
+    return {
+        "question": answer.question,
+        "difference": answer.difference,
+        "status": answer.status,
+        "answer": answer.answer,
+        "citations": [dict(c) if isinstance(c, dict) else c for c in answer.citations],
+        "checked": answer.checked,
+        "problems": list(answer.problems),
+    }
+
+
+def understanding_section(review: UnderstandingReview) -> dict:
+    """The understand stage's results, also the whole content of an understanding file: the groups of files, for each its `before`
+    answer and its differences (each with the answers to the questions asked about it), what went wrong and the lookups each step really
+    made. Handing it to another stage (`understanding_file`) skips the stage; the citations are checked again when it is read."""
+    groups = []
+    for group in review.groups:
+        groups.append({
+            "number": group.number,
+            "files": list(group.files),
+            "failed": group.failed,
+            "before": answer_to_dict(group.before) if group.before is not None else None,
+            "differences": [
+                {
+                    "number": entry.number,
+                    **{step: answer_to_dict(getattr(entry, step)) if getattr(entry, step) is not None else None
+                       for step in ("now", "intended", "relied_on")},
+                }
+                for entry in group.differences
+            ],
+            "problems": list(group.problems),
+            "lookups": {step: dict(counts) for step, counts in group.lookups.items()},
+        })
+    return {"reviewer": review.reviewer, "groups": groups, "problems": list(review.problems), "warnings": list(review.warnings)}
+
+
+_UNDERSTANDING_KEYS = ("reviewer", "groups", "problems", "warnings")
+_GROUP_KEYS = ("number", "files", "failed", "before", "differences", "problems", "lookups")
+_DIFFERENCE_KEYS = ("number", "now", "intended", "relied_on")
+_ANSWER_KEYS = ("question", "difference", "status", "answer", "citations", "checked", "problems")
+MAX_GROUPS_IN_FILE = 8
+MAX_STRINGS = 200
+
+
+def _strings(value: object, where: str, problems: list) -> list:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value) or len(value) > MAX_STRINGS:
+        problems.append(f"{where}: must be a list of at most {MAX_STRINGS} strings")
+        return []
+    return list(value)
+
+
+def _answer(data: object, where: str, problems: list, expected: str) -> Optional[Answer]:
+    if data is None:
+        return None
+    if not isinstance(data, dict):
+        problems.append(f"{where}: must be an object or null (got {type_name(data)})")
+        return None
+    unknown_keys(data, _ANSWER_KEYS, where, problems)
+    question = data.get("question")
+    if question != expected or question not in QUESTIONS:
+        problems.append(f"{where}: 'question' must be {expected!r}")
+    text = _text(data, "answer", where, problems, blank_ok=False)
+    if text is not None and len(text) > MAX_ANSWER_CHARS:
+        problems.append(f"{where}: 'answer' is longer than {MAX_ANSWER_CHARS} characters")
+    citations = data.get("citations", [])
+    if not isinstance(citations, list) or len(citations) > MAX_CITATIONS or not all(isinstance(c, dict) for c in citations):
+        problems.append(f"{where}: 'citations' must be a list of at most {MAX_CITATIONS} objects")
+        citations = []
+    difference = data.get("difference")
+    if difference is not None and (isinstance(difference, bool) or not isinstance(difference, int) or not 1 <= difference <= MAX_DIFFERENCES):
+        problems.append(f"{where}: 'difference' must be null or a whole number from 1 to {MAX_DIFFERENCES}")
+        difference = None
+    checked = data.get("checked", False)
+    if not isinstance(checked, bool):
+        problems.append(f"{where}: 'checked' must be true or false")
+        checked = False
+    status = data.get("status", "")
+    if not isinstance(status, str):
+        problems.append(f"{where}: 'status' must be a string")
+        status = ""
+    notes = _strings(data.get("problems", []), f"{where}.problems", problems)
+    if text is None or problems:
+        return None
+    return Answer(expected, text, tuple(citations), checked, tuple(notes), difference, status)
+
+
+def _group(data: object, where: str, problems: list) -> Optional[GroupResult]:
+    if not isinstance(data, dict):
+        problems.append(f"{where}: must be an object (got {type_name(data)})")
+        return None
+    unknown_keys(data, _GROUP_KEYS, where, problems)
+    number = data.get("number")
+    if isinstance(number, bool) or not isinstance(number, int) or number < 1:
+        problems.append(f"{where}: 'number' must be a whole number of 1 or more")
+        number = 0
+    files = _strings(data.get("files"), f"{where}.files", problems)
+    failed = data.get("failed", False)
+    if not isinstance(failed, bool):
+        problems.append(f"{where}: 'failed' must be true or false")
+        failed = False
+    group = GroupResult(number=number, files=tuple(files), failed=failed)
+    group.before = _answer(data.get("before"), f"{where}.before", problems, "before")
+    entries = data.get("differences", [])
+    if not isinstance(entries, list) or len(entries) > MAX_DIFFERENCES:
+        problems.append(f"{where}: 'differences' must be a list of at most {MAX_DIFFERENCES}")
+        entries = []
+    for index, item in enumerate(entries):
+        place = f"{where}.differences[{index}]"
+        if not isinstance(item, dict):
+            problems.append(f"{place}: must be an object (got {type_name(item)})")
+            continue
+        unknown_keys(item, _DIFFERENCE_KEYS, place, problems)
+        n = item.get("number")
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_DIFFERENCES:
+            problems.append(f"{place}: 'number' must be a whole number from 1 to {MAX_DIFFERENCES}")
+            continue
+        group.differences.append(DifferenceEntry(n, *(_answer(item.get(step), f"{place}.{step}", problems, step) for step in ("now", "intended", "relied_on"))))
+    group.problems = _strings(data.get("problems", []), f"{where}.problems", problems)
+    lookups = data.get("lookups", {})
+    if not isinstance(lookups, dict) or not all(isinstance(v, dict) and all(_is_count(n, 10**6) for n in v.values()) for v in lookups.values()):
+        problems.append(f"{where}: 'lookups' must be an object of {{step: {{tool: how many times}}}}")
+    else:
+        group.lookups = {str(step): {str(tool): n for tool, n in counts.items()} for step, counts in lookups.items()}
+    return group
+
+
+def read_understanding_file(path: str) -> UnderstandingReview:
+    """The understanding in the file at `path`: the `understanding` section of a results file (`understanding_section`), as its own file.
+    Like a findings file, the path comes from a model, so a problem names a position and never a value from the file, and EVERY
+    problem is reported at once. The answers are returned as written: the caller checks their citations again against its own
+    repository (`reviewer_understand_lib.recheck`) before using them."""
+    resolved = Path(os.path.expanduser(path))
+    shown = str(resolved)
+    data = read_json_file("understanding_file", resolved)
+    if not isinstance(data, dict):
+        raise ReviewError(f"understanding_file {shown!r} must hold a JSON object with a 'groups' list (got {type_name(data)})")
+    problems: list = []
+    unknown_keys(data, _UNDERSTANDING_KEYS, "the file", problems)
+    reviewer = data.get("reviewer", "")
+    if not isinstance(reviewer, str):
+        problems.append("'reviewer' must be a string")
+        reviewer = ""
+    items = data.get("groups")
+    review = UnderstandingReview(reviewer=reviewer)
+    if not isinstance(items, list) or len(items) > MAX_GROUPS_IN_FILE:
+        problems.append(f"'groups' must be a list of at most {MAX_GROUPS_IN_FILE}")
+        items = []
+    for index, item in enumerate(items):
+        group = _group(item, f"groups[{index}]", problems)
+        if group is not None:
+            review.groups.append(group)
+    review.problems = _strings(data.get("problems", []), "problems", problems)
+    review.warnings = _strings(data.get("warnings", []), "warnings", problems)
+    if problems:
+        raise problems_error("understanding_file", shown, problems)
+    return review
+
+
 def results_file_name(review_type: str, run_id: str) -> str:
     """`<review type>-<run id>.json`: the run id is unique to a run, so reviewers sharing a folder never overwrite each other."""
     return f"{review_type}-{run_id}.json"
@@ -547,6 +710,9 @@ __all__ = [
     "reasoning_section",
     "verifier_section",
     "classifier_section",
+    "answer_to_dict",
+    "understanding_section",
+    "read_understanding_file",
     "reasoning_findings",
     "verifier_decisions",
     "classifier_answers",

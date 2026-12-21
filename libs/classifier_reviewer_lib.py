@@ -277,7 +277,7 @@ _UNREADABLE_REPLY_KINDS = ("no_probabilities", "no_answer")
 def _failure_text(model: str) -> tuple:
     """(what the caller is told, what the records keep, what the session log must not show) for the request that just failed.
 
-    What a model began its reply with is model-written text, which the database and the session log never hold, so it is in
+    What a model began its reply with is model-written text, which the database (apart from `understanding_items`, which holds only saved answers) and the session log never hold, so it is in
     the first and the third only: the records get the same sentence without it."""
     kind, detail = openai_lib.take_failure()
     detail = display_safe(detail)  # the server's text, as sent: redacted here, where it is shown

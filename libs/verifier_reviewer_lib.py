@@ -397,9 +397,11 @@ def code_window(text: str, line_start: int, line_end: int, budget: int) -> str:
     return rendered[: max(budget, 1)] + "\n[cut: the cited code is longer than this verifier's context]"
 
 
-def build_verifier_message(finding: Finding, code: str, old_code: str = "") -> str:
+def build_verifier_message(finding: Finding, code: str, old_code: str = "", evidence: str = "") -> str:
     """The message one finding is verified on. `old_code`, when the change replaced or removed lines the finding cites, is
-    their old version, under its own label: it shows what the change replaced and is never the current code."""
+    their old version, under its own label: it shows what the change replaced and is never the current code. `evidence`, when the
+    understand stage ran, is the lines and sentences its answers cited for this file (`reviewer_understand_lib.evidence_for`), under its
+    own label: evidence only, never an answer or a verdict, so the verifier reaches its own."""
     where = f"{finding.file}:{finding.line_start}" + (f"-{finding.line_end}" if finding.line_end != finding.line_start else "")
     parts = [
         f"File: {where}",
@@ -413,7 +415,16 @@ def build_verifier_message(finding: Finding, code: str, old_code: str = "") -> s
     ]
     if old_code:
         parts += ["", OLD_CODE_LABEL, old_code.rstrip("\n")]
+    if evidence:
+        parts += ["", EVIDENCE_LABEL, evidence.rstrip("\n")]
     return "\n".join(parts)
+
+
+# Over the evidence in a verifier's message. It says where the evidence comes from and that it is not a conclusion.
+EVIDENCE_LABEL = (
+    "Evidence an earlier stage collected about this file (lines it cited, read from the repository, and sentences it quoted from the "
+    "author's own texts; it is NOT a conclusion about the claim and may be incomplete, judge the claim on the code above):"
+)
 
 
 # Over the old code in a verifier's message. It says what the old code is for and that it is not the code the claim is about.
@@ -529,6 +540,7 @@ def _verify_one(
     executor: object = None,
     context_tokens: int = ASSUMED_CONTEXT_TOKENS,
     old_code: Optional[Callable[[Finding], str]] = None,
+    evidence: Optional[Callable[[Finding], str]] = None,
 ) -> VerifierResult:
     """One verifier over every finding. Raises when it answered nothing at all (every request failed);
     a single failed request or unusable reply is a problem and that finding simply gets no vote from it.
@@ -564,9 +576,11 @@ def _verify_one(
         text = read_file(finding.file) or ""
         # The old version of what the finding cites takes at most a third of the room, and is cut before the current code is.
         old = fit_old_code(old_code(finding), budget // 3) if old_code is not None else ""
-        message_head = build_verifier_message(finding, "", old)
+        # What the understand stage cited for this file takes at most a quarter of the room, after the old code.
+        shown = fit_old_code(evidence(finding), budget // 4) if evidence is not None else ""
+        message_head = build_verifier_message(finding, "", old, shown)
         code = code_window(text, finding.line_start, finding.line_end, max(budget - len(message_head), 1))
-        base = build_verifier_message(finding, code, old)
+        base = build_verifier_message(finding, code, old, shown)
         session = NativeToolSession(reviewer, executor, reference) if use_tools else None
         asking = True
         while asking:
@@ -651,6 +665,7 @@ def verify_step(
     recorder: Any = NULL_RECORDER,
     executor: object = None,
     old_code: Optional[Callable[[Finding], str]] = None,
+    evidence: Optional[Callable[[Finding], str]] = None,
 ) -> VerificationReview:
     """The verification half of `verify_findings`, as its own step: has every active verifier confirm or reject each
     of `grounded` (the findings `ground_step` kept; `ungrounded` is what it dropped, carried into the result).
@@ -681,7 +696,7 @@ def verify_step(
     def run_verifier(reviewer: Reviewer, role: str) -> VerifierResult:
         # Asked here, once the scheduler has the model ready, so LM Studio can report its loaded context.
         context = context_tokens_for(reviewer, loader)
-        return _verify_one(reviewer, checked, read, client, complete_fn, recorder, executor, context, old_code)
+        return _verify_one(reviewer, checked, read, client, complete_fn, recorder, executor, context, old_code, evidence)
 
     report = run_stages(config, loader, run_verifier, max_reviewers, roles=("verifier",), recorder=recorder)
     review.outcomes = list(report.outcomes)

@@ -200,6 +200,9 @@ class ReasoningReview:
 # ---------------------------------------------------------------------------
 
 NOT_PROVIDED = "not provided"
+# The labels over what the understand stage found. They say what it is: a model's answers, to check, never facts.
+DIFFERENCES_LABEL = "Differences an earlier stage found in the change (one line each; claims to check, not facts)"
+UNDERSTOOD_LABEL = "What an earlier stage found about this file's group (claims to check, not facts)"
 _CONTEXT_CUT = "\n    [cut: there is no room for the rest]\n"
 
 
@@ -230,6 +233,11 @@ class ChangeContext:
     files: dict = field(default_factory=dict)
     # What was already cut when this was built, for the result's warnings.
     warnings: tuple = ()
+    # What the understand stage found, as claims to check (`reviewer_understand_lib.reason_context`): one line for each difference of
+    # the change, shown to every request, and for a changed file the full entries of the groups it is in, shown with that file. Both
+    # are empty when the stage did not run, and a request is then exactly what it was.
+    differences: str = ""
+    understood: dict = field(default_factory=dict)
 
     def shared_text(self, room: int) -> "tuple[str, list]":
         """`(text, warnings)`: the description, the issue and the commit messages in at most `room` characters, ending in a blank
@@ -241,6 +249,8 @@ class ChangeContext:
                 parts.append((name.lower(), _labelled(name, text)))
         if self.commits:
             parts.append(("commit messages", "".join(_labelled(f"Commit message {commit}", message) for commit, message in self.commits)))
+        if self.differences:
+            parts.append(("differences", _labelled(DIFFERENCES_LABEL, self.differences)))
         left = room - 1  # the blank line that ends the text
         shown: dict = {}
         cut: list = []
@@ -269,6 +279,15 @@ class ChangeContext:
         if rest:
             lines.append(rest)
         warnings = []
+        entries = self.understood.get(path)
+        if entries:
+            # The earlier stage's full entries for this file take at most half of the room, so the related code keeps the rest.
+            fitted = _fit_text(_labelled(UNDERSTOOD_LABEL, entries), room // 2)
+            if fitted:
+                lines.append(fitted.rstrip("\n"))
+                room -= len(fitted)
+            if fitted != _labelled(UNDERSTOOD_LABEL, entries):
+                warnings.append(f"what the understand stage found for {path} was {'cut to fit its requests' if fitted else 'left out: its requests have no room for it'}")
         if known.related:
             fitted = _fit_text(known.related, room)
             if fitted:

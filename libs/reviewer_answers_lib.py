@@ -15,7 +15,11 @@ What it does and does not do:
   * **It stops asking.** After MAX_REFUSALS refused tries at one question the last answer is kept, marked unchecked with
     what was wrong, so a model that cannot get a citation right does not go round for ever and its answer is not lost silently.
 
-An answer is `question` (one of QUESTIONS), `answer` (text) and `citations`, a list in which each entry is one of:
+An answer is `question` (one of QUESTIONS), `answer` (text) and `citations`, and, for a stage that lists the differences of a change, a
+`difference` number (1 to MAX_DIFFERENCES) that says which difference it is about. A stage may also name the words an answer to a
+question must begin with (`statuses`: for "intended", STATED, CONFLICT or NOT STATED) and how many citations, and how many of them
+quotes of a given source, each needs: a claim that something is stated needs the sentence that states it, and a claim that nothing is
+needs none. Each citation in the list is one of:
 
     {"path": ..., "version": "before" | "after", "start_line": n, "end_line": n, "quote": ...}   (end_line, quote optional)
     {"source": ..., "quote": ...}      a sentence of a named text the caller gave: the description, the issue, a commit message
@@ -26,7 +30,7 @@ stage, which imports the tool loop, which imports this one).
 """
 
 from dataclasses import dataclass
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 ANSWER_TOOL = "record_answer"
 # What the change did before, what it does now, whether each difference was intended, and who relies on the old behaviour.
@@ -35,6 +39,8 @@ QUESTIONS = ("before", "now", "intended", "relied_on")
 MAX_REFUSALS = 3
 MAX_ANSWER_CHARS = 4000
 MAX_CITATIONS = 20
+# The most differences one conversation lists: the number a `difference` may take.
+MAX_DIFFERENCES = 8
 
 _FILE_KEYS = {"path", "version", "start_line", "end_line", "quote"}
 _SOURCE_KEYS = {"source", "quote"}
@@ -49,6 +55,10 @@ class Answer:
     citations: tuple
     checked: bool = True
     problems: tuple = ()
+    # The difference it is about (None for an answer about the change as a whole) and the status word it began with ("" when its
+    # question has none).
+    difference: Optional[int] = None
+    status: str = ""
 
 
 @dataclass(frozen=True)
@@ -64,14 +74,35 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-class AnswerBook:
-    """The answers of one run. `sources` are the named texts a citation may quote besides the repository's files."""
+def answer_key(question: str, difference: Optional[int] = None) -> str:
+    """The key an answer is kept under in `AnswerBook.answers`: the question, and `:n` for the answer about difference n."""
+    return question if difference is None else f"{question}:{difference}"
 
-    def __init__(self, executor: Any, sources: Optional[Mapping[str, str]] = None):
+
+# What a status needs of an answer's citations: `(citations at least, of them quotes of a source at least)`.
+StatusRules = Mapping[str, Mapping[str, tuple]]
+
+
+class AnswerBook:
+    """The answers of one run. `sources` are the named texts a citation may quote besides the repository's files.
+
+    `numbered` names the questions whose answers each need a `difference` number (the others refuse one), and `differences`, when
+    given, the numbers an answer may be about. `statuses` is `{question: {status word: (citations at least, source quotes at least)}}`:
+    an answer to such a question begins with one of the words, and its citations are checked against what that word needs."""
+
+    def __init__(
+        self, executor: Any, sources: Optional[Mapping[str, str]] = None, *, numbered: Sequence[str] = (),
+        differences: Optional[Sequence[int]] = None, statuses: Optional[StatusRules] = None,
+    ):
         self.executor = executor
         self.sources = dict(sources or {})
+        self.numbered = frozenset(numbered)
+        self.differences = None if differences is None else tuple(differences)
+        self.statuses = {question: dict(words) for question, words in (statuses or {}).items()}
         self.answers: dict = {}
         self._refusals: dict = {}
+        # The last try at each answer that was refused and not yet saved, so a conversation that ends before the tries run out keeps it.
+        self._last_refused: dict = {}
 
     def record(self, args: dict) -> Recorded:
         """Saves an answer whose citations all exist, or says exactly what is wrong. Never raises."""
@@ -80,42 +111,114 @@ class AnswerBook:
         except Exception as exc:  # the executor's contract: a model gets text, never a traceback
             return Recorded(f"{ANSWER_TOOL} failed: {type(exc).__name__}: {exc}", error=True)
 
+    def _difference(self, question: str, args: dict) -> "tuple[Optional[int], Optional[str]]":
+        """`(difference or None, a problem)` for what the call says about which difference it is."""
+        given = args.get("difference")
+        if question not in self.numbered:
+            return None, None  # `_problems` refuses the key
+        allowed = self.differences if self.differences is not None else tuple(range(1, MAX_DIFFERENCES + 1))
+        if isinstance(given, bool) or not isinstance(given, int) or given not in allowed:
+            return None, f"'difference' must be one of {', '.join(str(n) for n in allowed) or 'none (there are no differences)'} (got {given!r})"
+        return given, None
+
     def _record(self, args: dict) -> Recorded:
         question = args.get("question")
         if not isinstance(question, str) or question not in QUESTIONS:
             return Recorded(f"question must be one of {', '.join(repr(q) for q in QUESTIONS)} (got {question!r})", error=True)
-        kept = self.answers.get(question)
+        difference, bad_difference = self._difference(question, args)
+        if bad_difference is not None:
+            return Recorded(bad_difference, error=True)
+        key = answer_key(question, difference)
+        label = key.replace(":", " about difference ")
+        kept = self.answers.get(key)
         if kept is not None and not kept.checked:
-            return Recorded(f"the answer to {question!r} was already kept as unchecked: go on without it", error=True)
-        problems = self._problems(args)
+            return Recorded(f"the answer to {label!r} was already kept as unchecked: go on without it", error=True)
+        problems = self._problems(args, question)
         text, citations = args.get("answer"), args.get("citations")
+        status = self._status(question, text)[0] if isinstance(text, str) else ""
         if not problems:
-            assert isinstance(text, str) and isinstance(citations, list)
-            self.answers[question] = Answer(question, text, tuple(citations))
+            assert isinstance(text, str)
+            self.answers[key] = Answer(question, text, tuple(citations) if isinstance(citations, list) else (), difference=difference, status=status)
+            self._last_refused.pop(key, None)
             return Recorded("saved")
         wrong = "\n".join(f"- {p}" for p in problems)
-        self._refusals[question] = self._refusals.get(question, 0) + 1
-        left = MAX_REFUSALS - self._refusals[question]
+        self._last_refused[key] = (args, tuple(problems), question, difference, status)
+        self._refusals[key] = self._refusals.get(key, 0) + 1
+        left = MAX_REFUSALS - self._refusals[key]
         if left > 0:
-            return Recorded(f"not saved:\n{wrong}\nFix this and call {ANSWER_TOOL} again ({left} more tries for {question!r}).", error=True)
+            return Recorded(f"not saved:\n{wrong}\nFix this and call {ANSWER_TOOL} again ({left} more tries for {label!r}).", error=True)
         if kept is not None:
             # A checked answer is never replaced by one that failed the check.
-            return Recorded(f"not saved:\n{wrong}\nThe earlier answer to {question!r} stays. Go on.", error=True)
-        self.answers[question] = Answer(
-            question, text[:MAX_ANSWER_CHARS] if isinstance(text, str) else "",
-            tuple(citations[:MAX_CITATIONS]) if isinstance(citations, list) else (), False, tuple(problems),
-        )
-        return Recorded(f"kept as unchecked, no tries left:\n{wrong}\nDo not record {question!r} again. Go on.", error=True)
+            return Recorded(f"not saved:\n{wrong}\nThe earlier answer to {label!r} stays. Go on.", error=True)
+        self.answers[key] = self._unchecked(*self._last_refused[key])
+        return Recorded(f"kept as unchecked, no tries left:\n{wrong}\nDo not record {label!r} again. Go on.", error=True)
 
-    def _problems(self, args: dict) -> list:
-        problems = [f"{ANSWER_TOOL} does not take {key!r}" for key in args if key not in ("question", "answer", "citations")]
+    @staticmethod
+    def _unchecked(args: dict, problems: tuple, question: str, difference: Optional[int], status: str) -> Answer:
         text, citations = args.get("answer"), args.get("citations")
+        return Answer(
+            question, text[:MAX_ANSWER_CHARS] if isinstance(text, str) else "",
+            tuple(citations[:MAX_CITATIONS]) if isinstance(citations, list) else (), False, problems, difference, status,
+        )
+
+    def status_of(self, question: str, text: object) -> str:
+        """The status word `text` begins with for a question that has statuses, else ""."""
+        return self._status(question, text)[0]
+
+    def check(self, question: str, answer: str, citations: list, difference: Optional[int] = None) -> list:
+        """The problems of an answer that was saved earlier (and is being read again), without saving anything: what `record` would have
+        refused it for. Empty when it would be saved."""
+        args: dict = {"question": question, "answer": answer, "citations": citations}
+        if question in self.numbered:
+            args["difference"] = difference
+            _, bad = self._difference(question, args)
+            if bad is not None:
+                return [bad]
+        return self._problems(args, question)
+
+    def keep_unchecked(self) -> int:
+        """Keeps the last refused try at every answer that was never saved, as an unchecked answer with what was wrong. For a
+        conversation that ends before an answer's tries run out: what the model wrote is not lost silently, and is not passed on as
+        checked. Returns how many it kept."""
+        kept = 0
+        for key, last in self._last_refused.items():
+            if key not in self.answers:
+                self.answers[key] = self._unchecked(*last)
+                kept += 1
+        return kept
+
+    def _status(self, question: str, text: object) -> "tuple[str, Optional[tuple]]":
+        """`(the status word `text` begins with, its citation needs)` for a question that has statuses, else `("", None)`; the word
+        is "" when the text begins with none of them."""
+        words = self.statuses.get(question)
+        if not words or not isinstance(text, str):
+            return "", None
+        for word in sorted(words, key=len, reverse=True):
+            if text.startswith(word) and not text[len(word) : len(word) + 1].isalnum():
+                return word, words[word]
+        return "", None
+
+    def _problems(self, args: dict, question: str = "") -> list:
+        allowed = ("question", "answer", "citations") + (("difference",) if question in self.numbered else ())
+        problems = [f"{ANSWER_TOOL} does not take {key!r}" for key in args if key not in allowed]
+        text, citations = args.get("answer"), args.get("citations")
+        needs_citations, needs_sources = 1, 0
         if not isinstance(text, str) or not text.strip():
             problems.append("'answer' must be a non-empty text")
         elif len(text) > MAX_ANSWER_CHARS:
             problems.append(f"'answer' is {len(text)} characters long; the most is {MAX_ANSWER_CHARS}")
-        if not isinstance(citations, list) or not citations:
-            problems.append("'citations' must be a list with at least one citation: the lines or the sentence the answer rests on")
+        elif self.statuses.get(question):
+            status, rule = self._status(question, text)
+            if rule is None:
+                problems.append(f"'answer' must begin with one of: {', '.join(self.statuses[question])}")
+            else:
+                needs_citations, needs_sources = rule
+        if citations is None and needs_citations == 0:
+            citations = []
+        if not isinstance(citations, list) or len(citations) < max(needs_citations, 1 if needs_citations else 0):
+            problems.append("'citations' must be a list with at least one citation: the lines or the sentence the answer rests on"
+                            if needs_citations <= 1 else
+                            f"'citations' must be a list with at least {needs_citations} citations for this answer")
         elif len(citations) > MAX_CITATIONS:
             problems.append(f"'citations' has {len(citations)} entries; the most is {MAX_CITATIONS}")
         else:
@@ -123,6 +226,11 @@ class AnswerBook:
                 problem = self._citation_problem(citation)
                 if problem:
                     problems.append(f"citation {number}: {problem}")
+            sources = sum(1 for c in citations if isinstance(c, dict) and "source" in c)
+            if sources < needs_sources and not problems:
+                problems.append(
+                    f"this answer needs {needs_sources} citation(s) that quote a source ({', '.join(repr(n) for n in self.sources) or 'none was given'}); it has {sources}"
+                )
         return problems
 
     def _citation_problem(self, citation: object) -> Optional[str]:
@@ -167,4 +275,4 @@ class AnswerBook:
         return None
 
 
-__all__ = ["ANSWER_TOOL", "QUESTIONS", "MAX_REFUSALS", "Answer", "AnswerBook", "Recorded"]
+__all__ = ["ANSWER_TOOL", "QUESTIONS", "MAX_REFUSALS", "MAX_DIFFERENCES", "Answer", "AnswerBook", "Recorded", "answer_key"]

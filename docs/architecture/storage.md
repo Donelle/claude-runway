@@ -50,6 +50,7 @@ Override: `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB`. Schema version: 11. Code: `libs/
 | `tool_calls` | `id`, `run_id`, `request_id`, `round`, `tool`, `result_chars`, `truncated`, `error`, `shown_chars`, `elapsed_ms` | tool call a reviewer made |
 | `model_loads` | `id`, `run_id`, `model_id`, `action`, `started_at`, `ended_at`, `wall_s`, `ok`, `error`, `model_row_id`, `loaded_context_length` | model load or unload |
 | `classifications` | `id`, `run_id`, `finding_no`, `file`, `line_start`, `line_end`, `finding_class`, `verification`, `status`, `entry`, `level`, `confidence`, `overlap`, `overlapping`, `answers`, `scores` | finding the classifier handled |
+| `understanding_items` | `id`, `run_id`, `request_id`, `group_no`, `question`, `difference`, `status`, `checked`, `answer`, `citations`, `citations_given`, `citations_verified`, `problems`, `lookups` | answer the understand stage saved |
 
 ### cache.db
 
