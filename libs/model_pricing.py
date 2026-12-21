@@ -178,7 +178,12 @@ def _fetch_page() -> Optional[str]:
 
         request = urllib.request.Request(RATES_MARKDOWN_URL, headers={"User-Agent": "claude-runway"})
         with urllib.request.urlopen(request, timeout=FETCH_TIMEOUT_SECONDS) as response:
+            declared = response.headers.get("Content-Length")
             body = response.read(_MAX_PAGE_BYTES + 1)
+        # A sized read returns a short body without raising when the connection
+        # drops, and a table cut off between rows would still parse.
+        if declared is not None and len(body) != int(declared):
+            return None
         return body.decode("utf-8") if len(body) <= _MAX_PAGE_BYTES else None
     except Exception:
         return None
@@ -282,15 +287,18 @@ def current_rates(now: Optional[float] = None) -> Optional[RateCard]:
             stale = card is None or _age_days(fetched_at, now) > REFRESH_AFTER_DAYS
             if not stale or not _fetch_allowed() or 0 <= now - attempted_at < RETRY_AFTER_SECONDS:
                 return card
-            with conn:
-                conn.execute("INSERT OR IGNORE INTO model_rates_fetch (id) VALUES (1)")
-                conn.execute("UPDATE model_rates_fetch SET attempted_at = ? WHERE id = 1", (now,))
-            text = _fetch_page()
-            rows = parse_pricing_page(text) if text else None
-            if not rows:
-                return card
-            _store(conn, rows, time.strftime(UTC_TIMESTAMP_FORMAT, time.gmtime(now)))
-            return _read(conn)[0]
+            try:
+                with conn:
+                    conn.execute("INSERT OR IGNORE INTO model_rates_fetch (id) VALUES (1)")
+                    conn.execute("UPDATE model_rates_fetch SET attempted_at = ? WHERE id = 1", (now,))
+                text = _fetch_page()
+                rows = parse_pricing_page(text) if text else None
+                if not rows:
+                    return card
+                _store(conn, rows, time.strftime(UTC_TIMESTAMP_FORMAT, time.gmtime(now)))
+                return _read(conn)[0]
+            except Exception:
+                return card  # e.g. another writer holds the database
         finally:
             conn.close()
     except Exception:

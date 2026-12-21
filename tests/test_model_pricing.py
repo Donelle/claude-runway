@@ -5,6 +5,7 @@ made-up one and the fetch is replaced. The prices are made up too.
 """
 
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -90,6 +91,22 @@ class ParsePricingPage(unittest.TestCase):
         self.assertEqual(len(rows), 3)
 
 
+class FetchPage(unittest.TestCase):
+    def _fetch(self, body, headers):
+        response = mock.MagicMock(headers=headers)
+        response.__enter__.return_value = response
+        response.read.return_value = body
+        with mock.patch("urllib.request.urlopen", return_value=response):
+            return P._fetch_page()
+
+    def test_a_download_shorter_than_announced_is_refused(self):
+        self.assertIsNone(self._fetch(b"| cut", {"Content-Length": "500"}))
+
+    def test_a_whole_download_is_returned_with_or_without_a_length(self):
+        self.assertEqual(self._fetch(b"page", {"Content-Length": "4"}), "page")
+        self.assertEqual(self._fetch(b"page", {}), "page")
+
+
 class CurrentRates(unittest.TestCase):
     NOW = 1_000_000_000.0  # 2001-09-09
 
@@ -127,6 +144,11 @@ class CurrentRates(unittest.TestCase):
             self.assertEqual((calls, kept), (1, old))
         kept, calls = self._at(days=8, hours=2.5, page=PAGE)  # within the retry wait
         self.assertEqual((calls, kept), (0, old))
+
+    def test_a_store_that_fails_keeps_the_old_copy(self):
+        old, _ = self._at()
+        with mock.patch.object(P, "_store", side_effect=sqlite3.OperationalError("database is locked")):
+            self.assertEqual(self._at(days=8), (old, 1))
 
     def test_no_copy_and_no_fetch_means_no_rates(self):
         self.assertEqual(self._at(page=None), (None, 1))
