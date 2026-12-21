@@ -203,6 +203,21 @@ class TextsAreLimited(ContextCase):
         self.assertEqual([c.args[0] for c in read.call_args_list], ["app/blob.bin", "app/orders.py"])
         self.assertIn("(5 problem", message)
 
+    def test_checking_many_distinct_files_does_not_leave_their_text_in_the_executor(self):
+        entries = [{"file": f, "lines": [1, 1]} for f in ("app/orders.py", "app/long.txt", "app/wide.txt", "app/pricing.py")]
+        built = self.build({"changes": [{"file": "app/added.py", "see_also": entries}]})
+        self.assertIn("app/orders.py", built.files["app/added.py"].related)  # the check did read them
+        self.assertEqual([v for v in self.executor._files.values() if v[0] is not None], [])
+        # A failure is still kept, so a file that cannot be read is not asked for again.
+        self.refused({"changes": [{"file": "app/added.py", "see_also": [{"file": "app/blob.bin", "lines": [1, 1]}]}]})
+        self.assertEqual([v[0] for v in self.executor._files.values()], [None])
+
+    def test_a_file_already_kept_by_another_reader_is_still_answered_from_what_is_kept(self):
+        self.executor.file_lines("app/orders.py", "after")  # the default: kept
+        with mock.patch.object(self.executor, "_git_limited", side_effect=AssertionError("git was asked again")):
+            lines, why = self.executor.file_lines("app/orders.py", "after", keep=False)
+        self.assertEqual((lines, why), (["one", "two", "three", "four"], None))
+
     def test_a_long_related_line_is_clipped_with_a_warning(self):
         built = self.build({"changes": [{"file": "app/added.py", "see_also": [{"file": "app/wide.txt", "lines": [1, 1]}]}]})
         self.assertIn("[line cut: 600 more characters]", built.files["app/added.py"].related)

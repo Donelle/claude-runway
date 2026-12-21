@@ -106,7 +106,8 @@ def _related(data: object, where: str, executor: ToolExecutor, problems: list, r
     needed): a context file can list a large file many times, and what is past the limit would only be thrown away. `reads` holds, for
     every path met so far, only its line count (or why it cannot be read), so a file listed again and again, also between other
     files, is read and split once for the check; the lines themselves are kept for the last file only (a list per large file would
-    undo the bound on memory), and read again only for an entry that still has room to be written."""
+    undo the bound on memory), and read again only for an entry that still has room to be written. The executor is told not to keep
+    the text either (`keep=False`): it would otherwise hold the text of every distinct file listed until it is dropped."""
     if not isinstance(data, dict):
         problems.append(f"{where}: must be an object (got {type_name(data)})")
         return ""
@@ -123,7 +124,7 @@ def _related(data: object, where: str, executor: ToolExecutor, problems: list, r
         return ""
     counts = reads.setdefault("counts", {})
     if path not in counts:
-        lines, why = executor.file_lines(path, "after")
+        lines, why = executor.file_lines(path, "after", keep=False)
         counts[path] = None if lines is None or why is not None else len(lines)
         reads["last"] = (path, lines)
     count = counts[path]
@@ -140,7 +141,7 @@ def _related(data: object, where: str, executor: ToolExecutor, problems: list, r
     if room <= 0:
         return ""
     if reads["last"][0] != path:
-        reads["last"] = (path, executor.file_lines(path, "after")[0])
+        reads["last"] = (path, executor.file_lines(path, "after", keep=False)[0])
     lines = reads["last"][1]
     if lines is None:  # git answered the first time and not now
         problems.append(f"{where}: {_unreadable(path, executor)}")
