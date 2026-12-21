@@ -619,6 +619,20 @@ class ToolExecutor:
         text, problem = self._read(path, commit)
         return (None, problem) if text is None else (_split_lines(text), None)
 
+    def commit_messages(self, limit: int) -> "tuple[list, bool]":
+        """`([(commit id, message)], whether there are more)`: the messages of the change's own commits, newest first, at most
+        `limit`. Merge commits are left out: their message says what was merged, not what the change is for. For the server's own
+        use (`reviewer_context_lib`), not a tool a model can call. Raises LookupFailed when git cannot answer."""
+        done = self._answer(
+            # One more than is wanted, so that "there are more" is known. The encoding is said outright: a user can configure another.
+            ["log", "--no-merges", "--no-show-signature", "--no-color", "--encoding=UTF-8", "-z", "--format=%H%x00%B", f"--max-count={limit + 1}",
+             f"{self._need_base()}..{self.head}", "--"],
+            "the commit messages of the change",
+        )
+        fields = done.stdout.decode("utf-8", errors="replace").split("\0")
+        found = [(commit, message.strip()) for commit, message in zip(fields[0::2], fields[1::2], strict=False)]
+        return found[:limit], done.over or len(found) > limit
+
     def _hunks(self, old: str, new: str) -> list:
         """The changed blocks between the two versions of one file."""
         done = self._answer(

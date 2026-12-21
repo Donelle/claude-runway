@@ -99,4 +99,4 @@ Script: `mcpservers/codebase_reviewer_mcp_server.py`. Opt-in. See [Codebase revi
 
 Environment: `REVIEWERS_FILE`, `MAX_REVIEWERS`, `MAX_REVIEW_ROUNDS`, `REVIEW_ID`, `REVIEW_OUTPUT_DIR`, `CLAUDE_RUNWAY_LMSTUDIO_URL`, `CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS`, `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB`, `CLAUDE_RUNWAY_METRICS_DB`, `CLAUDE_RUNWAY_TRACK_SAVINGS`, `CLAUDE_RUNWAY_SAVINGS_DB`, `CLAUDE_RUNWAY_SESSION_MARKER_TTL_HOURS`. `QDRANT_URL` and `QDRANT_API_KEY` are read into the settings, and nothing connects to Qdrant with them.
 
-Libraries: `codebase_reviewer_config_lib`, `lmstudio_client`, `lmstudio_model_loader_lib`, `reasoning_reviewer_lib`, `reviewer_db_lib`, `reviewer_files_lib`, `reviewer_orchestrator_lib`, `reviewer_report_lib`, `reviewer_scheduler_lib`, `runway_defaults`.
+Libraries: `codebase_reviewer_config_lib`, `lmstudio_client`, `lmstudio_model_loader_lib`, `reasoning_reviewer_lib`, `reviewer_context_lib`, `reviewer_db_lib`, `reviewer_files_lib`, `reviewer_orchestrator_lib`, `reviewer_report_lib`, `reviewer_scheduler_lib`, `reviewer_tools_lib`, `runway_defaults`.

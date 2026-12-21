@@ -80,12 +80,14 @@ from mcp.server.mcpserver import MCPServer
 from codebase_reviewer_config_lib import ConfigError, advisories, describe_config, load_reviewers_file, read_settings
 from lmstudio_client import DEFAULT_BASE_URL, LMStudioClient, build_client
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError, reviewer_api_url
-from reasoning_reviewer_lib import ReviewError
+from reasoning_reviewer_lib import ReviewError, split_diff
+from reviewer_context_lib import build_context, read_context_file
 from reviewer_db_lib import RunRecorder, new_run_recorder
 from reviewer_files_lib import prepare_results_folder, read_findings_file, write_results
 from reviewer_orchestrator_lib import RulesPolicy, RunState, results_of, run_orchestrated, supply_findings
 from reviewer_report_lib import ReportError, report as reviewer_report
 from reviewer_scheduler_lib import describe_plan, plan_stages
+from reviewer_tools_lib import ToolExecutor
 from runway_defaults import CODEBASE_REVIEWER_SERVER
 
 mcp = MCPServer(CODEBASE_REVIEWER_SERVER)
@@ -247,6 +249,10 @@ def _recorder_for(review_type: str, values: dict) -> RunRecorder:
     """The run recorder for one review (its own database; see libs/reviewer_db_lib.py). Recording never
     changes a review: every write inside it fails open. It is made before the settings and the reviewers
     file are read, so a review refused by a bad configuration is recorded too."""
+    settings = {"chunk_chars": values.get("chunk_chars"), "context_lines": values["context_lines"]}
+    if "context_file" in values:
+        # That one was used, so reviews with and without one can be told apart; never its text, and not its path either.
+        settings["context_file"] = True
     return new_run_recorder(
         source="mcp",
         review_type=review_type,
@@ -254,7 +260,7 @@ def _recorder_for(review_type: str, values: dict) -> RunRecorder:
         base_ref=values["base_ref"],
         head_ref=values["head_ref"],
         pr=values.get("pr"),
-        settings={"chunk_chars": values.get("chunk_chars"), "context_lines": values["context_lines"]},
+        settings=settings,
         lmstudio_url=lmstudio_base_url(),
     )
 
@@ -308,30 +314,41 @@ def _run_review(review_type: str, values: dict) -> str:
     or a branch moves during a run that takes minutes.
 
     With `findings_file` (the verifier and classifier types) the review starts from the findings in that file and only the type's
-    own stage runs (`supply_findings`). With `REVIEW_OUTPUT_DIR` set, the finished review's structured results are saved there."""
+    own stage runs (`supply_findings`). With `REVIEW_OUTPUT_DIR` set, the finished review's structured results are saved there.
+
+    With `context_file` the reasoning reviewers are also told what that file says about the change; its commit messages are always
+    shown to them (`reviewer_context_lib`)."""
     recorder = _recorder_for(review_type, values)
 
     def body() -> str:
         settings, config = _configured(recorder)
-        # Both are checked before git or any model runs, so a results folder or a findings file that cannot be used refuses the
+        # All are checked before git or any model runs, so a results folder or a file that cannot be used refuses the
         # review at once, instead of after minutes of model time.
         folder = prepare_results_folder(settings.results_dir) if settings.results_dir else None
         supplied = read_findings_file(values["findings_file"], review_type) if "findings_file" in values else None
+        described = read_context_file(values["context_file"]) if "context_file" in values else None
         head = _resolve_commit(values["repo_path"], values["head_ref"])
         base = _resolve_merge_base(values["repo_path"], values["base_ref"], head)
         # The diff is cut from the pinned merge base when there is one: `merge_base...head` is the same change as
         # `base_ref...head`, and it is the very commit `version: before` reads.
         diff = _git_diff(values["repo_path"], base or values["base_ref"], head, values["context_lines"])
+        root = Path(os.path.expanduser(values["repo_path"]))
+        # Checked against the change and the head commit here, so a wrong context file is refused before any model is loaded.
+        context = build_context(
+            described, [section.path for section in split_diff(diff)], ToolExecutor(root, head, base),
+            with_commits=supplied is None,  # only the reasoning stage shows them, and it does not run on supplied findings
+        )
         state = RunState(
             config=config,
             loader=ModelLoader(lmstudio_base_url(), observer=recorder),
             client=new_client(),
-            repo_root=Path(os.path.expanduser(values["repo_path"])),
+            repo_root=root,
             head=head,
             base=base,
             diff=diff,
             max_reviewers=settings.max_reviewers,
             chunk_chars=values.get("chunk_chars"),
+            context=context,
             # Only the classifier's requests need token probabilities, which the native API the other stages use lacks.
             probability_client=new_probability_client() if review_type == "classifier" else None,
             recorder=recorder,
@@ -364,8 +381,14 @@ DIFF_PARAMS = (
     Param("base_ref", str, "the base to diff against, e.g. origin/main", required=True),
     Param("head_ref", str, "the end of the range; the default is HEAD", default="HEAD"),
     Param("context_lines", int, "lines of surrounding code shown around each change (0-200)", default=20, minimum=0),
-    Param("chunk_chars", int, "characters of diff per request, at least 500; default is derived from each reviewer's contextLength (for a reviewer with tools it is cut to the room left after the tool definitions and the lookups' reserve)", minimum=1),
+    Param("chunk_chars", int, "characters of diff per request, at least 500, with what is said about the change taking part of them; default is derived from each reviewer's contextLength (for a reviewer with tools it is cut to the room left after the tool definitions and the lookups' reserve)", minimum=1),
     Param("pr", int, "the pull request number being reviewed, recorded with the run's timing so it can be joined to PR metrics", minimum=1),
+    Param(
+        "context_file", str,
+        "path of a JSON file that says what the change is for, shown to the reasoning reviewers as claims to check: {\"description\": text, "
+        "\"issue\": text, \"changes\": [{\"file\": a changed file, \"language\": a short hint, \"see_also\": [{\"file\": path, \"lines\": "
+        "[first, last]}]}]}; all optional except each file and lines. The change's commit messages are always shown and need no file",
+    ),
 )
 
 # The one key only the verifier and classifier types take: the path of a findings file. The caller passes the path and never the
@@ -504,7 +527,10 @@ def review(type: str, params: Optional[dict] = None) -> str:
         context_lines (int, default 20: surrounding code shown around each
         change), chunk_chars (int, optional: characters of diff per request, at least 500; the
         default comes from each reviewer's contextLength), pr (int, optional: the
-        pull request number, recorded with the run's timing).
+        pull request number, recorded with the run's timing), context_file (str,
+        optional: the PATH of a JSON file with the change's description, its issue
+        and hints per changed file, for the reasoning reviewers; an empty params
+        shows its shape. The commit messages are read from git without it).
       "verifier" and "classifier" also take findings_file (str, optional): the PATH
         of a findings file, never the findings themselves. Without it the type runs
         every stage up to its own, as above. chunk_chars has no effect with it.
