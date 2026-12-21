@@ -1976,7 +1976,9 @@ def _read_transcript_requests(transcript_path) -> Optional[list]:
                     continue
                 message = obj.get("message", {})
                 usage = message.get("usage", {})
-                if not usage:
+                # "<synthetic>" turns are Claude Code's own placeholders, not
+                # requests to a model: no other transcript reader here counts them.
+                if not usage or message.get("model") == "<synthetic>":
                     continue
                 message_id = message.get("id")
                 if message_id:
@@ -2005,8 +2007,8 @@ def _sum_requests(requests: list) -> dict:
 
 def _usage_by_model(requests: list) -> list:
     """Per-model rows from _read_transcript_requests output. A request with no
-    tokens at all (Claude Code's "<synthetic>" turns) is left out: it adds
-    nothing to any total and would only list a model that did no work."""
+    tokens at all is left out: it adds nothing to any total and would only list
+    a model that did no work."""
     by_model: dict = {}
     for model, counts, is_long in requests:
         if not any(counts.values()):

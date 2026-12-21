@@ -70,7 +70,7 @@ Tokens Anthropic processed · claude-runway
   claude-sonnet-5-5            ~300k        ~900k      ~12.2M      ~70k
 ```
 
-**Per-model split:** the second table groups the same tokens by the `message.model` of each turn, in the main and subagent transcripts, so its rows add up to the totals. A context tag (`[1m]`) and a snapshot date are dropped from the name. A fast-mode turn is listed apart as `<model>-fast`. A session recorded before the split existed shows its totals and says there is no split.
+**Per-model split:** the second table groups the same tokens by the `message.model` of each turn, in the main and subagent transcripts, so its rows add up to the totals. Claude Code's own `<synthetic>` placeholder turns are not counted. A context tag (`[1m]`) and a snapshot date are dropped from the name. A fast-mode turn is listed apart as `<model>-fast`. A session recorded before the split existed shows its totals and says there is no split.
 
 **Reference rates and model comparison** (`/cr-savings detail` only):
 

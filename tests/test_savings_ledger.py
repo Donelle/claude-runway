@@ -3550,14 +3550,25 @@ class PerModelUsageParsing(unittest.TestCase):
                          (1000, 98000, 1001, 11))
         self.assertEqual(row["output"], 18)
 
-    def test_fast_turns_unknown_models_and_empty_synthetic_turns(self):
+    def test_fast_turns_unknown_models_and_empty_turns(self):
         self._write(self.main, [
             self._turn("claude-opus-5-5", "m1", out=1, speed="fast"),
             self._turn("claude-opus-5-5", "m2", out=2, speed="standard"),
             self._turn(None, "m3", out=3),
-            self._turn("<synthetic>", "m4"),
+            self._turn("claude-sonnet-5-5", "m4"),
         ])
         self.assertEqual(set(self._rows()), {"claude-opus-5-5-fast", "claude-opus-5-5", "unknown"})
+
+    def test_synthetic_turns_are_not_counted_even_with_tokens(self):
+        self._write(self.main, [
+            self._turn("claude-opus-5-5", "m1", inp=10, out=5),
+            self._turn("<synthetic>", "m2", inp=7, out=3, cr=2, cw=1),
+        ])
+        usage = L.parse_session_usage(self.main)
+        self.assertEqual([r["model"] for r in usage["by_model"]], ["claude-opus-5-5"])
+        self.assertEqual((usage["input"], usage["output"], usage["cache_read"], usage["cache_write"]), (10, 5, 0, 0))
+        self._write(self.main, [self._turn("<synthetic>", "m2", inp=7)])
+        self.assertIsNone(L.parse_session_usage(self.main))
 
     def test_no_data_is_none(self):
         self.assertIsNone(L.parse_session_usage(None))
