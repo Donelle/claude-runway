@@ -1672,15 +1672,22 @@ def query_project_summary(project: str) -> dict:
 
 def query_last_n_sessions(project: str, n: int = 10) -> list:
     conn = _connect()
-    rows = conn.execute(
-        "SELECT ended_at, credited_saved_chars, raw_chars_sum, out_chars_sum, "
-        "actual_input_tokens, actual_output_tokens, actual_cache_read_tokens, actual_cache_write_tokens, "
-        "session_id FROM sessions WHERE project = ? "
-        "ORDER BY ended_at DESC LIMIT ?",
-        (project, n),
-    ).fetchall()
-    usage = {r[8]: _usage_rows(conn, r[8]) for r in rows}
-    conn.close()
+    try:
+        # One read transaction for both tables: a resumed session ending in
+        # another process replaces its totals and its rows together, and two
+        # separate reads could show the old totals over the new rows.
+        conn.execute("BEGIN")
+        rows = conn.execute(
+            "SELECT ended_at, credited_saved_chars, raw_chars_sum, out_chars_sum, "
+            "actual_input_tokens, actual_output_tokens, actual_cache_read_tokens, actual_cache_write_tokens, "
+            "session_id FROM sessions WHERE project = ? "
+            "ORDER BY ended_at DESC LIMIT ?",
+            (project, n),
+        ).fetchall()
+        usage = {r[8]: _usage_rows(conn, r[8]) for r in rows}
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
     return [
         {
             "ended_at": r[0],

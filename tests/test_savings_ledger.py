@@ -3623,6 +3623,31 @@ class PerModelUsageStorage(SavingsLedgerTestCase):
         self._finalize("s1", None, accumulate=False)
         self.assertEqual(self._stored("s1"), {})
 
+    def test_totals_and_rows_are_read_from_one_snapshot(self):
+        # A resumed session ending in another process replaces its totals and
+        # rows. Try that between the two reads of query_last_n_sessions.
+        self._finalize("s1", _usage(("claude-opus-5-5", 10, 5, 100)))
+        real_usage_rows = L._usage_rows
+        committed = []
+
+        def usage_rows_after_a_write(conn, session_id):
+            writer = sqlite3.connect(str(L.resolve_db_path()), timeout=0)
+            try:
+                with writer:
+                    writer.execute("UPDATE sessions SET actual_input_tokens = 999 WHERE session_id = 's1'")
+                    writer.execute("UPDATE session_model_tokens SET input_tokens = 999 WHERE session_id = 's1'")
+                committed.append(True)
+            except sqlite3.OperationalError:
+                committed.append(False)  # the reader's lock held it off
+            finally:
+                writer.close()
+            return real_usage_rows(conn, session_id)
+
+        with mock.patch.object(L, "_usage_rows", usage_rows_after_a_write):
+            recent = L.query_last_n_sessions("proj")[-1]
+        self.assertEqual(len(committed), 1)
+        self.assertEqual(recent["actual_input_tokens"], sum(r["input"] for r in recent["model_usage"]))
+
     def test_v9_database_gains_the_table_and_keeps_its_rows(self):
         self._finalize("old", {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4})
         conn = sqlite3.connect(str(L.resolve_db_path()))
