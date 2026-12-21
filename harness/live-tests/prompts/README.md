@@ -34,8 +34,8 @@ model is told can change as we learn what suits it, with no code change: a `prom
   in the format `replyFormat` selects (`lines` by default), because the reader is strict. A model whose own format is
   neither can be given a `translator`: a script that turns its reply into the `replyFormat` format. No model measured so
   far needs one, so no live test uses one, and the harness refuses a config that has one.
-- The repo's own rules and the description of how the diff is shown (`INPUT_FORMAT`) are still added, **after** the
-  file. So the reply instructions in a file come before them, where the built-in text comes last; if that placement
+- The repo's own rules, the description of how the diff is shown (`INPUT_FORMAT`) and the description of the metadata a
+  request may begin with (`CONTEXT_FORMAT`) are still added, **after** the file. So the reply instructions in a file come before them, where the built-in text comes last; if that placement
   turns out to matter for a model, record it below.
 - A reviewer that is both a reasoning and a verifier reviewer shares the file, but the verifier adds its own JSON verdict
   instructions after it. Give such a model two reviewer entries instead, one per role.

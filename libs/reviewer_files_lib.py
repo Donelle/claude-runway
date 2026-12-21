@@ -93,7 +93,7 @@ def finding_to_dict(finding: Finding) -> dict:
     return data
 
 
-def _type_name(value: object) -> str:
+def type_name(value: object) -> str:
     return type(value).__name__
 
 
@@ -106,7 +106,7 @@ def _is_count(value: object, high: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= high
 
 
-def _unknown_keys(data: dict, allowed: Sequence[str], where: str, problems: list) -> None:
+def unknown_keys(data: dict, allowed: Sequence[str], where: str, problems: list) -> None:
     extra = sorted(str(key) for key in data if key not in allowed)
     if extra:
         names = ", ".join(repr(_shown(key)) for key in extra[:5]) + (f" and {len(extra) - 5} more" if len(extra) > 5 else "")
@@ -120,7 +120,7 @@ def _text(data: dict, key: str, where: str, problems: list, *, blank_ok: bool) -
         return None
     value = data[key]
     if not isinstance(value, str):
-        problems.append(f"{where}: {key!r} must be a string (got {_type_name(value)})")
+        problems.append(f"{where}: {key!r} must be a string (got {type_name(value)})")
         return None
     if not blank_ok and not value.strip():
         problems.append(f"{where}: {key!r} must not be blank")
@@ -157,10 +157,10 @@ def _reviewers(data: dict, where: str, problems: list) -> Optional[tuple]:
 
 def _alternate(data: object, where: str, problems: list) -> Optional[Alternate]:
     if not isinstance(data, dict):
-        problems.append(f"{where}: must be an object (got {_type_name(data)})")
+        problems.append(f"{where}: must be an object (got {type_name(data)})")
         return None
     before = len(problems)
-    _unknown_keys(data, _ALTERNATE_KEYS, where, problems)
+    unknown_keys(data, _ALTERNATE_KEYS, where, problems)
     lines = _lines(data, where, problems)
     claim = _text(data, "claim", where, problems, blank_ok=False)
     failing = _text(data, "failing_input", where, problems, blank_ok=True)
@@ -175,10 +175,10 @@ def _finding(data: object, where: str, problems: list, *, alternates_ok: bool) -
     """The finding `data` describes, or None with every problem found in it added to `problems`. A value is never repeated in a
     problem (only a key name, cut short, or a type), since the file can be any file a model named."""
     if not isinstance(data, dict):
-        problems.append(f"{where}: must be an object (got {_type_name(data)})")
+        problems.append(f"{where}: must be an object (got {type_name(data)})")
         return None
     before = len(problems)
-    _unknown_keys(data, _FINDING_KEYS, where, problems)
+    unknown_keys(data, _FINDING_KEYS, where, problems)
     file = _text(data, "file", where, problems, blank_ok=True)
     lines = _lines(data, where, problems)
     cls = _text(data, "class", where, problems, blank_ok=False)
@@ -195,7 +195,7 @@ def _finding(data: object, where: str, problems: list, *, alternates_ok: bool) -
                 "finding of its own"
             )
         elif not isinstance(raw, list):
-            problems.append(f"{where}: 'alternates' must be a list (got {_type_name(raw)})")
+            problems.append(f"{where}: 'alternates' must be a list (got {type_name(raw)})")
         else:
             built = [_alternate(item, f"{where}.alternates[{number}]", problems) for number, item in enumerate(raw)]
             alternates = [a for a in built if a is not None]
@@ -245,17 +245,19 @@ def findings_document(findings: Sequence[Finding], statuses: Optional[Sequence[s
     return {"findings": items}
 
 
-def _problems_error(shown: str, problems: list) -> ReviewError:
+def problems_error(param: str, shown: str, problems: list) -> ReviewError:
+    """The one error that lists every problem found in the file the `param` parameter named."""
     count = len(problems)
-    lines = [f"findings_file {shown!r} is not usable ({count} problem{'s' if count != 1 else ''}):"]
+    lines = [f"{param} {shown!r} is not usable ({count} problem{'s' if count != 1 else ''}):"]
     lines.extend(f"  - {problem}" for problem in problems[:MAX_PROBLEMS_SHOWN])
     if count > MAX_PROBLEMS_SHOWN:
         lines.append(f"  - ... and {count - MAX_PROBLEMS_SHOWN} more")
     return ReviewError("\n".join(lines))
 
 
-def _read_json(path: Path) -> object:
-    """The JSON in the file at `path`; a `ReviewError` that names the path says what is wrong otherwise. Only a regular file is read
+def read_json_file(param: str, path: Path) -> object:
+    """The JSON in the file at `path`, which the `param` parameter named ("findings_file", "context_file"); a `ReviewError` that names
+    both says what is wrong otherwise. Only a regular file is read
     (not a pipe or a device, which could never end) and at most `MAX_FINDINGS_FILE_BYTES` of it."""
     shown = str(path)
     try:
@@ -263,27 +265,27 @@ def _read_json(path: Path) -> object:
     except OSError as exc:
         # A folder the server may not enter, or a name too long to exist. A path a model named can be either: that is an `Error:`
         # for the model that says why, not a crash and not "not a file".
-        raise ReviewError(f"findings_file {shown!r} cannot be read ({exc.strerror or type(exc).__name__})") from exc
+        raise ReviewError(f"{param} {shown!r} cannot be read ({exc.strerror or type(exc).__name__})") from exc
     if found is None or not stat.S_ISREG(found.st_mode):
-        raise ReviewError(f"findings_file {shown!r} is not a file")
+        raise ReviewError(f"{param} {shown!r} is not a file")
     try:
         with open(path, "rb") as handle:
             raw = handle.read(MAX_FINDINGS_FILE_BYTES + 1)
     except OSError as exc:
-        raise ReviewError(f"findings_file {shown!r} cannot be read ({exc.strerror or type(exc).__name__})") from exc
+        raise ReviewError(f"{param} {shown!r} cannot be read ({exc.strerror or type(exc).__name__})") from exc
     if len(raw) > MAX_FINDINGS_FILE_BYTES:
         raise ReviewError(
-            f"findings_file {shown!r} is longer than {MAX_FINDINGS_FILE_BYTES} bytes, which is more than a findings file holds: "
+            f"{param} {shown!r} is longer than {MAX_FINDINGS_FILE_BYTES} bytes, which is more than a {param.replace('_', ' ')} holds: "
             "is it the right path?"
         )
     try:
         # utf-8-sig: a file saved by a Windows tool may start with a byte-order mark, which plain UTF-8 JSON reading refuses.
         return json.loads(raw.decode("utf-8-sig"))
     except UnicodeDecodeError as exc:
-        raise ReviewError(f"findings_file {shown!r} is not UTF-8 text") from exc
+        raise ReviewError(f"{param} {shown!r} is not UTF-8 text") from exc
     except (ValueError, RecursionError) as exc:
         # The JSON reader's message names a position, never the text; a RecursionError is a file nested too deeply to read.
-        raise ReviewError(f"findings_file {shown!r} is not valid JSON ({exc})") from exc
+        raise ReviewError(f"{param} {shown!r} is not valid JSON ({exc})") from exc
 
 
 def read_findings_file(path: str, stage: str) -> FindingsInput:
@@ -299,9 +301,9 @@ def read_findings_file(path: str, stage: str) -> FindingsInput:
         raise ValueError(f"unknown stage {stage!r}; a findings file is read for: {', '.join(_STAGES)}")
     resolved = Path(os.path.expanduser(path))
     shown = str(resolved)
-    data = _read_json(resolved)
+    data = read_json_file("findings_file", resolved)
     if not isinstance(data, dict):
-        raise ReviewError(f"findings_file {shown!r} must hold a JSON object with a 'findings' list (got {_type_name(data)})")
+        raise ReviewError(f"findings_file {shown!r} must hold a JSON object with a 'findings' list (got {type_name(data)})")
     problems: list = []
     extra = sorted(key for key in data if key != "findings")
     if extra:
@@ -310,7 +312,7 @@ def read_findings_file(path: str, stage: str) -> FindingsInput:
     findings: list = []
     statuses: list = []
     if not isinstance(items, list):
-        problems.append("missing 'findings'" if "findings" not in data else f"'findings' must be a list (got {_type_name(items)})")
+        problems.append("missing 'findings'" if "findings" not in data else f"'findings' must be a list (got {type_name(items)})")
         items = []
     for number, item in enumerate(items):
         where = f"findings[{number}]"
@@ -328,7 +330,7 @@ def read_findings_file(path: str, stage: str) -> FindingsInput:
         if finding is not None:
             findings.append(finding)
     if problems:
-        raise _problems_error(shown, problems)
+        raise problems_error("findings_file", shown, problems)
     return FindingsInput(findings=tuple(findings), statuses=tuple(statuses))
 
 
@@ -531,6 +533,10 @@ __all__ = [
     "MAX_FINDINGS_FILE_BYTES",
     "STANDING_STATUSES",
     "FindingsInput",
+    "type_name",
+    "unknown_keys",
+    "problems_error",
+    "read_json_file",
     "finding_to_dict",
     "finding_from_dict",
     "findings_document",
