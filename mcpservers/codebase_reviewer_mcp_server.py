@@ -278,18 +278,32 @@ def _configured(recorder: RunRecorder) -> tuple:
     return settings, config
 
 
-def _recorded(recorder: RunRecorder, body: Callable[[], str]) -> str:
+WITHHELD = "<path withheld>"
+
+
+def _without_paths(message: str, paths: tuple) -> str:
+    """`message` with each of `paths` replaced, in the form a message shows it (quoted with `!r`, which is how the context file's
+    refusals name it) and bare, by `WITHHELD`. For what is recorded: the caller of the review still gets the whole message."""
+    for path in paths:
+        message = message.replace(repr(path), repr(WITHHELD)).replace(path, WITHHELD)
+    return message
+
+
+def _recorded(recorder: RunRecorder, body: Callable[[], str], private: tuple = ()) -> str:
     """Runs `body` and closes the run's record whichever way it ends: a review refused before it could
     run (a bad configuration, a bad range, a model that is not loaded) is recorded as refused, any other
     failure as errored. A review that returns is `finished`, or `incomplete` when a stage got no answer
-    from any reviewer (the recorder decides that from what it saw)."""
+    from any reviewer (the recorder decides that from what it saw).
+
+    The error is raised with the whole message, but what is recorded (the database and the session log) has each of `private`
+    withheld: the path of a context file comes from a model and can hold anything, so the record never holds it."""
     try:
         text = body()
     except (ConfigError, ModelLoadError, ReviewError) as exc:
-        recorder.close("refused", error=str(exc))
+        recorder.close("refused", error=_without_paths(str(exc), private))
         raise
     except BaseException as exc:
-        recorder.close("errored", error=f"{type(exc).__name__}: {exc}")
+        recorder.close("errored", error=_without_paths(f"{type(exc).__name__}: {exc}", private))
         raise
     recorder.close("finished")
     return text
@@ -360,7 +374,10 @@ def _run_review(review_type: str, values: dict) -> str:
             text += _save_results(folder, state, review_type, recorder, settings.review_id)
         return text
 
-    return _recorded(recorder, body)
+    # The path as given and as the refusals show it (`~` expanded): either can be in a message about the file.
+    given = values.get("context_file")
+    private = tuple({given, str(Path(os.path.expanduser(given)))}) if given else ()
+    return _recorded(recorder, body, private)
 
 
 def _run_reasoning(values: dict) -> str:

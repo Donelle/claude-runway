@@ -1063,6 +1063,42 @@ class AContextFile(ServerRunWithStubbedModels):
             self.assertNotIn(b"MARKER-", path.read_bytes(), path)
             self.assertNotIn(b"context.json", path.read_bytes(), path)
 
+    def kept_files_naming(self, text: bytes) -> list:
+        """The files of the run's own folders (not the repository, nor a home folder a test makes) that hold `text`: the database and
+        the session log."""
+        return [p.name for p in self.dir.rglob("*")
+                if p.is_file() and p.name != "context.json" and not {"repo", "home"} & set(p.relative_to(self.dir).parts)
+                and text in p.read_bytes()]
+
+    def test_a_refused_run_records_why_but_not_the_path_of_the_file(self):
+        bad_json = self.dir / "not-json.json"
+        bad_json.write_text("{ not json", encoding="utf-8")
+        cases = {
+            "wrong content": self.context_file({"desc": 1}),
+            "not JSON": str(bad_json),
+            "absent": str(self.dir / "absent-context.json"),
+        }
+        for name, path in cases.items():
+            with self.subTest(name):
+                out = self.review("reasoning", {"context_file": path}, reviewers=self.finder, loaded=())
+                self.assertTrue(out.startswith("Error: context_file "), out)
+                self.assertIn(repr(path), out)  # the caller is still told which file is wrong
+                run = self.runs()[-1]
+                self.assertEqual(run["outcome"], "refused")
+                self.assertTrue(run["error"].startswith("context_file '<path withheld>' "), run["error"])
+                self.assertNotIn(path, run["error"])
+                self.assertEqual(self.kept_files_naming(os.path.basename(path).encode()), [])
+
+    def test_a_refusal_for_a_path_given_with_a_tilde_does_not_record_it_either(self):
+        home = self.dir / "home"
+        home.mkdir()
+        (home / "context.json").write_text(json.dumps({"desc": 1}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
+            out = self.review("reasoning", {"context_file": "~/context.json"}, reviewers=self.finder, loaded=())
+        self.assertIn(str(home / "context.json"), out)
+        self.assertNotIn(str(home), self.runs()[-1]["error"])
+        self.assertEqual(self.kept_files_naming(str(home).encode()), [])
+
     def test_with_supplied_findings_it_is_checked_and_reported_as_not_shown(self):
         findings = self.findings_file([REAL])
         out = self.review("verifier", {"findings_file": findings, "context_file": self.context_file({"description": "MARKER"})})
