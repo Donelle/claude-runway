@@ -2214,7 +2214,7 @@ def _format_usage_rows(rows: list) -> list:
     """The per-model part of the processed-tokens block. A session recorded
     before the split existed has totals and no rows, and says so."""
     if not rows:
-        return ["", "  No per-model split recorded for this session"]
+        return ["", "  No per-model split recorded"]
     width = max(24, *(len(r["model"]) for r in rows))
     lines = ["", f"  {'By model':<{width}}  {'Fresh':>8}  {'Cache write':>11}  {'Cache read':>10}  {'Output':>8}"]
     for r in rows:
@@ -2252,7 +2252,11 @@ def _format_rate_card(rows: list) -> list:
         if model in model_pricing.LONG_RATES:
             lines.append(_line(f"  over {model_pricing.LONG_CONTEXT_TOKENS // 1000}K input",
                                model_pricing.LONG_RATES[model]))
-    lines.append("  Same tokens at different rates, 1.00× being the models that ran; not a prediction.")
+    if any(r is not None for r in comparison["ratios"].values()):
+        lines.append("  Same tokens at different rates, 1.00× being the models that ran; not a prediction.")
+    else:
+        lines.append("  No comparison: " + ("none of the models that ran is in the rate card." if rows
+                                             else "there is no per-model split to compare."))
     if comparison["unpriced_models"]:
         lines.append(
             f"  Not in the rate card, so left out of the comparison: {', '.join(comparison['unpriced_models'])} "
@@ -2717,8 +2721,9 @@ def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, l
                reduction_percent, credited_event_count.
     * ``"models"``   — one row per model in the rate card or in the session's
       processed tokens (the same session the text view's token block shows):
-      its token counts, rates, long-context rates and session-mix ratio. Cells
-      with nothing to report are empty; with no per-model split, only the header.
+      its token counts, rates, long-context rates and session-mix ratio. A
+      model that did not run has 0 counts; a rate or ratio with no value is an
+      empty cell. With no per-model split, only the header.
     * ``"projects"`` — cross-project all-time rows.
       Columns: project, sessions, total_raw_chars, total_out_chars,
                total_saved_chars, reduction_percent, unsized_sessions, best_tool.

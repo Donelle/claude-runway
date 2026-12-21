@@ -3654,10 +3654,18 @@ class ModelUsageViews(SavingsLedgerTestCase):
             self.assertIn("left out of the comparison: claude-opus-9", text)
             self.assertNotIn("$", text)
 
+    def test_a_rate_card_with_only_unlisted_models_says_why_there_is_no_ratio(self):
+        text = "\n".join(L._format_rate_card(_usage(("claude-opus-9", 1, 1, 1))["by_model"]))
+        self.assertIn("No comparison: none of the models that ran is in the rate card.", text)
+        self.assertIn("left out of the comparison: claude-opus-9", text)
+
     def test_a_session_without_a_split_says_so(self):
         agg, _, summary, recent = self._views({"input": 1, "output": 2, "cache_read": 3, "cache_write": 4})
         text = L.format_detail_view(agg, summary, [], recent, [])
         self.assertIn("No per-model split recorded", text)
+        self.assertNotIn("for this session", text)
+        self.assertIn("No comparison: there is no per-model split to compare.", text)
+        self.assertNotIn("being the models that ran", text)
         self.assertNotIn("model_usage", json.loads(L.format_json(agg, summary, [], recent, [])))
 
     def test_json_and_csv_carry_the_split(self):
