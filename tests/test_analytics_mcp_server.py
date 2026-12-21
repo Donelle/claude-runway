@@ -92,6 +92,17 @@ class SavingsToolsReportTrackingOff(unittest.TestCase):
         self.assertIn("project_summary", data)
         self.assertEqual(data["session"]["project"], "no-such-project")
 
+    def test_savings_detail_exports_the_per_model_table(self):
+        # No network and no real cache: savings_detail reads the rates.
+        env = {"CLAUDE_RUNWAY_TRACK_SAVINGS": "1", "CLAUDE_RUNWAY_FETCH_RATES": "0",
+               "CLAUDE_RUNWAY_CACHE_DB": str(Path(self._tmpdir.name) / "cache.db")}
+        with mock.patch.dict(os.environ, env):
+            mod = _load_analytics_mcp_server()
+            out = mod.savings_detail(project="no-such-project", format="csv", csv_table="models")
+            error = mod.savings_detail(format="csv", csv_table="nope")
+        self.assertTrue(out.startswith("model,requests,input_tokens,"), out)
+        self.assertIn("'models'", error)
+
     def test_bad_arguments_are_input_errors(self):
         with mock.patch.dict(os.environ, {"CLAUDE_RUNWAY_TRACK_SAVINGS": "1"}):
             mod = _load_analytics_mcp_server()

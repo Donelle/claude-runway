@@ -162,7 +162,9 @@ def savings_detail(project: Optional[str] = None, format: str = "text", csv_tabl
     """
     DETAIL view of the opt-in savings tracker: this session's per-tool
     breakdown, the per-model split of the most recent finished session (exact
-    characters before and after, plus a token figure labelled as derived), a sparkline of the last 10 sessions for this project, and a
+    characters before and after, plus a token figure labelled as derived), processed tokens per model with
+    Anthropic's rates and a model comparison (with the transcript opt-in; the rates are read from
+    Anthropic's pricing page when the cached copy is over a week old), a sparkline of the last 10 sessions for this project, and a
     cross-project comparison of characters before and after compression. Called by
     `/cr-savings detail`. See savings_summary's docstring for the same
     counterfactual-estimate caveat.
@@ -179,6 +181,7 @@ def savings_detail(project: Optional[str] = None, format: str = "text", csv_tabl
     csv_table selects which table to export when format="csv":
       "session"  (default) — one-row session summary.
       "tools"              — per-tool breakdown rows.
+      "models"             — processed tokens per model, with reference rates.
       "projects"           — cross-project all-time rows.
     """
     err = _require_savings_tracking()
@@ -191,8 +194,8 @@ def savings_detail(project: Optional[str] = None, format: str = "text", csv_tabl
     # report them as a failure to read the data).
     if format not in ("text", "json", "csv"):
         return f"Error: unrecognised format {format!r}. Valid values: 'text', 'json', 'csv'."
-    if format == "csv" and csv_table not in ("session", "tools", "projects"):
-        return f"Error: unrecognised csv_table {csv_table!r}. Valid values: 'session', 'tools', 'projects'."
+    if format == "csv" and csv_table not in ("session", "tools", "models", "projects"):
+        return f"Error: unrecognised csv_table {csv_table!r}. Valid values: 'session', 'tools', 'models', 'projects'."
     try:
         project = project or savings_ledger.project_name_from_cwd(os.getcwd())
         # See savings_summary's identical comment -- project-filtered lookup.
@@ -235,11 +238,17 @@ def savings_detail(project: Optional[str] = None, format: str = "text", csv_tabl
         # The session in progress has no transcript to join yet, so the per-model
         # split comes from the most recent finished session.
         model_breakdown = savings_ledger.query_recent_model_breakdown(project)
+        # The one place the rates are read: this may fetch Anthropic's pricing
+        # page when the cached copy is old. None when there is none to show.
+        rate_card = savings_ledger.model_pricing.current_rates()
         if format == "json":
-            return savings_ledger.format_json(session_agg, project_summary, tool_breakdown, last_n, all_projects, model_breakdown)
+            return savings_ledger.format_json(session_agg, project_summary, tool_breakdown, last_n, all_projects,
+                                              model_breakdown, rate_card)
         if format == "csv":
-            return savings_ledger.format_csv(session_agg, project_summary, tool_breakdown, last_n, all_projects, table=csv_table)
-        return savings_ledger.format_detail_view(session_agg, project_summary, tool_breakdown, last_n, all_projects, model_breakdown)
+            return savings_ledger.format_csv(session_agg, project_summary, tool_breakdown, last_n, all_projects,
+                                             table=csv_table, rate_card=rate_card)
+        return savings_ledger.format_detail_view(session_agg, project_summary, tool_breakdown, last_n, all_projects,
+                                                 model_breakdown, rate_card)
     except Exception as e:
         # Same reasoning as savings_summary's try/except -- best-effort feature,
         # must not fail the tool call over a DB problem.

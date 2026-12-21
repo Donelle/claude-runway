@@ -59,6 +59,8 @@ from typing import Optional
 import session_id_lib
 # Same convention: joins events to the transcript's model and turn.
 import transcript_attribution_lib
+# Same convention: the cached rates and the model comparison.
+import model_pricing
 from runway_defaults import TRACK_SAVINGS_ENV, UTC_TIMESTAMP_FORMAT
 
 
@@ -331,7 +333,7 @@ def _parse_event_lines(lines) -> list:
 # existing databases on the same versioned path as new ones.
 # _MIGRATIONS below must gain a matching entry for every bump -- see
 # _run_migrations' docstring for how the two stay in sync.
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 11
 
 # per-session savings split by which agent earned them. One DDL
 # string shared by _connect (fresh DBs) and _migrate_to_v5 (existing DBs) so the
@@ -417,6 +419,37 @@ _SESSION_MODELS_DDL = """
         PRIMARY KEY (session_id, model)
     )
 """
+
+
+# The tokens Anthropic processed, split by the model that processed them. Written
+# only together with the sessions row's actual_* totals, from the same parse, so
+# the rows add up to those totals. The long_* columns are the part of each count
+# that came from requests over model_pricing.LONG_CONTEXT_TOKENS, which a tiered
+# rate needs and a sum over a session cannot recover. cache_write_1h is the part
+# of cache_write written to the one-hour cache, which has its own rate.
+_SESSION_MODEL_TOKENS_DDL = """
+    CREATE TABLE IF NOT EXISTS {name} (
+        session_id TEXT NOT NULL,
+        model TEXT NOT NULL,
+        requests INTEGER NOT NULL,
+        input_tokens INTEGER NOT NULL DEFAULT 0,
+        output_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        long_input_tokens INTEGER NOT NULL DEFAULT 0,
+        long_output_tokens INTEGER NOT NULL DEFAULT 0,
+        long_cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+        long_cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+        long_cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (session_id, model)
+    )
+"""
+
+# The keys of a per-model usage row, in the column order of the table above.
+_USAGE_ROW_KEYS = (("model", "requests") + model_pricing.BUCKET_FIELDS
+                   + tuple("long_" + f for f in model_pricing.BUCKET_FIELDS))
+_USAGE_ROW_COLUMNS = ("model", "requests") + tuple(k + "_tokens" for k in _USAGE_ROW_KEYS[2:])
 
 
 def _migrate_to_v1(conn) -> None:
@@ -708,12 +741,33 @@ def _migrate_to_v9(conn) -> None:
     conn.execute(_SESSION_MODELS_DDL.format(name="session_models"))
 
 
+def _migrate_to_v10(conn) -> None:
+    """
+    Adds `session_model_tokens`: processed tokens split by model. Additive and
+    idempotent, like v9. Sessions finalized earlier keep their totals and get no
+    rows: the model was never recorded and the transcript is not kept.
+    """
+    conn.execute(_SESSION_MODEL_TOKENS_DDL.format(name="session_model_tokens"))
+
+
+def _migrate_to_v11(conn) -> None:
+    """
+    Adds the one-hour cache write columns to `session_model_tokens`. Rows written
+    before this read as five-minute writes: the duration was not recorded. Checks
+    the columns first, because v10 creates the table from the current DDL.
+    """
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(session_model_tokens)").fetchall()}
+    for column in ("cache_write_1h_tokens", "long_cache_write_1h_tokens"):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE session_model_tokens ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+
+
 # Maps target schema version -> the function that migrates INTO it from the
 # version immediately before. The next schema change adds one more entry here
 # and bumps SCHEMA_VERSION -- _run_migrations doesn't need to change at all,
 # which is the actual "scaffold" a repeatable shape for
 # schema changes, not a one-off patch for this specific set of columns.
-_MIGRATIONS = {1: _migrate_to_v1, 2: _migrate_to_v2, 3: _migrate_to_v3, 4: _migrate_to_v4, 5: _migrate_to_v5, 6: _migrate_to_v6, 7: _migrate_to_v7, 8: _migrate_to_v8, 9: _migrate_to_v9}
+_MIGRATIONS = {1: _migrate_to_v1, 2: _migrate_to_v2, 3: _migrate_to_v3, 4: _migrate_to_v4, 5: _migrate_to_v5, 6: _migrate_to_v6, 7: _migrate_to_v7, 8: _migrate_to_v8, 9: _migrate_to_v9, 10: _migrate_to_v10, 11: _migrate_to_v11}
 
 
 def _table_exists(conn, name: str) -> bool:
@@ -833,12 +887,13 @@ def _ensure_schema(conn) -> None:
     conn.execute(_SESSION_TOOLS_DDL.format(name="session_tools"))
     conn.execute(_SESSION_AGENTS_DDL.format(name="session_agents"))
     conn.execute(_SESSION_MODELS_DDL.format(name="session_models"))
+    conn.execute(_SESSION_MODEL_TOKENS_DDL.format(name="session_model_tokens"))
     conn.execute(
         "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
     )
-    # Only after all five tables are guaranteed to exist -- a migration may
-    # assume `sessions`/`session_tools`/`session_agents`/`session_models`/`meta`
-    # are all already there.
+    # Only after all six tables are guaranteed to exist -- a migration may
+    # assume `sessions`/`session_tools`/`session_agents`/`session_models`/
+    # `session_model_tokens`/`meta` are all already there.
     _run_migrations(conn, is_new_db=not sessions_existed)
 
 
@@ -1107,7 +1162,23 @@ def _write_session_rows(conn, session_id: str, project: str, events: list,
              row["credited_event_count"], row["raw_chars_sum"], row["out_chars_sum"], row["saved_chars"]),
         )
 
+    # The per-model token rows follow the actual_* columns exactly: a roll-up
+    # with a parse replaces them (it covers the whole transcript), one without
+    # keeps them on the accumulate path, and the replace path writes zeros in the
+    # columns, so it must drop them.
+    model_usage = list(_at.get("by_model") or [])
+    if actual_tokens or not accumulate:
+        conn.execute("DELETE FROM session_model_tokens WHERE session_id = ?", (session_id,))
+    for r in model_usage:
+        conn.execute(
+            f"INSERT INTO session_model_tokens (session_id, {', '.join(_USAGE_ROW_COLUMNS)}) "
+            f"VALUES (?, {', '.join('?' * len(_USAGE_ROW_COLUMNS))})",
+            (session_id, *(r[k] for k in _USAGE_ROW_KEYS)),
+        )
+
     result_extra: dict = {}
+    if model_usage:
+        result_extra["model_usage"] = model_usage
     if attribution is not None:
         joined = transcript_attribution_lib.attribute_events(counted, attribution, all_events=events)
         if had_events_before:
@@ -1117,10 +1188,8 @@ def _write_session_rows(conn, session_id: str, project: str, events: list,
             # having no ledger event. The cross-check is skipped for a resume.
             joined["marker_without_event"] = []
         _write_model_rows(conn, session_id, joined["by_model"], accumulate, had_events_before)
-        result_extra = {
-            "by_model": joined["by_model"],
-            "attribution": {"unjoined": joined["unjoined"], "marker_without_event": joined["marker_without_event"]},
-        }
+        result_extra["by_model"] = joined["by_model"]
+        result_extra["attribution"] = {"unjoined": joined["unjoined"], "marker_without_event": joined["marker_without_event"]}
     elif not accumulate or counted:
         # No transcript this time. The replace path writes the row as exactly these
         # events, so a stale split of an earlier roll-up must not survive it; on the
@@ -1204,9 +1273,10 @@ def finalize_session(session_id: str, project: str, delete_jsonl: bool = True, a
     instead, which adds the cross-process ownership this simple
     read-write-delete doesn't have; this stays the plain primitive.
 
-    actual_tokens: optional dict from parse_session_token_counts() (or
-    parse_transcript_token_counts()) with keys input/output/cache_read/cache_write
-    -- the real per-turn token counts Anthropic processed this session. When None (opt-in feature disabled or
+    actual_tokens: optional dict from parse_session_usage() with keys
+    input/output/cache_read/cache_write -- the real per-turn token counts
+    Anthropic processed this session -- and, optionally, "by_model" rows, which
+    are written to `session_model_tokens`. When None (opt-in feature disabled or
     transcript parse failed), the four actual_* columns stay 0.
 
     ended_at: optional "%Y-%m-%dT%H:%M:%SZ" timestamp to record instead of
@@ -1575,6 +1645,16 @@ def _unsized_sql(prefix: str = "") -> str:
     return f"{prefix}event_count > 0 AND ({prefix}raw_chars_sum = 0 OR {prefix}out_chars_sum = 0)"
 
 
+def _usage_rows(conn, session_id: str) -> list:
+    """A session's per-model token rows, the model with the most tokens first."""
+    rows = conn.execute(
+        f"SELECT {', '.join(_USAGE_ROW_COLUMNS)} FROM session_model_tokens WHERE session_id = ?", (session_id,)
+    ).fetchall()
+    out = [dict(zip(_USAGE_ROW_KEYS, r, strict=True)) for r in rows]
+    out.sort(key=lambda r: (-model_pricing.bucket_tokens(r), r["model"]))
+    return out
+
+
 def query_project_summary(project: str) -> dict:
     """All-time totals for one project. Before/after and the saving cover only
     sessions with a recorded size; `unsized_sessions` counts the rest (rows from
@@ -1607,14 +1687,22 @@ def query_project_summary(project: str) -> dict:
 
 def query_last_n_sessions(project: str, n: int = 10) -> list:
     conn = _connect()
-    rows = conn.execute(
-        "SELECT ended_at, credited_saved_chars, raw_chars_sum, out_chars_sum, "
-        "actual_input_tokens, actual_output_tokens, actual_cache_read_tokens, actual_cache_write_tokens "
-        "FROM sessions WHERE project = ? "
-        "ORDER BY ended_at DESC LIMIT ?",
-        (project, n),
-    ).fetchall()
-    conn.close()
+    try:
+        # One read transaction for both tables: a resumed session ending in
+        # another process replaces its totals and its rows together, and two
+        # separate reads could show the old totals over the new rows.
+        conn.execute("BEGIN")
+        rows = conn.execute(
+            "SELECT ended_at, credited_saved_chars, raw_chars_sum, out_chars_sum, "
+            "actual_input_tokens, actual_output_tokens, actual_cache_read_tokens, actual_cache_write_tokens, "
+            "session_id FROM sessions WHERE project = ? "
+            "ORDER BY ended_at DESC LIMIT ?",
+            (project, n),
+        ).fetchall()
+        usage = {r[8]: _usage_rows(conn, r[8]) for r in rows}
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
     return [
         {
             "ended_at": r[0],
@@ -1625,6 +1713,7 @@ def query_last_n_sessions(project: str, n: int = 10) -> list:
             "actual_output_tokens": r[5],
             "actual_cache_read_tokens": r[6],
             "actual_cache_write_tokens": r[7],
+            "model_usage": usage[r[8]],
         }
         for r in reversed(rows)
     ]
@@ -1867,14 +1956,16 @@ def query_recent_model_breakdown(project: str) -> Optional[dict]:
 # Transcript token parsing (opt-in stopgap)
 # ---------------------------------------------------------------------------
 
-def parse_transcript_token_counts(transcript_path) -> Optional[dict]:
+def _read_transcript_requests(transcript_path) -> Optional[list]:
     """
-    Parse a Claude Code session transcript JSONL and sum the actual token
-    counts from each assistant turn's `message.usage` block (once per distinct
-    `message.id` -- see the dedup note in the loop). Returns a dict
-    with keys input/output/cache_read/cache_write, or None when the path is
-    absent, the file is unreadable, or no assistant entries with usage data
-    were found. Always fails open -- never raises.
+    One (model, counts, is_long_context) per request in a transcript JSONL, from
+    each assistant turn's `message.usage` block, once per distinct `message.id`
+    (see the dedup note in the loop). None when the path is absent, the file is
+    unreadable, or no assistant entry has usage data. Always fails open.
+
+    `model` is the normalized `message.model`, "unknown" without one. A fast-mode
+    turn is kept apart as "<model>-fast": no rate is published for it, so it
+    must not be priced at the model's ordinary rate.
 
     The transcript format is internal to Claude Code and undocumented; it may
     change with any Claude Code release. Callers must treat a None return as
@@ -1884,8 +1975,7 @@ def parse_transcript_token_counts(transcript_path) -> Optional[dict]:
     """
     if not transcript_path:
         return None
-    totals: dict = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
-    found_any = False
+    requests: list = []
     # Claude Code writes one JSONL line per content block (text, tool_use, ...)
     # of an assistant turn. Every line of the same turn shares one message.id
     # and repeats the SAME whole-turn usage object (not a per-block delta), so
@@ -1908,36 +1998,85 @@ def parse_transcript_token_counts(transcript_path) -> Optional[dict]:
                     continue
                 message = obj.get("message", {})
                 usage = message.get("usage", {})
-                if not usage:
+                # "<synthetic>" turns are Claude Code's own placeholders, not
+                # requests to a model: no other transcript reader here counts them.
+                if not usage or message.get("model") == "<synthetic>":
                     continue
                 message_id = message.get("id")
                 if message_id:
                     if message_id in seen_message_ids:
                         continue
                     seen_message_ids.add(message_id)
-                totals["input"]      += int(usage.get("input_tokens",                   0) or 0)
-                totals["output"]     += int(usage.get("output_tokens",                  0) or 0)
-                totals["cache_read"] += int(usage.get("cache_read_input_tokens",        0) or 0)
-                totals["cache_write"]+= int(usage.get("cache_creation_input_tokens",    0) or 0)
-                found_any = True
+                counts = {
+                    "input":       int(usage.get("input_tokens",                0) or 0),
+                    "output":      int(usage.get("output_tokens",               0) or 0),
+                    "cache_read":  int(usage.get("cache_read_input_tokens",     0) or 0),
+                    "cache_write": int(usage.get("cache_creation_input_tokens", 0) or 0),
+                }
+                # The breakdown of the cache write by duration, when the
+                # transcript has it; without it every write reads as five-minute.
+                breakdown = usage.get("cache_creation") or {}
+                counts["cache_write_1h"] = min(
+                    int(breakdown.get("ephemeral_1h_input_tokens", 0) or 0), counts["cache_write"])
+                model = model_pricing.normalize_model(message.get("model")) or "unknown"
+                if usage.get("speed") == "fast":
+                    model += "-fast"
+                prompt = counts["input"] + counts["cache_read"] + counts["cache_write"]
+                requests.append((model, counts, prompt > model_pricing.LONG_CONTEXT_TOKENS))
     except Exception:
         return None
-    return totals if found_any else None
+    return requests or None
 
 
-def parse_session_token_counts(transcript_path) -> Optional[dict]:
+def _sum_requests(requests: list) -> dict:
+    return {f: sum(counts[f] for _, counts, _ in requests) for f in model_pricing.TOKEN_FIELDS}
+
+
+def _usage_by_model(requests: list) -> list:
+    """Per-model rows from _read_transcript_requests output. A request with no
+    tokens at all is left out: it adds nothing to any total and would only list
+    a model that did no work."""
+    by_model: dict = {}
+    for model, counts, is_long in requests:
+        if not any(counts.values()):
+            continue
+        row = by_model.get(model)
+        if row is None:
+            row = by_model[model] = dict.fromkeys(_USAGE_ROW_KEYS[1:], 0)
+            row["model"] = model
+        row["requests"] += 1
+        for field, value in counts.items():
+            row[field] += value
+            if is_long:
+                row["long_" + field] += value
+    return sorted(by_model.values(), key=lambda r: (-model_pricing.bucket_tokens(r), r["model"]))
+
+
+def parse_transcript_token_counts(transcript_path) -> Optional[dict]:
     """
-    Like parse_transcript_token_counts, but for a whole SESSION: the main
-    transcript plus every subagent transcript that belongs to it.
+    Sum the actual token counts of one Claude Code session transcript JSONL.
+    Returns a dict with keys input/output/cache_read/cache_write, or None when
+    there is no usage data to read (see _read_transcript_requests). Always fails
+    open -- never raises.
+    """
+    requests = _read_transcript_requests(transcript_path)
+    return _sum_requests(requests) if requests else None
 
-    Why a separate function: the payload's `transcript_path` is only the MAIN
+
+def parse_session_usage(transcript_path) -> Optional[dict]:
+    """
+    The token counts of a whole SESSION: the main transcript plus every subagent
+    transcript that belongs to it, as totals (input/output/cache_read/
+    cache_write) and, under "by_model", the same tokens split by model. Both come
+    from one read, so the rows add up to the totals.
+
+    Why the subagent files: the payload's `transcript_path` is only the MAIN
     session's transcript. Claude Code writes each subagent's turns to its own
     file, `<projdir>/<session_id>/subagents/agent-<agent_id>.jsonl`, next to the
     main `<projdir>/<session_id>.jsonl` -- confirmed live: the main transcript
     had zero `isSidechain` lines, so its totals never included subagent usage
     and "tokens processed" was understated for any session that delegates work
-    (autowork most of all). parse_transcript_token_counts is left untouched so
-    its contract, and the per-message dedup it implements, stay scoped to one file.
+    (autowork most of all).
 
     The subagents directory is derived from the transcript path itself (strip
     the `.jsonl` suffix, append `/subagents`) rather than from the hook
@@ -1947,11 +2086,10 @@ def parse_session_token_counts(transcript_path) -> Optional[dict]:
     exists to collapse one turn's per-content-block lines inside one file, not
     to merge separate files.
 
-    Returns the summed input/output/cache_read/cache_write dict, or None when
-    neither the main transcript nor any subagent file yielded usage data (same
-    contract as parse_transcript_token_counts). Always fails open -- a missing
-    directory or an unreadable/malformed subagent file is skipped, never raised,
-    so a layout change degrades to the previous main-transcript-only behavior.
+    Returns None when neither the main transcript nor any subagent file yielded
+    usage data. Always fails open -- a missing directory or an
+    unreadable/malformed subagent file is skipped, never raised, so a layout
+    change degrades to the main-transcript-only figures.
 
     Known gap, by design: a subagent still running when the session ends, or a
     resumed session, may be only partially counted.
@@ -1960,21 +2098,23 @@ def parse_session_token_counts(transcript_path) -> Optional[dict]:
     """
     if not transcript_path:
         return None
-    parts = []
-    main = parse_transcript_token_counts(transcript_path)
-    if main:
-        parts.append(main)
+    requests = _read_transcript_requests(transcript_path) or []
     try:
         subagents_dir = Path(transcript_path).with_suffix("") / "subagents"
         for agent_file in sorted(subagents_dir.glob("agent-*.jsonl")):
-            counts = parse_transcript_token_counts(agent_file)
-            if counts:
-                parts.append(counts)
+            requests += _read_transcript_requests(agent_file) or []
     except Exception:
         pass  # keep whatever was gathered before the failure
-    if not parts:
+    if not requests:
         return None
-    return {key: sum(p[key] for p in parts) for key in ("input", "output", "cache_read", "cache_write")}
+    return {**_sum_requests(requests), "by_model": _usage_by_model(requests)}
+
+
+def parse_session_token_counts(transcript_path) -> Optional[dict]:
+    """parse_session_usage without the split: the session's
+    input/output/cache_read/cache_write totals, or None."""
+    usage = parse_session_usage(transcript_path)
+    return {f: usage[f] for f in model_pricing.TOKEN_FIELDS} if usage else None
 
 
 def read_transcript_attribution(transcript_path) -> Optional[dict]:
@@ -2039,16 +2179,16 @@ def _unsized_note(unsized: int, sessions: int, noun: str = "sessions") -> str:
     return f"  Note: {unsized} of {sessions} {noun} have no recorded size and are left out of the figures above"
 
 
-# Relative cost labels shown in the actual-token breakdown table.
-# These are approximate ratios vs. full input price, not exact Anthropic rates
-# (Anthropic doesn't expose live pricing to hooks). Rendered as-is so users
-# understand the cost *structure*, not as a calculated dollar figure.
-_COST_ROWS = [
-    ("Fresh input",  "actual_input_tokens",       "1.00×", "full price"),
-    ("Cache writes", "actual_cache_write_tokens",  "1.25×", "storage overhead"),
-    ("Cache reads",  "actual_cache_read_tokens",   "0.10×", "10× cheaper than fresh"),
-    ("Output",       "actual_output_tokens",       "5.00×", "most expensive per token"),
+_TOKEN_ROWS = [
+    ("Fresh input",  "actual_input_tokens"),
+    ("Cache writes", "actual_cache_write_tokens"),
+    ("Cache reads",  "actual_cache_read_tokens"),
+    ("Output",       "actual_output_tokens"),
 ]
+
+
+def _actual_total(agg: dict) -> int:
+    return sum(agg.get(key, 0) or 0 for _, key in _TOKEN_ROWS)
 
 
 def _format_actual_token_block(session_agg: dict, project: str = "") -> list:
@@ -2070,12 +2210,12 @@ def _format_actual_token_block(session_agg: dict, project: str = "") -> list:
     lines = [
         "",
         header,
-        f"  {'Token type':<14}  {'Count':>9}  {'% of total':>10}   Relative cost",
+        f"  {'Token type':<14}  {'Count':>9}  {'% of total':>10}",
         f"  {sep}",
     ]
-    for label, key, cost, note in _COST_ROWS:
+    for label, key in _TOKEN_ROWS:
         val = session_agg.get(key, 0) or 0
-        lines.append(f"  {label:<14}  {_fmt_tokens(val):>9}  {_pct(val):>10}   {cost}  ({note})")
+        lines.append(f"  {label:<14}  {_fmt_tokens(val):>9}  {_pct(val):>10}")
     lines += [
         f"  {sep}",
         f"  {'Total':<14}  {_fmt_tokens(total):>9}  {'100.0%':>10}",
@@ -2095,7 +2235,84 @@ def _format_actual_token_block(session_agg: dict, project: str = "") -> list:
         ratio = round(cr / inp)
         lines.append(f"  Cache efficiency           {ratio:>9}×  (reads vs. fresh input — higher is better)")
 
+    lines += _format_usage_rows(session_agg.get("model_usage") or [])
     return lines
+
+
+def _format_usage_rows(rows: list) -> list:
+    """The per-model part of the processed-tokens block. A session recorded
+    before the split existed has totals and no rows, and says so."""
+    if not rows:
+        return ["", "  No per-model split recorded"]
+    width = max(24, *(len(r["model"]) for r in rows))
+    lines = ["", f"  {'By model':<{width}}  {'Fresh':>8}  {'Cache write':>11}  {'Cache read':>10}  {'Output':>8}"]
+    for r in rows:
+        lines.append(
+            f"  {r['model']:<{width}}  {_fmt_tokens(r['input']):>8}  {_fmt_tokens(r['cache_write']):>11}  "
+            f"{_fmt_tokens(r['cache_read']):>10}  {_fmt_tokens(r['output']):>8}"
+        )
+    return lines
+
+
+def _fmt_rate(value: float) -> str:
+    """Two decimals, three when the rate needs them (0.125)."""
+    text = f"{value:.3f}"
+    return text[:-1] if text.endswith("0") else text
+
+
+def _format_rate_card(rows: list, card: Optional[model_pricing.RateCard]) -> list:
+    """The reference rates and, beside each model's, what the session's tokens
+    would cost on it relative to what ran. Ratios only: no session cost is
+    shown anywhere (see libs/model_pricing.py). `card` is None when no rates
+    have been read, which this says rather than showing any."""
+    if card is None:
+        return ["", f"{model_pricing.RATES_SOURCE} rates not available: {model_pricing.RATES_URL} has not been read."]
+    comparison = model_pricing.compare_models(rows, card)
+
+    def _line(label: str, rates, ratio: str = "") -> str:
+        cells = "".join(f"  {_fmt_rate(v):>8}" for v in rates)
+        return f"  {label:<24}{cells}   {ratio}".rstrip()
+
+    lines = [
+        "",
+        f"{model_pricing.RATES_SOURCE} rates read {card.fetched} · USD per 1M tokens",
+        f"  {'Model':<24}  {'Input':>8}  {'Cached':>8}  {'Write 5m':>8}  {'Write 1h':>8}  {'Output':>8}"
+        "   This session's mix",
+    ]
+    for model in model_pricing.shown_models(card, rows):
+        rates = card.rates[model]
+        ratio = comparison["ratios"][model]
+        lines.append(_line(model, rates, "—" if ratio is None else f"{ratio:.2f}×"))
+        if model in card.long_rates:
+            lines.append(_line(f"  over {model_pricing.LONG_CONTEXT_TOKENS // 1000}K input", card.long_rates[model]))
+    if any(r is not None for r in comparison["ratios"].values()):
+        lines.append("  Same tokens at different rates; 1.00× is this session's actual model mix. Not a prediction.")
+        # The pricing page's own tokenizer note. The counts are reused as they
+        # are, so the reader has to know which comparisons that skews.
+        lines.append("  Claude 4.7 and later count about 30% more tokens for the same text than earlier models,")
+        lines.append("  so a ratio between the two is off by about that much.")
+    else:
+        lines.append("  No comparison: " + ("none of the models that ran is in the rate card." if rows
+                                             else "there is no per-model split to compare."))
+    if comparison["unpriced_models"]:
+        lines.append(
+            f"  Not in the rate card, so left out of the comparison: {', '.join(comparison['unpriced_models'])} "
+            f"({_fmt_tokens(comparison['unpriced_tokens'])} tokens)"
+        )
+    return lines
+
+
+def _usage_source(session_agg: dict, last_n: list) -> Optional[tuple]:
+    """Which session the processed-token figures come from, as
+    (rows, ended_at, source): this one when it has counts, else the most recent
+    finished session that does (a session in progress has no transcript to read
+    yet). None when neither has any."""
+    if _actual_total(session_agg):
+        return session_agg.get("model_usage") or [], None, "this_session"
+    for recent in reversed(last_n or []):
+        if _actual_total(recent):
+            return recent.get("model_usage") or [], recent.get("ended_at"), "most_recent_finished_session"
+    return None
 
 
 def _bar(fraction: float, width: int = 12) -> str:
@@ -2167,7 +2384,10 @@ def format_simple_view(session_agg: dict, project_summary: dict) -> str:
         lines.append(f"  fetch_url                {fetch_count:>12} calls  (not credited — WebFetch already compresses server-side)")
 
     lines += _format_model_block(session_agg.get("by_model") or [], "By model · this session", session_agg.get("attribution"))
-    lines += _format_actual_token_block(session_agg, project)
+    token_block = _format_actual_token_block(session_agg, project)
+    lines += token_block
+    if token_block:
+        lines.append("  Rates and model comparison: /cr-savings detail")
 
     p_raw = project_summary.get("total_raw_chars", 0)
     p_out = project_summary.get("total_out_chars", 0)
@@ -2187,7 +2407,8 @@ def format_simple_view(session_agg: dict, project_summary: dict) -> str:
 
 
 def format_detail_view(session_agg: dict, project_summary: dict, tool_breakdown: list, last_n: list, all_projects: list,
-                       model_breakdown: Optional[dict] = None) -> str:
+                       model_breakdown: Optional[dict] = None,
+                       rate_card: Optional[model_pricing.RateCard] = None) -> str:
     events = session_agg.get("event_count", 0)
     raw_sum = session_agg.get("raw_chars_sum", 0)
     out_sum = session_agg.get("out_chars_sum", 0)
@@ -2201,7 +2422,10 @@ def format_detail_view(session_agg: dict, project_summary: dict, tool_breakdown:
         f"{_fmt_reduction(raw_sum, out_sum)} reduction  ({events} events)",
     ]
 
-    lines += _format_actual_token_block(session_agg, project)
+    token_block = _format_actual_token_block(session_agg, project)
+    lines += token_block
+    if token_block:
+        lines += _format_rate_card(session_agg.get("model_usage") or [], rate_card)
 
     # This session's own split when it has one (a finalized aggregate); otherwise
     # the most recent finished session's, since a session in progress has no
@@ -2288,22 +2512,11 @@ def format_detail_view(session_agg: dict, project_summary: dict, tool_breakdown:
         # sessions without it have all-zero actual_* columns in the DB and
         # are skipped silently.
         for recent in reversed(last_n):
-            actual_total = (
-                recent.get("actual_input_tokens", 0)
-                + recent.get("actual_output_tokens", 0)
-                + recent.get("actual_cache_read_tokens", 0)
-                + recent.get("actual_cache_write_tokens", 0)
-            )
-            if actual_total:
-                date = recent["ended_at"][:10]
-                past_agg = {
-                    "actual_input_tokens":      recent["actual_input_tokens"],
-                    "actual_output_tokens":     recent["actual_output_tokens"],
-                    "actual_cache_read_tokens": recent["actual_cache_read_tokens"],
-                    "actual_cache_write_tokens": recent["actual_cache_write_tokens"],
-                }
-                lines += _format_actual_token_block(past_agg, f"{project} · {date}")
-                break  # only the most recent session with data
+            if _actual_total(recent):  # only the most recent session with data
+                lines += _format_actual_token_block(recent, f"{project} · {recent['ended_at'][:10]}")
+                if not token_block:  # one rate card, against this session's own counts if it has any
+                    lines += _format_rate_card(recent.get("model_usage") or [], rate_card)
+                break
 
     if all_projects:
         lines += ["", "Across projects · all time"]
@@ -2397,7 +2610,7 @@ def format_trend_view(trend_rows: list, project: str, bucket: str = "week") -> s
 
 
 def format_json(session_agg: dict, project_summary: dict, tool_breakdown: list, last_n: list, all_projects: list,
-                model_breakdown: Optional[dict] = None) -> str:
+                model_breakdown: Optional[dict] = None, rate_card: Optional[model_pricing.RateCard] = None) -> str:
     """
     Machine-readable JSON export of the savings data.  Mirrors most of the data
     blocks that format_detail_view renders as text (session, project summary,
@@ -2506,10 +2719,33 @@ def format_json(session_agg: dict, project_summary: dict, tool_breakdown: list, 
                 for m in models
             ],
         }
+    # Present only with a per-model split of processed tokens, like the block above.
+    usage = _usage_source(session_raw, last_n)
+    if usage and usage[0]:
+        rows, ended_at, source = usage
+        doc["model_usage"] = {"source": source, "ended_at": ended_at, "models": rows}
+        if rate_card is not None:
+            shown = model_pricing.shown_models(rate_card, rows)
+            doc["rate_card"] = {
+                "source": model_pricing.RATES_SOURCE,
+                "fetched": rate_card.fetched,
+                "url": model_pricing.RATES_URL,
+                "unit": "USD per 1M tokens",
+                "long_context_over_tokens": model_pricing.LONG_CONTEXT_TOKENS,
+                "models": [
+                    {"model": m, **rate_card.rates[m]._asdict(),
+                     **({"long_context": rate_card.long_rates[m]._asdict()} if m in rate_card.long_rates else {})}
+                    for m in shown
+                ],
+            }
+            comparison = model_pricing.compare_models(rows, rate_card)
+            comparison["ratios"] = {m: comparison["ratios"][m] for m in shown}
+            doc["model_comparison"] = comparison
     return json.dumps(doc, indent=2)
 
 
-def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, last_n: list, all_projects: list, table: str = "session") -> str:
+def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, last_n: list, all_projects: list,
+               table: str = "session", rate_card: Optional[model_pricing.RateCard] = None) -> str:
     """
     Machine-readable CSV export for spreadsheet import.
 
@@ -2525,6 +2761,12 @@ def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, l
     * ``"tools"``    — per-tool breakdown rows.
       Columns: tool, event_count, raw_chars_sum, out_chars_sum, saved_chars,
                reduction_percent, credited_event_count.
+    * ``"models"``   — one row per model the text view's rate table lists (see
+      model_pricing.shown_models) or that is in the session's processed tokens
+      (the same session the text view's token block shows):
+      its token counts, rates, long-context rates and session-mix ratio. A
+      model that did not run has 0 counts; a rate or ratio with no value is an
+      empty cell. With no per-model split, only the header.
     * ``"projects"`` — cross-project all-time rows.
       Columns: project, sessions, total_raw_chars, total_out_chars,
                total_saved_chars, reduction_percent, unsized_sessions, best_tool.
@@ -2615,6 +2857,32 @@ def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, l
                 _int(t.get("credited_event_count")),
             ])
 
+    elif table == "models":
+        fields = model_pricing.Rates._fields
+        counts = _USAGE_ROW_KEYS[1:]
+        w.writerow(
+            ["model", "requests"] + [k + "_tokens" for k in counts[1:]]
+            + ["rate_" + f for f in fields] + ["long_rate_" + f for f in fields]
+            + ["rates_source", "rates_fetched", "session_mix_ratio"]
+        )
+        usage = _usage_source(session_agg or {}, last_n)
+        if usage and usage[0]:
+            used = {r["model"]: r for r in usage[0]}
+            card_rates = rate_card.rates if rate_card else {}
+            shown = model_pricing.shown_models(rate_card, usage[0]) if rate_card else []
+            ratios = model_pricing.compare_models(usage[0], rate_card)["ratios"] if rate_card else {}
+            for model in list(used) + [m for m in shown if m not in used]:
+                row = used.get(model, {})
+                rates = card_rates.get(model)
+                long = rate_card.long_rates.get(model) if rate_card else None
+                ratio = ratios.get(model)
+                w.writerow(
+                    [_safe_str(model)] + [_int(row.get(k)) for k in counts]
+                    + [getattr(rates, f) if rates else "" for f in fields]
+                    + [getattr(long, f) if long else "" for f in fields]
+                    + [model_pricing.RATES_SOURCE if rates else "", rate_card.fetched if rate_card and rates else "",
+                       "" if ratio is None else round(ratio, 4)]
+                )
     elif table == "projects":
         w.writerow([
             "project", "sessions", "total_raw_chars", "total_out_chars",
@@ -2636,7 +2904,7 @@ def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, l
 
     else:
         raise ValueError(
-            f"Unknown table {table!r}. Valid values: 'session', 'tools', 'projects'."
+            f"Unknown table {table!r}. Valid values: 'session', 'tools', 'models', 'projects'."
         )
 
     return buf.getvalue()

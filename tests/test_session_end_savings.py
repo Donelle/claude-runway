@@ -222,7 +222,7 @@ _PAYLOAD_WITH_TRANSCRIPT = json.dumps({
 
 
 class TranscriptParsing(unittest.TestCase):
-    """Hook calls parse_session_token_counts and passes result to
+    """Hook calls parse_session_usage and passes result to
     finalize_owned_session when CLAUDE_RUNWAY_PARSE_TRANSCRIPT_TOKENS is enabled."""
 
     def _run_with_patched_ledger(self, env, finalize_kwargs_capture, transcript_result):
@@ -253,7 +253,7 @@ class TranscriptParsing(unittest.TestCase):
             # The hook calls the session-level parser (main + subagent
             # transcripts), not the single-file one.
             mock.patch.object(
-                hook.savings_ledger, "parse_session_token_counts",
+                hook.savings_ledger, "parse_session_usage",
                 return_value=transcript_result
             ),
             # The same opt-in also reads the transcript for the per-model join.
@@ -291,7 +291,7 @@ class TranscriptParsing(unittest.TestCase):
         self.assertIsNone(captured["actual_tokens"])
 
     def test_actual_tokens_none_when_transcript_parse_returns_none(self):
-        # parse_session_token_counts returned None (e.g. file unreadable) --
+        # parse_session_usage returned None (e.g. file unreadable) --
         # finalize_owned_session must still receive None, not an exception.
         captured = {}
         self._run_with_patched_ledger(
@@ -316,7 +316,7 @@ class TranscriptParsing(unittest.TestCase):
             mock.patch.object(hook.savings_ledger, "has_session_artifacts", return_value=True),
             mock.patch.object(hook.savings_ledger, "project_name_from_cwd", return_value="proj"),
             mock.patch.object(hook.savings_ledger, "finalize_owned_session", return_value={}),
-            mock.patch.object(hook.savings_ledger, "parse_session_token_counts", return_value=None),
+            mock.patch.object(hook.savings_ledger, "parse_session_usage", return_value=None),
             mock.patch.object(hook.savings_ledger, "read_transcript_attribution", return_value=None) as read,
         ):
             _run_main(_PAYLOAD_WITH_TRANSCRIPT)
@@ -334,7 +334,7 @@ class TranscriptParsing(unittest.TestCase):
             mock.patch.object(hook.savings_ledger, "finalize_owned_session", return_value={}),
             mock.patch.object(hook.savings_ledger, "query_project_summary", return_value={}),
             mock.patch.object(hook.savings_ledger, "format_simple_view", return_value=_SUMMARY),
-            mock.patch.object(hook.savings_ledger, "parse_session_token_counts", return_value=None) as parse,
+            mock.patch.object(hook.savings_ledger, "parse_session_usage", return_value=None) as parse,
         ):
             _run_main(_PAYLOAD_WITH_TRANSCRIPT)
         parse.assert_called_once_with("/fake/transcript.jsonl")

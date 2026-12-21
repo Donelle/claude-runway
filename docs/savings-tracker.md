@@ -54,19 +54,42 @@ Query it directly, for example `SELECT agent_type, SUM(saved_chars) FROM session
 
 ```
 Tokens Anthropic processed · claude-runway
-  Token type       Count     % of total   Relative cost
+  Token type          Count  % of total
   ────────────────────────────────────────────────────────
-  Fresh input      1,523          0.1%    1.00×  (full price)
-  Cache writes     ~5.0M          4.3%    1.25×  (storage overhead)
-  Cache reads    ~110.6M         95.6%    0.10×  (10× cheaper than fresh)
-  Output           ~660K          0.6%    5.00×  (most expensive per token)
+  Fresh input         ~1.5M        1.3%
+  Cache writes          ~5M        4.2%
+  Cache reads       ~110.6M       93.9%
+  Output              ~660k        0.6%
   ────────────────────────────────────────────────────────
-  Total          ~115.6M        100.0%
+  Total             ~117.8M      100.0%
 
-  Cache efficiency            72×  (reads vs. fresh input — higher is better)
+  Cache efficiency                  74×  (reads vs. fresh input — higher is better)
+
+  By model                     Fresh  Cache write  Cache read    Output
+  claude-opus-5-5              ~1.2M        ~4.1M      ~98.4M     ~590k
+  claude-sonnet-5-5            ~300k        ~900k      ~12.2M      ~70k
 ```
 
-The **Relative cost** column shows approximate cost ratios vs. full input price (not exact Anthropic rates — those aren't exposed to hooks). The **cache efficiency ratio** (`cache_read_input_tokens ÷ input_tokens`) is a health indicator for how well skills and `CLAUDE.md` are structured for Anthropic's prompt caching layer: a high ratio (e.g. 72×) means context has stabilised into a cacheable shape and Claude is reusing existing knowledge rather than re-ingesting fresh tokens every turn — a sign of well-crafted skills. A low ratio signals a lot of novel uncached content entering each turn.
+**Per-model split:** the second table groups the same tokens by the `message.model` of each turn, in the main and subagent transcripts, so its rows add up to the totals. Claude Code's own `<synthetic>` placeholder turns are not counted. A context tag (`[1m]`) and a snapshot date are dropped from the name. A fast-mode turn is listed apart as `<model>-fast`. A session recorded before the split existed shows its totals and says there is no split.
+
+**Reference rates and model comparison** (`/cr-savings detail` only):
+
+```
+Anthropic API rates read 2026-12-21 · USD per 1M tokens
+  Model                        Input    Cached  Write 5m  Write 1h    Output   This session's mix
+  claude-opus-5-5               4.00      0.20      5.00      8.00     20.00   1.08×
+  claude-sonnet-5-5             2.00      0.10      2.50      4.00     10.00   0.54×
+  ...
+  Same tokens at different rates; 1.00× is this session's actual model mix. Not a prediction.
+  Claude 4.7 and later count about 30% more tokens for the same text than earlier models,
+  so a ratio between the two is off by about that much.
+```
+
+No rate is kept in the code. The `analytics` server reads them from [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing) (its markdown form) and caches them in `cache.db`. `/cr-savings detail` and the exports use the cached copy, and read the page again when that copy is more than 7 days old; this is the only request the savings tracker makes. A read that fails, or a page whose table cannot be read whole, keeps the old copy, and the heading shows the date it was read. With no copy at all the view says the rates are not available and shows the token counts without them. Set `CLAUDE_RUNWAY_FETCH_RATES=0` to stop the request. A cache write is priced by how long it is cached, five minutes or one hour, which the transcript records per turn. A Claude subscription is not billed per token and an API account may have its own terms, so **no session or daily cost is ever shown**. Models the pricing page marks retired or limited-availability appear in the table only when they ran. The last column weighs every token the session processed at each model's rates and divides by the same tokens at the rates of the models that ran. It assumes another model would have used the same number of tokens, which it would not exactly: Anthropic's pricing page says Claude 4.7 and later models use a newer tokenizer that produces about 30% more tokens for the same text, so a ratio between one of them and an earlier model is off by about that much. A model with no rate in that table (including fast-mode turns) is named as left out of both sides. A model with a long-context tier (over 100K; Claude Haiku 5.5 when this was written) is priced per request at its tier; the whole prompt, cached tokens included, is what is compared with 100K, as the pricing page describes.
+
+The split is also in the exports: `model_usage`, `rate_card` and `model_comparison` in the JSON, and `csv_table="models"` for CSV. They list the same rate-card models as the text table.
+
+The **cache efficiency ratio** (`cache_read_input_tokens ÷ input_tokens`) is a health indicator for how well skills and `CLAUDE.md` are structured for Anthropic's prompt caching layer: a high ratio (e.g. 72×) means context has stabilised into a cacheable shape and Claude is reusing existing knowledge rather than re-ingesting fresh tokens every turn — a sign of well-crafted skills. A low ratio signals a lot of novel uncached content entering each turn.
 
 **Usage is counted once per assistant turn:** Claude Code writes one transcript line per content block of a turn, each repeating the whole turn's usage, so the parser counts each distinct `message.id` once. **Figures recorded before this fix are inflated by roughly 1.9x** (every token type, and therefore the totals; the cache efficiency ratio was largely unaffected), and they remain in `savings.db` unchanged. Don't compare actual-token figures across that boundary.
 
