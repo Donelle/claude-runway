@@ -253,7 +253,7 @@ sequenceDiagram
         S->>M: review the diff chunk by chunk
         M-->>S: findings
         opt the reply calls a tool
-            S->>G: run read_file or grep at the same commit
+            S->>G: run the lookup tool at the same commits
             S->>M: ask again with the result, until it answers or hits maxToolCalls
         end
     end
