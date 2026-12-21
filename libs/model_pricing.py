@@ -21,9 +21,11 @@ RATES_AS_OF = "2026-12-21"
 RATES_URL = "https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing"
 
 # A request whose whole prompt (fresh input + cache reads + cache writes) is over
-# this is priced at a model's long-context tier, when it has one. The pricing
-# page's column says "input tokens"; counting the cached ones as input is this
-# module's reading of it.
+# this is priced at a model's long-context tier, when it has one. Copilot's page
+# heads the threshold "input tokens" and does not say whether cached ones count.
+# Anthropic's pricing page, whose Haiku 5.5 tiers match Copilot's, says a
+# request's prompt length includes its cache reads and writes:
+# https://platform.claude.com/docs/en/about-claude/pricing
 LONG_CONTEXT_TOKENS = 100_000
 
 # The four counters of a transcript's `message.usage`, under the short names the
