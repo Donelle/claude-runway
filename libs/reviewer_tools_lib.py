@@ -148,6 +148,11 @@ class ToolResult:
     error: bool = False
 
 
+def _one_line(path: str) -> str:
+    """`path` as shown to a model: as it is, or quoted with its line break written out, so one file never looks like two lines."""
+    return repr(path) if "\n" in path or "\r" in path else path
+
+
 @dataclass(frozen=True)
 class ChangedFile:
     """One file of the change set. `old_path` is empty for an added file and `new_path` for a deleted one; the line counts are
@@ -161,7 +166,7 @@ class ChangedFile:
 
     @property
     def label(self) -> str:
-        return f"{self.old_path} -> {self.new_path}" if self.status == "renamed" else self.new_path or self.old_path
+        return f"{_one_line(self.old_path)} -> {_one_line(self.new_path)}" if self.status == "renamed" else _one_line(self.new_path or self.old_path)
 
 
 @dataclass(frozen=True)
@@ -678,8 +683,11 @@ class ToolExecutor:
             what = files[0].status + (f", {len(files)} files" if len(files) > 1 else "")
             mentions = None
             try:
-                mentions = self._count_mentions(name)
-                line = clip_line(f"\n{name!r} ({what}): {mentions.totals}")
+                if "\n" in name:  # git would look for each part by itself, and no one line can hold the whole
+                    line = clip_line(f"\n{name!r} ({what}): not looked up: the name holds a line break")
+                else:
+                    mentions = self._count_mentions(name)
+                    line = clip_line(f"\n{name!r} ({what}): {mentions.totals}")
             except LookupFailed as exc:
                 complete = False
                 line = clip_line(f"\n{name!r} ({what}): not looked up: {exc}")
@@ -744,14 +752,14 @@ class ToolExecutor:
         ending = bool(hunks) and before == after and self._ends_line(old, self.base) != self._ends_line(new, self.head)
         if old and new and (ending or not hunks):
             same = "the same lines before and after the change; only the newline at the end of the file changed" if ending else "the same text before and after the change"
-            note = f"{new} has {same}" + (f" (it was renamed from {old})" if old != new else "")
+            note = f"{_one_line(new)} has {same}" + (f" (it was renamed from {_one_line(old)})" if old != new else "")
             shown, cut = _side(after, start, last, (), MAX_TOOL_RESULT_CHARS - len(note) - _NOTE_ROOM)
             return ToolResult(f"[{note}]\n{shown}", truncated=cut)
         old_first, old_last = (start, last) if not new else _before_range(hunks, start, last)
         old_marks = {n for h in hunks for n in range(h.old_start, h.old_start + h.old_count)}
         new_marks = {n for h in hunks for n in range(h.new_start, h.new_start + h.new_count)}
-        old_head = f"BEFORE the change ({(self.base or '')[:12]})" + (f", {old}:" if old else ": the file did not exist; the change added it")
-        new_head = f"AFTER the change ({self.head[:12]})" + (f", {new}:" if new else ": the file does not exist; the change deleted it")
+        old_head = f"BEFORE the change ({(self.base or '')[:12]})" + (f", {_one_line(old)}:" if old else ": the file did not exist; the change added it")
+        new_head = f"AFTER the change ({self.head[:12]})" + (f", {_one_line(new)}:" if new else ": the file does not exist; the change deleted it")
         room = MAX_TOOL_RESULT_CHARS - len(old_head) - len(new_head) - _NOTE_ROOM
         wanted = len(_numbered(before[old_first - 1 : old_last], old_first)) if old else 0
         # Each side may have half, and what the old side does not need goes to the new one: neither can hide the other.
@@ -780,11 +788,10 @@ class ToolExecutor:
         # `-a`: a text file marked `-diff` or `binary` in .gitattributes counts too, or a name it holds would look unused.
         done = self._grep_text(["-c", "-a"], text, [base] if base == self.head else [base, self.head], MAX_COUNT_OUTPUT_BYTES)
         counts: dict = {base: {}, self.head: {}}
-        for row in done.stdout.decode("utf-8", errors="replace").split("\n"):
-            where, nul, count = row.rpartition("\0")
-            commit, colon, path = where.partition(":")
-            if nul and colon and commit in counts and count.isdigit():
-                counts[commit][path] = int(count)
+        # Read record by record, not line by line: a file name may hold a line break, and only the NUL ends it.
+        record = re.compile(rf"({re.escape(base)}|{re.escape(self.head)}):([^\0]+)\0(\d+)(?:\n|\Z)")
+        for found in record.finditer(done.stdout.decode("utf-8", errors="replace")):
+            counts[found[1]][found[2]] = int(found[3])
         return _Mentions(text, counts[base], counts[self.head], done.over)
 
     def _mention_lines(self, mentions: _Mentions, limit: int) -> "tuple[str, bool]":
@@ -797,7 +804,7 @@ class ToolExecutor:
         rows = []
         for path in paths:
             where = f"in the change set: {touched[path]}" if path in touched else "not in the change set"
-            rows.append(clip_line(f"  {path} ({where}): {mentions.before.get(path, 0)} before, {mentions.after.get(path, 0)} after"))
+            rows.append(clip_line(f"  {_one_line(path)} ({where}): {mentions.before.get(path, 0)} before, {mentions.after.get(path, 0)} after"))
         table, cut = _cut_whole("\n".join(rows), max((limit - len(out)) // 2, 0))
         if table:
             out += "\nLines in each file:\n" + table
@@ -838,15 +845,16 @@ class ToolExecutor:
         rows = []
         for path, number, line in found:
             shown = "[a line of a binary file, not shown]" if "\0" in line else _around(line, text)
-            rows.append((path in touched, f"{path}:{number}:{shown}"))
+            rows.append((path in touched, f"{_one_line(path)}:{number}:{shown}"))
         return [row for _touched, row in sorted(rows, key=lambda r: r[0])]
 
     @staticmethod
     def _found_rows(done: _Limited, commit: str) -> list:
         """`(path, line number, line)` of each line `git grep -n -z` found in `commit`."""
-        # After the path git ends the line number with NUL or, depending on its version, with a colon.
-        matches = (_MENTION_ROW.match(raw[len(commit) + 1 :]) for raw in done.stdout.decode("utf-8", errors="replace").split("\n"))
-        return [(m[1], m[2], m[3]) for m in matches if m]
+        # The path ends at the first NUL (it may hold a line break), the number at a NUL or, depending on git's version, a colon,
+        # and the line, which in a binary file may hold a NUL, at the line break.
+        record = re.compile(rf"{re.escape(commit)}:([^\0]+)\0(\d+)[\0:]([^\n]*)(?:\n|\Z)")
+        return [(m[1], m[2], m[3]) for m in record.finditer(done.stdout.decode("utf-8", errors="replace"))]
 
     def _tool_find_mentions(self, args: dict) -> ToolResult:
         problem = _unexpected(args, "find_mentions", {"text"})
@@ -880,7 +888,7 @@ class ToolExecutor:
         base = self._need_base()
         count = len(self._lines(old, base))
         if not count:
-            return ToolResult(f"{old} is empty before the change, so no commit touched a line of it")
+            return ToolResult(f"{_one_line(old)} is empty before the change, so no commit touched a line of it")
         if start > count:
             return _error(f"start_line {start} is past the end of {old!r}, which has {count} line(s) before the change (history takes line numbers of the version before)")
         last = min(end or count, count)
@@ -907,7 +915,7 @@ class ToolExecutor:
             "the commit messages",
         ).stdout.decode("utf-8", errors="replace").split("\0")
         commits = list(zip(fields[0::3], fields[1::3], fields[2::3], strict=False))  # a last empty field follows the last NUL
-        head = f"[history of {old}, lines {start}-{last} as numbered before the change ({base[:12]}): {len(touched)} commit(s), newest first]"
+        head = f"[history of {_one_line(old)}, lines {start}-{last} as numbered before the change ({base[:12]}): {len(touched)} commit(s), newest first]"
         shallow = self._git(["rev-parse", "--is-shallow-repository"])
         if shallow is not None and shallow.stdout.strip() == b"true":
             head += "\n[this clone does not hold the full history: the oldest commit shown may stand for earlier ones]"
@@ -927,8 +935,6 @@ class ToolExecutor:
         return ToolResult(f"{head}\n{text}", truncated=clipped)
 
 
-# The path and number of a `git grep -z -n` line, with the commit already taken off.
-_MENTION_ROW = re.compile(r"([^\0]+)\0(\d+)[\0:](.*)", re.DOTALL)
 # The first line of a `git blame --porcelain` entry: the commit, the line there, the line in the version asked about.
 _BLAME_ROW = re.compile(r"([0-9a-f]{40,64}) \d+ (\d+)")
 _HUNK_HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", re.MULTILINE)

@@ -482,6 +482,27 @@ class GitSettings(unittest.TestCase):
         self.assertIn("b.bin:1:[a line of a binary file, not shown]", found)
         self.assertNotIn("\0", found)
 
+    @unittest.skipIf(os.name == "nt", "Windows has no file names with a line break")
+    def test_a_file_name_with_a_line_break_is_read_whole(self):
+        long_name = "x\n" + "L" * 41 + "tail.txt"  # the part after the break is longer than a commit id
+        files = {"a\nb.txt": "name\n", long_name: "name\n", "ref\nto.txt": "see dead.css\n", "dead.css": "x\n",
+                 "gone\nfile.css": "x\n", "words.txt": "gone\nfile.css\n"}
+        ex = self.build(files, {"dead.css": None, "gone\nfile.css": None})
+        found = ex._count_mentions("name")
+        self.assertEqual((found.before, found.after), ({"a\nb.txt": 1, long_name: 1},) * 2)
+        rows = ex._mention_rows("name", ex.head, {}, found.after)
+        self.assertEqual(sorted(rows), ["'a\\nb.txt':1:name", f"{long_name!r}:1:name"])
+        listed = self.text(ex, "list_changes")
+        self.assertIn("'dead.css' (deleted): 1 line(s) in 1 file(s) before the change, 1 line(s) in 1 file(s) after it", listed)
+        # git would search for the two parts of this name, and report lines that do not hold it.
+        self.assertIn("'gone\\nfile.css' (deleted): not looked up: the name holds a line break", listed)
+        self.assertNotIn("words.txt", listed)
+        # Such a name is shown on one line everywhere.
+        self.assertIn("deleted  'gone\\nfile.css'  +0 -1", listed)
+        self.assertIn("  'a\\nb.txt' (not in the change set): 1 before, 1 after", self.text(ex, "find_mentions", text="name"))
+        self.assertIn(", 'gone\\nfile.css':\n    1", self.text(ex, "compare", path="gone\nfile.css"))
+        self.assertIn("[history of 'a\\nb.txt', lines 1-1", self.text(ex, "history", path="a\nb.txt"))
+
     def test_a_difference_git_shows_no_block_for_is_an_error(self):
         ex = self.build({"a.txt": "one\n"}, {"a.txt": "two\n"})
         with mock.patch.object(ex, "_hunks", return_value=[]):
