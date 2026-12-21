@@ -62,6 +62,7 @@ runs git.
 Standard library only, apart from `ReviewError` from the reasoning stage.
 """
 
+import os
 import posixpath
 import re
 import subprocess
@@ -69,7 +70,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Container, Optional
+from typing import Callable, Container, Optional, Sequence
 
 from reasoning_reviewer_lib import ReviewError
 
@@ -102,6 +103,8 @@ AUTO_MENTION_SECONDS = 10
 # `history` shows at most this many commits, each message cut to MAX_MESSAGE_CHARS.
 HISTORY_MAX_COMMITS = 20
 MAX_MESSAGE_CHARS = 1000
+# At most this many files that git treats as binary are searched again for their lines (their paths go on the command line).
+_MARKED_FILES = 100
 # Kept free in a result for the lines that say what was cut.
 _NOTE_ROOM = 300
 # The same for one name's lines, which may be one of several in a result.
@@ -233,6 +236,11 @@ def _cut(text: str, limit: int) -> "tuple[str, bool]":
     return (cut[:newline] if newline > 0 else cut), True
 
 
+def _git_env() -> dict:
+    """The environment git runs in: this process's, without the variable that overrides the `-U0` of a diff."""
+    return {name: value for name, value in os.environ.items() if name != "GIT_DIFF_OPTS"}
+
+
 def _usable_ref(name: str, ref: str) -> None:
     """Raises `ReviewError` for a commit that git would read as an option, or that cannot be a commit id."""
     # A ref that starts with `-` would be read by git as an option, and whitespace or NUL is never in a commit id.
@@ -295,7 +303,7 @@ class ToolExecutor:
             return subprocess.run(
                 # quotePath off: otherwise git prints a non-ASCII path as `"\303\274.py"` and a lookup would miss the file.
                 ["git", "-c", "core.quotePath=false", "-C", str(self.root), *args],
-                capture_output=True, timeout=GIT_TIMEOUT_SECONDS, check=False,
+                capture_output=True, timeout=GIT_TIMEOUT_SECONDS, check=False, env=_git_env(),
             )
         except (OSError, subprocess.SubprocessError):
             return None
@@ -306,7 +314,8 @@ class ToolExecutor:
         repo would otherwise be read into memory before any cap applied. None when git is missing or ran out of time."""
         try:
             proc = subprocess.Popen(
-                ["git", "-c", "core.quotePath=false", "-C", str(self.root), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE
+                ["git", "-c", "core.quotePath=false", "-C", str(self.root), *args],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_git_env(),
             )
         except OSError:
             return None
@@ -572,12 +581,15 @@ class ToolExecutor:
     def _locate(self, path: object) -> "tuple[str, str, Optional[str]]":
         """`(old path, new path, why not)` for a path of either version: a renamed file is found by its old and its new
         name, a deleted one has no new path and an added one no old path."""
-        self._need_base()
+        base = self._need_base()
+        # Both lists first: one that cannot be read must fail the call, not make the file look added or deleted.
+        self.tracked_paths(self.head)
+        self.tracked_paths(base)
         clean, problem = self._check_path(path)
         if problem is None:
             change = next((c for c in self.changes() if c.new_path == clean), None)
             return (change.old_path if change else clean), clean, None
-        old, no_old = self._check_path(path, self.base)
+        old, no_old = self._check_path(path, base)
         if no_old is not None:
             return "", "", problem
         change = next((c for c in self.changes() if c.old_path == old), None)
@@ -589,6 +601,10 @@ class ToolExecutor:
         if text is None:
             raise LookupFailed(problem or "the file cannot be read")
         return _split_lines(text)
+
+    def _ends_line(self, path: str, commit: Optional[str]) -> bool:
+        """Whether a file `_lines` read ends with a newline."""
+        return (self._read(path, commit)[0] or "").endswith("\n")
 
     def file_lines(self, path: object, version: object) -> "tuple[Optional[list], Optional[str]]":
         """`(lines, None)` of a file in `version`, or `(None, why not)`: for checking a citation, where a cut would be wrong."""
@@ -602,7 +618,8 @@ class ToolExecutor:
         """The changed blocks between the two versions of one file."""
         done = self._answer(
             # No context and no joining of near blocks, whatever the user configured: each header is then exactly one block.
-            ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "--inter-hunk-context=0", f"{self.base}:{old}", f"{self.head}:{new}"],
+            # --text: for a text file marked `-diff` or `binary` in .gitattributes (a lock file) git shows no blocks at all.
+            ["diff", "--text", "--no-ext-diff", "--no-textconv", "--no-color", "-U0", "--inter-hunk-context=0", f"{self.base}:{old}", f"{self.head}:{new}"],
             "the changed lines", 2 * MAX_FILE_BYTES + 1_000_000,
         )
         if done.over:
@@ -651,8 +668,12 @@ class ToolExecutor:
         silent: list = []
         asked, complete = 0, True
         started = time.monotonic()
+
+        def late() -> bool:
+            return time.monotonic() - started > AUTO_MENTION_SECONDS
+
         for name, files in names.items():
-            if asked == AUTO_MENTION_NAMES or time.monotonic() - started > AUTO_MENTION_SECONDS:
+            if asked == AUTO_MENTION_NAMES or late():
                 break
             what = files[0].status + (f", {len(files)} files" if len(files) > 1 else "")
             mentions = None
@@ -685,7 +706,7 @@ class ToolExecutor:
         found.sort(key=lambda m: not m.after)
         for index, mentions in enumerate(found):
             share = max(room // (len(found) - index), _MIN_MENTION_ROOM) - 2
-            if share > room:
+            if share > room or late():
                 cut = True
                 break
             try:
@@ -717,8 +738,13 @@ class ToolExecutor:
             return _error(f"start_line {start} is past the end of the file, which has {len(ranged)} line(s) {'after' if new else 'before'} the change")
         last = min(end or len(ranged), len(ranged))
         hunks = self._hunks(old, new) if old and new else []
-        if old and new and not hunks:
-            note = f"{new} has the same text before and after the change" + (f" (it was renamed from {old})" if old != new else "")
+        if old and new and before != after and not hunks:
+            raise LookupFailed(f"git showed no changed lines for {new!r}, but its text differs; use read_file with version 'before' and 'after'")
+        # The same lines with a block can still differ in bytes that are not UTF-8: only the end of the file is explained here.
+        ending = bool(hunks) and before == after and self._ends_line(old, self.base) != self._ends_line(new, self.head)
+        if old and new and (ending or not hunks):
+            same = "the same lines before and after the change; only the newline at the end of the file changed" if ending else "the same text before and after the change"
+            note = f"{new} has {same}" + (f" (it was renamed from {old})" if old != new else "")
             shown, cut = _side(after, start, last, (), MAX_TOOL_RESULT_CHARS - len(note) - _NOTE_ROOM)
             return ToolResult(f"[{note}]\n{shown}", truncated=cut)
         old_first, old_last = (start, last) if not new else _before_range(hunks, start, last)
@@ -737,9 +763,10 @@ class ToolExecutor:
 
     # -- who mentions a text ---------------------------------------------------------------------------------------------
 
-    def _grep_text(self, options: list, text: str, commits: list, max_bytes: int) -> _Limited:
-        """`git grep` for the exact `text` (`-F`), paths ended by NUL so that any file name can be read back."""
-        done = self._git_limited(["grep", *options, "-I", "-F", "-z", "--no-color", "-e", text, *commits, "--"], max_bytes)
+    def _grep_text(self, options: list, text: str, commits: list, max_bytes: int, paths: Sequence[str] = ()) -> _Limited:
+        """`git grep` for the exact `text` (`-F`), in `paths` or everywhere; paths ended by NUL so that any file name can be read back."""
+        command = ["--literal-pathspecs", "grep", *options, "-F", "-z", "--no-color", "--no-column", "-e", text, *commits, "--", *paths]
+        done = self._git_limited(command, max_bytes)
         if done is None:
             raise LookupFailed(f"the search for {text[:100]!r} timed out or git is not available")
         if done.returncode not in (0, 1):  # 1 is git's "no match", which is an answer
@@ -750,7 +777,8 @@ class ToolExecutor:
     def _count_mentions(self, text: str) -> _Mentions:
         base = self._need_base()
         # Counted apart from the lines, so the totals are true however few lines are read or shown.
-        done = self._grep_text(["-c"], text, [base] if base == self.head else [base, self.head], MAX_COUNT_OUTPUT_BYTES)
+        # `-a`: a text file marked `-diff` or `binary` in .gitattributes counts too, or a name it holds would look unused.
+        done = self._grep_text(["-c", "-a"], text, [base] if base == self.head else [base, self.head], MAX_COUNT_OUTPUT_BYTES)
         counts: dict = {base: {}, self.head: {}}
         for row in done.stdout.decode("utf-8", errors="replace").split("\n"):
             where, nul, count = row.rpartition("\0")
@@ -781,7 +809,7 @@ class ToolExecutor:
         sides = []
         # What still holds the text now comes first: that is what the change may have broken.
         for label, commit, counts in (("AFTER", self.head, mentions.after), ("BEFORE", base, mentions.before)):
-            sides.append((label, sum(counts.values()), self._mention_rows(mentions.text, commit, touched) if counts else []))
+            sides.append((label, sum(counts.values()), self._mention_rows(mentions.text, commit, touched, counts) if counts else []))
         # The first side has three quarters, or more when the second needs less or its own first line does; the second has the rest.
         first_line = len(sides[0][2][0]) if sides[0][2] else 0
         share = min(room, max(room * 3 // 4, room - len("\n".join(sides[1][2][:MENTION_MAX_LINES])), first_line))
@@ -798,16 +826,27 @@ class ToolExecutor:
                 cut = True
         return out, cut or has_line_cut(out)
 
-    def _mention_rows(self, text: str, commit: str, touched: dict) -> list:
-        """The lines of `commit` holding `text` as `path:line:text`, those outside the change set first."""
-        done = self._grep_text(["-n"], text, [commit], MAX_GREP_OUTPUT_BYTES)
+    def _mention_rows(self, text: str, commit: str, touched: dict, counts: dict) -> list:
+        """The lines of `commit` holding `text` as `path:line:text`, those outside the change set first. `counts` are the files
+        known to hold it."""
+        found = self._found_rows(self._grep_text(["-n", "-I"], text, [commit], MAX_GREP_OUTPUT_BYTES), commit)
+        # What git treats as binary is read apart, so the long lines of a real binary cannot use up the output limit of the rest.
+        seen = {path for path, _number, _line in found}
+        marked = [path for path in sorted(counts) if path not in seen][:_MARKED_FILES]
+        if marked:
+            found += self._found_rows(self._grep_text(["-n", "-a"], text, [commit], MAX_GREP_OUTPUT_BYTES, marked), commit)
         rows = []
-        for raw in done.stdout.decode("utf-8", errors="replace").split("\n"):
-            # After the path git ends the line number with NUL or, depending on its version, with a colon.
-            found = _MENTION_ROW.match(raw[len(commit) + 1 :])
-            if found:
-                rows.append((found[1] in touched, f"{found[1]}:{found[2]}:{_around(found[3], text)}"))
+        for path, number, line in found:
+            shown = "[a line of a binary file, not shown]" if "\0" in line else _around(line, text)
+            rows.append((path in touched, f"{path}:{number}:{shown}"))
         return [row for _touched, row in sorted(rows, key=lambda r: r[0])]
+
+    @staticmethod
+    def _found_rows(done: _Limited, commit: str) -> list:
+        """`(path, line number, line)` of each line `git grep -n -z` found in `commit`."""
+        # After the path git ends the line number with NUL or, depending on its version, with a colon.
+        matches = (_MENTION_ROW.match(raw[len(commit) + 1 :]) for raw in done.stdout.decode("utf-8", errors="replace").split("\n"))
+        return [(m[1], m[2], m[3]) for m in matches if m]
 
     def _tool_find_mentions(self, args: dict) -> ToolResult:
         problem = _unexpected(args, "find_mentions", {"text"})
@@ -846,17 +885,25 @@ class ToolExecutor:
             return _error(f"start_line {start} is past the end of {old!r}, which has {count} line(s) before the change (history takes line numbers of the version before)")
         last = min(end or count, count)
         blame = self._answer(
-            # A configured ignore list would blame another commit, and one that is missing would fail the command.
-            ["-c", "blame.ignoreRevsFile=", "blame", "--porcelain", "-L", f"{start},{last}", base, "--", old],
+            # A configured ignore list would blame another commit, and one that is missing would fail the command; an empty
+            # `-c blame.ignoreRevsFile=` does not clear it. A configured text filter would change the line numbers.
+            ["blame", "--no-ignore-revs-file", "--no-textconv", "--porcelain", "-L", f"{start},{last}", base, "--", old],
             "the history of these lines (a smaller range may work)", 2 * MAX_FILE_BYTES,
         )
         touched: dict = {}
+        when: dict = {}  # commit -> its time, which git gives once, under the commit's first line
+        current = ""
         for row in blame.stdout.decode("utf-8", errors="replace").split("\n"):
             found = _BLAME_ROW.match(row)
             if found:
-                touched.setdefault(found[1], []).append(int(found[2]))
+                current = found[1]
+                touched.setdefault(current, []).append(int(found[2]))
+            elif row.startswith("committer-time "):
+                when[current] = int(row.split(" ")[1])
+        # Only the commits that will be shown are asked for: a long history would not fit on a command line.
+        newest = sorted(touched, key=lambda c: when.get(c, 0), reverse=True)[:HISTORY_MAX_COMMITS]
         fields = self._answer(
-            ["log", "--no-walk", "--no-show-signature", "--no-color", "-z", "--date=short", "--format=%H%x00%ad%x00%B", *touched, "--"],
+            ["log", "--no-walk", "--no-show-signature", "--no-color", "-z", "--date=short", "--format=%H%x00%ad%x00%B", *newest, "--"],
             "the commit messages",
         ).stdout.decode("utf-8", errors="replace").split("\0")
         commits = list(zip(fields[0::3], fields[1::3], fields[2::3], strict=False))  # a last empty field follows the last NUL
@@ -866,7 +913,7 @@ class ToolExecutor:
             head += "\n[this clone does not hold the full history: the oldest commit shown may stand for earlier ones]"
         blocks = []
         clipped = False
-        for commit, date, message in commits[:HISTORY_MAX_COMMITS]:
+        for commit, date, message in commits:
             message = message.strip()
             if len(message) > MAX_MESSAGE_CHARS:
                 message = f"{message[:MAX_MESSAGE_CHARS]} ...[message cut: {len(message) - MAX_MESSAGE_CHARS} more characters]"
@@ -874,7 +921,7 @@ class ToolExecutor:
             body = "\n".join("    " + line for line in message.split("\n"))
             blocks.append(f"commit {commit[:12]}, {date}, last touched line(s) {_spans(touched.get(commit, []))}\n{body}")
         text, cut = _cut("\n".join(blocks), MAX_TOOL_RESULT_CHARS - len(head) - _NOTE_ROOM)
-        if cut or blame.over or len(commits) > len(blocks):
+        if cut or blame.over or len(touched) > len(blocks):
             text += f"\n[cut: not every commit is shown in full; ask for fewer lines than {start}-{last}]"
             clipped = True
         return ToolResult(f"{head}\n{text}", truncated=clipped)
