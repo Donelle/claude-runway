@@ -182,6 +182,27 @@ class TextsAreLimited(ContextCase):
             self.build({"changes": [{"file": "app/added.py", "see_also": entries}]})
         self.assertEqual([c.args[0] for c in read.call_args_list], ["app/orders.py", "app/long.txt"])
 
+    def test_files_listed_alternately_are_each_read_once_once_the_limit_is_used_up(self):
+        # The first entry uses up the room; the 100 after it are only checked, and must not read and split a file each time.
+        entries = [{"file": "app/long.txt", "lines": [1, 200]}]
+        entries += [{"file": "app/orders.py", "lines": [1, 1]}, {"file": "app/long.txt", "lines": [1, 1]}] * 50
+        with mock.patch.object(self.executor, "file_lines", wraps=self.executor.file_lines) as read:
+            self.build({"changes": [{"file": "app/added.py", "see_also": entries}]})
+        self.assertEqual([c.args[0] for c in read.call_args_list], ["app/long.txt", "app/orders.py"])
+        # ...and an entry after them is still checked, against the same answer.
+        bad = {"file": "app/orders.py", "lines": [5, 5]}
+        with mock.patch.object(self.executor, "file_lines", wraps=self.executor.file_lines) as read:
+            message = self.refused({"changes": [{"file": "app/added.py", "see_also": entries + [bad]}]})
+        self.assertEqual(len(read.call_args_list), 2)
+        self.assertIn("changes[0].see_also[101]: 'lines' ends past the end of the file, which has 4 line(s)", message)
+
+    def test_a_file_that_cannot_be_read_is_asked_for_once_however_often_it_is_listed(self):
+        entries = [{"file": "app/blob.bin", "lines": [1, 1]}, {"file": "app/orders.py", "lines": [1, 1]}] * 5
+        with mock.patch.object(self.executor, "file_lines", wraps=self.executor.file_lines) as read:
+            message = self.refused({"changes": [{"file": "app/added.py", "see_also": entries}]})
+        self.assertEqual([c.args[0] for c in read.call_args_list], ["app/blob.bin", "app/orders.py"])
+        self.assertIn("(5 problem", message)
+
     def test_a_long_related_line_is_clipped_with_a_warning(self):
         built = self.build({"changes": [{"file": "app/added.py", "see_also": [{"file": "app/wide.txt", "lines": [1, 1]}]}]})
         self.assertIn("[line cut: 600 more characters]", built.files["app/added.py"].related)

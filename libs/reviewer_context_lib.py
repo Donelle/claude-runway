@@ -103,8 +103,10 @@ def _related(data: object, where: str, executor: ToolExecutor, problems: list, r
     """One `see_also` entry as a label and its numbered lines at the head commit, "" with a problem recorded when it is wrong.
 
     The entry is always checked, but at most `room` characters of it are written (and a little over, so that a cut is known to be
-    needed): a context file can list a large file many times, and what is past the limit would only be thrown away. `reads` holds the
-    last file read, so the same file listed again is not read and split again."""
+    needed): a context file can list a large file many times, and what is past the limit would only be thrown away. `reads` holds, for
+    every path met so far, only its line count (or why it cannot be read), so a file listed again and again, also between other
+    files, is read and split once for the check; the lines themselves are kept for the last file only (a list per large file would
+    undo the bound on memory), and read again only for an entry that still has room to be written."""
     if not isinstance(data, dict):
         problems.append(f"{where}: must be an object (got {type_name(data)})")
         return ""
@@ -119,21 +121,29 @@ def _related(data: object, where: str, executor: ToolExecutor, problems: list, r
         span = None
     if not path:
         return ""
-    if reads.get("path") != path:
-        reads.clear()
-        reads.update(path=path, answer=executor.file_lines(path, "after"))
-    lines, why = reads["answer"]
-    if lines is None or why is not None:
+    counts = reads.setdefault("counts", {})
+    if path not in counts:
+        lines, why = executor.file_lines(path, "after")
+        counts[path] = None if lines is None or why is not None else len(lines)
+        reads["last"] = (path, lines)
+    count = counts[path]
+    if count is None:
         # The executor's own reason repeats the path, which came from the file; these say what is wrong and name no value.
         problems.append(f"{where}: {_unreadable(path, executor)}")
         return ""
     if span is None:
         return ""
     first, last = span
-    if last > len(lines):
-        problems.append(f"{where}: 'lines' ends past the end of the file, which has {len(lines)} line(s)")
+    if last > count:
+        problems.append(f"{where}: 'lines' ends past the end of the file, which has {count} line(s)")
         return ""
     if room <= 0:
+        return ""
+    if reads["last"][0] != path:
+        reads["last"] = (path, executor.file_lines(path, "after")[0])
+    lines = reads["last"][1]
+    if lines is None:  # git answered the first time and not now
+        problems.append(f"{where}: {_unreadable(path, executor)}")
         return ""
     shown = repr(path) if not path.isprintable() else path
     parts = [f"Related code (not part of this change), {shown} lines {first}-{last}:\n"]
