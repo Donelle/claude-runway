@@ -117,8 +117,9 @@ def main():
         sys.exit(0)  # nothing logged this session -- don't print an empty summary
 
     # Parse actual token counts from the transcript if the opt-in env var is set.
-    # parse_session_token_counts also folds in this session's subagent
-    # transcripts -- transcript_path alone is only the MAIN session's file.
+    # parse_session_usage also folds in this session's subagent transcripts --
+    # transcript_path alone is only the MAIN session's file -- and splits the
+    # totals by model.
     # Fails open -- any parse failure leaves actual_tokens as None. None means
     # "no new counts": finalize_owned_session writes 0s for a session with no
     # row yet, and keeps the counts an existing row already has (a resumed
@@ -131,7 +132,7 @@ def main():
     # rows: no transcript, or the opt-in is off.
     attribution = None
     if _parse_transcript_enabled() and transcript_path:
-        actual_tokens = savings_ledger.parse_session_token_counts(transcript_path)
+        actual_tokens = savings_ledger.parse_session_usage(transcript_path)
         attribution = savings_ledger.read_transcript_attribution(transcript_path)
 
     # This hook is meant to be best-effort and fail open, same philosophy as

@@ -162,7 +162,8 @@ def savings_detail(project: Optional[str] = None, format: str = "text", csv_tabl
     """
     DETAIL view of the opt-in savings tracker: this session's per-tool
     breakdown, the per-model split of the most recent finished session (exact
-    characters before and after, plus a token figure labelled as derived), a sparkline of the last 10 sessions for this project, and a
+    characters before and after, plus a token figure labelled as derived), processed tokens per model with
+    dated reference rates and a model comparison (with the transcript opt-in), a sparkline of the last 10 sessions for this project, and a
     cross-project comparison of characters before and after compression. Called by
     `/cr-savings detail`. See savings_summary's docstring for the same
     counterfactual-estimate caveat.
@@ -179,6 +180,7 @@ def savings_detail(project: Optional[str] = None, format: str = "text", csv_tabl
     csv_table selects which table to export when format="csv":
       "session"  (default) — one-row session summary.
       "tools"              — per-tool breakdown rows.
+      "models"             — processed tokens per model, with reference rates.
       "projects"           — cross-project all-time rows.
     """
     err = _require_savings_tracking()
@@ -191,8 +193,8 @@ def savings_detail(project: Optional[str] = None, format: str = "text", csv_tabl
     # report them as a failure to read the data).
     if format not in ("text", "json", "csv"):
         return f"Error: unrecognised format {format!r}. Valid values: 'text', 'json', 'csv'."
-    if format == "csv" and csv_table not in ("session", "tools", "projects"):
-        return f"Error: unrecognised csv_table {csv_table!r}. Valid values: 'session', 'tools', 'projects'."
+    if format == "csv" and csv_table not in ("session", "tools", "models", "projects"):
+        return f"Error: unrecognised csv_table {csv_table!r}. Valid values: 'session', 'tools', 'models', 'projects'."
     try:
         project = project or savings_ledger.project_name_from_cwd(os.getcwd())
         # See savings_summary's identical comment -- project-filtered lookup.

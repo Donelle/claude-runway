@@ -2086,13 +2086,13 @@ class FormatActualTokenBlock(unittest.TestCase):
         self.assertIn("Cache reads",  joined)
         self.assertIn("Output",       joined)
 
-    def test_relative_cost_legend_always_shown(self):
+    def test_no_fixed_relative_cost_column(self):
+        # The fixed ratios were not any model's published rate; the dated rate
+        # card (ModelUsageViews) replaced them.
         lines = L._format_actual_token_block(self._agg(inp=10, out=5, cr=200, cw=30))
         joined = "\n".join(lines)
-        self.assertIn("1.00×", joined)
-        self.assertIn("1.25×", joined)
-        self.assertIn("0.10×", joined)
-        self.assertIn("5.00×", joined)
+        self.assertNotIn("Relative cost", joined)
+        self.assertNotIn("1.25×", joined)
 
     def test_no_compression_rate_line_even_when_saved_nonzero(self):
         # The line divided an estimate by a measurement; it must
@@ -3497,6 +3497,185 @@ class Version6WithoutCharacterColumns(SavingsLedgerTestCase):
             (1000, 100, 900))
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 3)
         self.assertEqual(L._session_artifacts("pending"), [])
+
+
+class PerModelUsageParsing(unittest.TestCase):
+    """parse_session_usage: the session's totals and the same tokens per model."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.main = Path(self._tmp.name) / "sess-1.jsonl"
+        self.sub = Path(self._tmp.name) / "sess-1" / "subagents" / "agent-aaa.jsonl"
+
+    @staticmethod
+    def _turn(model, msg_id, inp=0, out=0, cr=0, cw=0, **usage):
+        return {"type": "assistant", "message": {
+            "id": msg_id, "model": model,
+            "usage": {"input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": cr,
+                      "cache_creation_input_tokens": cw, **usage}}}
+
+    def _write(self, path, entries):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+
+    def _rows(self):
+        return {r["model"]: r for r in L.parse_session_usage(self.main)["by_model"]}
+
+    def test_main_and_subagent_models_add_up_to_the_totals(self):
+        self._write(self.main, [
+            self._turn("claude-opus-5-5[1m]", "m1", inp=10, out=5, cr=100, cw=20),
+            # A second content block of the same turn repeats its usage.
+            self._turn("claude-opus-5-5[1m]", "m1", inp=10, out=5, cr=100, cw=20),
+            self._turn("claude-opus-5-5", "m2", out=1),
+        ])
+        self._write(self.sub, [self._turn("claude-haiku-4-5-20251001", "a1", inp=3, out=4, cr=200, cw=30)])
+        usage = L.parse_session_usage(self.main)
+        rows = self._rows()
+        self.assertEqual(set(rows), {"claude-opus-5-5", "claude-haiku-4-5"})
+        self.assertEqual(rows["claude-opus-5-5"]["requests"], 2)
+        self.assertEqual(rows["claude-opus-5-5"]["output"], 6)
+        for field in ("input", "output", "cache_read", "cache_write"):
+            self.assertEqual(sum(r[field] for r in rows.values()), usage[field])
+        self.assertEqual(L.parse_session_token_counts(self.main),
+                         {"input": 13, "output": 10, "cache_read": 300, "cache_write": 50})
+
+    def test_long_context_is_the_whole_prompt_over_the_threshold(self):
+        self._write(self.main, [
+            self._turn("claude-haiku-5-5", "m1", inp=1000, cr=98000, cw=1000, out=7),   # exactly 100,000
+            self._turn("claude-haiku-5-5", "m2", inp=1000, cr=98000, cw=1001, out=11),  # one over
+        ])
+        row = self._rows()["claude-haiku-5-5"]
+        self.assertEqual((row["long_input"], row["long_cache_read"], row["long_cache_write"], row["long_output"]),
+                         (1000, 98000, 1001, 11))
+        self.assertEqual(row["output"], 18)
+
+    def test_fast_turns_unknown_models_and_empty_synthetic_turns(self):
+        self._write(self.main, [
+            self._turn("claude-opus-5-5", "m1", out=1, speed="fast"),
+            self._turn("claude-opus-5-5", "m2", out=2, speed="standard"),
+            self._turn(None, "m3", out=3),
+            self._turn("<synthetic>", "m4"),
+        ])
+        self.assertEqual(set(self._rows()), {"claude-opus-5-5-fast", "claude-opus-5-5", "unknown"})
+
+    def test_no_data_is_none(self):
+        self.assertIsNone(L.parse_session_usage(None))
+        self.assertIsNone(L.parse_session_usage(self.main))
+
+
+def _usage(*rows):
+    """A parse_session_usage result for rows given as (model, input, output, cache_read)."""
+    by_model = [{"model": m, "requests": 1, "input": i, "output": o, "cache_read": cr, "cache_write": 0,
+                 "long_input": 0, "long_output": 0, "long_cache_read": 0, "long_cache_write": 0}
+                for m, i, o, cr in rows]
+    totals = {f: sum(r[f] for r in by_model) for f in ("input", "output", "cache_read", "cache_write")}
+    return {**totals, "by_model": by_model}
+
+
+class PerModelUsageStorage(SavingsLedgerTestCase):
+    def _finalize(self, session_id, actual, accumulate=True):
+        L.record_event(session_id, "compress_file", 100, 10, True, project="proj")
+        if accumulate:
+            return L.finalize_owned_session(session_id, "proj", actual_tokens=actual)
+        return L.finalize_session(session_id, "proj", actual_tokens=actual)
+
+    def _stored(self, session_id):
+        recent = L.query_last_n_sessions("proj")
+        conn = sqlite3.connect(str(L.resolve_db_path()))
+        try:
+            rows = L._usage_rows(conn, session_id)
+        finally:
+            conn.close()
+        self.assertTrue(recent)
+        return {r["model"]: r for r in rows}
+
+    def test_rows_are_stored_and_read_back(self):
+        usage = _usage(("claude-opus-5-5", 10, 5, 100), ("claude-haiku-4-5", 1, 2, 3))
+        result = self._finalize("s1", usage)
+        self.assertEqual(result["model_usage"], usage["by_model"])
+        self.assertEqual(self._stored("s1")["claude-opus-5-5"]["cache_read"], 100)
+        self.assertEqual(len(L.query_last_n_sessions("proj")[-1]["model_usage"]), 2)
+
+    def test_a_resume_replaces_the_rows_with_the_newer_parse(self):
+        self._finalize("s1", _usage(("claude-opus-5-5", 10, 5, 100)))
+        self._finalize("s1", _usage(("claude-sonnet-5-5", 20, 6, 200)))
+        self.assertEqual(set(self._stored("s1")), {"claude-sonnet-5-5"})
+
+    def test_a_rollup_without_a_transcript_keeps_them(self):
+        self._finalize("s1", _usage(("claude-opus-5-5", 10, 5, 100)))
+        self._finalize("s1", None)
+        self.assertEqual(set(self._stored("s1")), {"claude-opus-5-5"})
+
+    def test_the_replace_path_without_a_transcript_drops_them_with_the_totals(self):
+        self._finalize("s1", _usage(("claude-opus-5-5", 10, 5, 100)))
+        self._finalize("s1", None, accumulate=False)
+        self.assertEqual(self._stored("s1"), {})
+
+    def test_v9_database_gains_the_table_and_keeps_its_rows(self):
+        self._finalize("old", {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4})
+        conn = sqlite3.connect(str(L.resolve_db_path()))
+        conn.execute("DROP TABLE session_model_tokens")
+        conn.execute("PRAGMA user_version = 9")
+        conn.commit()
+        conn.close()
+        recent = L.query_last_n_sessions("proj")
+        self.assertEqual(recent[-1]["actual_output_tokens"], 2)
+        self.assertEqual(recent[-1]["model_usage"], [])
+        conn = sqlite3.connect(str(L.resolve_db_path()))
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], L.SCHEMA_VERSION)
+        self.assertTrue(L._table_exists(conn, "session_model_tokens"))
+        conn.close()
+
+
+class ModelUsageViews(SavingsLedgerTestCase):
+    def _views(self, usage):
+        L.record_event("s1", "compress_file", 100, 10, True, project="proj")
+        agg = L.finalize_owned_session("s1", "proj", actual_tokens=usage)
+        agg["project"] = "proj"
+        live = {"project": "proj", "raw_chars_sum": 0, "out_chars_sum": 0, "event_count": 0}
+        summary = L.query_project_summary("proj")
+        recent = L.query_last_n_sessions("proj")
+        return agg, live, summary, recent
+
+    def test_summary_has_counts_and_a_pointer_but_no_rate_card(self):
+        agg, _, summary, _ = self._views(_usage(("claude-opus-5-5", 10, 5, 100)))
+        text = L.format_simple_view(agg, summary)
+        self.assertIn("By model", text)
+        self.assertIn("/cr-savings detail", text)
+        self.assertNotIn(L.model_pricing.RATES_AS_OF, text)
+
+    def test_detail_shows_one_dated_rate_card_and_no_cost(self):
+        agg, live, summary, recent = self._views(_usage(("claude-opus-5-5", 10, 5, 100), ("claude-opus-9", 1, 1, 1)))
+        for session_agg in (agg, live):  # a finished aggregate, and a session still in progress
+            text = L.format_detail_view(session_agg, summary, [], recent, [])
+            self.assertEqual(text.count("GitHub Copilot rates as of " + L.model_pricing.RATES_AS_OF), 1)
+            self.assertIn("claude-opus-5-5", text)
+            self.assertIn("left out of the comparison: claude-opus-9", text)
+            self.assertNotIn("$", text)
+
+    def test_a_session_without_a_split_says_so(self):
+        agg, _, summary, recent = self._views({"input": 1, "output": 2, "cache_read": 3, "cache_write": 4})
+        text = L.format_detail_view(agg, summary, [], recent, [])
+        self.assertIn("No per-model split recorded", text)
+        self.assertNotIn("model_usage", json.loads(L.format_json(agg, summary, [], recent, [])))
+
+    def test_json_and_csv_carry_the_split(self):
+        _, live, summary, recent = self._views(_usage(("claude-opus-5-5", 10, 5, 100), ("=evil", 1, 1, 1)))
+        doc = json.loads(L.format_json(live, summary, [], recent, []))
+        self.assertEqual(doc["model_usage"]["source"], "most_recent_finished_session")
+        self.assertEqual(doc["rate_card"]["as_of"], L.model_pricing.RATES_AS_OF)
+        self.assertAlmostEqual(doc["model_comparison"]["ratios"]["claude-opus-5-5"], 1.0)
+        out = L.format_csv(live, summary, [], recent, [], table="models")
+        rows = {r["model"]: r for r in _csv_mod.DictReader(_io_mod.StringIO(out))}
+        self.assertEqual(rows["claude-opus-5-5"]["cache_read_tokens"], "100")
+        self.assertEqual(rows["claude-opus-5-5"]["session_mix_ratio"], "1.0")
+        self.assertEqual(rows["claude-fable-5-1"]["requests"], "0")
+        self.assertEqual(rows["'=evil"]["rate_input"], "")
+
+    def test_csv_models_without_a_split_is_only_the_header(self):
+        out = L.format_csv({}, {}, [], [], [], table="models")
+        self.assertEqual(len(out.strip().splitlines()), 1)
 
 
 if __name__ == "__main__":
