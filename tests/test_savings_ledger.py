@@ -3570,6 +3570,16 @@ class PerModelUsageParsing(unittest.TestCase):
         self._write(self.main, [self._turn("<synthetic>", "m2", inp=7)])
         self.assertIsNone(L.parse_session_usage(self.main))
 
+    def test_one_hour_cache_writes_are_split_out_of_the_total(self):
+        self._write(self.main, [
+            self._turn("claude-opus-5-5", "m1", cw=100,
+                       cache_creation={"ephemeral_5m_input_tokens": 30, "ephemeral_1h_input_tokens": 70}),
+            self._turn("claude-opus-5-5", "m2", cw=50),  # no breakdown: five-minute
+        ])
+        row = self._rows()["claude-opus-5-5"]
+        self.assertEqual((row["cache_write"], row["cache_write_1h"]), (150, 70))
+        self.assertEqual(L.parse_session_usage(self.main)["cache_write"], 150)
+
     def test_no_data_is_none(self):
         self.assertIsNone(L.parse_session_usage(None))
         self.assertIsNone(L.parse_session_usage(self.main))
@@ -3578,10 +3588,23 @@ class PerModelUsageParsing(unittest.TestCase):
 def _usage(*rows):
     """A parse_session_usage result for rows given as (model, input, output, cache_read)."""
     by_model = [{"model": m, "requests": 1, "input": i, "output": o, "cache_read": cr, "cache_write": 0,
-                 "long_input": 0, "long_output": 0, "long_cache_read": 0, "long_cache_write": 0}
+                 "long_input": 0, "long_output": 0, "long_cache_read": 0, "long_cache_write": 0,
+                 "cache_write_1h": 0, "long_cache_write_1h": 0}
                 for m, i, o, cr in rows]
     totals = {f: sum(r[f] for r in by_model) for f in ("input", "output", "cache_read", "cache_write")}
     return {**totals, "by_model": by_model}
+
+
+_RATES = L.model_pricing.Rates
+# Made-up prices: the views take the card they are given.
+_CARD = L.model_pricing.RateCard(
+    rates={"claude-opus-5-5": _RATES(4, 1, 5, 8, 20), "claude-sonnet-5-5": _RATES(2, 0.5, 2.5, 4, 10),
+           "claude-fable-5-1": _RATES(10, 1, 12, 20, 50), "claude-mythos-1": _RATES(1, 1, 1, 1, 1),
+           "claude-haiku-5-5": _RATES(1, 1, 1, 1, 1)},
+    long_rates={"claude-haiku-5-5": _RATES(3, 3, 3, 3, 3)},
+    unlisted=frozenset({"claude-mythos-1"}),
+    fetched="2000-01-02",
+)
 
 
 class PerModelUsageStorage(SavingsLedgerTestCase):
@@ -3648,6 +3671,17 @@ class PerModelUsageStorage(SavingsLedgerTestCase):
         self.assertEqual(len(committed), 1)
         self.assertEqual(recent["actual_input_tokens"], sum(r["input"] for r in recent["model_usage"]))
 
+    def test_v10_table_gains_the_one_hour_columns_and_keeps_its_rows(self):
+        self._finalize("s1", _usage(("claude-opus-5-5", 10, 5, 100)))
+        conn = sqlite3.connect(str(L.resolve_db_path()))
+        for column in ("cache_write_1h_tokens", "long_cache_write_1h_tokens"):
+            conn.execute(f"ALTER TABLE session_model_tokens DROP COLUMN {column}")
+        conn.execute("PRAGMA user_version = 10")
+        conn.commit()
+        conn.close()
+        row = L.query_last_n_sessions("proj")[-1]["model_usage"][0]
+        self.assertEqual((row["cache_read"], row["cache_write_1h"]), (100, 0))
+
     def test_v9_database_gains_the_table_and_keeps_its_rows(self):
         self._finalize("old", {"input": 1, "output": 2, "cache_read": 3, "cache_write": 4})
         conn = sqlite3.connect(str(L.resolve_db_path()))
@@ -3679,33 +3713,49 @@ class ModelUsageViews(SavingsLedgerTestCase):
         text = L.format_simple_view(agg, summary)
         self.assertIn("By model", text)
         self.assertIn("/cr-savings detail", text)
-        self.assertNotIn(L.model_pricing.RATES_AS_OF, text)
+        self.assertNotIn("rates", text.replace("Rates and model comparison: /cr-savings detail", ""))
 
     def test_detail_shows_one_dated_rate_card_and_no_cost(self):
         agg, live, summary, recent = self._views(_usage(("claude-opus-5-5", 10, 5, 100), ("claude-opus-9", 1, 1, 1)))
         for session_agg in (agg, live):  # a finished aggregate, and a session still in progress
-            text = L.format_detail_view(session_agg, summary, [], recent, [])
-            self.assertEqual(text.count("GitHub Copilot rates as of " + L.model_pricing.RATES_AS_OF), 1)
+            text = L.format_detail_view(session_agg, summary, [], recent, [], rate_card=_CARD)
+            self.assertEqual(text.count("Anthropic API rates read 2000-01-02"), 1)
+            self.assertIn("over 100K input", text)
+            self.assertNotIn("claude-mythos-1", text)  # unlisted, and it did not run
             self.assertIn("claude-opus-5-5", text)
             self.assertIn("left out of the comparison: claude-opus-9", text)
             self.assertNotIn("$", text)
 
+    def test_without_rates_the_views_say_so_and_show_none(self):
+        _, live, summary, recent = self._views(_usage(("claude-opus-5-5", 10, 5, 100)))
+        text = L.format_detail_view(live, summary, [], recent, [])
+        self.assertIn("rates not available", text)
+        self.assertNotIn("This session's mix", text)
+        doc = json.loads(L.format_json(live, summary, [], recent, []))
+        self.assertIn("model_usage", doc)
+        self.assertNotIn("rate_card", doc)
+        self.assertNotIn("model_comparison", doc)
+        out = L.format_csv(live, summary, [], recent, [], table="models")
+        rows = list(_csv_mod.DictReader(_io_mod.StringIO(out)))
+        self.assertEqual([r["model"] for r in rows], ["claude-opus-5-5"])
+        self.assertEqual((rows[0]["rate_input"], rows[0]["session_mix_ratio"]), ("", ""))
+
     def test_in_a_mixed_session_the_baseline_is_the_mix_not_a_model(self):
         rows = _usage(("claude-opus-5-5", 0, 100, 0), ("claude-sonnet-5-5", 0, 100, 0))["by_model"]
-        lines = L._format_rate_card(rows)
+        lines = L._format_rate_card(rows, _CARD)
         ran = [line for line in lines if line.startswith(("  claude-opus-5-5 ", "  claude-sonnet-5-5 "))]
         self.assertEqual(len(ran), 2)
         self.assertFalse(any(line.endswith("1.00×") for line in ran), ran)
         self.assertIn("1.00× is this session's actual model mix.", lines[-1])
 
     def test_a_rate_card_with_only_unlisted_models_says_why_there_is_no_ratio(self):
-        text = "\n".join(L._format_rate_card(_usage(("claude-opus-9", 1, 1, 1))["by_model"]))
+        text = "\n".join(L._format_rate_card(_usage(("claude-opus-9", 1, 1, 1))["by_model"], _CARD))
         self.assertIn("No comparison: none of the models that ran is in the rate card.", text)
         self.assertIn("left out of the comparison: claude-opus-9", text)
 
     def test_a_session_without_a_split_says_so(self):
         agg, _, summary, recent = self._views({"input": 1, "output": 2, "cache_read": 3, "cache_write": 4})
-        text = L.format_detail_view(agg, summary, [], recent, [])
+        text = L.format_detail_view(agg, summary, [], recent, [], rate_card=_CARD)
         self.assertIn("No per-model split recorded", text)
         self.assertNotIn("for this session", text)
         self.assertIn("No comparison: there is no per-model split to compare.", text)
@@ -3714,11 +3764,11 @@ class ModelUsageViews(SavingsLedgerTestCase):
 
     def test_json_and_csv_carry_the_split(self):
         _, live, summary, recent = self._views(_usage(("claude-opus-5-5", 10, 5, 100), ("=evil", 1, 1, 1)))
-        doc = json.loads(L.format_json(live, summary, [], recent, []))
+        doc = json.loads(L.format_json(live, summary, [], recent, [], rate_card=_CARD))
         self.assertEqual(doc["model_usage"]["source"], "most_recent_finished_session")
-        self.assertEqual(doc["rate_card"]["as_of"], L.model_pricing.RATES_AS_OF)
+        self.assertEqual(doc["rate_card"]["fetched"], "2000-01-02")
         self.assertAlmostEqual(doc["model_comparison"]["ratios"]["claude-opus-5-5"], 1.0)
-        out = L.format_csv(live, summary, [], recent, [], table="models")
+        out = L.format_csv(live, summary, [], recent, [], table="models", rate_card=_CARD)
         rows = {r["model"]: r for r in _csv_mod.DictReader(_io_mod.StringIO(out))}
         self.assertEqual(rows["claude-opus-5-5"]["cache_read_tokens"], "100")
         self.assertEqual(rows["claude-opus-5-5"]["session_mix_ratio"], "1.0")

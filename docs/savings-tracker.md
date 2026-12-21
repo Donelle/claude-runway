@@ -75,15 +75,15 @@ Tokens Anthropic processed · claude-runway
 **Reference rates and model comparison** (`/cr-savings detail` only):
 
 ```
-GitHub Copilot rates as of 2026-12-21 · USD per 1M tokens
-  Model                       Input   Cached    Write   Output   This session's mix
-  claude-opus-5-5              4.00     0.20     5.00    20.00   1.08×
-  claude-sonnet-5-5            2.00     0.10     2.50    10.00   0.54×
+Anthropic API rates read 2026-12-21 · USD per 1M tokens
+  Model                        Input    Cached  Write 5m  Write 1h    Output   This session's mix
+  claude-opus-5-5               4.00      0.20      5.00      8.00     20.00   1.08×
+  claude-sonnet-5-5             2.00      0.10      2.50      4.00     10.00   0.54×
   ...
   Same tokens at different rates; 1.00× is this session's actual model mix. Not a prediction.
 ```
 
-The rates are a dated copy of [GitHub Copilot's published prices](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing), kept in `libs/model_pricing.py`; to update them, edit that file and its date. They are a reference, not what a Claude Code user is billed, so **no session or daily cost is ever shown**. The last column weighs every token the session processed at each model's rates and divides by the same tokens at the rates of the models that ran. It assumes another model would have used the same number of tokens, which it would not exactly. A model with no published rate (including fast-mode turns) is named as left out of both sides. A model with a long-context tier (Claude Haiku 5.5, over 100K) is priced per request at its tier; the whole prompt, cached tokens included, is what is compared with 100K. GitHub's page does not say whether cached tokens count; [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing) says they do.
+No rate is kept in the code. The `analytics` server reads them from [Anthropic's pricing page](https://platform.claude.com/docs/en/about-claude/pricing) (its markdown form) and caches them in `cache.db`. `/cr-savings detail` and the exports use the cached copy, and read the page again when that copy is more than 7 days old; this is the only request the savings tracker makes. A read that fails, or a page whose table cannot be read whole, keeps the old copy, and the heading shows the date it was read. With no copy at all the view says the rates are not available and shows the token counts without them. Set `CLAUDE_RUNWAY_FETCH_RATES=0` to stop the request. A cache write is priced by how long it is cached, five minutes or one hour, which the transcript records per turn. A Claude subscription is not billed per token and an API account may have its own terms, so **no session or daily cost is ever shown**. Models the pricing page marks retired or limited-availability appear in the table only when they ran. The last column weighs every token the session processed at each model's rates and divides by the same tokens at the rates of the models that ran. It assumes another model would have used the same number of tokens, which it would not exactly. A model with no rate in that table (including fast-mode turns) is named as left out of both sides. A model with a long-context tier (over 100K; Claude Haiku 5.5 when this was written) is priced per request at its tier; the whole prompt, cached tokens included, is what is compared with 100K, as the pricing page describes.
 
 The split is also in the exports: `model_usage`, `rate_card` and `model_comparison` in the JSON, and `csv_table="models"` for CSV.
 

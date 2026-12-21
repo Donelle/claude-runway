@@ -8,7 +8,7 @@ All five files are in `~/.claude/claude-runway/` unless the variable given for e
 
 ### savings.db
 
-Override: `CLAUDE_RUNWAY_SAVINGS_DB`. Schema version: 10. Code: `libs/savings_ledger.py`. Written by `hooks/session_end_savings.py`, read by the `analytics` server. During a session the events are in a JSONL file per session under `sessions/`, next to this database. See [Savings tracker](../savings-tracker.md).
+Override: `CLAUDE_RUNWAY_SAVINGS_DB`. Schema version: 11. Code: `libs/savings_ledger.py`. Written by `hooks/session_end_savings.py`, read by the `analytics` server. During a session the events are in a JSONL file per session under `sessions/`, next to this database. See [Savings tracker](../savings-tracker.md).
 
 | Table | Columns | One row per |
 |---|---|---|
@@ -16,7 +16,7 @@ Override: `CLAUDE_RUNWAY_SAVINGS_DB`. Schema version: 10. Code: `libs/savings_le
 | `session_tools` | `session_id`, `tool`, `event_count`, `credited_event_count`, `raw_chars_sum`, `out_chars_sum`, `saved_chars` | session and tool |
 | `session_agents` | `session_id`, `is_subagent`, `agent_type`, `event_count`, `credited_event_count`, `raw_chars_sum`, `out_chars_sum`, `saved_chars` | session and kind of agent |
 | `session_models` | `session_id`, `model`, `event_count`, `raw_chars_sum`, `out_chars_sum`, `saved_chars`, `derived_tokens`, `chars_per_token`, `ratio_samples` | session and model |
-| `session_model_tokens` | `session_id`, `model`, `requests`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `long_input_tokens`, `long_output_tokens`, `long_cache_read_tokens`, `long_cache_write_tokens` | session and model |
+| `session_model_tokens` | `session_id`, `model`, `requests`, `input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `long_input_tokens`, `long_output_tokens`, `long_cache_read_tokens`, `long_cache_write_tokens`, `cache_write_1h_tokens`, `long_cache_write_1h_tokens` | session and model |
 | `meta` | `key`, `value` | key |
 
 ### metrics.db
@@ -57,6 +57,8 @@ Override: `CLAUDE_RUNWAY_CACHE_DB`. Code: `libs/cache_db.py` opens it, and each 
 
 | Table | Columns | Used by |
 |---|---|---|
+| `model_rates` | `model`, `tier`, `position`, `input`, `cache_read`, `cache_write_5m`, `cache_write_1h`, `output`, `listed` | `libs/model_pricing.py` (the `analytics` server) |
+| `model_rates_fetch` | `id`, `fetched_at`, `attempted_at` | `libs/model_pricing.py` |
 | `collection_hints` | `qdrant_url`, `collection`, `description`, `search_limit`, `updated_at` | the `codebase-indexer` server |
 | `schema_versions` | `name`, `version` | `libs/qdrant_collection_hints.py` |
 | `webfetch_denied_urls` | `url_digest`, `denied_at` | `hooks/redirect_webfetch_to_fetch_url.py` |

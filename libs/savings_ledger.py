@@ -59,7 +59,7 @@ from typing import Optional
 import session_id_lib
 # Same convention: joins events to the transcript's model and turn.
 import transcript_attribution_lib
-# Same convention: the dated rate card and the model comparison.
+# Same convention: the cached rates and the model comparison.
 import model_pricing
 from runway_defaults import TRACK_SAVINGS_ENV, UTC_TIMESTAMP_FORMAT
 
@@ -333,7 +333,7 @@ def _parse_event_lines(lines) -> list:
 # existing databases on the same versioned path as new ones.
 # _MIGRATIONS below must gain a matching entry for every bump -- see
 # _run_migrations' docstring for how the two stay in sync.
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # per-session savings split by which agent earned them. One DDL
 # string shared by _connect (fresh DBs) and _migrate_to_v5 (existing DBs) so the
@@ -425,7 +425,8 @@ _SESSION_MODELS_DDL = """
 # only together with the sessions row's actual_* totals, from the same parse, so
 # the rows add up to those totals. The long_* columns are the part of each count
 # that came from requests over model_pricing.LONG_CONTEXT_TOKENS, which a tiered
-# rate needs and a sum over a session cannot recover.
+# rate needs and a sum over a session cannot recover. cache_write_1h is the part
+# of cache_write written to the one-hour cache, which has its own rate.
 _SESSION_MODEL_TOKENS_DDL = """
     CREATE TABLE IF NOT EXISTS {name} (
         session_id TEXT NOT NULL,
@@ -439,13 +440,15 @@ _SESSION_MODEL_TOKENS_DDL = """
         long_output_tokens INTEGER NOT NULL DEFAULT 0,
         long_cache_read_tokens INTEGER NOT NULL DEFAULT 0,
         long_cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+        cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
+        long_cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (session_id, model)
     )
 """
 
 # The keys of a per-model usage row, in the column order of the table above.
-_USAGE_ROW_KEYS = (("model", "requests") + model_pricing.TOKEN_FIELDS
-                   + tuple("long_" + f for f in model_pricing.TOKEN_FIELDS))
+_USAGE_ROW_KEYS = (("model", "requests") + model_pricing.BUCKET_FIELDS
+                   + tuple("long_" + f for f in model_pricing.BUCKET_FIELDS))
 _USAGE_ROW_COLUMNS = ("model", "requests") + tuple(k + "_tokens" for k in _USAGE_ROW_KEYS[2:])
 
 
@@ -747,12 +750,24 @@ def _migrate_to_v10(conn) -> None:
     conn.execute(_SESSION_MODEL_TOKENS_DDL.format(name="session_model_tokens"))
 
 
+def _migrate_to_v11(conn) -> None:
+    """
+    Adds the one-hour cache write columns to `session_model_tokens`. Rows written
+    before this read as five-minute writes: the duration was not recorded. Checks
+    the columns first, because v10 creates the table from the current DDL.
+    """
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(session_model_tokens)").fetchall()}
+    for column in ("cache_write_1h_tokens", "long_cache_write_1h_tokens"):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE session_model_tokens ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0")
+
+
 # Maps target schema version -> the function that migrates INTO it from the
 # version immediately before. The next schema change adds one more entry here
 # and bumps SCHEMA_VERSION -- _run_migrations doesn't need to change at all,
 # which is the actual "scaffold" a repeatable shape for
 # schema changes, not a one-off patch for this specific set of columns.
-_MIGRATIONS = {1: _migrate_to_v1, 2: _migrate_to_v2, 3: _migrate_to_v3, 4: _migrate_to_v4, 5: _migrate_to_v5, 6: _migrate_to_v6, 7: _migrate_to_v7, 8: _migrate_to_v8, 9: _migrate_to_v9, 10: _migrate_to_v10}
+_MIGRATIONS = {1: _migrate_to_v1, 2: _migrate_to_v2, 3: _migrate_to_v3, 4: _migrate_to_v4, 5: _migrate_to_v5, 6: _migrate_to_v6, 7: _migrate_to_v7, 8: _migrate_to_v8, 9: _migrate_to_v9, 10: _migrate_to_v10, 11: _migrate_to_v11}
 
 
 def _table_exists(conn, name: str) -> bool:
@@ -1998,6 +2013,11 @@ def _read_transcript_requests(transcript_path) -> Optional[list]:
                     "cache_read":  int(usage.get("cache_read_input_tokens",     0) or 0),
                     "cache_write": int(usage.get("cache_creation_input_tokens", 0) or 0),
                 }
+                # The breakdown of the cache write by duration, when the
+                # transcript has it; without it every write reads as five-minute.
+                breakdown = usage.get("cache_creation") or {}
+                counts["cache_write_1h"] = min(
+                    int(breakdown.get("ephemeral_1h_input_tokens", 0) or 0), counts["cache_write"])
                 model = model_pricing.normalize_model(message.get("model")) or "unknown"
                 if usage.get("speed") == "fast":
                     model += "-fast"
@@ -2240,27 +2260,33 @@ def _fmt_rate(value: float) -> str:
     return text[:-1] if text.endswith("0") else text
 
 
-def _format_rate_card(rows: list) -> list:
+def _format_rate_card(rows: list, card: Optional[model_pricing.RateCard]) -> list:
     """The reference rates and, beside each model's, what the session's tokens
     would cost on it relative to what ran. Ratios only: no session cost is
-    shown anywhere (see libs/model_pricing.py)."""
-    comparison = model_pricing.compare_models(rows)
+    shown anywhere (see libs/model_pricing.py). `card` is None when no rates
+    have been read, which this says rather than showing any."""
+    if card is None:
+        return ["", f"{model_pricing.RATES_SOURCE} rates not available: {model_pricing.RATES_URL} has not been read."]
+    comparison = model_pricing.compare_models(rows, card)
 
     def _line(label: str, rates, ratio: str = "") -> str:
-        cells = "".join(f"  {_fmt_rate(v):>7}" for v in (rates.input, rates.cache_read, rates.cache_write, rates.output))
+        cells = "".join(f"  {_fmt_rate(v):>8}" for v in rates)
         return f"  {label:<24}{cells}   {ratio}".rstrip()
 
     lines = [
         "",
-        f"{model_pricing.RATES_SOURCE} rates as of {model_pricing.RATES_AS_OF} · USD per 1M tokens",
-        f"  {'Model':<24}  {'Input':>7}  {'Cached':>7}  {'Write':>7}  {'Output':>7}   This session's mix",
+        f"{model_pricing.RATES_SOURCE} rates read {card.fetched} · USD per 1M tokens",
+        f"  {'Model':<24}  {'Input':>8}  {'Cached':>8}  {'Write 5m':>8}  {'Write 1h':>8}  {'Output':>8}"
+        "   This session's mix",
     ]
-    for model, rates in model_pricing.RATES.items():
+    ran = {r["model"] for r in rows}
+    for model, rates in card.rates.items():
+        if model in card.unlisted and model not in ran:
+            continue
         ratio = comparison["ratios"][model]
         lines.append(_line(model, rates, "—" if ratio is None else f"{ratio:.2f}×"))
-        if model in model_pricing.LONG_RATES:
-            lines.append(_line(f"  over {model_pricing.LONG_CONTEXT_TOKENS // 1000}K input",
-                               model_pricing.LONG_RATES[model]))
+        if model in card.long_rates:
+            lines.append(_line(f"  over {model_pricing.LONG_CONTEXT_TOKENS // 1000}K input", card.long_rates[model]))
     if any(r is not None for r in comparison["ratios"].values()):
         lines.append("  Same tokens at different rates; 1.00× is this session's actual model mix. Not a prediction.")
     else:
@@ -2379,7 +2405,8 @@ def format_simple_view(session_agg: dict, project_summary: dict) -> str:
 
 
 def format_detail_view(session_agg: dict, project_summary: dict, tool_breakdown: list, last_n: list, all_projects: list,
-                       model_breakdown: Optional[dict] = None) -> str:
+                       model_breakdown: Optional[dict] = None,
+                       rate_card: Optional[model_pricing.RateCard] = None) -> str:
     events = session_agg.get("event_count", 0)
     raw_sum = session_agg.get("raw_chars_sum", 0)
     out_sum = session_agg.get("out_chars_sum", 0)
@@ -2396,7 +2423,7 @@ def format_detail_view(session_agg: dict, project_summary: dict, tool_breakdown:
     token_block = _format_actual_token_block(session_agg, project)
     lines += token_block
     if token_block:
-        lines += _format_rate_card(session_agg.get("model_usage") or [])
+        lines += _format_rate_card(session_agg.get("model_usage") or [], rate_card)
 
     # This session's own split when it has one (a finalized aggregate); otherwise
     # the most recent finished session's, since a session in progress has no
@@ -2486,7 +2513,7 @@ def format_detail_view(session_agg: dict, project_summary: dict, tool_breakdown:
             if _actual_total(recent):  # only the most recent session with data
                 lines += _format_actual_token_block(recent, f"{project} · {recent['ended_at'][:10]}")
                 if not token_block:  # one rate card, against this session's own counts if it has any
-                    lines += _format_rate_card(recent.get("model_usage") or [])
+                    lines += _format_rate_card(recent.get("model_usage") or [], rate_card)
                 break
 
     if all_projects:
@@ -2581,7 +2608,7 @@ def format_trend_view(trend_rows: list, project: str, bucket: str = "week") -> s
 
 
 def format_json(session_agg: dict, project_summary: dict, tool_breakdown: list, last_n: list, all_projects: list,
-                model_breakdown: Optional[dict] = None) -> str:
+                model_breakdown: Optional[dict] = None, rate_card: Optional[model_pricing.RateCard] = None) -> str:
     """
     Machine-readable JSON export of the savings data.  Mirrors most of the data
     blocks that format_detail_view renders as text (session, project summary,
@@ -2694,25 +2721,26 @@ def format_json(session_agg: dict, project_summary: dict, tool_breakdown: list, 
     usage = _usage_source(session_raw, last_n)
     if usage and usage[0]:
         rows, ended_at, source = usage
-        comparison = model_pricing.compare_models(rows)
         doc["model_usage"] = {"source": source, "ended_at": ended_at, "models": rows}
-        doc["rate_card"] = {
-            "source": model_pricing.RATES_SOURCE,
-            "as_of": model_pricing.RATES_AS_OF,
-            "url": model_pricing.RATES_URL,
-            "unit": "USD per 1M tokens",
-            "long_context_over_tokens": model_pricing.LONG_CONTEXT_TOKENS,
-            "models": [
-                {"model": m, **r._asdict(),
-                 **({"long_context": model_pricing.LONG_RATES[m]._asdict()} if m in model_pricing.LONG_RATES else {})}
-                for m, r in model_pricing.RATES.items()
-            ],
-        }
-        doc["model_comparison"] = comparison
+        if rate_card is not None:
+            doc["rate_card"] = {
+                "source": model_pricing.RATES_SOURCE,
+                "fetched": rate_card.fetched,
+                "url": model_pricing.RATES_URL,
+                "unit": "USD per 1M tokens",
+                "long_context_over_tokens": model_pricing.LONG_CONTEXT_TOKENS,
+                "models": [
+                    {"model": m, **r._asdict(),
+                     **({"long_context": rate_card.long_rates[m]._asdict()} if m in rate_card.long_rates else {})}
+                    for m, r in rate_card.rates.items()
+                ],
+            }
+            doc["model_comparison"] = model_pricing.compare_models(rows, rate_card)
     return json.dumps(doc, indent=2)
 
 
-def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, last_n: list, all_projects: list, table: str = "session") -> str:
+def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, last_n: list, all_projects: list,
+               table: str = "session", rate_card: Optional[model_pricing.RateCard] = None) -> str:
     """
     Machine-readable CSV export for spreadsheet import.
 
@@ -2728,7 +2756,7 @@ def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, l
     * ``"tools"``    — per-tool breakdown rows.
       Columns: tool, event_count, raw_chars_sum, out_chars_sum, saved_chars,
                reduction_percent, credited_event_count.
-    * ``"models"``   — one row per model in the rate card or in the session's
+    * ``"models"``   — one row per model in `rate_card` or in the session's
       processed tokens (the same session the text view's token block shows):
       its token counts, rates, long-context rates and session-mix ratio. A
       model that did not run has 0 counts; a rate or ratio with no value is an
@@ -2824,27 +2852,28 @@ def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, l
             ])
 
     elif table == "models":
-        fields = model_pricing.TOKEN_FIELDS
+        fields = model_pricing.Rates._fields
         counts = _USAGE_ROW_KEYS[1:]
         w.writerow(
             ["model", "requests"] + [k + "_tokens" for k in counts[1:]]
             + ["rate_" + f for f in fields] + ["long_rate_" + f for f in fields]
-            + ["rates_source", "rates_as_of", "session_mix_ratio"]
+            + ["rates_source", "rates_fetched", "session_mix_ratio"]
         )
         usage = _usage_source(session_agg or {}, last_n)
         if usage and usage[0]:
             used = {r["model"]: r for r in usage[0]}
-            ratios = model_pricing.compare_models(usage[0])["ratios"]
-            for model in list(used) + [m for m in model_pricing.RATES if m not in used]:
+            card_rates = rate_card.rates if rate_card else {}
+            ratios = model_pricing.compare_models(usage[0], rate_card)["ratios"] if rate_card else {}
+            for model in list(used) + [m for m in card_rates if m not in used]:
                 row = used.get(model, {})
-                rates = model_pricing.RATES.get(model)
-                long = model_pricing.LONG_RATES.get(model)
+                rates = card_rates.get(model)
+                long = rate_card.long_rates.get(model) if rate_card else None
                 ratio = ratios.get(model)
                 w.writerow(
                     [_safe_str(model)] + [_int(row.get(k)) for k in counts]
                     + [getattr(rates, f) if rates else "" for f in fields]
                     + [getattr(long, f) if long else "" for f in fields]
-                    + [model_pricing.RATES_SOURCE if rates else "", model_pricing.RATES_AS_OF if rates else "",
+                    + [model_pricing.RATES_SOURCE if rates else "", rate_card.fetched if rate_card and rates else "",
                        "" if ratio is None else round(ratio, 4)]
                 )
     elif table == "projects":

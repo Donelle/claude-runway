@@ -47,10 +47,10 @@ Every module in `libs/`, what it imports from `libs/` and what imports it. For t
 |---|---|---|---|
 | `savings_ledger` | The per-session savings ledger and `savings.db` | `model_pricing`, `runway_defaults`, `session_id_lib`, `transcript_attribution_lib` | `analytics` server, `local-compress` server, `hooks/compress_output.py`, `hooks/session_end_savings.py`, `pr_round_record_lib`, `reviewer_db_lib`\* |
 | `session_id_lib` | The ways to get or approximate a session id | none | `memory-bank` server, `hooks/record_session_id.py`, `reviewer_db_lib`\*, `savings_ledger` |
-| `cache_db` | Opens the disposable cache database | none | `hooks/redirect_webfetch_to_fetch_url.py`\*, `qdrant_collection_hints` |
+| `cache_db` | Opens the disposable cache database | none | `hooks/redirect_webfetch_to_fetch_url.py`\*, `model_pricing`, `qdrant_collection_hints` |
 | `transcript_context_lib` | Reads a session transcript | `runway_defaults` | `tools/context_breakdown.py`, `tools/measure_startup_context.py`, `autowork_cost_lib`, `context_breakdown_lib`, `pr_round_backfill_lib`, `pr_round_cost_lib`, `pr_round_record_lib`, `transcript_attribution_lib` |
 | `transcript_attribution_lib` | Joins compression events to the model and turn | `transcript_context_lib` | `savings_ledger` |
-| `model_pricing` | Dated per-token model rates and the comparison between models | none | `savings_ledger` |
+| `model_pricing` | Model rates read from Anthropic's pricing page, their cache and the comparison between models | `cache_db`, `runway_defaults` | `savings_ledger` |
 | `context_breakdown_lib` | Itemizes a subagent transcript's context | `transcript_context_lib` | `tools/context_breakdown.py` |
 | `autowork_cost_lib` | Cost of a ticket from subagent transcripts | `transcript_context_lib` | `tools/autowork_cost.py`, `tools/context_breakdown.py`, `pr_round_backfill_lib` |
 

@@ -71,7 +71,7 @@ These are the default locations. [Environment variables](../environment-variable
 | `metrics.db` | `memory-bank`, `analytics`, `codebase-reviewer`, `tools/` recorders | Append-only events from several tools |
 | `memory-events.db` | `memory-bank` | One row per recalled or remembered memory |
 | `codebase-reviewer.db` | `codebase-reviewer` | One record per review run |
-| `cache.db` | `codebase-indexer`, `redirect_webfetch_to_fetch_url.py` | Disposable cache; safe to delete |
+| `cache.db` | `codebase-indexer`, `analytics`, `redirect_webfetch_to_fetch_url.py` | Disposable cache; safe to delete |
 | `sessions/` | `compress_output.py`, `codebase-reviewer`, `record_session_id.py` | Savings events of running sessions (when tracking is on), and session markers |
 | `codebase-reviewer-logs/` | `codebase-reviewer` | A readable log of each session's reviews |
 | `pr-round-capture.log` | `session_end_pr_rounds.py` and its worker | Counts and errors from pull-request round capture |

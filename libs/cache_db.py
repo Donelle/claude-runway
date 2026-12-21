@@ -18,7 +18,8 @@ the connection this module hands back) -- this module itself defines no
 tables, just where the shared file lives and how to open it. See
 libs/qdrant_collection_hints.py (collection_hints) and
 hooks/redirect_webfetch_to_fetch_url.py (webfetch_denied_urls) for the tables
-living here (qdrant_collection_hints also creates a small schema_versions
+living here, and libs/model_pricing.py (model_rates, model_rates_fetch: the
+rates read from Anthropic's pricing page) (qdrant_collection_hints also creates a small schema_versions
 table in this file to track its own migrations); future caches should reuse connect() below rather than
 resolving their own separate DB file.
 
@@ -28,7 +29,7 @@ savings_ledger.resolve_db_path() (including the relative-path-anchored-to-
 home safety net for a relative override), but a DIFFERENT env var pointing
 at a DIFFERENT file -- do not conflate this with CLAUDE_RUNWAY_SAVINGS_DB.
 Read by the codebase-indexer MCP server (cb_indexer_list_collections/cb_indexer_set_collection_description
-hint cache) and by the redirect_webfetch_to_fetch_url.py hook (denied-URL TTL
+hint cache), by the analytics MCP server (model rates) and by the redirect_webfetch_to_fetch_url.py hook (denied-URL TTL
 cache). Since a hook can only inherit its environment from the shell
 (hook entries in .claude/settings.json have no `env` field), overriding this
 path requires a shell export -- not just a .mcp.json entry. The default needs

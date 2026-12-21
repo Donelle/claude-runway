@@ -83,7 +83,9 @@ Script: `mcpservers/analytics_mcp_server.py`. Opt-in. It needs no embedding mode
 | `get_metrics` | Reads the shared metrics store |
 | `record_metric` | Writes one event to the shared metrics store |
 
-Environment: `CLAUDE_RUNWAY_TRACK_SAVINGS`, `CLAUDE_RUNWAY_SAVINGS_DB`, `CLAUDE_RUNWAY_METRICS_DB`, `CLAUDE_RUNWAY_SESSION_MARKER_TTL_HOURS`.
+Environment: `CLAUDE_RUNWAY_TRACK_SAVINGS`, `CLAUDE_RUNWAY_SAVINGS_DB`, `CLAUDE_RUNWAY_METRICS_DB`, `CLAUDE_RUNWAY_SESSION_MARKER_TTL_HOURS`, `CLAUDE_RUNWAY_FETCH_RATES`, `CLAUDE_RUNWAY_CACHE_DB`.
+
+`savings_detail` makes one outbound request: it downloads Anthropic's pricing page when the model rates in `cache.db` are missing or more than 7 days old.
 
 Libraries: `metrics_lib`, `savings_ledger`.
 
