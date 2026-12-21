@@ -2279,10 +2279,8 @@ def _format_rate_card(rows: list, card: Optional[model_pricing.RateCard]) -> lis
         f"  {'Model':<24}  {'Input':>8}  {'Cached':>8}  {'Write 5m':>8}  {'Write 1h':>8}  {'Output':>8}"
         "   This session's mix",
     ]
-    ran = {r["model"] for r in rows}
-    for model, rates in card.rates.items():
-        if model in card.unlisted and model not in ran:
-            continue
+    for model in model_pricing.shown_models(card, rows):
+        rates = card.rates[model]
         ratio = comparison["ratios"][model]
         lines.append(_line(model, rates, "—" if ratio is None else f"{ratio:.2f}×"))
         if model in card.long_rates:
@@ -2727,6 +2725,7 @@ def format_json(session_agg: dict, project_summary: dict, tool_breakdown: list, 
         rows, ended_at, source = usage
         doc["model_usage"] = {"source": source, "ended_at": ended_at, "models": rows}
         if rate_card is not None:
+            shown = model_pricing.shown_models(rate_card, rows)
             doc["rate_card"] = {
                 "source": model_pricing.RATES_SOURCE,
                 "fetched": rate_card.fetched,
@@ -2734,12 +2733,14 @@ def format_json(session_agg: dict, project_summary: dict, tool_breakdown: list, 
                 "unit": "USD per 1M tokens",
                 "long_context_over_tokens": model_pricing.LONG_CONTEXT_TOKENS,
                 "models": [
-                    {"model": m, **r._asdict(),
+                    {"model": m, **rate_card.rates[m]._asdict(),
                      **({"long_context": rate_card.long_rates[m]._asdict()} if m in rate_card.long_rates else {})}
-                    for m, r in rate_card.rates.items()
+                    for m in shown
                 ],
             }
-            doc["model_comparison"] = model_pricing.compare_models(rows, rate_card)
+            comparison = model_pricing.compare_models(rows, rate_card)
+            comparison["ratios"] = {m: comparison["ratios"][m] for m in shown}
+            doc["model_comparison"] = comparison
     return json.dumps(doc, indent=2)
 
 
@@ -2760,8 +2761,9 @@ def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, l
     * ``"tools"``    — per-tool breakdown rows.
       Columns: tool, event_count, raw_chars_sum, out_chars_sum, saved_chars,
                reduction_percent, credited_event_count.
-    * ``"models"``   — one row per model in `rate_card` or in the session's
-      processed tokens (the same session the text view's token block shows):
+    * ``"models"``   — one row per model the text view's rate table lists (see
+      model_pricing.shown_models) or that is in the session's processed tokens
+      (the same session the text view's token block shows):
       its token counts, rates, long-context rates and session-mix ratio. A
       model that did not run has 0 counts; a rate or ratio with no value is an
       empty cell. With no per-model split, only the header.
@@ -2867,8 +2869,9 @@ def format_csv(session_agg: dict, project_summary: dict, tool_breakdown: list, l
         if usage and usage[0]:
             used = {r["model"]: r for r in usage[0]}
             card_rates = rate_card.rates if rate_card else {}
+            shown = model_pricing.shown_models(rate_card, usage[0]) if rate_card else []
             ratios = model_pricing.compare_models(usage[0], rate_card)["ratios"] if rate_card else {}
-            for model in list(used) + [m for m in card_rates if m not in used]:
+            for model in list(used) + [m for m in shown if m not in used]:
                 row = used.get(model, {})
                 rates = card_rates.get(model)
                 long = rate_card.long_rates.get(model) if rate_card else None

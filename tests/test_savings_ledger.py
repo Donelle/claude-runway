@@ -3699,9 +3699,9 @@ class PerModelUsageStorage(SavingsLedgerTestCase):
 
 
 class ModelUsageViews(SavingsLedgerTestCase):
-    def _views(self, usage):
-        L.record_event("s1", "compress_file", 100, 10, True, project="proj")
-        agg = L.finalize_owned_session("s1", "proj", actual_tokens=usage)
+    def _views(self, usage, session_id="s1"):
+        L.record_event(session_id, "compress_file", 100, 10, True, project="proj")
+        agg = L.finalize_owned_session(session_id, "proj", actual_tokens=usage)
         agg["project"] = "proj"
         live = {"project": "proj", "raw_chars_sum": 0, "out_chars_sum": 0, "event_count": 0}
         summary = L.query_project_summary("proj")
@@ -3725,6 +3725,20 @@ class ModelUsageViews(SavingsLedgerTestCase):
             self.assertIn("claude-opus-5-5", text)
             self.assertIn("left out of the comparison: claude-opus-9", text)
             self.assertNotIn("$", text)
+
+    def test_the_exports_list_the_same_rate_card_models_as_the_text_view(self):
+        # claude-mythos-1 is unlisted in _CARD: shown only when it ran.
+        for session_id, ran, listed in (("s1", "claude-opus-5-5", False), ("s2", "claude-mythos-1", True)):
+            with self.subTest(ran=ran):
+                usage = _usage((ran, 10, 5, 100))
+                agg, _, summary, recent = self._views(usage, session_id)
+                doc = json.loads(L.format_json(agg, summary, [], recent, [], rate_card=_CARD))
+                out = L.format_csv(agg, summary, [], recent, [], table="models", rate_card=_CARD)
+                exported = [r["model"] for r in _csv_mod.DictReader(_io_mod.StringIO(out))]
+                for models in (exported, [m["model"] for m in doc["rate_card"]["models"]],
+                               list(doc["model_comparison"]["ratios"])):
+                    self.assertEqual("claude-mythos-1" in models, listed, models)
+                    self.assertIn("claude-sonnet-5-5", models)  # listed: shown whether it ran or not
 
     def test_without_rates_the_views_say_so_and_show_none(self):
         _, live, summary, recent = self._views(_usage(("claude-opus-5-5", 10, 5, 100)))

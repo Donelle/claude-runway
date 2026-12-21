@@ -332,6 +332,13 @@ def _weight(bucket: dict, model: str, card: RateCard) -> float:
     return _cost(short, normal) + _cost(long, long_tier)
 
 
+def shown_models(card: RateCard, rows: list) -> list:
+    """The card's models that the views list, in card order. One the pricing page
+    marks retired or limited-availability is listed only when it ran."""
+    ran = {r["model"] for r in rows}
+    return [m for m in card.rates if m not in card.unlisted or m in ran]
+
+
 def compare_models(rows: list, card: RateCard) -> dict:
     """What the same tokens would cost on each priced model, relative to what they
     cost on the models that actually ran. `rows` are buckets with a "model" key.
