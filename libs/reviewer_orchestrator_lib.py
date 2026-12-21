@@ -481,7 +481,16 @@ def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
         state.notes.append("the context file was checked but not shown to any model: it is for the reasoning stage, which did not run")
     # The preflight exists to report a model that is not loaded before minutes of reasoning. A run that starts from supplied findings
     # has no reasoning to wait for, and the stage that does run checks its own resident models (`run_stages`) before any request.
-    for role in () if REASON in state.supplied else getattr(policy, "preflight_roles", ()):
+    roles = () if REASON in state.supplied else tuple(getattr(policy, "preflight_roles", ()))
+    plan = tuple(getattr(policy, "plan", ()))
+    understand_runs = (
+        REASON not in state.supplied and REASON in plan and UNDERSTAND in plan and bool(state.config.active_reviewers(UNDERSTAND_ROLE))
+    )
+    if understand_runs:
+        # The understand stage runs before `reason`, so the reasoning stage's own check (in `run_stages`) would come only after up to
+        # 1 + 4 x 8 conversations: its resident models are checked here too, last, as that check always came after the others.
+        roles += ("reasoning",)
+    for role in roles:
         preflight_models(state.config, state.loader, (role,))
     steps = 0
     while True:

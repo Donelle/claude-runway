@@ -234,7 +234,7 @@ def new_book(executor: Any, sources: Mapping[str, str], step: Optional[str] = No
         return AnswerBook(executor, sources, numbered=_NUMBERED, differences=None, statuses=STATUSES)
     return AnswerBook(
         executor, sources, numbered=(step,) if step in _NUMBERED else (), differences=differences if step != NOW else None,
-        statuses={step: STATUSES[step]} if step in STATUSES else None,
+        statuses={step: STATUSES[step]} if step in STATUSES else None, questions=(step,),
     )
 
 
@@ -299,12 +299,15 @@ def _one_line(text: str, limit: int = LINE_CHARS) -> str:
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "\u2026"
 
 
+_CODE_NOT_SHOWN = "[more of the changed code is not shown here: read it with compare or read_file]\n"
+
+
 def _cut(text: str, limit: int) -> str:
-    """`text` cut to about `limit` characters at a line, with a note when it was cut; "" when `limit` leaves no room."""
-    if len(text) <= limit:
+    """`text` cut to about `limit` characters at a line, with a note when it was cut; just the note when `limit` leaves no room."""
+    if not text or len(text) <= limit:
         return text
     if limit < 80:
-        return ""
+        return "[cut: no room for this in the request]\n"
     cut = text[:limit]
     newline = cut.rfind("\n")
     return (cut[:newline] if newline > 0 else cut) + "\n[cut: more than fits in this request]\n"
@@ -384,19 +387,19 @@ class _Understander:
     def _code(self, files: Sequence[str], room: int) -> str:
         """The BEFORE and AFTER blocks of `files` in at most `room` characters, with a line that says so when some are left out."""
         if room < MIN_CHUNK_CHARS:
-            return ""
+            return _CODE_NOT_SHOWN
         wanted = "".join(section.text for section in self.sections if section.path in files)
         try:
             chunks = chunk_diff(wanted, room)
         except ReviewError:
-            return ""
+            return _CODE_NOT_SHOWN
         shown = ""
         for chunk in chunks:
             if len(shown) + len(chunk) > room:
                 break
             shown += chunk
         if shown != "".join(chunks):
-            shown += "[more of the changed code is not shown here: read it with compare or read_file]\n"
+            shown += _CODE_NOT_SHOWN
         return shown
 
     def _file_list(self, files: Sequence[str]) -> str:
@@ -404,7 +407,7 @@ class _Understander:
         try:
             for change in self.executor.changes():
                 changes[change.new_path or change.old_path] = change
-        except Exception:
+        except Exception:  # the list of changes is a convenience: without it the files are listed bare
             changes = {}
         lines = []
         for path in files:
@@ -513,7 +516,10 @@ class _Understander:
         menu = self._menu(step)
         room, reference = self._sizes(system, menu)
         about = self._about(room)
-        head = about + f"Group {group.number} of {total}: the files\n{self._file_list(group.files)}\n\n" + self._earlier(group, step) + _cut(extra, room // 3)
+        # Every part of the head has a share of the room (the author's texts a quarter, `extra` a third, the file list and the earlier
+        # answers a sixth each), so a group of many files or many differences cannot push the changed code out of the request.
+        files = _cut(self._file_list(group.files), room // 6)
+        head = about + f"Group {group.number} of {total}: the files\n{files}\n\n" + _cut(self._earlier(group, step), room // 6) + _cut(extra, room // 3)
         tail = "\n" + _STEP_INSTRUCTIONS[step]
         code = self._code(group.files, room - len(head) - len(tail) - 100)
         message = head + ("Changed code of this group:\n" + code if code else "") + tail
@@ -649,7 +655,7 @@ def understand_step(
 def stage_header(review: UnderstandingReview) -> Optional[str]:
     """The line a result opens with when the stage did not fully work, or None when it did."""
     if review.failed:
-        return "UNDERSTAND STAGE FAILED: nothing was understood (see \"Problems\" at the end); the review below ran without it."
+        return "UNDERSTAND STAGE FAILED: nothing was understood (see the understand stage problems at the end); the review below ran without it."
     if review.failed_groups:
         listed = ", ".join(str(n) for n in review.failed_groups)
         return f"UNDERSTAND STAGE PARTLY FAILED: group(s) {listed} were not understood; what the other groups found is used."
@@ -768,12 +774,15 @@ def evidence_for(review: Optional[UnderstandingReview], executor: Any, sources: 
         seen.add(key)
         try:
             text, _ = executor.file_lines(path, version)
-        except Exception:
+        except Exception:  # a citation that cannot be read again is left out of the evidence, never an error
             text = None
         if text is None or end > len(text):
             continue
         shown = text[start - 1 : min(end, start - 1 + EVIDENCE_LINES_PER_CITATION)]
-        lines.append(f"  {path} ({version}) lines {start}-{end}:")
+        # Say which lines follow: a long citation is shown only in part, and a header that named all of it would claim lines not shown.
+        shown_end = start + len(shown) - 1
+        header = f"lines {start}-{end}" if shown_end == end else f"lines {start}-{shown_end} (the first {len(shown)} of the {end - start + 1} cited)"
+        lines.append(f"  {path} ({version}) {header}:")
         lines.extend(f"    {start + offset:>5} {line}" for offset, line in enumerate(shown))
     return _cut("\n".join(lines) + "\n", limit) if lines else ""
 

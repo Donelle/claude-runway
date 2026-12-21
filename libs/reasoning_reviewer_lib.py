@@ -240,7 +240,8 @@ class ChangeContext:
     understood: dict = field(default_factory=dict)
 
     def shared_text(self, room: int) -> "tuple[str, list]":
-        """`(text, warnings)`: the description, the issue and the commit messages in at most `room` characters, ending in a blank
+        """`(text, warnings)`: the description, the issue, the commit messages and, when the understand stage ran, the differences it
+        found, in at most `room` characters, ending in a blank
         line; "" when there is nothing to show. Each may have an equal part of the room, and what a short one does not need goes to
         the longer ones."""
         parts: list = []

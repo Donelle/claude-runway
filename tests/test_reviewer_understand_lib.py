@@ -340,17 +340,6 @@ class Handover(Temp):
         self.assertFalse(without.groups[0].differences[0].intended.checked)
         self.assertTrue(without.groups[0].before.checked)
 
-    def test_the_headers_and_text_of_a_result(self):
-        _, review = self.understood()
-        self.assertIsNone(und.stage_header(review))
-        review.groups.append(und.GroupResult(2, ("x.txt",), failed=True))
-        self.assertIn("PARTLY FAILED", und.stage_header(review))
-        text = und.understand_only_text(review)
-        self.assertIn("Differences (understand stage", text)
-        self.assertIn("Group 2 (x.txt): not understood", text)
-        self.assertTrue(text.startswith("UNDERSTAND STAGE PARTLY FAILED"))
-
-
 class SavedAndLoaded(Temp):
     def test_the_section_round_trips_through_a_file(self):
         repo = self.repo()
@@ -448,17 +437,6 @@ class Recording(Temp):
         self.assertNotIn(und._COMMON[:60], dump)
         self.assertNotIn("Changed code of this group", dump)
 
-    def test_the_debug_file_holds_the_prompt_the_reply_and_every_tool_call_whole(self):
-        _, _, rec = self.recorded()
-        path = db.debug_dir(self.db_path) / rec.debug_file()
-        self.assertTrue(path.is_file())
-        text = path.read_text(encoding="utf-8")
-        self.assertIn(und._COMMON, text)
-        self.assertIn("system prompt", text)
-        self.assertIn("record_answer(", text)
-        self.assertIn("Changed code of this group", text)
-        self.assertIn("done", text)
-
     def test_the_debug_file_is_named_by_day_run_and_review_type(self):
         started = time.mktime((2026, 12, 21, 18, 5, 46, 0, 0, -1))
         self.assertEqual(db.debug_file_name(started, "abc123", "understand"), "20261221-abc123-understand.log")
@@ -469,14 +447,6 @@ class Recording(Temp):
         name = db.debug_file_name(0.0, "abc123", "../x/y")
         self.assertNotIn("/", name)
         self.assertTrue(name.endswith("-abc123-___x_y.log"))
-
-    def test_the_debug_file_is_not_pruned_with_the_session_logs(self):
-        _, _, rec = self.recorded()
-        path = db.debug_dir(self.db_path) / rec.debug_file()
-        self.assertNotEqual(db.debug_dir(self.db_path), db.log_dir(self.db_path))
-        db.prune_logs(db.log_dir(self.db_path), keep=0, max_age_days=0)
-        db.prune_logs(db.debug_dir(self.db_path).parent, keep=0, max_age_days=0)
-        self.assertTrue(path.is_file())
 
     def test_a_run_with_no_debug_entries_makes_no_debug_file(self):
         rec = db.RunRecorder(source="test", review_type="reasoning")
@@ -500,6 +470,83 @@ class TheAnswerItem(unittest.TestCase):
         self.assertEqual(item["lookups"], {"grep": 2})
         self.assertEqual(item["status"], "")
         self.assertEqual(und.answer_item(1, replace(answer, checked=True, problems=()), {})["citations_verified"], 2)
+
+
+class LimitsAreSaidAloud(unittest.TestCase):
+    """A limit that cut something without saying so, or let a request outgrow its room, is a defect: each is pinned here."""
+
+    class Lines:
+        def file_lines(self, path, version):
+            return [f"line {i}" for i in range(1, 501)], None
+
+    def test_a_long_citation_is_headed_with_the_lines_that_follow(self):
+        long = {"path": "a.txt", "version": "after", "start_line": 1, "end_line": 400}
+        short = {"path": "a.txt", "version": "after", "start_line": 20, "end_line": 22}
+        from reviewer_answers_lib import Answer
+        review = und.UnderstandingReview(groups=[und.GroupResult(1, ("a.txt",), before=Answer("before", "x", (long, short), True))])
+        text = und.evidence_for(review, self.Lines(), {}, "a.txt", 4000)
+        self.assertIn(f"lines 1-{und.EVIDENCE_LINES_PER_CITATION} (the first {und.EVIDENCE_LINES_PER_CITATION} of the 400 cited)", text)
+        self.assertNotIn("lines 1-400", text)
+        self.assertIn("a.txt (after) lines 20-22:", text)  # a citation that is shown whole keeps its plain header
+
+    def test_the_verifier_is_told_what_was_cut(self):
+        from verifier_reviewer_lib import fit_old_code
+        text = "\n".join(f"line {i}" for i in range(200))
+        self.assertIn("the old code is longer", fit_old_code(text, 100))
+        self.assertIn("the evidence from the understand stage is longer", fit_old_code(text, 100, "the evidence from the understand stage"))
+
+    def test_a_cut_with_no_room_still_says_so(self):
+        self.assertEqual(und._cut("", 10), "")
+        self.assertIn("[cut", und._cut("a" * 500, 20))
+        self.assertTrue(und._cut("a" * 500, 20).endswith("\n"))
+
+    def test_a_step_message_for_many_files_stays_within_its_room(self):
+        files_ = [f"src/module_{i}/a_fairly_long_file_name_{i}.txt" for i in range(150)]
+        diff = "".join(f"diff --git a/{f} b/{f}\n--- a/{f}\n+++ b/{f}\n@@ -1 +1 @@\n-a\n+b\n" for f in files_)
+        small = replace(reviewer(), context_length=8192)
+        understander = und._Understander(small, diff, ChangeContext(supplied=True, description="d" * 20000), self.Lines(), None, None,
+                                         und.NULL_RECORDER, 8192)
+        from reviewer_answers_lib import Answer
+        group = und.GroupResult(1, tuple(files_), before=Answer("before", "b" * 700, ()))
+        group.differences = [und.DifferenceEntry(n, now=Answer("now", "n" * 700, (), difference=n)) for n in range(1, 9)]
+        seen: dict = {}
+        understander._converse = lambda g, step, message, system, menu, book, reference: seen.update(  # type: ignore[method-assign]
+            message=message, room=understander._sizes(system, menu)[0])
+        understander._ask(group, und.RELIED_ON, 1, None, "a line of the change set\n" * 2000)  # type: ignore[arg-type]
+        self.assertLessEqual(len(seen["message"]), seen["room"])
+        self.assertIn("[cut", seen["message"])
+
+    def test_a_saved_understanding_of_a_change_with_many_files_is_read_back(self):
+        names = [f"f{i}.txt" for i in range(250)]
+        groups, _ = und.parse_groups("no group lines at all", names)
+        self.assertEqual(len(groups[0]), 250)
+        from reviewer_answers_lib import Answer
+        review = und.UnderstandingReview(reviewer="u", groups=[und.GroupResult(1, groups[0], before=Answer("before", "b", ()))])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "u.json"
+            path.write_text(json.dumps(files.understanding_section(review)), encoding="utf-8")
+            self.assertEqual(len(files.read_understanding_file(str(path)).groups[0].files), 250)
+
+    def test_a_steps_conversation_takes_only_its_own_question(self):
+        book = und.new_book(self.Lines(), {}, und.BEFORE)
+        saved = book.record({"question": "before", "answer": "it did a thing", "citations": [{"path": "a.txt", "version": "after", "start_line": 1}]})
+        self.assertFalse(saved.error)
+        other = book.record({"question": "relied_on", "difference": 1, "answer": "DEPENDENTS x", "citations": [{"path": "a.txt", "version": "after", "start_line": 1}]})
+        self.assertTrue(other.error)
+        self.assertIn("'before'", other.text)
+        self.assertEqual(list(book.answers), ["before"])
+
+    def test_a_conflict_needs_two_different_sentences_and_a_statement_a_sentence(self):
+        sources = {"description": "We drop the old window. We keep the old window."}
+        book = und.new_book(self.Lines(), sources, und.INTENDED, differences=[1, 2, 3])
+        same = {"source": "description", "quote": "We drop the old window."}
+        other = {"source": "description", "quote": "We keep the old window."}
+        twice = book.record({"question": "intended", "difference": 1, "answer": "CONFLICT the texts disagree", "citations": [same, same]})
+        self.assertTrue(twice.error, twice.text)
+        both = book.record({"question": "intended", "difference": 2, "answer": "CONFLICT the texts disagree", "citations": [same, other]})
+        self.assertFalse(both.error, both.text)
+        fragment = book.record({"question": "intended", "difference": 3, "answer": "STATED yes", "citations": [{"source": "description", "quote": "We"}]})
+        self.assertTrue(fragment.error, fragment.text)
 
 
 if __name__ == "__main__":

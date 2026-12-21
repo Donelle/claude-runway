@@ -463,7 +463,7 @@ class NativeToolSession:
             if self.trace is not None:
                 try:
                     self.trace(call.name, call.arguments, body)
-                except Exception:
+                except Exception:  # a debug log that cannot be written must never end the review
                     pass
             req.tool_call(name, len(body), truncated=truncated, error=error, round_number=number, shown_chars=shown, elapsed_ms=elapsed_ms)
         self.beyond += refused  # once for the reply, however many it asked for: a burst must not end the saving

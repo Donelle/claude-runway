@@ -41,6 +41,8 @@ MAX_ANSWER_CHARS = 4000
 MAX_CITATIONS = 20
 # The most differences one conversation lists: the number a `difference` may take.
 MAX_DIFFERENCES = 8
+# The shortest quote of a source that counts toward what a status needs (white space read as one space): shorter is a fragment.
+MIN_QUOTE_CHARS = 8
 
 _FILE_KEYS = {"path", "version", "start_line", "end_line", "quote"}
 _SOURCE_KEYS = {"source", "quote"}
@@ -92,9 +94,12 @@ class AnswerBook:
 
     def __init__(
         self, executor: Any, sources: Optional[Mapping[str, str]] = None, *, numbered: Sequence[str] = (),
-        differences: Optional[Sequence[int]] = None, statuses: Optional[StatusRules] = None,
+        differences: Optional[Sequence[int]] = None, statuses: Optional[StatusRules] = None, questions: Sequence[str] = QUESTIONS,
     ):
         self.executor = executor
+        # The questions this book takes: a step's conversation takes its own, so an answer to another step's question is refused and
+        # not saved where nothing reads it.
+        self.questions = tuple(q for q in QUESTIONS if q in questions)
         self.sources = dict(sources or {})
         self.numbered = frozenset(numbered)
         self.differences = None if differences is None else tuple(differences)
@@ -123,8 +128,8 @@ class AnswerBook:
 
     def _record(self, args: dict) -> Recorded:
         question = args.get("question")
-        if not isinstance(question, str) or question not in QUESTIONS:
-            return Recorded(f"question must be one of {', '.join(repr(q) for q in QUESTIONS)} (got {question!r})", error=True)
+        if not isinstance(question, str) or question not in self.questions:
+            return Recorded(f"question must be one of {', '.join(repr(q) for q in self.questions)} (got {question!r})", error=True)
         difference, bad_difference = self._difference(question, args)
         if bad_difference is not None:
             return Recorded(bad_difference, error=True)
@@ -226,10 +231,17 @@ class AnswerBook:
                 problem = self._citation_problem(citation)
                 if problem:
                     problems.append(f"citation {number}: {problem}")
-            sources = sum(1 for c in citations if isinstance(c, dict) and "source" in c)
+            # Each source quote counts once, and only when it is a sentence and not a fragment: a conflict that quotes the same sentence
+            # twice, or a statement that "quotes" one word, has not shown what the ticket asks for.
+            quoted = {
+                (c["source"], _flat(c["quote"])) for c in citations
+                if isinstance(c, dict) and "source" in c and isinstance(c.get("quote"), str) and len(_flat(c["quote"])) >= MIN_QUOTE_CHARS
+            }
+            sources = len(quoted)
             if sources < needs_sources and not problems:
                 problems.append(
-                    f"this answer needs {needs_sources} citation(s) that quote a source ({', '.join(repr(n) for n in self.sources) or 'none was given'}); it has {sources}"
+                    f"this answer needs {needs_sources} different quote(s) of a source, each at least {MIN_QUOTE_CHARS} characters "
+                    f"({', '.join(repr(n) for n in self.sources) or 'none was given'}); it has {sources}"
                 )
         return problems
 

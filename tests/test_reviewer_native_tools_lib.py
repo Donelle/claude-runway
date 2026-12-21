@@ -922,6 +922,21 @@ class ToolSupport(unittest.TestCase):
         orch._check_tool_support(state, orch.RulesPolicy("classifier"))
         loader.model_details.assert_not_called()
 
+    def test_an_understand_reviewer_without_tool_use_refuses_the_run_before_any_model_loads(self):
+        understander = reviewer(name="understander", roles=("understand",), model="model-u")
+        for review_type in ("understand", "reasoning", "classifier"):
+            with self.subTest(review_type):
+                state, loader = self._refusing_state(understander)
+                with self.assertRaises(ConfigError) as caught:
+                    orch._check_tool_support(state, orch.RulesPolicy(review_type))
+                self.assertIn("'understander'", str(caught.exception))
+                self.assertIn("tool_use", str(caught.exception))
+                loader.acquire.assert_not_called()
+        # A run that starts from supplied findings does not run the understand stage, so its model is not looked at.
+        state, loader = self._refusing_state(understander, supplied=(orch.REASON,))
+        orch._check_tool_support(state, orch.RulesPolicy("verifier"))
+        loader.model_details.assert_not_called()
+
     def test_the_orchestrator_notes_a_model_it_could_not_check_and_asks_nothing_without_tools(self):
         stub_loader = mock.Mock()
         stub_loader.model_details.return_value = None

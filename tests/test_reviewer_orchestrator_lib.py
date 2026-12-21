@@ -817,6 +817,43 @@ class TheUnderstandStep(unittest.TestCase):
         self.assertIn("after reason", orch.refusal(state, A("understand")))
         self.assertIsNone(orch.refusal(state_for(config=config_with_understander()), A("understand")))
 
+    def test_a_reasoning_model_that_is_not_loaded_is_found_before_the_understand_stage_runs(self):
+        config = ReviewersConfig(rubric=RUBRIC, reviewers=(
+            reviewer("u", model="model-u", roles=("understand",)), reviewer("all", model="model-r", roles=("reasoning", "verifier", "classifier"))))
+        for review_type in ("reasoning", "verifier", "classifier"):
+            with self.subTest(review_type):
+                state = state_for(config=config, lmstudio=loader("model-u"))  # the reasoning model is not loaded
+                with mock.patch.object(orch, "understand_step", return_value=understanding_of()) as understood:
+                    with self.assertRaises(ModelLoadError) as raised:
+                        orch.run_orchestrated(state, orch.RulesPolicy(review_type))
+                self.assertIn("'model-r'", str(raised.exception))
+                self.assertEqual(understood.call_count, 0, "no understand request may be sent before every model is known to be loaded")
+                self.assertEqual(state.done, [])
+
+    def test_the_verifier_is_sent_the_cited_evidence_and_never_the_answers(self):
+        sent: list = []
+
+        def complete_and_keep(client, model, system, text, **options):
+            sent.append((system, text))
+            return complete(client, model, system, text, **options)
+
+        config = ReviewersConfig(rubric=RUBRIC, reviewers=(
+            reviewer("u", roles=("understand",)), reviewer("all", roles=("reasoning", "verifier"))))
+        state = state_for(config=config, complete=complete_and_keep)
+        evidence = "  a.py (after) lines 1-2:\n        1 x = 1\n        2 y = 2\n"
+        with mock.patch.object(orch, "understand_step", return_value=understanding_of()), \
+                mock.patch.object(orch, "evidence_for", return_value=evidence) as given:
+            orch.run_orchestrated(state, orch.RulesPolicy("verifier"))
+        verifier_messages = [text for system, text in sent if "checking ONE reported defect" in system]
+        self.assertTrue(verifier_messages)
+        self.assertTrue(given.called)
+        for text in verifier_messages:
+            self.assertIn("a.py (after) lines 1-2:", text)
+            self.assertNotIn("before: a now: b", text, "an answer of the understand stage must never reach a verifier")
+        # The reasoning stage, which does get the answers, is sent them.
+        reasoning_messages = [text for system, text in sent if "checking ONE reported defect" not in system]
+        self.assertTrue(any("before: a now: b" in text or "[1.1]" in text for text in reasoning_messages))
+
     def test_it_is_recorded_as_a_note(self):
         rec = SpyRecorder()
         self.run_type("understand", recorder=rec)

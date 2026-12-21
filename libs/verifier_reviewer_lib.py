@@ -434,15 +434,16 @@ OLD_CODE_LABEL = (
 )
 
 
-def fit_old_code(old_code: str, limit: int) -> str:
-    """`old_code` cut at a line to at most about `limit` characters, with a marker saying that it was cut; `""` when `limit` has no room."""
+def fit_old_code(old_code: str, limit: int, what: str = "the old code") -> str:
+    """`old_code` cut at a line to at most about `limit` characters, with a marker saying that it was cut (and that `what` is what was
+    cut); `""` when `limit` has no room."""
     if len(old_code) <= limit:
         return old_code
     if limit < 80:
         return ""
     cut = old_code[:limit]
     newline = cut.rfind("\n")
-    return (cut[:newline] if newline > 0 else cut) + "\n      [cut: the old code is longer than this verifier's context]\n"
+    return (cut[:newline] if newline > 0 else cut) + f"\n      [cut: {what} is longer than this verifier's context]\n"
 
 
 def _text(value: object) -> str:
@@ -577,7 +578,7 @@ def _verify_one(
         # The old version of what the finding cites takes at most a third of the room, and is cut before the current code is.
         old = fit_old_code(old_code(finding), budget // 3) if old_code is not None else ""
         # What the understand stage cited for this file takes at most a quarter of the room, after the old code.
-        shown = fit_old_code(evidence(finding), budget // 4) if evidence is not None else ""
+        shown = fit_old_code(evidence(finding), budget // 4, "the evidence from the understand stage") if evidence is not None else ""
         message_head = build_verifier_message(finding, "", old, shown)
         code = code_window(text, finding.line_start, finding.line_end, max(budget - len(message_head), 1))
         base = build_verifier_message(finding, code, old, shown)

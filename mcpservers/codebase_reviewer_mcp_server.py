@@ -463,7 +463,8 @@ REVIEW_TYPES = {
             "each group of files that belong together, what the code did before, each difference the change makes, whether the author's "
             "own texts say it was meant, and whether anything still relies on the old behaviour. Every answer cites the lines or "
             "sentences it rests on, and one whose citation could not be found is marked unchecked. Needs an understand reviewer "
-            "(with the read_file and grep tools) in the reviewers file; the other types run this stage first when there is one."
+            "(with the read_file and grep tools) in the reviewers file; the other types run this stage first when there is one. "
+            "chunk_chars has no effect on it: each of its requests is sized from the reviewer's contextLength and contextShare."
         ),
         params=DIFF_PARAMS,
         run=_run_understand,

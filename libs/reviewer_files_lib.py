@@ -529,11 +529,13 @@ _DIFFERENCE_KEYS = ("number", "now", "intended", "relied_on")
 _ANSWER_KEYS = ("question", "difference", "status", "answer", "citations", "checked", "problems")
 MAX_GROUPS_IN_FILE = 8
 MAX_STRINGS = 200
+# A group's files: the whole change is one group when the overview reply names no groups, so a save can hold as many as a change has.
+MAX_FILES_IN_GROUP = 10000
 
 
-def _strings(value: object, where: str, problems: list) -> list:
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value) or len(value) > MAX_STRINGS:
-        problems.append(f"{where}: must be a list of at most {MAX_STRINGS} strings")
+def _strings(value: object, where: str, problems: list, limit: int = MAX_STRINGS) -> list:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value) or len(value) > limit:
+        problems.append(f"{where}: must be a list of at most {limit} strings")
         return []
     return list(value)
 
@@ -582,7 +584,7 @@ def _group(data: object, where: str, problems: list) -> Optional[GroupResult]:
     if isinstance(number, bool) or not isinstance(number, int) or number < 1:
         problems.append(f"{where}: 'number' must be a whole number of 1 or more")
         number = 0
-    files = _strings(data.get("files"), f"{where}.files", problems)
+    files = _strings(data.get("files"), f"{where}.files", problems, MAX_FILES_IN_GROUP)
     failed = data.get("failed", False)
     if not isinstance(failed, bool):
         problems.append(f"{where}: 'failed' must be true or false")
