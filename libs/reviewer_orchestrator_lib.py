@@ -50,6 +50,7 @@ from classifier_reviewer_lib import (
 from codebase_reviewer_config_lib import ConfigError, ReviewersConfig, tool_support_problems
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError
 from reasoning_reviewer_lib import (
+    ChangeContext,
     CompleteFn,
     ReasoningReview,
     ReviewError,
@@ -132,6 +133,9 @@ class RunState:
     base: Optional[str] = None
     chunk_chars: Optional[int] = None
     lessons: Sequence[str] = ()
+    # What is known about the change besides its diff (its commit messages, and the caller's context file). Only the reasoning
+    # stage shows it to a model.
+    context: Optional[ChangeContext] = None
     probability_client: Optional[object] = None
     recorder: Any = NULL_RECORDER
     # Test seams, the same ones the `run_*` functions have: a stub model call, a stub probability call, a stub file reader.
@@ -177,7 +181,7 @@ def reason(state: RunState, action: Action) -> None:
     state.reasoning = run_reasoning_review(
         state.config, state.loader, state.client, state.diff, state.repo_root, state.max_reviewers,
         chunk_chars=state.chunk_chars, lessons=state.lessons, complete=state.complete, recorder=state.recorder,
-        executor=_executor(state, "reasoning"),
+        executor=_executor(state, "reasoning"), context=state.context,
     )
     state.findings = [finding for group in state.reasoning.groups for finding in group.findings]
 
@@ -369,6 +373,8 @@ def _check_tool_support(state: RunState, policy: Optional[Policy] = None) -> Non
 
 def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
     _check_tool_support(state, policy)
+    if REASON in state.supplied and state.context is not None and state.context.supplied:
+        state.notes.append("the context file was checked but not shown to any model: it is for the reasoning stage, which did not run")
     # The preflight exists to report a model that is not loaded before minutes of reasoning. A run that starts from supplied findings
     # has no reasoning to wait for, and the stage that does run checks its own resident models (`run_stages`) before any request.
     for role in () if REASON in state.supplied else getattr(policy, "preflight_roles", ()):

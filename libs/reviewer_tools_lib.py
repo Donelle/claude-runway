@@ -418,28 +418,36 @@ class ToolExecutor:
             return ""
         return f" (renamed to {new!r})" if new else ""
 
-    def _read(self, path: object, commit: Optional[str] = None) -> "tuple[Optional[str], Optional[str]]":
-        """`(text, None)` or `(None, why not)`, from `commit` (the head by default). A file that cannot be read is not retried within a run."""
+    def _read(self, path: object, commit: Optional[str] = None, keep: bool = True) -> "tuple[Optional[str], Optional[str]]":
+        """`(text, None)` or `(None, why not)`, from `commit` (the head by default). A file that cannot be read is not retried within a run.
+
+        The text of a file that was read is kept for the run, unless `keep` is False: a caller that goes through many files a model
+        names, and needs each only once, would otherwise hold every one of them (up to MAX_FILE_BYTES each) until the executor is gone.
+        A file that is already kept is still answered from what is kept, and a failure is always kept."""
         commit = commit or self.head
         clean, problem = self._check_path(path, commit)
         if problem is not None:
             return None, problem
         key = (commit, clean)
-        if key not in self._files:
-            # Bounded: git is stopped once it has handed back MAX_FILE_BYTES, so a large tracked dataset or generated
-            # artifact is never buffered whole before the size check (`over`) refuses it.
-            done = self._git_limited(["show", f"{commit}:{clean}"], MAX_FILE_BYTES)
-            if done is None:
-                self._files[key] = (None, f"git could not read {clean!r} (git is missing or timed out)")
-            elif done.over:
-                self._files[key] = (None, f"{clean!r} is larger than {MAX_FILE_BYTES} bytes and is not read")
-            elif done.returncode != 0:
-                self._files[key] = (None, f"{clean!r} is not readable at the {'head' if commit == self.head else 'earlier'} commit")
-            elif b"\0" in done.stdout[:8000]:
-                self._files[key] = (None, f"{clean!r} is a binary file")
-            else:
-                self._files[key] = (done.stdout.decode("utf-8", errors="replace"), None)
-        return self._files[key]
+        if key in self._files:
+            return self._files[key]
+        # Bounded: git is stopped once it has handed back MAX_FILE_BYTES, so a large tracked dataset or generated
+        # artifact is never buffered whole before the size check (`over`) refuses it.
+        done = self._git_limited(["show", f"{commit}:{clean}"], MAX_FILE_BYTES)
+        if done is None:
+            answer: tuple = (None, f"git could not read {clean!r} (git is missing or timed out)")
+        elif done.over:
+            answer = (None, f"{clean!r} is larger than {MAX_FILE_BYTES} bytes and is not read")
+        elif done.returncode != 0:
+            answer = (None, f"{clean!r} is not readable at the {'head' if commit == self.head else 'earlier'} commit")
+        elif b"\0" in done.stdout[:8000]:
+            answer = (None, f"{clean!r} is a binary file")
+        else:
+            answer = (done.stdout.decode("utf-8", errors="replace"), None)
+            if not keep:
+                return answer
+        self._files[key] = answer
+        return answer
 
     def _git_lacks_pcre(self) -> bool:
         """Whether git refuses `-P` for a pattern that is certainly valid. Asked before giving up on PCRE, because the
@@ -611,13 +619,28 @@ class ToolExecutor:
         """Whether a file `_lines` read ends with a newline."""
         return (self._read(path, commit)[0] or "").endswith("\n")
 
-    def file_lines(self, path: object, version: object) -> "tuple[Optional[list], Optional[str]]":
-        """`(lines, None)` of a file in `version`, or `(None, why not)`: for checking a citation, where a cut would be wrong."""
+    def file_lines(self, path: object, version: object, keep: bool = True) -> "tuple[Optional[list], Optional[str]]":
+        """`(lines, None)` of a file in `version`, or `(None, why not)`: for checking a citation, where a cut would be wrong.
+        With `keep` False the file's text is not kept for later reads (see `_read`)."""
         commit, _stamp, problem = self._version("the citation", {"version": version})
         if problem:
             return None, problem
-        text, problem = self._read(path, commit)
+        text, problem = self._read(path, commit, keep)
         return (None, problem) if text is None else (_split_lines(text), None)
+
+    def commit_messages(self, limit: int) -> "tuple[list, bool]":
+        """`([(commit id, message)], whether there are more)`: the messages of the change's own commits, newest first, at most
+        `limit`. Merge commits are left out: their message says what was merged, not what the change is for. For the server's own
+        use (`reviewer_context_lib`), not a tool a model can call. Raises LookupFailed when git cannot answer."""
+        done = self._answer(
+            # One more than is wanted, so that "there are more" is known. The encoding is said outright: a user can configure another.
+            ["log", "--no-merges", "--no-show-signature", "--no-color", "--encoding=UTF-8", "-z", "--format=%H%x00%B", f"--max-count={limit + 1}",
+             f"{self._need_base()}..{self.head}", "--"],
+            "the commit messages of the change",
+        )
+        fields = done.stdout.decode("utf-8", errors="replace").split("\0")
+        found = [(commit, message.strip()) for commit, message in zip(fields[0::2], fields[1::2], strict=False)]
+        return found[:limit], done.over or len(found) > limit
 
     def _hunks(self, old: str, new: str) -> list:
         """The changed blocks between the two versions of one file."""
