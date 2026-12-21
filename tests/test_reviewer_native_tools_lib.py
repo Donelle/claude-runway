@@ -35,6 +35,8 @@ from fake_lmstudio import FakeLmStudio  # noqa: E402
 from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
 from reasoning_reviewer_lib import (  # noqa: E402
+    ChangeContext,
+    FileContext,
     Finding,
     ReviewError,
     CHARS_PER_TOKEN_GUESS,
@@ -530,6 +532,31 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
         run_reasoning_review(config(rev), loader(), client, self.BIG_DIFF, "/unused", 1, executor=executor, chunk_chars=100_000)
         for call in client.calls[:2]:
             self.assertLessEqual(self.sent_chars(call), self.usable_chars(), self.sent_chars(call))
+
+    def test_what_is_said_about_the_change_does_not_make_a_request_with_tools_bigger(self):
+        # The metadata comes out of the diff's room, which is already net of the tool definitions and the results' reserve. A context
+        # sized before those came off would pass a test without tools and send a request the context cannot hold.
+        big = ChangeContext(
+            supplied=True, description="d\n" * 1500, issue="i" * 4000, commits=tuple((f"c{n}", "m" * 900) for n in range(3)),
+            files={"big.py": FileContext("Python", "Related code:\n" + "    1 : r\n" * 300)},
+        )
+        rev = reviewer(roles=("reasoning",), context=self.CONTEXT)
+        for size in (None, 100_000):
+            with self.subTest(chunk_chars=size):
+                executor = StubExecutor()
+                system = build_system_prompt(rev) + "\n\n" + native.tool_notice(rev)
+                executor.results["read_file"] = self.big_result(rev, system, executor)
+                client = scripted(Reply.calling(("read_file", {"path": "big.py"})), "NONE")
+                result = run_reasoning_review(
+                    config(rev), loader(), client, self.BIG_DIFF, "/unused", 1, executor=executor, context=big, chunk_chars=size
+                )
+                first, follow_up = client.calls[:2]
+                self.assertIn("tools", follow_up)  # the follow-up still had room to be offered the tools again
+                for call in (first, follow_up):
+                    self.assertLessEqual(self.sent_chars(call), self.usable_chars(), self.sent_chars(call))
+                # Not a test that passes because the text was dropped: what fits is shown, and what does not is said.
+                self.assertTrue(any("Description:" in c["messages"][1]["content"] for c in client.calls), "the metadata was never shown")
+                self.assertTrue(any("cut to fit" in w or "left out" in w for w in result.warnings), result.warnings)
 
     def test_a_verifier_follow_up_with_a_full_set_of_results_and_its_definitions_fits_the_context(self):
         rev = reviewer(context=self.CONTEXT)

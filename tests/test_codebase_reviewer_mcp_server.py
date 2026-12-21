@@ -1007,6 +1007,113 @@ class OneStageFromAFindingsFile(ServerRunWithStubbedModels):
         self.assertEqual(list((self.dir / "sessions").glob("*.jsonl")), [])
 
 
+class AContextFile(ServerRunWithStubbedModels):
+    def setUp(self):
+        super().setUp()
+        self.shown: list = []
+        self.finder = self.reviewers_file(finder=True)
+
+    def complete(self, client, model, system, content, **options):
+        self.shown.append((system, content))
+        return super().complete(client, model, system, content, **options)
+
+    def context_file(self, content) -> str:
+        return self.write_findings(content, "context.json")
+
+    def run_with(self, content=None, review_type="reasoning", **kw) -> str:
+        params = {} if content is None else {"context_file": self.context_file(content)}
+        return self.review(review_type, {**params, **kw}, reviewers=self.finder, loaded=("model-a", "model-b", "model-c"))
+
+    def test_every_review_type_shows_it_to_the_reasoning_reviewer_only(self):
+        content = {"description": "Run the command", "issue": "Nothing runs",
+                   "changes": [{"file": "app.py", "language": "Python 2.7", "see_also": [{"file": "app.py", "lines": [1, 1]}]}]}
+        for review_type in ("reasoning", "verifier", "classifier"):
+            with self.subTest(review_type=review_type):
+                self.shown.clear()
+                out = self.run_with(content, review_type)
+                self.assertFalse(out.startswith("Error:"), out)
+                self.assertIn("shell injection", out)
+                request = self.shown[0][1]
+                self.assertTrue(request.startswith("Description:\n    Run the command\nIssue:\n    Nothing runs\nCommit message "), request)
+                self.assertIn("\n    change\n\nFile: app.py\nLanguage: Python 2.7\nRelated code (not part of this change), app.py lines 1-1:\n    1 : print('one')\n", request)
+                self.assertNotIn("Nothing runs", "".join(s + c for s, c in self.shown[1:]))
+
+    def test_without_one_only_the_commit_messages_are_added(self):
+        self.run_with()
+        self.assertRegex(self.shown[0][1], r"\ACommit message [0-9a-f]{12}:\n    change\n\nFile: app\.py\nBEFORE")
+        self.assertNotIn("not provided", self.shown[0][1])
+        self.assertNotIn("context_file", json.loads(self.runs()[0]["settings"]))
+
+    def test_a_wrong_file_is_refused_before_any_model_is_loaded_with_every_problem(self):
+        out = self.review("reasoning", {"context_file": self.context_file({"desc": 1, "changes": [{"file": "other.py"}]})},
+                          reviewers=self.finder, loaded=())  # nothing is loaded: a check that came later would complain about that instead
+        self.assertTrue(out.startswith("Error: context_file "), out)
+        self.assertIn("unknown key(s) 'desc'", out)
+        self.assertIn("changes[0]: 'file' is not a file this change touches", out)
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.runs()[0]["outcome"], "refused")
+
+    def test_the_record_says_one_was_used_and_holds_none_of_its_text(self):
+        self.run_with({"description": "MARKER-ONE", "issue": "MARKER-TWO", "changes": [{"file": "app.py", "language": "MARKER-THREE"}]})
+        self.assertIn("MARKER-ONE", self.shown[0][1])
+        self.assertIs(json.loads(self.runs()[0]["settings"])["context_file"], True)
+        kept = [p for p in self.dir.rglob("*") if p.is_file() and p.name != "context.json" and "repo" not in p.relative_to(self.dir).parts]
+        self.assertTrue(any(p.suffix == ".db" for p in kept) and any("logs" in str(p.parent) for p in kept), kept)
+        for path in kept:
+            self.assertNotIn(b"MARKER-", path.read_bytes(), path)
+            self.assertNotIn(b"context.json", path.read_bytes(), path)
+
+    def kept_files_naming(self, text: bytes) -> list:
+        """The files of the run's own folders (not the repository, nor a home folder a test makes) that hold `text`: the database and
+        the session log."""
+        return [p.name for p in self.dir.rglob("*")
+                if p.is_file() and p.name != "context.json" and not {"repo", "home"} & set(p.relative_to(self.dir).parts)
+                and text in p.read_bytes()]
+
+    def test_a_refused_run_records_why_but_not_the_path_of_the_file(self):
+        bad_json = self.dir / "not-json.json"
+        bad_json.write_text("{ not json", encoding="utf-8")
+        cases = {
+            "wrong content": self.context_file({"desc": 1}),
+            "not JSON": str(bad_json),
+            "absent": str(self.dir / "absent-context.json"),
+        }
+        for name, path in cases.items():
+            with self.subTest(name):
+                out = self.review("reasoning", {"context_file": path}, reviewers=self.finder, loaded=())
+                self.assertTrue(out.startswith("Error: context_file "), out)
+                self.assertIn(repr(path), out)  # the caller is still told which file is wrong
+                run = self.runs()[-1]
+                self.assertEqual(run["outcome"], "refused")
+                self.assertTrue(run["error"].startswith("context_file '<path withheld>' "), run["error"])
+                self.assertNotIn(path, run["error"])
+                self.assertEqual(self.kept_files_naming(os.path.basename(path).encode()), [])
+
+    def test_a_refusal_for_a_path_given_with_a_tilde_does_not_record_it_either(self):
+        home = self.dir / "home"
+        home.mkdir()
+        (home / "context.json").write_text(json.dumps({"desc": 1}), encoding="utf-8")
+        with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
+            out = self.review("reasoning", {"context_file": "~/context.json"}, reviewers=self.finder, loaded=())
+        self.assertIn(str(home / "context.json"), out)
+        self.assertNotIn(str(home), self.runs()[-1]["error"])
+        self.assertEqual(self.kept_files_naming(str(home).encode()), [])
+
+    def test_with_supplied_findings_it_is_checked_and_reported_as_not_shown(self):
+        findings = self.findings_file([REAL])
+        out = self.review("verifier", {"findings_file": findings, "context_file": self.context_file({"description": "MARKER"})})
+        self.assertIn("the context file was checked but not shown to any model", out)
+        self.assertNotIn("MARKER", "".join(s + c for s, c in self.shown))
+        self.assertNotIn("context file", self.review("verifier", {"findings_file": findings}))
+        self.assertIn("Error: context_file", self.review("verifier", {"findings_file": findings, "context_file": self.context_file({"x": 1})}))
+
+    def test_the_tool_describes_it_for_every_type(self):
+        for review_type in ("reasoning", "verifier", "classifier"):
+            self.assertIn("context_file (str, optional)", self.mod.review(review_type, {}))
+        description = {t.name: t for t in self.mod.mcp._tool_manager.list_tools()}["review"].description
+        self.assertIn("context_file", description)
+
+
 class ResultsFileAndReviewId(ServerRunWithStubbedModels):
     def setUp(self):
         super().setUp()
