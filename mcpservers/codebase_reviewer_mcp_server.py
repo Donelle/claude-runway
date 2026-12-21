@@ -525,8 +525,8 @@ def review(type: str, params: Optional[dict] = None) -> str:
       "reasoning", "verifier" and "classifier": repo_path (str, required), base_ref (str,
         required, e.g. "origin/main"), head_ref (str, default "HEAD"),
         context_lines (int, default 20: surrounding code shown around each
-        change), chunk_chars (int, optional: characters of diff per request, at least 500; the
-        default comes from each reviewer's contextLength), pr (int, optional: the
+        change), chunk_chars (int, optional: characters per request, at least 500, with what is said
+        about the change taking part of them; the default comes from each reviewer's contextLength), pr (int, optional: the
         pull request number, recorded with the run's timing), context_file (str,
         optional: the PATH of a JSON file with the change's description, its issue
         and hints per changed file, for the reasoning reviewers; an empty params

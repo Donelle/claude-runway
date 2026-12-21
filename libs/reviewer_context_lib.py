@@ -23,12 +23,13 @@ Standard library only, apart from the sibling libs.
 """
 
 import os
+import posixpath
 from pathlib import Path
 from typing import Optional, Sequence
 
 from reasoning_reviewer_lib import ChangeContext, FileContext, ReviewError
 from reviewer_files_lib import problems_error, read_json_file, type_name, unknown_keys
-from reviewer_tools_lib import LookupFailed, ToolExecutor, clip_line, has_line_cut
+from reviewer_tools_lib import MAX_FILE_BYTES, LookupFailed, ToolExecutor, clip_line, has_line_cut
 
 PARAM = "context_file"
 # The most of each text a review keeps, in characters. A request usually has less room than all of them together; `ChangeContext`
@@ -98,8 +99,12 @@ def _language(data: dict, where: str, problems: list) -> str:
     return value
 
 
-def _related(data: object, where: str, executor: ToolExecutor, problems: list) -> str:
-    """One `see_also` entry as a label and its numbered lines at the head commit, "" with a problem recorded when it is wrong."""
+def _related(data: object, where: str, executor: ToolExecutor, problems: list, room: int, reads: dict) -> str:
+    """One `see_also` entry as a label and its numbered lines at the head commit, "" with a problem recorded when it is wrong.
+
+    The entry is always checked, but at most `room` characters of it are written (and a little over, so that a cut is known to be
+    needed): a context file can list a large file many times, and what is past the limit would only be thrown away. `reads` holds the
+    last file read, so the same file listed again is not read and split again."""
     if not isinstance(data, dict):
         problems.append(f"{where}: must be an object (got {type_name(data)})")
         return ""
@@ -114,10 +119,13 @@ def _related(data: object, where: str, executor: ToolExecutor, problems: list) -
         span = None
     if not path:
         return ""
-    lines, why = executor.file_lines(path, "after")
+    if reads.get("path") != path:
+        reads.clear()
+        reads.update(path=path, answer=executor.file_lines(path, "after"))
+    lines, why = reads["answer"]
     if lines is None or why is not None:
-        # The executor's own reason repeats the path, which came from the file.
-        problems.append(f"{where}: 'file' is not a text file that can be read at the head commit of the review")
+        # The executor's own reason repeats the path, which came from the file; these say what is wrong and name no value.
+        problems.append(f"{where}: {_unreadable(path, executor)}")
         return ""
     if span is None:
         return ""
@@ -125,10 +133,30 @@ def _related(data: object, where: str, executor: ToolExecutor, problems: list) -
     if last > len(lines):
         problems.append(f"{where}: 'lines' ends past the end of the file, which has {len(lines)} line(s)")
         return ""
-    # `:` after the number, not the ` ` or `+` of the AFTER side: these lines are not the change's.
-    numbered = "".join(f"{number:>5} : {clip_line(line)}\n" for number, line in enumerate(lines[first - 1 : last], start=first))
+    if room <= 0:
+        return ""
     shown = repr(path) if not path.isprintable() else path
-    return f"Related code (not part of this change), {shown} lines {first}-{last}:\n{numbered}"
+    parts = [f"Related code (not part of this change), {shown} lines {first}-{last}:\n"]
+    written = len(parts[0])
+    # `:` after the number, not the ` ` or `+` of the AFTER side: these lines are not the change's.
+    for number, line in enumerate(lines[first - 1 : last], start=first):
+        parts.append(f"{number:>5} : {clip_line(line)}\n")
+        written += len(parts[-1])
+        if written > room:
+            break
+    return "".join(parts)
+
+
+def _unreadable(path: str, executor: ToolExecutor) -> str:
+    """Why a `see_also` file cannot be shown, in words that name no value from the context file."""
+    try:
+        tracked = posixpath.normpath(path) in executor.tracked_paths()
+    except LookupFailed as exc:
+        return f"'file' could not be checked: {exc}"
+    if not tracked:
+        return "'file' is not a file of the head commit of the review (give its path from the repository root, as git shows it)"
+    return (f"'file' is in the head commit but cannot be read as text: it may be binary, larger than {MAX_FILE_BYTES} bytes, "
+            "or git did not answer")
 
 
 def _cut_related(text: str, path: str, warnings: list) -> str:
@@ -136,13 +164,14 @@ def _cut_related(text: str, path: str, warnings: list) -> str:
         warnings.append(f"the related code for {path} has long lines that were cut")
     if len(text) <= MAX_RELATED_CHARS:
         return text
-    warnings.append(f"the related code for {path} is {len(text)} characters long; only the first {MAX_RELATED_CHARS} are used")
+    warnings.append(f"the related code for {path} is more than {MAX_RELATED_CHARS} characters long; only the first {MAX_RELATED_CHARS} are used")
     kept = text[:MAX_RELATED_CHARS].rpartition("\n")[0]
     return f"{kept}\n    [cut: the rest of the related code is not shown]\n"
 
 
 def _files(data: dict, changed: Sequence[str], executor: ToolExecutor, problems: list, warnings: list) -> dict:
     files: dict = {}
+    reads: dict = {}
     for number, item in enumerate(_items(data, "changes", "", problems)):
         where = f"changes[{number}]"
         if not isinstance(item, dict):
@@ -155,10 +184,10 @@ def _files(data: dict, changed: Sequence[str], executor: ToolExecutor, problems:
         elif path in files:
             problems.append(f"{where}: 'file' was already listed; put everything about one file in one entry")
         language = _language(item, where, problems)
-        related = "".join(
-            _related(entry, f"{where}.see_also[{position}]", executor, problems)
-            for position, entry in enumerate(_items(item, "see_also", f"{where}: ", problems))
-        )
+        related = ""
+        for position, entry in enumerate(_items(item, "see_also", f"{where}: ", problems)):
+            # One more than the limit is room enough to know the text is over it; every entry is still checked.
+            related += _related(entry, f"{where}.see_also[{position}]", executor, problems, MAX_RELATED_CHARS + 1 - len(related), reads)
         if path:
             files[path] = FileContext(language=language, related=_cut_related(related, path, warnings))
     return files
@@ -179,10 +208,12 @@ def _commits(executor: ToolExecutor, warnings: list) -> tuple:
     for commit, message in found:
         if not message:
             continue
-        text = _capped(message, MAX_COMMIT_CHARS, f"the message of commit {commit[:12]}", warnings)
+        notes: list = []
+        text = _capped(message, MAX_COMMIT_CHARS, f"the message of commit {commit[:12]}", notes)
         if len(text) > left:
-            more = True
+            more = True  # left out whole: a note about its being cut would describe a message nobody sees
             break
+        warnings.extend(notes)
         kept.append((commit[:12], text))
         left -= len(text)
     if more:

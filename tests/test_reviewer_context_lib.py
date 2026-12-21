@@ -137,6 +137,9 @@ class TextsAreLimited(ContextCase):
         self.assertLessEqual(sum(len(m) for _, m in built.commits), ctx.MAX_ALL_COMMITS_CHARS)
         self.assertIn("[cut: 200 more characters]", built.commits[0][1])
         self.assertIn(f"only the {len(built.commits)} newest commit message(s)", built.warnings[-1])
+        # A message left out whole is not also reported as cut: only the kept ones are.
+        cut = [w for w in built.warnings if "only the first 1000 are used" in w]
+        self.assertEqual(len(cut), len(built.commits))
 
     def test_more_commits_than_are_read_is_said(self):
         with mock.patch.object(ctx, "MAX_COMMITS", 1):
@@ -151,6 +154,33 @@ class TextsAreLimited(ContextCase):
         self.assertTrue(related.splitlines()[-2].endswith("y" * 60))
         self.assertIn("[cut:", related.splitlines()[-1])
         self.assertIn("the related code for app/added.py", built.warnings[0])
+
+    def test_a_context_file_cannot_make_the_server_write_more_related_code_than_it_keeps(self):
+        # 50 entries of 200 numbered lines are 10,000 lines; only about 60 fit, so only about that many are ever written.
+        entry = {"file": "app/long.txt", "lines": [1, 200]}
+        with mock.patch.object(ctx, "clip_line", side_effect=lambda line: line) as clipped:
+            built = self.build({"changes": [{"file": "app/added.py", "see_also": [entry] * 50}]})
+        self.assertLess(clipped.call_count, 200)
+        self.assertLess(len(built.files["app/added.py"].related), ctx.MAX_RELATED_CHARS + 100)
+        self.assertIn("is more than 4000 characters long; only the first 4000 are used", built.warnings[0])
+
+    def test_an_entry_after_the_limit_is_used_up_is_still_checked(self):
+        good = {"file": "app/long.txt", "lines": [1, 200]}
+        for bad, expected in (
+            ({"file": "app/orders.py", "lines": [4, 5]}, "changes[0].see_also[30]: 'lines' ends past the end of the file"),
+            ({"file": "app/none.py", "lines": [1, 1]}, "changes[0].see_also[30]: 'file' is not a file of the head commit"),
+            ({"file": "app/orders.py", "lines": [3, 2]}, "changes[0].see_also[30]: 'lines' must be [first, last]"),
+        ):
+            with self.subTest(expected=expected):
+                message = self.refused({"changes": [{"file": "app/added.py", "see_also": [good] * 30 + [bad]}]})
+                self.assertIn(expected, message)
+                self.assertIn("(1 problem)", message)
+
+    def test_the_same_file_listed_again_is_not_read_again(self):
+        entries = [{"file": "app/orders.py", "lines": [1, 1]}, {"file": "app/orders.py", "lines": [2, 2]}, {"file": "app/long.txt", "lines": [1, 1]}]
+        with mock.patch.object(self.executor, "file_lines", wraps=self.executor.file_lines) as read:
+            self.build({"changes": [{"file": "app/added.py", "see_also": entries}]})
+        self.assertEqual([c.args[0] for c in read.call_args_list], ["app/orders.py", "app/long.txt"])
 
     def test_a_long_related_line_is_clipped_with_a_warning(self):
         built = self.build({"changes": [{"file": "app/added.py", "see_also": [{"file": "app/wide.txt", "lines": [1, 1]}]}]})
@@ -188,9 +218,9 @@ class WhatIsRefused(ContextCase):
             (self.see(file="app/orders.py", lines=[0, 2]), f"{also}: 'lines' must be [first, last]"),
             (self.see(file="app/orders.py", lines=[True, 2]), f"{also}: 'lines' must be [first, last]"),
             (self.see(file="app/orders.py", lines=[4, 5]), f"{also}: 'lines' ends past the end of the file, which has 4 line(s)"),
-            (self.see(file="app/none.py", lines=[1, 1]), f"{also}: 'file' is not a text file that can be read"),
-            (self.see(file="../secret", lines=[1, 1]), f"{also}: 'file' is not a text file that can be read"),
-            (self.see(file="app/blob.bin", lines=[1, 1]), f"{also}: 'file' is not a text file that can be read"),
+            (self.see(file="app/none.py", lines=[1, 1]), f"{also}: 'file' is not a file of the head commit of the review"),
+            (self.see(file="../secret", lines=[1, 1]), f"{also}: 'file' is not a file of the head commit of the review"),
+            (self.see(file="app/blob.bin", lines=[1, 1]), f"{also}: 'file' is in the head commit but cannot be read as text"),
         )
         for data, expected in cases:
             with self.subTest(expected=expected):
@@ -210,7 +240,18 @@ class WhatIsRefused(ContextCase):
         with mock.patch.object(self.executor, "tracked_paths", side_effect=LookupFailed("git timed out")):
             message = self.refused(self.see(file="app/orders.py", lines=[1, 1]))
         self.assertIn("could not be checked: git timed out", message)
-        self.assertNotIn("not a text file", message)
+        self.assertNotIn("not a file of the head commit", message)
+
+    def test_a_tracked_file_that_cannot_be_read_is_not_called_missing_and_a_later_git_failure_is_not_either(self):
+        entry = self.see(file="app/orders.py", lines=[1, 1])
+        with mock.patch.object(self.executor, "file_lines", return_value=(None, "git could not read 'app/orders.py' (SECRET)")):
+            message = self.refused(entry)
+            self.assertIn("is in the head commit but cannot be read as text: it may be binary, larger than 2000000 bytes", message)
+            self.assertNotIn("SECRET", message)
+            with mock.patch.object(self.executor, "tracked_paths", side_effect=[frozenset(CHANGED), LookupFailed("git timed out")]):
+                message = self.refused(entry)
+        self.assertIn("'file' could not be checked: git timed out", message)
+        self.assertNotIn("not a file of the head commit", message)
 
 
 class CommitMessagesFromGit(unittest.TestCase):
