@@ -33,7 +33,7 @@ from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
 from reasoning_reviewer_lib import ChangeContext, ReviewError  # noqa: E402
 from reviewer_repo_fixture import build_repo_with, git, write  # noqa: E402
-from reviewer_tools_lib import ToolExecutor  # noqa: E402
+from reviewer_tools_lib import ToolExecutor, ToolResult  # noqa: E402
 
 BASE_URL = "http://localhost:1234/v1"
 TOOLS = ("read_file", "grep", "compare", "history", "find_mentions")
@@ -270,7 +270,28 @@ class TheStage(Temp):
         text = und.group_text(review.groups[0])
         self.assertIn("found none is not proof", text)
         self.assertIn("grep x1", text)
-        self.assertEqual(review.groups[0].lookups["relied_on"], {"grep": 1})
+        self.assertEqual(review.groups[0].lookups["relied_on"], {"grep": 1, "list_changes": 1})
+
+    def test_the_scan_of_the_change_set_is_counted_when_the_model_looked_nothing_up(self):
+        repo = self.repo()
+        review = self.run_stage(repo, Model(good_script(repo.short, relied="FOUND NONE nothing mentions it")).client)
+        group = review.groups[0]
+        self.assertEqual(group.lookups["relied_on"], {"list_changes": 1})
+        self.assertIn("lookups made: list_changes x1", und.group_text(group))
+
+    def test_a_failed_scan_of_the_change_set_is_a_problem_and_is_not_counted(self):
+        repo = self.repo()
+        real = repo.executor.run
+
+        def run(name, *args, **kwargs):
+            if name == "list_changes":
+                return ToolResult(text="git broke", error=True)
+            return real(name, *args, **kwargs)
+
+        with mock.patch.object(repo.executor, "run", run):
+            review = self.run_stage(repo, Model(good_script(repo.short, relied="FOUND NONE nothing mentions it")).client)
+        self.assertEqual(review.groups[0].lookups["relied_on"], {})
+        self.assertTrue(any("could not be read: git broke" in p for p in review.problems))
 
     def test_it_needs_a_reviewer_an_executor_and_a_diff(self):
         repo = self.repo()
@@ -516,9 +537,11 @@ class LimitsAreSaidAloud(unittest.TestCase):
         group = und.GroupResult(1, tuple(files_), before=Answer("before", "b" * 700, ()))
         group.differences = [und.DifferenceEntry(n, now=Answer("now", "n" * 700, (), difference=n)) for n in range(1, 9)]
         seen: dict = {}
-        understander._converse = lambda g, step, message, system, menu, book, reference: seen.update(  # type: ignore[method-assign]
+        understander._converse = lambda g, step, message, system, menu, book, reference, scanned: seen.update(  # type: ignore[method-assign]
             message=message, room=understander._sizes(system, menu)[0])
-        understander._ask(group, und.RELIED_ON, 1, None, "a line of the change set\n" * 2000)  # type: ignore[arg-type]
+        understander._changes_text = lambda g: ("a line of the change set\n" * 2000, {})  # type: ignore[method-assign]
+        understander._ask(group, und.RELIED_ON, 1, None)  # type: ignore[arg-type]
+        self.assertTrue(any("cut to fit" in p for p in group.problems))
         self.assertLessEqual(len(seen["message"]), seen["room"])
         self.assertIn("[cut", seen["message"])
 

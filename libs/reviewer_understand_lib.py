@@ -20,7 +20,8 @@ Each step is its own tool conversation (`reviewer_native_tools_lib`) in which th
 still fails is kept and marked UNCHECKED, never dropped and never passed on as checked. Rules the stage keeps:
 
   * **The tool writes "where it looked".** What the record says a FOUND NONE answer looked at is the lookups the model really made
-    (counted by the session), never what the model says it did. The wording is "found none", never "nothing relies on this": a
+    (counted by the session), plus, for RELIED ON, the tool's own scan of the change set when it could be read; never what the model
+    says it did. The wording is "found none", never "nothing relies on this": a
     search that found nothing is not proof that nothing does.
   * **Only the reviewer's own tools.** Each step offers the tools of its menu that the reviewer's `tools` names, and `record_answer`.
   * **Programming-language agnostic.** Paths, line numbers, exact text and git only; nothing here reads code as any language.
@@ -454,7 +455,8 @@ class _Understander:
             req.note(f"{len(groups)} group(s)", detail=tuple(f"group {n}: {', '.join(g)}" for n, g in enumerate(groups, start=1)))
         return groups, notes
 
-    def _converse(self, group: GroupResult, step: str, message: str, system: str, menu: tuple, book: AnswerBook, reference: int) -> Optional[str]:
+    def _converse(self, group: GroupResult, step: str, message: str, system: str, menu: tuple, book: AnswerBook, reference: int,
+                  scanned: Optional[dict] = None) -> Optional[str]:
         """One step's tool conversation. Returns a problem when it could not go on (a request failed), else None. The answers are in
         `book` either way, with refused ones kept as unchecked. Records each request, the answers (on the last request) and the debug
         entries."""
@@ -505,13 +507,16 @@ class _Understander:
                 elif session.read(reply, calls, req) == CALLED:
                     asking = True
         book.keep_unchecked()
-        group.lookups[step] = dict(session.lookups)
+        looked = dict(session.lookups)
+        for tool, times in (scanned or {}).items():
+            looked[tool] = looked.get(tool, 0) + times
+        group.lookups[step] = looked
         self.review.warnings.extend(w for w in session.warnings if w not in self.review.warnings)
         if last is not None and book.answers:
-            last.understanding([answer_item(group.number, answer, session.lookups) for answer in book.answers.values()])
+            last.understanding([answer_item(group.number, answer, looked) for answer in book.answers.values()])
         return problem
 
-    def _ask(self, group: GroupResult, step: str, total: int, book: AnswerBook, extra: str = "") -> Optional[str]:
+    def _ask(self, group: GroupResult, step: str, total: int, book: AnswerBook) -> Optional[str]:
         """Builds the message of `step`, has the conversation and returns its problem, if any."""
         system = self._system(step)
         menu = self._menu(step)
@@ -520,11 +525,17 @@ class _Understander:
         # Every part of the head has a share of the room (the author's texts a quarter, `extra` a third, the file list and the earlier
         # answers a sixth each), so a group of many files or many differences cannot push the changed code out of the request.
         files = _cut(self._file_list(group.files), room // 6)
-        head = about + f"Group {group.number} of {total}: the files\n{files}\n\n" + _cut(self._earlier(group, step), room // 6) + _cut(extra, room // 3)
+        extra, scanned = "", {}
+        if step == RELIED_ON:
+            changes, scanned = self._changes_text(group)
+            extra = _cut(changes, room // 3)
+            if extra != changes:
+                group.problems.append(f"group {group.number} {step}: the list of changes was cut to fit in the request")
+        head = about + f"Group {group.number} of {total}: the files\n{files}\n\n" + _cut(self._earlier(group, step), room // 6) + extra
         tail = "\n" + _STEP_INSTRUCTIONS[step]
         code = self._code(group.files, room - len(head) - len(tail) - 100)
         message = head + ("Changed code of this group:\n" + code if code else "") + tail
-        return self._converse(group, step, message, system, menu, book, reference)
+        return self._converse(group, step, message, system, menu, book, reference, scanned)
 
     @staticmethod
     def _earlier(group: GroupResult, step: str) -> str:
@@ -536,12 +547,19 @@ class _Understander:
             lines.extend(_answer_line(entry.now, f"  {entry.number}") for entry in group.differences)
         return "Answers so far (claims by an earlier step, not facts):\n" + "\n".join(lines) + "\n\n"
 
-    def _changes_text(self) -> str:
-        """The result of `list_changes`, which holds who still mentions each deleted or renamed file, for the question about reliance."""
+    def _changes_text(self, group: GroupResult) -> tuple:
+        """`(text, lookups)`: the result of `list_changes`, which holds who still mentions each deleted or renamed file, for the question
+        about reliance, and what this scan adds to the lookups really made. A scan that failed adds none; a failure or a cut result is
+        a problem of the group."""
         result = self.executor.run("list_changes", {})
         text = f"(the list of changes could not be read: {result.text})" if result.error else result.text
         self.recorder.debug("list_changes", text, reviewer=self.reviewer.name, where="relied_on")
-        return "The change set, with who still mentions each deleted or renamed file:\n" + text + "\n\n"
+        if result.error:
+            group.problems.append(f"group {group.number} {RELIED_ON}: the change set could not be read: {result.text}")
+        elif result.truncated:
+            group.problems.append(f"group {group.number} {RELIED_ON}: the list of changes is incomplete (cut by the tool)")
+        scanned = {} if result.error else {"list_changes": 1}
+        return "The change set, with who still mentions each deleted or renamed file:\n" + text + "\n\n", scanned
 
     def run_group(self, number: int, files: tuple, total: int) -> GroupResult:
         group = GroupResult(number=number, files=files)
@@ -580,7 +598,7 @@ class _Understander:
         numbers = tuple(entry.number for entry in group.differences)
         for step in (INTENDED, RELIED_ON):
             book = new_book(self.executor, self.sources, step, numbers)
-            problem = self._ask(group, step, total, book, self._changes_text() if step == RELIED_ON else "")
+            problem = self._ask(group, step, total, book)
             for entry in group.differences:
                 setattr(entry, step, book.answers.get(f"{step}:{entry.number}"))
             if problem:
