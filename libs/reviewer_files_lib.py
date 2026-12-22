@@ -540,7 +540,8 @@ def _strings(value: object, where: str, problems: list, limit: int = MAX_STRINGS
     return list(value)
 
 
-def _answer(data: object, where: str, problems: list, expected: str) -> Optional[Answer]:
+def _answer(data: object, where: str, problems: list, expected: str, number: Optional[int] = None) -> Optional[Answer]:
+    """One saved answer. `number` is the difference it must be about: that of the entry holding it, or None for `before`."""
     if data is None:
         return None
     if not isinstance(data, dict):
@@ -561,6 +562,10 @@ def _answer(data: object, where: str, problems: list, expected: str) -> Optional
     if difference is not None and (isinstance(difference, bool) or not isinstance(difference, int) or not 1 <= difference <= MAX_DIFFERENCES):
         problems.append(f"{where}: 'difference' must be null or a whole number from 1 to {MAX_DIFFERENCES}")
         difference = None
+    elif difference != number:
+        # Every label shown comes from the entry and every saved answer from its own number, so the two must be the same.
+        rule = "null" if number is None else "the number of the difference that holds it"
+        problems.append(f"{where}: 'difference' must be {rule}")
     checked = data.get("checked", False)
     if not isinstance(checked, bool):
         problems.append(f"{where}: 'checked' must be true or false")
@@ -595,6 +600,7 @@ def _group(data: object, where: str, problems: list) -> Optional[GroupResult]:
     if not isinstance(entries, list) or len(entries) > MAX_DIFFERENCES:
         problems.append(f"{where}: 'differences' must be a list of at most {MAX_DIFFERENCES}")
         entries = []
+    numbers: set = set()
     for index, item in enumerate(entries):
         place = f"{where}.differences[{index}]"
         if not isinstance(item, dict):
@@ -605,7 +611,10 @@ def _group(data: object, where: str, problems: list) -> Optional[GroupResult]:
         if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_DIFFERENCES:
             problems.append(f"{place}: 'number' must be a whole number from 1 to {MAX_DIFFERENCES}")
             continue
-        group.differences.append(DifferenceEntry(n, *(_answer(item.get(step), f"{place}.{step}", problems, step) for step in ("now", "intended", "relied_on"))))
+        if n in numbers:
+            problems.append(f"{place}: 'number' is used by an earlier difference of this group")
+        numbers.add(n)
+        group.differences.append(DifferenceEntry(n, *(_answer(item.get(step), f"{place}.{step}", problems, step, n) for step in ("now", "intended", "relied_on"))))
     group.problems = _strings(data.get("problems", []), f"{where}.problems", problems)
     lookups = data.get("lookups", {})
     if not isinstance(lookups, dict) or not all(isinstance(v, dict) and all(_is_count(n, 10**6) for n in v.values()) for v in lookups.values()):

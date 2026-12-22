@@ -389,6 +389,28 @@ class SavedAndLoaded(Temp):
         self.assertIn("groups[0]", message)
         self.assertIn("groups[1]", message)
 
+    def test_answers_mapped_to_the_wrong_difference_are_refused(self):
+        def answer(question, difference):
+            return {"question": question, "answer": "x", "citations": [], "checked": True, "problems": [], "difference": difference,
+                    "status": ""}
+
+        def entry(number, difference):
+            return {"number": number, "now": answer("now", difference), "intended": None, "relied_on": None}
+
+        cases = {
+            "another number": ({"differences": [entry(1, 3)]}, "differences[0].now: 'difference'"),
+            "no number": ({"differences": [entry(2, None)]}, "differences[0].now: 'difference'"),
+            "a number twice": ({"differences": [entry(1, 1), entry(1, 1)]}, "differences[1]: 'number'"),
+            "a numbered before": ({"before": answer("before", 4)}, "before: 'difference' must be null"),
+        }
+        path = self.dir / "mapped.json"
+        for name, (part, expected) in cases.items():
+            with self.subTest(name):
+                path.write_text(json.dumps({"reviewer": "u", "groups": [{"number": 1, "files": ["a.txt"], **part}]}), encoding="utf-8")
+                with self.assertRaises(ReviewError) as caught:
+                    files.read_understanding_file(str(path))
+                self.assertIn(expected, str(caught.exception))
+
     def test_a_file_that_is_not_an_object_is_refused(self):
         path = self.dir / "list.json"
         path.write_text("[]", encoding="utf-8")
