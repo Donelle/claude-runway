@@ -40,7 +40,7 @@ from typing import Optional, Sequence
 from classifier_reviewer_lib import Classification, ClassificationReview, Rating
 from codebase_reviewer_config_lib import ConfigError, stat_if_present
 from reasoning_reviewer_lib import Alternate, Finding, FindingGroup, ReasoningReview, ReplyCount, ReviewError
-from reviewer_answers_lib import MAX_ANSWER_CHARS, MAX_CITATIONS, MAX_DIFFERENCES, QUESTIONS, Answer
+from reviewer_answers_lib import MAX_ANSWER_CHARS, MAX_CITATIONS, MAX_DIFFERENCES, QUESTIONS, Answer, citation_shape_problem
 from reviewer_understand_lib import DifferenceEntry, GroupResult, UnderstandingReview
 from verifier_reviewer_lib import CONFIRMED, DISPUTED, REJECTED, UNCHECKED, Decision, VerificationReview
 
@@ -558,6 +558,10 @@ def _answer(data: object, where: str, problems: list, expected: str, number: Opt
     if not isinstance(citations, list) or len(citations) > MAX_CITATIONS or not all(isinstance(c, dict) for c in citations):
         problems.append(f"{where}: 'citations' must be a list of at most {MAX_CITATIONS} objects")
         citations = []
+    for index, citation in enumerate(citations):
+        wrong = citation_shape_problem(citation)
+        if wrong:
+            problems.append(f"{where}.citations[{index}]: {wrong}")
     difference = data.get("difference")
     if difference is not None and (isinstance(difference, bool) or not isinstance(difference, int) or not 1 <= difference <= MAX_DIFFERENCES):
         problems.append(f"{where}: 'difference' must be null or a whole number from 1 to {MAX_DIFFERENCES}")
@@ -645,9 +649,14 @@ def read_understanding_file(path: str) -> UnderstandingReview:
     if not isinstance(items, list) or len(items) > MAX_GROUPS_IN_FILE:
         problems.append(f"'groups' must be a list of at most {MAX_GROUPS_IN_FILE}")
         items = []
+    group_numbers: set = set()
     for index, item in enumerate(items):
         group = _group(item, f"groups[{index}]", problems)
         if group is not None:
+            # A difference is named `group.difference` wherever it is shown, so two groups must not share a number. 0 is already a problem.
+            if group.number and group.number in group_numbers:
+                problems.append(f"groups[{index}]: 'number' is used by an earlier group")
+            group_numbers.add(group.number)
             review.groups.append(group)
     review.problems = _strings(data.get("problems", []), "problems", problems)
     review.warnings = _strings(data.get("warnings", []), "warnings", problems)

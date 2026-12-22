@@ -61,7 +61,7 @@ from reasoning_reviewer_lib import (
     prompt_hash_of,
     split_diff,
 )
-from reviewer_answers_lib import ANSWER_TOOL, MAX_DIFFERENCES, Answer, AnswerBook
+from reviewer_answers_lib import ANSWER_TOOL, MAX_DIFFERENCES, Answer, AnswerBook, citation_shape_problem
 from reviewer_db_lib import NULL_RECORDER
 from reviewer_native_tools_lib import (
     CALLED,
@@ -763,7 +763,7 @@ def _evidence_citations(review: UnderstandingReview, path: str) -> list:
         if group.failed or path not in group.files:
             continue
         for answer in ([group.before] if group.before is not None else []) + [getattr(e, s) for e in group.differences for s in _NUMBERED if getattr(e, s) is not None]:
-            out.extend(c for c in answer.citations if isinstance(c, dict))
+            out.extend(c for c in answer.citations if citation_shape_problem(c) is None)
     return out
 
 
@@ -786,9 +786,9 @@ def evidence_for(review: Optional[UnderstandingReview], executor: Any, sources: 
         if citation.get("path") != path:
             continue
         version, start = citation.get("version"), citation.get("start_line")
-        end = citation.get("end_line") or start
+        end = start if citation.get("end_line") is None else citation["end_line"]
         key = (version, start, end)
-        if key in seen or not isinstance(start, int) or not isinstance(end, int) or end < start:
+        if key in seen:
             continue
         seen.add(key)
         try:

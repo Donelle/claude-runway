@@ -411,6 +411,37 @@ class SavedAndLoaded(Temp):
                     files.read_understanding_file(str(path))
                 self.assertIn(expected, str(caught.exception))
 
+    def test_a_citation_of_the_wrong_shape_or_a_group_number_used_twice_is_refused(self):
+        lines = {"path": "a.txt", "version": "after", "start_line": 1}
+        bad = [
+            {**lines, "version": []}, {**lines, "start_line": []}, {**lines, "start_line": 0}, {**lines, "start_line": True},
+            {**lines, "end_line": []}, {**lines, "path": None}, {**lines, "extra": "TOPSECRET"}, {"source": [], "quote": "a quote long enough"},
+        ]
+        answer = {"question": "before", "answer": "x", "citations": bad, "checked": True}
+        group = {"number": 1, "files": ["a.txt"], "before": answer}
+        path = self.dir / "shape.json"
+        path.write_text(json.dumps({"groups": [group, {"number": 1, "files": ["b.txt"]}]}), encoding="utf-8")
+        with self.assertRaises(ReviewError) as caught:
+            files.read_understanding_file(str(path))
+        message = str(caught.exception)
+        for index in range(len(bad)):
+            self.assertIn(f"before.citations[{index}]", message)
+        self.assertIn("groups[1]: 'number'", message)
+        self.assertNotIn("TOPSECRET", message)
+
+    def test_a_refused_citation_of_the_wrong_shape_is_not_kept_or_shown(self):
+        repo = self.repo()
+        for citation in ({"path": "policy.txt", "version": [], "start_line": 1}, {"source": [], "quote": "a quote long enough"},
+                         {"path": "policy.txt", "version": "after", "start_line": 0}):
+            with self.subTest(citation=citation):
+                book = und.new_book(repo.executor, {}, "before")
+                self.assertTrue(book.record({"question": "before", "answer": "x", "citations": [citation]}).error)
+                book.keep_unchecked()
+                answer = book.answers["before"]
+                self.assertEqual(answer.citations, ())
+                review = und.UnderstandingReview(groups=[und.GroupResult(1, ("policy.txt",), before=replace(answer, citations=(citation,)))])
+                self.assertEqual(und.evidence_for(review, repo.executor, {}, "policy.txt", 4000), "")
+
     def test_a_file_that_is_not_an_object_is_refused(self):
         path = self.dir / "list.json"
         path.write_text("[]", encoding="utf-8")

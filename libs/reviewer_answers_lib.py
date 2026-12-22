@@ -76,6 +76,36 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
+def _line_number(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def citation_shape_problem(citation: object) -> Optional[str]:
+    """What is wrong with the SHAPE of a citation (its keys and the types of their values), or None. Nothing is looked up. Every
+    place that keeps a citation or reads one back asks this first, so what follows can use a field as a key or in arithmetic. The
+    message never shows a value: it is used on a file whose path a model gave."""
+    if not isinstance(citation, dict):
+        return "must be an object with 'path', 'version' and 'start_line', or with 'source' and 'quote'"
+    quote = citation.get("quote")
+    if quote is not None and (not isinstance(quote, str) or not quote.strip()):
+        return "'quote' must be a non-empty text"
+    allowed = _SOURCE_KEYS if "source" in citation else _FILE_KEYS
+    if any(key not in allowed for key in citation):
+        return f"has a key it does not take (it takes: {', '.join(sorted(allowed))})"
+    if "source" in citation:
+        return None if isinstance(citation["source"], str) else "'source' must be the name of a source"
+    if not isinstance(citation.get("path"), str):
+        return "'path' must be a text"
+    if citation.get("version") not in ("before", "after"):
+        return "'version' must be 'before' or 'after'"
+    start, end = citation.get("start_line"), citation.get("end_line")
+    if not _line_number(start):
+        return "'start_line' must be a whole number of 1 or more"
+    if end is not None and (not _line_number(end) or end < start):
+        return "'end_line' must be a whole number, 'start_line' or more"
+    return None
+
+
 def answer_key(question: str, difference: Optional[int] = None) -> str:
     """The key an answer is kept under in `AnswerBook.answers`: the question, and `:n` for the answer about difference n."""
     return question if difference is None else f"{question}:{difference}"
@@ -163,7 +193,7 @@ class AnswerBook:
         text, citations = args.get("answer"), args.get("citations")
         return Answer(
             question, text[:MAX_ANSWER_CHARS] if isinstance(text, str) else "",
-            tuple(citations[:MAX_CITATIONS]) if isinstance(citations, list) else (), False, problems, difference, status,
+            tuple(c for c in citations[:MAX_CITATIONS] if citation_shape_problem(c) is None) if isinstance(citations, list) else (), False, problems, difference, status,
         )
 
     def status_of(self, question: str, text: object) -> str:
@@ -235,7 +265,7 @@ class AnswerBook:
             # twice, or a statement that "quotes" one word, has not shown what the ticket asks for.
             quoted = {
                 (c["source"], _flat(c["quote"])) for c in citations
-                if isinstance(c, dict) and "source" in c and isinstance(c.get("quote"), str) and len(_flat(c["quote"])) >= MIN_QUOTE_CHARS
+                if isinstance(c, dict) and isinstance(c.get("source"), str) and isinstance(c.get("quote"), str) and len(_flat(c["quote"])) >= MIN_QUOTE_CHARS
             }
             sources = len(quoted)
             if sources < needs_sources and not problems:
@@ -259,7 +289,9 @@ class AnswerBook:
 
     def _source_problem(self, citation: dict, quote: Optional[str]) -> Optional[str]:
         source = citation["source"]
-        if not isinstance(source, str) or source not in self.sources:
+        if not isinstance(source, str):
+            return citation_shape_problem(citation)
+        if source not in self.sources:
             known = f"the sources are: {', '.join(repr(name) for name in self.sources)}" if self.sources else "this run has no sources, so cite a file"
             return f"there is no source {source!r}; {known}"
         if quote is None:
@@ -268,12 +300,15 @@ class AnswerBook:
 
     def _file_problem(self, citation: dict, quote: Optional[str]) -> Optional[str]:
         path, version = citation.get("path"), citation.get("version")
+        if not isinstance(path, str) or not isinstance(version, str):
+            return citation_shape_problem(citation)
         start = citation.get("start_line")
         end = citation.get("end_line")
         end = start if end is None else end
         for label, value in (("start_line", start), ("end_line", end)):
             if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                return f"'{label}' must be a whole number of 1 or more (got {value!r})"
+                got = "a list or an object" if isinstance(value, (list, dict)) else repr(value)
+                return f"'{label}' must be a whole number of 1 or more (got {got})"
         assert isinstance(start, int) and isinstance(end, int)
         if end < start:
             return f"end_line {end} is before start_line {start}"
