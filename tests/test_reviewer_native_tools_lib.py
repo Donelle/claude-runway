@@ -181,6 +181,28 @@ class SessionUnit(unittest.TestCase):
         self.assertEqual(req.tool_calls, [("grep", len("b.py:9:run(x)"), False, False, 1)])
         self.assertEqual(req.rounds, [(0, False)])
 
+    def test_the_trace_gets_every_call_with_its_whole_result_and_lookups_counts_the_ones_that_ran(self):
+        traced = []
+        executor = StubExecutor({"grep": ToolResult("g" * 50_000)})
+        session = native.NativeToolSession(reviewer(max_calls=5), executor, 10_000, trace=lambda tool, arguments, result: traced.append((tool, arguments, result)))
+        session.read("", [call("grep", pattern="a"), call("read_file", path="a.py"), call("grep", pattern="b")], FakeReq())
+        self.assertEqual([t[0] for t in traced], ["grep", "read_file", "grep"])
+        self.assertEqual(json.loads(traced[0][1]), {"pattern": "a"})
+        self.assertEqual(len(traced[0][2]), 50_000)  # what the model was shown was cut to the room; the trace is not
+        self.assertEqual(session.lookups, {"grep": 2, "read_file": 1})
+
+    def test_a_trace_that_raises_does_not_stop_the_call(self):
+        def boom(tool, arguments, result):
+            raise RuntimeError("disk full")
+        session = native.NativeToolSession(reviewer(), StubExecutor(), 10_000, trace=boom)
+        self.assertEqual(session.read("", [call("grep", pattern="a")], FakeReq()), native.CALLED)
+        self.assertEqual(session.lookups, {"grep": 1})
+
+    def test_a_call_not_run_is_not_a_lookup(self):
+        session = native.NativeToolSession(reviewer(max_calls=1), StubExecutor(), 10_000)
+        session.read("", [call("grep", pattern="a"), call("grep", pattern="b")], FakeReq())
+        self.assertEqual(session.lookups, {"grep": 1})
+
     def test_a_reply_with_no_calls_is_the_answer(self):
         session, req = native.NativeToolSession(reviewer(), StubExecutor(), 10_000), FakeReq()
         self.assertEqual(session.read("an answer", None, req), native.ANSWER)
@@ -900,6 +922,21 @@ class ToolSupport(unittest.TestCase):
         orch._check_tool_support(state, orch.RulesPolicy("classifier"))
         loader.model_details.assert_not_called()
 
+    def test_an_understand_reviewer_without_tool_use_refuses_the_run_before_any_model_loads(self):
+        understander = reviewer(name="understander", roles=("understand",), model="model-u")
+        for review_type in ("understand", "reasoning", "classifier"):
+            with self.subTest(review_type):
+                state, loader = self._refusing_state(understander)
+                with self.assertRaises(ConfigError) as caught:
+                    orch._check_tool_support(state, orch.RulesPolicy(review_type))
+                self.assertIn("'understander'", str(caught.exception))
+                self.assertIn("tool_use", str(caught.exception))
+                loader.acquire.assert_not_called()
+        # A run that starts from supplied findings does not run the understand stage, so its model is not looked at.
+        state, loader = self._refusing_state(understander, supplied=(orch.REASON,))
+        orch._check_tool_support(state, orch.RulesPolicy("verifier"))
+        loader.model_details.assert_not_called()
+
     def test_the_orchestrator_notes_a_model_it_could_not_check_and_asks_nothing_without_tools(self):
         stub_loader = mock.Mock()
         stub_loader.model_details.return_value = None
@@ -971,7 +1008,7 @@ class Recording(unittest.TestCase):
         return rec
 
     def test_schema_has_the_table_and_the_columns(self):
-        self.assertEqual(db.SCHEMA_VERSION, 11)
+        self.assertEqual(db.SCHEMA_VERSION, 12)
         self.record([VERDICT], StubExecutor())
         self.assertTrue({"need_round", "need_limit_hit"} <= {r["name"] for r in self.rows("PRAGMA table_info(requests)")})
         self.assertTrue({"request_id", "round", "tool", "result_chars", "truncated", "error", "shown_chars", "elapsed_ms"}

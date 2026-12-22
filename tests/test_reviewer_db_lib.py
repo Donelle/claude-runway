@@ -181,6 +181,18 @@ class SchemaAndRun(TempEnvTestCase):
         self.assertEqual([r["ttft_ms"] for r in rows.values() if r["id"] != "old"], [99])
         self.assertEqual(self.rows("PRAGMA user_version")[0][0], db.SCHEMA_VERSION)
 
+    def test_a_version_11_file_gets_the_understanding_items_table_and_keeps_its_rows(self):
+        conn = db.connect(self.db_path)
+        conn.execute("INSERT INTO runs (id, source, review_type, started_at, ended_at, wall_s, outcome) VALUES ('old', 's', 'reasoning', 0, 1, 1, 'finished')")
+        conn.execute("DROP TABLE understanding_items")
+        conn.execute("PRAGMA user_version=11")
+        conn.commit()
+        conn.close()
+        db.connect(self.db_path).close()
+        self.assertEqual(self.rows("PRAGMA user_version")[0][0], db.SCHEMA_VERSION)
+        self.assertEqual(self.rows("SELECT COUNT(*) FROM understanding_items")[0][0], 0)
+        self.assertEqual([r["id"] for r in self.rows("SELECT id FROM runs")], ["old"])
+
     def test_the_columns_of_an_older_file_are_added_under_the_write_lock(self):
         # Two sessions opening an older file at once must not both see a column missing: the check and the ALTER
         # happen inside a write transaction, so another session cannot write (or migrate) until it commits.

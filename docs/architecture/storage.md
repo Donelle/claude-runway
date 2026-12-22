@@ -37,7 +37,7 @@ Override: `CLAUDE_RUNWAY_MEMORY_EVENTS_DB`. Schema version: 1. Code: `libs/memor
 
 ### codebase-reviewer.db
 
-Override: `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB`. Schema version: 11. Code: `libs/reviewer_db_lib.py`. Written by the `codebase-reviewer` server, read by its `review_report` tool and `tools/codebase_reviewer_report.py`. It uses SQLite's WAL mode, because several sessions share it.
+Override: `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB`. Schema version: 12. Code: `libs/reviewer_db_lib.py`. Written by the `codebase-reviewer` server, read by its `review_report` tool and `tools/codebase_reviewer_report.py`. It uses SQLite's WAL mode, because several sessions share it.
 
 | Table | Columns | One row per |
 |---|---|---|
@@ -50,6 +50,7 @@ Override: `CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB`. Schema version: 11. Code: `libs/
 | `tool_calls` | `id`, `run_id`, `request_id`, `round`, `tool`, `result_chars`, `truncated`, `error`, `shown_chars`, `elapsed_ms` | tool call a reviewer made |
 | `model_loads` | `id`, `run_id`, `model_id`, `action`, `started_at`, `ended_at`, `wall_s`, `ok`, `error`, `model_row_id`, `loaded_context_length` | model load or unload |
 | `classifications` | `id`, `run_id`, `finding_no`, `file`, `line_start`, `line_end`, `finding_class`, `verification`, `status`, `entry`, `level`, `confidence`, `overlap`, `overlapping`, `answers`, `scores` | finding the classifier handled |
+| `understanding_items` | `id`, `run_id`, `request_id`, `group_no`, `question`, `difference`, `status`, `checked`, `answer`, `citations`, `citations_given`, `citations_verified`, `problems`, `lookups` | answer the understand stage saved |
 
 ### cache.db
 

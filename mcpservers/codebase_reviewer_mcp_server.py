@@ -7,6 +7,8 @@ already been checked.
 What exists today: configuration, the reviewers file, model loading and staged
 scheduling, a database of what every review cost, and three tools. `list_reviewers` validates the configuration and shows
 what would run. `review(type, params)` runs a review; the types are
+"understand" (one reviewer answers what the change did, before any defect is looked for; every other type
+runs it first when its reviewer is active, and `understanding_file` hands it a saved result),
 "reasoning" (the reasoning reviewers over a git diff), "verifier" (the same, then
 a check that each finding's quoted code is really in the file, then the verifier
 reviewers confirming or rejecting what is left) and "classifier" (the same again,
@@ -83,11 +85,12 @@ from lmstudio_model_loader_lib import ModelLoader, ModelLoadError, reviewer_api_
 from reasoning_reviewer_lib import ReviewError, split_diff
 from reviewer_context_lib import build_context, read_context_file
 from reviewer_db_lib import RunRecorder, new_run_recorder
-from reviewer_files_lib import prepare_results_folder, read_findings_file, write_results
-from reviewer_orchestrator_lib import RulesPolicy, RunState, results_of, run_orchestrated, supply_findings
+from reviewer_files_lib import prepare_results_folder, read_findings_file, read_understanding_file, write_results
+from reviewer_orchestrator_lib import RulesPolicy, RunState, results_of, run_orchestrated, supply_findings, supply_understanding
 from reviewer_report_lib import ReportError, report as reviewer_report
 from reviewer_scheduler_lib import describe_plan, plan_stages
 from reviewer_tools_lib import ToolExecutor
+from reviewer_understand_lib import UnderstandingReview, recheck, source_texts
 from runway_defaults import CODEBASE_REVIEWER_SERVER
 
 mcp = MCPServer(CODEBASE_REVIEWER_SERVER)
@@ -117,7 +120,7 @@ def list_reviewers(check_models: bool = False) -> str:
     """
     Validates this project's codebase-reviewer configuration and shows what a
     review would run: the settings, the rubric, every reviewer, and the stage
-    plan (reasoning, then verifier, then classifier; reviewers sharing a model
+    plan (understand, then reasoning, verifier and classifier; reviewers sharing a model
     grouped; which models are loaded on demand). Runs no review and loads no
     model.
 
@@ -253,6 +256,8 @@ def _recorder_for(review_type: str, values: dict) -> RunRecorder:
     if "context_file" in values:
         # That one was used, so reviews with and without one can be told apart; never its text, and not its path either.
         settings["context_file"] = True
+    if "understanding_file" in values:
+        settings["understanding_file"] = True
     return new_run_recorder(
         source="mcp",
         review_type=review_type,
@@ -322,6 +327,17 @@ def _save_results(folder: Path, state: RunState, review_type: str, recorder: Run
     return ""
 
 
+def _supply_understanding(state: RunState, understood: UnderstandingReview, review_type: str, from_findings: bool) -> None:
+    """Gives the run the understanding a file held, its citations checked again against this repository and this change's own texts.
+    A classifier that starts from findings never shows anything to the reasoning stage or the verifiers, which are what use it, so it
+    only says it was not used."""
+    if review_type == "classifier" and from_findings:
+        state.notes.append("the understanding file was read but not used: a classifier that starts from findings has no stage that shows it to a model")
+        return
+    sources = source_texts(state.context)
+    supply_understanding(state, recheck(understood, ToolExecutor(state.repo_root, state.head, state.base), sources))
+
+
 def _run_review(review_type: str, values: dict) -> str:
     """One review of any type, run by the orchestrator with the rules policy (today's order for the type). The head
     commit is pinned for EVERY type, so the diff and every later read of a cited file see the same code even when `HEAD`
@@ -340,6 +356,8 @@ def _run_review(review_type: str, values: dict) -> str:
         # review at once, instead of after minutes of model time.
         folder = prepare_results_folder(settings.results_dir) if settings.results_dir else None
         supplied = read_findings_file(values["findings_file"], review_type) if "findings_file" in values else None
+        # Read here too, so a wrong understanding file is refused before git or any model runs; its citations are checked below.
+        understood = read_understanding_file(values["understanding_file"]) if "understanding_file" in values else None
         described = read_context_file(values["context_file"]) if "context_file" in values else None
         head = _resolve_commit(values["repo_path"], values["head_ref"])
         base = _resolve_merge_base(values["repo_path"], values["base_ref"], head)
@@ -350,7 +368,9 @@ def _run_review(review_type: str, values: dict) -> str:
         # Checked against the change and the head commit here, so a wrong context file is refused before any model is loaded.
         context = build_context(
             described, [section.path for section in split_diff(diff)], ToolExecutor(root, head, base),
-            with_commits=supplied is None,  # only the reasoning stage shows them, and it does not run on supplied findings
+            # Only the reasoning stage shows them, and it does not run on supplied findings; but a saved understanding may quote one,
+            # and its quotes are checked against them.
+            with_commits=supplied is None or understood is not None,
         )
         state = RunState(
             config=config,
@@ -369,6 +389,8 @@ def _run_review(review_type: str, values: dict) -> str:
         )
         if supplied is not None:
             supply_findings(state, supplied, review_type)
+        if understood is not None:
+            _supply_understanding(state, understood, review_type, supplied is not None)
         text = run_orchestrated(state, RulesPolicy(review_type))
         if folder is not None:
             text += _save_results(folder, state, review_type, recorder, settings.review_id)
@@ -390,6 +412,10 @@ def _run_verifier(values: dict) -> str:
 
 def _run_classifier(values: dict) -> str:
     return _run_review("classifier", values)
+
+
+def _run_understand(values: dict) -> str:
+    return _run_review("understand", values)
 
 
 # The keys the reasoning, verifier and classifier types share: all start from the same diff.
@@ -421,13 +447,34 @@ FINDINGS_FILE_FOR_CLASSIFIER = Param(
     "classifier stage runs, on those, with no reasoning or verifier stage; chunk_chars then has no effect",
 )
 
+# The key the reasoning, verifier and classifier types take besides: the path of a file holding an understanding (the `understanding`
+# section of a results file). The stage is then not run; the reasoning reviewers are shown it and the verifiers its evidence.
+UNDERSTANDING_FILE = Param(
+    "understanding_file", str,
+    "path of a file holding the understand stage's result (the `understanding` section of a results file): the understand stage does not "
+    "run, the reasoning reviewers are shown what it found as claims to check and the verifiers the lines and sentences it cited; its "
+    "citations are checked again against this change",
+)
+
 REVIEW_TYPES = {
+    "understand": ReviewType(
+        summary=(
+            "Runs the active understand reviewer over the diff base_ref...head_ref and returns what it understood, nothing else: for "
+            "each group of files that belong together, what the code did before, each difference the change makes, whether the author's "
+            "own texts say it was meant, and whether anything still relies on the old behaviour. Every answer cites the lines or "
+            "sentences it rests on, and one whose citation could not be found is marked unchecked. Needs an understand reviewer "
+            "(with the read_file and grep tools) in the reviewers file; the other types run this stage first when there is one. "
+            "chunk_chars has no effect on it: each of its requests is sized from the reviewer's contextLength and contextShare."
+        ),
+        params=DIFF_PARAMS,
+        run=_run_understand,
+    ),
     "reasoning": ReviewType(
         summary=(
             "Runs every active reasoning reviewer over the diff base_ref...head_ref and returns ALL their findings, "
             "grouped by class with duplicates merged. Findings are not verified or classified."
         ),
-        params=DIFF_PARAMS,
+        params=DIFF_PARAMS + (UNDERSTANDING_FILE,),
         run=_run_reasoning,
     ),
     "verifier": ReviewType(
@@ -439,7 +486,7 @@ REVIEW_TYPES = {
             "grounded but not verified, and the result says so. With findings_file the reasoning stage does not run: the "
             "findings are read from that file and only grounding and verification run."
         ),
-        params=DIFF_PARAMS + (FINDINGS_FILE_FOR_VERIFIER,),
+        params=DIFF_PARAMS + (UNDERSTANDING_FILE, FINDINGS_FILE_FOR_VERIFIER),
         run=_run_verifier,
     ),
     "classifier": ReviewType(
@@ -454,7 +501,7 @@ REVIEW_TYPES = {
             "says so. With findings_file the reasoning and verifier stages do not run: the findings are read from that file, each "
             "with the status the verifiers gave it, and only classification runs."
         ),
-        params=DIFF_PARAMS + (FINDINGS_FILE_FOR_CLASSIFIER,),
+        params=DIFF_PARAMS + (UNDERSTANDING_FILE, FINDINGS_FILE_FOR_CLASSIFIER),
         run=_run_classifier,
     ),
 }
@@ -510,6 +557,14 @@ def review(type: str, params: Optional[dict] = None) -> str:
     the diff and the files never enter your context, only the findings do.
 
     type: the kind of review. Known types:
+      "understand": the one active understand reviewer reads the repository with
+        tools and answers four questions about the change: what the code did
+        before, what it does now (a numbered list of differences), whether each
+        difference was intended (only the description, issue and commit messages
+        count as a source) and whether anything relied on the old behaviour. Every
+        answer cites lines or quotes that were checked to exist. Returns the
+        differences. The other types run this stage first when a reviewer for it is
+        active, and show its answers to the reasoning reviewers as claims to check.
       "reasoning": every active reasoning reviewer reads the diff
         base_ref...head_ref and returns ALL its findings, grouped by class with
         duplicates merged. The findings are NOT verified or classified.
@@ -539,7 +594,7 @@ def review(type: str, params: Optional[dict] = None) -> str:
         that file, each with the status the verifiers gave it, and only
         classification runs.
     params: that type's arguments, as a dict.
-      "reasoning", "verifier" and "classifier": repo_path (str, required), base_ref (str,
+      "understand", "reasoning", "verifier" and "classifier": repo_path (str, required), base_ref (str,
         required, e.g. "origin/main"), head_ref (str, default "HEAD"),
         context_lines (int, default 20: surrounding code shown around each
         change), chunk_chars (int, optional: characters per request, at least 500, with what is said
@@ -548,6 +603,9 @@ def review(type: str, params: Optional[dict] = None) -> str:
         optional: the PATH of a JSON file with the change's description, its issue
         and hints per changed file, for the reasoning reviewers; an empty params
         shows its shape. The commit messages are read from git without it).
+      "reasoning", "verifier" and "classifier" also take understanding_file (str,
+        optional): the PATH of an `understanding` section a saved results file holds.
+        With it the understand stage does not run; its citations are checked again.
       "verifier" and "classifier" also take findings_file (str, optional): the PATH
         of a findings file, never the findings themselves. Without it the type runs
         every stage up to its own, as above. chunk_chars has no effect with it.

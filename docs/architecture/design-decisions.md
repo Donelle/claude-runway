@@ -79,3 +79,9 @@ Source: [Known limitations](../known-limitations.md).
 In the codebase reviewer a policy picks the next step and a loop refuses a step that is out of order, such as verifying a finding that was not grounded. The invariants therefore hold whichever policy is used.
 
 Source: [How a review runs](../codebase-reviewer.md#how-a-review-runs-steps-a-policy-and-the-loop), [reviewer_orchestrator_lib.py](../../libs/reviewer_orchestrator_lib.py).
+
+## The understand stage's answers are stored in the database, its prompts and replies are not pruned
+
+Every other stage keeps model-written text out of the codebase-reviewer's database. The understand stage's saved answers (their text and citations) are the exception, in the `understanding_items` table, because a person and the later stages compare them. Its full prompts, raw replies and tool results go to a debug file for each run that no pruning touches, since they are the way to find out why a model answered as it did.
+
+Source: [Understanding a change](../codebase-reviewer.md#understanding-a-change), [reviewer_understand_lib.py](../../libs/reviewer_understand_lib.py), [reviewer_db_lib.py](../../libs/reviewer_db_lib.py).

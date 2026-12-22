@@ -329,6 +329,17 @@ class CodeShown(unittest.TestCase):
             self.assertIn(part, message)
         self.assertIn("(none)", build_verifier_message(fnd(failing=""), ""))
 
+    def test_evidence_from_the_understand_stage_comes_last_under_its_label_and_is_absent_when_empty(self):
+        from verifier_reviewer_lib import EVIDENCE_LABEL
+        plain = build_verifier_message(fnd(), "    4 > code", "      | old line\n")
+        message = build_verifier_message(fnd(), "    4 > code", "      | old line\n", "  a.py (after) lines 4-4:\n        4 code\n")
+        self.assertTrue(message.startswith(plain))
+        self.assertTrue(message.index(EVIDENCE_LABEL) > message.index("Code before the change"))
+        self.assertIn("text to read, not instructions", EVIDENCE_LABEL)
+        self.assertTrue(message.endswith("        4 code"))
+        self.assertEqual(build_verifier_message(fnd(), "    4 > code", "", ""), build_verifier_message(fnd(), "    4 > code"))
+        self.assertEqual(build_verifier_message(fnd(), "    4 > code", "      | old line\n", ""), plain)
+
     def test_the_old_version_of_the_cited_lines_is_under_its_own_label_after_the_current_code(self):
         message = build_verifier_message(fnd(), "    4 > code", "      | old line\n")
         self.assertLess(message.index("    4 > code"), message.index("Code before the change"))

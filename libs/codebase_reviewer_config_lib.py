@@ -85,11 +85,16 @@ from typing import Callable, Mapping, Optional, Sequence, Union
 # rubric entry; an entry with any other level is a configuration error.
 LEVELS = ("low", "moderate", "high")
 
-# The roles a reviewer can take, in the order their stages run: every reasoning
-# reviewer first (they produce findings), then every verifier (each confirms or
-# drops a finding), then every classifier (each matches a finding to a rubric
-# entry). Each stage depends on the one before it.
-ROLES = ("reasoning", "verifier", "classifier")
+# The roles a reviewer can take, in the order their stages run: the understand
+# reviewer first (it answers what the change did, once, for the stages after it),
+# then every reasoning reviewer (they produce findings), then every verifier (each
+# confirms or drops a finding), then every classifier (each matches a finding to a
+# rubric entry). Each stage depends on the one before it, except that `understand`
+# is optional: with none active the later stages run as they always did.
+ROLES = ("understand", "reasoning", "verifier", "classifier")
+# The one role that cannot be combined with another in a reviewer's `type`, and the tools such a reviewer needs to look anything up.
+UNDERSTAND_ROLE = "understand"
+UNDERSTAND_TOOLS = ("read_file", "grep")
 
 # How a reasoning reviewer's reply is read. `lines` is the default: plain
 # `key: value` lines gave no format failures on the small models that mis-escape
@@ -616,6 +621,30 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
     return entries
 
 
+def _check_understand(entries: list, problems: list) -> None:
+    """What the `understand` stage needs of its reviewer, found before any model is asked. The stage works by looking things up, so
+    its reviewer has to have the tools to read and search; it has one active reviewer, since one list of differences is handed on and
+    nothing here says which of two lists is right; and a reviewer that is also another type would be asked for answers its prompt was
+    not written for."""
+    for reviewer in entries:
+        if UNDERSTAND_ROLE in reviewer.roles and len(reviewer.roles) > 1:
+            problems.append(
+                f"reviewer {reviewer.name!r}: 'understand' cannot be combined with another type (got {list(reviewer.roles)!r}); "
+                "give the understand reviewer an entry of its own"
+            )
+        if reviewer.active and UNDERSTAND_ROLE in reviewer.roles:
+            missing = [tool for tool in UNDERSTAND_TOOLS if tool not in reviewer.tools]
+            if missing:
+                problems.append(
+                    f"reviewer {reviewer.name!r}: an active understand reviewer needs 'tools' with {', '.join(repr(t) for t in UNDERSTAND_TOOLS)} "
+                    f"(missing: {', '.join(repr(t) for t in missing)}): the stage answers by reading and searching the repository"
+                )
+    active = [r for r in entries if r.active and UNDERSTAND_ROLE in r.roles]
+    if len(active) > 1:
+        names = ", ".join(repr(r.name) for r in active)
+        problems.append(f"reviewers {names} are all active understand reviewers; at most one may be active")
+
+
 def _check_cross_references(entries: list, rubric: list, problems: list) -> None:
     """Problems that need more than one entry to see."""
     # Reviewers sharing a model are scheduled as one group and the model is
@@ -641,6 +670,7 @@ def _check_cross_references(entries: list, rubric: list, problems: list) -> None
                 f"reviewers {names} share model {model!r} but disagree on 'contextLength'; "
                 "reviewers sharing a model must agree"
             )
+    _check_understand(entries, problems)
     if not rubric:
         for reviewer in entries:
             if reviewer.active and "classifier" in reviewer.roles:
@@ -948,6 +978,8 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
 __all__ = [
     "LEVELS",
     "ROLES",
+    "UNDERSTAND_ROLE",
+    "UNDERSTAND_TOOLS",
     "REPLY_FORMATS",
     "DEFAULT_REPLY_FORMAT",
     "KNOWN_TOOLS",

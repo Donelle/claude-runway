@@ -35,7 +35,9 @@ from fake_lmstudio import FakeLmStudio  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
 from reasoning_reviewer_lib import Finding, ReviewError, format_review, run_reasoning_review  # noqa: E402
 from reviewer_db_lib import NullRecorder  # noqa: E402
+from reviewer_answers_lib import Answer  # noqa: E402
 from reviewer_files_lib import FindingsInput  # noqa: E402
+from reviewer_understand_lib import DifferenceEntry, GroupResult, UnderstandingReview  # noqa: E402
 from test_reviewer_recording import FakeClient, IsolatedEnv  # noqa: E402
 from verifier_reviewer_lib import format_verified_review, run_verified_review  # noqa: E402
 
@@ -723,6 +725,139 @@ class TheHeadIsPinnedForEveryType(IsolatedEnv):
         self.assertIn("1 confirmed", out)
         self.assertEqual(resolve.call_count, 1)
         self.assertEqual(diff.call_args.args[2], self.pinned)
+
+
+# ---------------------------------------------------------------------------
+# The understand step
+# ---------------------------------------------------------------------------
+
+
+def understanding_of(*, failed=False) -> UnderstandingReview:
+    answers = dict(question="now", answer="before: a now: b", citations=(), checked=True, problems=(), difference=1, status="")
+    entry = DifferenceEntry(1, now=Answer(**answers))
+    group = GroupResult(1, ("a.py",), failed=failed, differences=[] if failed else [entry])
+    return UnderstandingReview(reviewer="u", groups=[group])
+
+
+def config_with_understander():
+    return ReviewersConfig(rubric=RUBRIC, reviewers=(
+        reviewer("u", roles=("understand",)), reviewer("all", roles=("reasoning", "verifier", "classifier"))))
+
+
+class TheUnderstandStep(unittest.TestCase):
+    def run_type(self, review_type, config=None, understanding=None, **kw):
+        state = state_for(config=config or config_with_understander(), **kw)
+        stub = mock.patch.object(orch, "understand_step", return_value=understanding or understanding_of())
+        with stub as understood:
+            text = orch.run_orchestrated(state, orch.RulesPolicy(review_type))
+        return state, text, understood
+
+    def test_the_understand_type_runs_the_stage_alone_and_reports_the_differences(self):
+        state, text, understood = self.run_type("understand")
+        self.assertEqual(state.done, ["understand"])
+        self.assertEqual(understood.call_count, 1)
+        self.assertIn("Differences (understand stage", text)
+        self.assertFalse(text.startswith("UNDERSTAND STAGE"))
+        self.assertIsNone(state.reasoning)
+
+    def test_every_other_type_runs_it_first_when_a_reviewer_is_active(self):
+        for review_type, steps in (("reasoning", ["understand", "reason"]), ("verifier", ["understand", "reason", "ground", "verify"]),
+                                   ("classifier", ["understand", "reason", "ground", "verify", "classify"])):
+            with self.subTest(review_type):
+                state, text, _ = self.run_type(review_type)
+                self.assertEqual(state.done, steps)
+                self.assertIn("Differences (understand stage", text)
+
+    def test_without_an_active_reviewer_a_type_behaves_as_before(self):
+        state, text, understood = self.run_type("verifier", config=one_model_config())
+        self.assertEqual(state.done, ["reason", "ground", "verify"])
+        self.assertEqual(understood.call_count, 0)
+        self.assertNotIn("Differences", text)
+
+    def test_the_reasoning_stage_is_shown_what_was_understood(self):
+        seen = []
+        real = orch.run_reasoning_review
+
+        def spy(*args, **kw):
+            seen.append(kw["context"])
+            return real(*args, **kw)
+
+        with mock.patch.object(orch, "run_reasoning_review", spy):
+            self.run_type("reasoning")
+        self.assertIn("[1.1]", seen[0].differences)
+        self.assertIn("a.py", seen[0].understood)
+
+    def test_a_failed_stage_does_not_stop_the_review_and_the_result_says_so_first(self):
+        state, text, _ = self.run_type("reasoning", understanding=understanding_of(failed=True))
+        self.assertTrue(text.startswith("UNDERSTAND STAGE FAILED"), text[:80])
+        self.assertEqual(state.done, ["understand", "reason"])
+        self.assertIn("2 finding(s)", text)
+
+    def test_a_supplied_understanding_skips_the_stage(self):
+        state = state_for(config=config_with_understander())
+        orch.supply_understanding(state, understanding_of())
+        with mock.patch.object(orch, "understand_step") as understood:
+            text = orch.run_orchestrated(state, orch.RulesPolicy("reasoning"))
+        self.assertEqual(understood.call_count, 0)
+        self.assertEqual(state.done, ["reason"])
+        self.assertIn("understand", state.supplied)
+        self.assertNotIn("understanding", orch.results_of(state, review_type="reasoning", run_id="r"))
+        self.assertIsInstance(text, str)
+
+    def test_the_results_hold_an_understanding_section_when_it_ran(self):
+        state, _, _ = self.run_type("understand")
+        results = orch.results_of(state, review_type="understand", run_id="r")
+        self.assertEqual(results["steps"], ["understand"])
+        self.assertEqual(results["understanding"]["groups"][0]["differences"][0]["now"]["answer"], "before: a now: b")
+        self.assertNotIn("reasoning", results)
+
+    def test_understand_after_reason_is_refused(self):
+        state = state_for(config=config_with_understander())
+        state.done.append("reason")
+        self.assertIn("after reason", orch.refusal(state, A("understand")))
+        self.assertIsNone(orch.refusal(state_for(config=config_with_understander()), A("understand")))
+
+    def test_a_reasoning_model_that_is_not_loaded_is_found_before_the_understand_stage_runs(self):
+        config = ReviewersConfig(rubric=RUBRIC, reviewers=(
+            reviewer("u", model="model-u", roles=("understand",)), reviewer("all", model="model-r", roles=("reasoning", "verifier", "classifier"))))
+        for review_type in ("reasoning", "verifier", "classifier"):
+            with self.subTest(review_type):
+                state = state_for(config=config, lmstudio=loader("model-u"))  # the reasoning model is not loaded
+                with mock.patch.object(orch, "understand_step", return_value=understanding_of()) as understood:
+                    with self.assertRaises(ModelLoadError) as raised:
+                        orch.run_orchestrated(state, orch.RulesPolicy(review_type))
+                self.assertIn("'model-r'", str(raised.exception))
+                self.assertEqual(understood.call_count, 0, "no understand request may be sent before every model is known to be loaded")
+                self.assertEqual(state.done, [])
+
+    def test_the_verifier_is_sent_the_cited_evidence_and_never_the_answers(self):
+        sent: list = []
+
+        def complete_and_keep(client, model, system, text, **options):
+            sent.append((system, text))
+            return complete(client, model, system, text, **options)
+
+        config = ReviewersConfig(rubric=RUBRIC, reviewers=(
+            reviewer("u", roles=("understand",)), reviewer("all", roles=("reasoning", "verifier"))))
+        state = state_for(config=config, complete=complete_and_keep)
+        evidence = "  a.py (after) lines 1-2:\n        1 x = 1\n        2 y = 2\n"
+        with mock.patch.object(orch, "understand_step", return_value=understanding_of()), \
+                mock.patch.object(orch, "evidence_for", return_value=evidence) as given:
+            orch.run_orchestrated(state, orch.RulesPolicy("verifier"))
+        verifier_messages = [text for system, text in sent if "checking ONE reported defect" in system]
+        self.assertTrue(verifier_messages)
+        self.assertTrue(given.called)
+        for text in verifier_messages:
+            self.assertIn("a.py (after) lines 1-2:", text)
+            self.assertNotIn("before: a now: b", text, "an answer of the understand stage must never reach a verifier")
+        # The reasoning stage, which does get the answers, is sent them.
+        reasoning_messages = [text for system, text in sent if "checking ONE reported defect" not in system]
+        self.assertTrue(any("before: a now: b" in text or "[1.1]" in text for text in reasoning_messages))
+
+    def test_it_is_recorded_as_a_note(self):
+        rec = SpyRecorder()
+        self.run_type("understand", recorder=rec)
+        self.assertTrue(any(stage == "understand" and "1 difference(s) in 1 group(s)" in text for stage, text, _ in rec.notes))
 
 
 if __name__ == "__main__":

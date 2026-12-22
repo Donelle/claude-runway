@@ -45,9 +45,10 @@ Rules the loop keeps:
     reserved before chunking): a result that does not fit is cut with a marker saying how much, later ones say they were not
     shown, and a conversation that has used its whole budget must answer. `warnings` counts the cuts, so the result tells the
     caller what was cut.
-  * **Nothing model-written is recorded.** The recorder gets the round, the tool's fixed name, the size of the result, how much
-    of it reached the model (`shown_chars`: the executor's own cut and this budget's cut are different things), how long the
-    tool ran (`elapsed_ms`) and whether it was an error; never the arguments or the result (`reviewer_db_lib`).
+  * **Nothing model-written is recorded by the recorder's tool rows.** The recorder gets the round, the tool's fixed name, the size of
+    the result, how much of it reached the model (`shown_chars`: the executor's own cut and this budget's cut are different things),
+    how long the tool ran (`elapsed_ms`) and whether it was an error; never the arguments or the result (`reviewer_db_lib`). A caller
+    that wants them for a debug log gives the session a `trace`, which gets every call as the model made it and what came back.
 
 Programming-language agnostic, like the executor: nothing here reads code as any language.
 
@@ -56,11 +57,11 @@ Standard library only apart from the reviewer config and the call type; the exec
 
 import json
 import time
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from codebase_reviewer_config_lib import Reviewer
 from openai_lib import ToolCall
-from reviewer_answers_lib import ANSWER_TOOL, MAX_REFUSALS, QUESTIONS, AnswerBook
+from reviewer_answers_lib import ANSWER_TOOL, MAX_DIFFERENCES, MAX_REFUSALS, QUESTIONS, AnswerBook
 
 # What a caller does with a reply (`NativeToolSession.read`).
 ANSWER = "answer"
@@ -70,6 +71,8 @@ CALLED = "called"
 OFF_MENU = "(not on the menu)"
 # The most calls one conversation may make beyond `maxToolCalls`: every question answered after all but its last try was refused.
 MAX_ANSWER_CALLS = len(QUESTIONS) * MAX_REFUSALS
+# What a conversation that lists the differences of a change may need: every difference answered after all but its last try was refused.
+MAX_DIFFERENCE_ANSWER_CALLS = MAX_DIFFERENCES * MAX_REFUSALS + MAX_REFUSALS
 
 _TOOL_DEFINITIONS = {
     "read_file": {
@@ -201,6 +204,10 @@ _ANSWER_DEFINITION = {
             "type": "object",
             "properties": {
                 "question": {"type": "string", "enum": list(QUESTIONS), "description": "The question this answers."},
+                "difference": {
+                    "type": "integer",
+                    "description": f"For a question answered once for each difference: the number of the difference this answers (1 to {MAX_DIFFERENCES}).",
+                },
                 "answer": {"type": "string", "description": "The answer."},
                 "citations": {
                     "type": "array",
@@ -305,12 +312,22 @@ def _arguments(text: str) -> "tuple[Optional[dict], Optional[str]]":
 class NativeToolSession:
     """The loop's state for ONE finding or chunk: the conversation so far, the calls made and what they cost the budget."""
 
-    def __init__(self, reviewer: Reviewer, executor: Any, budget: int, menu: Optional[Sequence[str]] = None, answers: Optional[AnswerBook] = None):
+    def __init__(
+        self, reviewer: Reviewer, executor: Any, budget: int, menu: Optional[Sequence[str]] = None, answers: Optional[AnswerBook] = None,
+        *, max_answer_calls: int = MAX_ANSWER_CALLS, trace: Optional[Callable[[str, str, str], None]] = None,
+    ):
         """`menu` is what this conversation offers, the reviewer's `tools` when not given. `answers` is where `record_answer` saves;
-        it has to be given for a menu that names it."""
+        it has to be given for a menu that names it, and `max_answer_calls` is how many such calls the conversation may make.
+
+        `trace(tool, arguments, result)`, when given, is called for every call the model made, with its arguments text as written and
+        the whole result (not what the budget let the model see), for a debug log. It may not raise: one that does is ignored."""
         self.reviewer = reviewer
         self.menu = tuple(reviewer.tools if menu is None else menu)
         self.answers = answers
+        self.max_answer_calls = max_answer_calls
+        self.trace = trace
+        # How many times each lookup tool was run, for the record of where an answer looked. A call that was refused is not counted.
+        self.lookups: dict = {}
         if ANSWER_TOOL in self.menu and answers is None:
             raise ValueError(f"a menu with {ANSWER_TOOL} needs the AnswerBook it saves to")
         self.executor = executor
@@ -350,7 +367,7 @@ class NativeToolSession:
     @property
     def offered(self) -> tuple:
         """The tools the next request offers: the menu, and only `record_answer` once the lookups or their room are used up."""
-        records = self._records and self.beyond < MAX_ANSWER_CALLS
+        records = self._records and self.beyond < self.max_answer_calls
         return tuple(name for name in self.menu if (records if name == ANSWER_TOOL else self._lookups_open))
 
     @property
@@ -418,8 +435,8 @@ class NativeToolSession:
             name = call.name if on_menu else OFF_MENU
             names.append(name)
             elapsed_ms = None  # only a call that was run has a time
-            if self.beyond >= MAX_ANSWER_CALLS if recording else self.calls >= self.max_calls:
-                body, truncated, error = _OVER_CAP.format(limit=MAX_ANSWER_CALLS if recording else self.max_calls), False, True
+            if self.beyond >= self.max_answer_calls if recording else self.calls >= self.max_calls:
+                body, truncated, error = _OVER_CAP.format(limit=self.max_answer_calls if recording else self.max_calls), False, True
             elif not recording and not lookups_open:
                 body, truncated, error = _LOOKUPS_OVER, False, True
             elif not on_menu:
@@ -432,6 +449,8 @@ class NativeToolSession:
                     started = time.monotonic()
                     result = self.answers.record(args) if recording and self.answers is not None else self.executor.run(call.name, args)
                     elapsed_ms = round((time.monotonic() - started) * 1000)
+                    if not recording:
+                        self.lookups[call.name] = self.lookups.get(call.name, 0) + 1
                     body, truncated, error = (f"error: {result.text}" if result.error else result.text), result.truncated, result.error
             if recording:
                 self.beyond += 1
@@ -441,6 +460,11 @@ class NativeToolSession:
                 refused = True
             shown, content = self._fit(body, 0 if recording else self._kept)
             self._history.append({"role": "tool", "tool_call_id": call.id, "content": content})
+            if self.trace is not None:
+                try:
+                    self.trace(call.name, call.arguments, body)
+                except Exception:  # a debug log that cannot be written must never end the review
+                    pass
             req.tool_call(name, len(body), truncated=truncated, error=error, round_number=number, shown_chars=shown, elapsed_ms=elapsed_ms)
         self.beyond += refused  # once for the reply, however many it asked for: a burst must not end the saving
         self.rounds = number
@@ -491,6 +515,7 @@ __all__ = [
     "ANSWER",
     "CALLED",
     "MAX_ANSWER_CALLS",
+    "MAX_DIFFERENCE_ANSWER_CALLS",
     "OFF_MENU",
     "NativeToolSession",
     "no_room_warning",

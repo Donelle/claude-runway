@@ -18,12 +18,17 @@ What is recorded, per run: start, end and outcome; the review type; the reposito
 number of chunks and findings; the settings that change the cost, and the review ID when `REVIEW_ID` is set (the runs of one
 review share it); the machine; and the model combination.
 Per classified finding (the classifier stage): which rubric entry and level it took, the average probability (`confidence`), any overlap, and each
-classifier's own probability for every entry, in the `classifications` table (never the claim text: this database holds no model-written text).
+classifier's own probability for every entry, in the `classifications` table (never the claim text: apart from `understanding_items`, this database holds no model-written text).
 Per tool call a reviewer or verifier made: the request it was made in, the round, the tool's name, the size
 of the result, how much of it reached the model (`shown_chars`), how long the tool took (`elapsed_ms`) and whether the tool cut it or it was an error, in `tool_calls`; and on the request itself, which round of the tool conversation it was
 (`need_round`) and whether it was the request that had to answer because the tool calls or the room for their results were used up (`need_limit_hit`). The two columns keep their first names, which a
 rename would have to migrate. Never what the model wrote as the
 arguments, never what came back, and never a tool name the model made up (an off-menu name is stored as `(not on the menu)`).
+Per answer the understand stage saved (`record_answer`), in `understanding_items`: the request, the group of files, the question, the
+difference it is about, the status word it began with, whether every citation was found (`checked`), the answer text, the citations, how many were
+given and found, what was wrong with them, and how many times each lookup tool was run. This is the one table that holds text a model wrote, and
+only what it passed to `record_answer`: never the prompt, the model's raw reply or what a lookup returned. Those go to the DEBUG FILE
+(`codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, `RunRecorder.debug`), written whole when a run closes and never pruned, for the stages that ask for it.
 Per stage: start and end. Per request: start and end, reviewer, model, role, what it was about, prompt
 and reply size in characters, prompt and reply tokens, the latency (submission to the final token, measured
 here), the time to first token and the average time between tokens (both from LM Studio's own stats, in
@@ -75,17 +80,20 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
+# 12: the understanding_items table (a new table, made for an older file when it is opened, since the version differs).
 # 11: tool_calls.elapsed_ms. A file at the old version is only migrated when its version differs, so a new column bumps this.
 # Version 10 added requests.need_cannot_tell, which nothing reads or writes any more: a file that has it keeps it and its old
 # values, and a new file is made without it. Dropping a column from the schema needs no new version. A server still running the
 # code that wrote the column cannot record into a file without it (a new one, or one migrated from below version 10) until it
 # is restarted; its reviews still work, since recording fails open.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # A locked database costs a run at most this long, once, when it closes.
 BUSY_TIMEOUT_SECONDS = 2.0
 
 LOG_DIR_NAME = "codebase-reviewer-logs"
+# The full text of what an understand stage sent and got back, one file per run. Never pruned (see `RunRecorder.debug`).
+DEBUG_DIR_NAME = "codebase-reviewer-debug"
 LOG_LINE_CHARS = 600
 LOG_DETAIL_LINES = 12
 LOG_RESULT_CHARS = 20000
@@ -126,6 +134,11 @@ def resolve_db_path() -> Path:
 def log_dir(db_path: Path) -> Path:
     """The folder of per-run log files, next to the database."""
     return db_path.parent / LOG_DIR_NAME
+
+
+def debug_dir(db_path: Path) -> Path:
+    """The folder of per-run debug files, next to the database and apart from the session logs, so that pruning those leaves these."""
+    return db_path.parent / DEBUG_DIR_NAME
 
 
 _SCHEMA = """
@@ -269,6 +282,23 @@ CREATE TABLE IF NOT EXISTS classifications (
     scores TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_classifications_run ON classifications (run_id);
+CREATE TABLE IF NOT EXISTS understanding_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL REFERENCES runs (id),
+    request_id TEXT NOT NULL REFERENCES requests (id),
+    group_no INTEGER NOT NULL,
+    question TEXT NOT NULL,
+    difference INTEGER,
+    status TEXT,
+    checked INTEGER NOT NULL,
+    answer TEXT,
+    citations TEXT,
+    citations_given INTEGER NOT NULL DEFAULT 0,
+    citations_verified INTEGER NOT NULL DEFAULT 0,
+    problems TEXT,
+    lookups TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_understanding_items_run ON understanding_items (run_id);
 CREATE INDEX IF NOT EXISTS idx_requests_run ON requests (run_id);
 CREATE INDEX IF NOT EXISTS idx_requests_model_role ON requests (model, role);
 CREATE INDEX IF NOT EXISTS idx_stages_run ON stages (run_id);
@@ -519,6 +549,9 @@ class _NullHandle:
                   shown_chars: Optional[int] = None, elapsed_ms: Optional[int] = None) -> None:
         pass
 
+    def understanding(self, items: list) -> None:
+        pass
+
     def __enter__(self) -> "_NullHandle":
         return self
 
@@ -552,6 +585,9 @@ class NullRecorder:
         pass
 
     def note(self, stage: str, text: str, *, reviewer: str = "", detail: tuple = ()) -> None:
+        pass
+
+    def debug(self, kind: str, text: str, *, request: str = "", reviewer: str = "", where: str = "") -> None:
         pass
 
     def set_result_text(self, text: str) -> None:
@@ -657,6 +693,16 @@ class _Request:
         except Exception as exc:
             _warn(f"could not record a tool call ({type(exc).__name__}: {exc})")
 
+    def understanding(self, items: list) -> None:
+        """The answers an understand conversation saved, one dict each (`group`, `question`, `difference`, `status`, `checked`, `answer`,
+        `citations`, `citations_given`, `citations_verified`, `problems`, `lookups`), written to `understanding_items` when the run
+        closes. This is the one table that holds text the model wrote (the answers it saved with `record_answer`): never its prompt, its
+        raw reply or what a lookup returned, which only the debug file holds. Call it on the last request of the conversation."""
+        try:
+            self._row.setdefault("understanding_items", []).extend(items)
+        except Exception as exc:
+            _warn(f"could not record the answers ({type(exc).__name__}: {exc})")
+
     def __enter__(self) -> "_Request":
         return self
 
@@ -735,6 +781,7 @@ class RunRecorder:
         self._loads: list = []
         self._models: dict = {}
         self._notes: list = []
+        self._debug: list = []
         self._seq = 0  # the order things were recorded in, for events at the same instant
         self._result_text: Optional[str] = None
         self._stage_names: list = []
@@ -830,6 +877,19 @@ class RunRecorder:
         except Exception as exc:
             _warn(f"could not record a note ({type(exc).__name__}: {exc})")
 
+    def debug(self, kind: str, text: str, *, request: str = "", reviewer: str = "", where: str = "") -> None:
+        """One entry of the run's DEBUG FILE, which holds the full text of what a stage sent and got back (a system prompt, a message,
+        a reply, a lookup's arguments and what it returned), for debugging. Nothing is cut and nothing is withheld. It is written when
+        the run closes, to `codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, and is never pruned: the session logs' rotation looks only in
+        their own folder. Today the understand stage is the only caller. Fails open."""
+        try:
+            with self._lock:
+                self._seq += 1
+                self._debug.append({"seq": self._seq, "at": self.now(), "kind": kind, "text": str(text), "request": request,
+                                    "reviewer": reviewer, "where": where})
+        except Exception as exc:
+            _warn(f"could not record a debug entry ({type(exc).__name__}: {exc})")
+
     def set_result_text(self, text: str) -> None:
         """The result returned to the caller, written at the end of the run's section of the log."""
         with self._lock:
@@ -892,7 +952,7 @@ class RunRecorder:
         file, line_start, line_end, finding_class, verification, status, entry, level, confidence, overlap, overlapping (a list
         of the other entries that fit), answers (one per classifier, each with its probability for every entry) and
         scores (the average per entry): both JSON-able lists, so any average can be recomputed. The claim text is not
-        recorded here: this database holds no model-written text, and the session log shows the finding."""
+        recorded here: this database holds no model-written text apart from `understanding_items`, and the session log shows the finding."""
         with self._lock:
             self._classifications.append(record)
 
@@ -1009,6 +1069,10 @@ class RunRecorder:
             self._write_log(db_path, ended, outcome, error, summary)
         except Exception as exc:
             _warn(f"could not write the run log ({type(exc).__name__}: {exc})")
+        try:
+            self._write_debug(db_path)
+        except Exception as exc:
+            _warn(f"could not write the debug file ({type(exc).__name__}: {exc})")
         self._write_summary_event(summary)
         self._write_savings()
         return summary
@@ -1087,6 +1151,15 @@ class RunRecorder:
                      for req in self._requests for call in req.get("tool_calls") or []],
                 )
                 conn.executemany(
+                    "INSERT INTO understanding_items (run_id, request_id, group_no, question, difference, status, checked, answer, "
+                    "citations, citations_given, citations_verified, problems, lookups) VALUES (" + ", ".join("?" * 13) + ")",
+                    [(self.run_id, req["id"], item["group"], item["question"], item.get("difference"), item.get("status") or "",
+                      1 if item.get("checked") else 0, item.get("answer") or "", json.dumps(item.get("citations") or [], default=str),
+                      int(item.get("citations_given") or 0), int(item.get("citations_verified") or 0),
+                      json.dumps(item.get("problems") or [], default=str), json.dumps(item.get("lookups") or {}, sort_keys=True))
+                     for req in self._requests for item in req.get("understanding_items") or []],
+                )
+                conn.executemany(
                     "INSERT INTO classifications (run_id, finding_no, file, line_start, line_end, finding_class, verification, status, "
                     "entry, level, confidence, overlap, overlapping, answers, scores) VALUES (" + ", ".join("?" * 15) + ")",
                     [(self.run_id, c["finding_no"], c.get("file"), c.get("line_start"), c.get("line_end"), c.get("finding_class"),
@@ -1128,6 +1201,29 @@ class RunRecorder:
             with open(folder / log_file_name(self.session_id), "a", encoding="utf-8") as handle:
                 handle.write(text)
         prune_logs(folder)
+
+    def debug_file(self) -> str:
+        """The name of this run's debug file (see `debug_file_name`)."""
+        return debug_file_name(self._started, self.run_id, self.review_type)
+
+    def _write_debug(self, db_path: Path) -> None:
+        """The run's debug file: every entry `debug` was given, in order, whole. Nothing is written for a run that had none, so only
+        a stage that asks for it makes a file."""
+        with self._lock:
+            entries = sorted(self._debug, key=lambda entry: (entry["at"], entry["seq"]))
+        if not entries:
+            return
+        started = self._started
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(started))
+        out = [f"=== run {self.run_id} | {stamp} | {self.review_type} review via {self.source} | debug file ==="]
+        for entry in entries:
+            who = " | ".join(part for part in (entry["where"], entry["reviewer"], f"request {entry['request']}" if entry["request"] else "") if part)
+            out.append(f"--- [{max(0.0, entry['at'] - started):7.1f}s] {entry['kind']}{' | ' + who if who else ''} ---")
+            out.append(entry["text"])
+        folder = debug_dir(db_path)
+        folder.mkdir(parents=True, exist_ok=True)
+        with open(folder / self.debug_file(), "w", encoding="utf-8") as handle:
+            handle.write("\n".join(out) + "\n")
 
     def render_log(self, ended: float, outcome: str, error: Optional[str], summary: dict) -> str:
         """This run's section of the session log, as text to read: a header, then in time order every request with the
@@ -1260,6 +1356,13 @@ def log_file_name(session_id: Optional[str]) -> str:
     worked out) shares one file per process rather than getting a file of its own."""
     safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (session_id or ""))[:100]
     return f"{safe or 'no-session-' + str(os.getpid())}.log"
+
+
+def debug_file_name(started: float, run_id: str, review_type: str) -> str:
+    """The debug file of a run: the day it started (local time, so the folder sorts by date), the run and its review type. The run id
+    alone makes the name unique; the date and the type are for the person looking through the folder."""
+    safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in review_type)[:40]
+    return f"{time.strftime('%Y%m%d', time.localtime(started))}-{run_id}-{safe or 'review'}.log"
 
 
 def prune_logs(folder: Path, *, keep: int = LOG_KEEP_FILES, max_age_days: float = LOG_KEEP_DAYS, now: Optional[float] = None) -> int:

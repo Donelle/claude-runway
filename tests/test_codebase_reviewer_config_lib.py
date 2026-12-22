@@ -73,7 +73,7 @@ class FixedVocabularies(unittest.TestCase):
         self.assertEqual(LEVELS, ("low", "moderate", "high"))
 
     def test_roles_are_in_stage_order(self):
-        self.assertEqual(ROLES, ("reasoning", "verifier", "classifier"))
+        self.assertEqual(ROLES, ("understand", "reasoning", "verifier", "classifier"))
 
 
 class ValidFile(unittest.TestCase):
@@ -757,6 +757,49 @@ class Temperature(unittest.TestCase):
     def test_describe_config_shows_it_only_when_above_0(self):
         self.assertNotIn("temperature", describe_config(validate_reviewers(_valid())))
         self.assertIn("temperature: 0.7", describe_config(validate_reviewers(self._with(0.7))))
+
+
+class UnderstandReviewer(unittest.TestCase):
+    """The `understand` role: a reviewer that answers what a change did, by reading and searching the repository."""
+
+    @staticmethod
+    def understander(**changes) -> dict:
+        return {"name": "reader", "model": "model-u", "prompt": "answer", "active": True, "type": ["understand"],
+                "loadOnDemand": False, "tools": ["read_file", "grep", "compare"], **changes}
+
+    def config(self, *understanders):
+        data = _valid()
+        data["reviewers"] = [*data["reviewers"], *understanders]
+        return data
+
+    def test_it_is_the_first_stage_and_a_valid_reviewer_is_accepted(self):
+        config = validate_reviewers(self.config(self.understander()))
+        self.assertEqual([r.name for r in config.active_reviewers("understand")], ["reader"])
+        self.assertEqual(ROLES[0], "understand")
+
+    def test_a_config_with_none_is_what_it_was(self):
+        self.assertEqual(validate_reviewers(_valid()).active_reviewers("understand"), [])
+
+    def test_it_cannot_share_an_entry_with_another_type(self):
+        problems = _problems(self.config(self.understander(type=["understand", "reasoning"])))
+        self.assertTrue(any("cannot be combined" in p and "'reader'" in p for p in problems), problems)
+
+    def test_more_than_one_active_understand_reviewer_is_refused(self):
+        problems = _problems(self.config(self.understander(), self.understander(name="second", model="model-v")))
+        self.assertTrue(any("at most one may be active" in p and "'second'" in p for p in problems), problems)
+
+    def test_an_inactive_second_one_is_fine(self):
+        config = validate_reviewers(self.config(self.understander(), self.understander(name="second", active=False)))
+        self.assertEqual([r.name for r in config.active_reviewers("understand")], ["reader"])
+
+    def test_it_needs_read_file_and_grep(self):
+        for tools, missing in ((["grep"], "'read_file'"), (["read_file"], "'grep'"), ([], "'read_file', 'grep'")):
+            with self.subTest(tools=tools):
+                problems = _problems(self.config(self.understander(tools=tools)))
+                self.assertTrue(any("needs 'tools'" in p and missing in p for p in problems), problems)
+
+    def test_an_inactive_one_without_tools_is_not_refused(self):
+        validate_reviewers(self.config(self.understander(active=False, tools=[])))
 
 
 if __name__ == "__main__":

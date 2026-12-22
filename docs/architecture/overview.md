@@ -74,6 +74,7 @@ These are the default locations. [Environment variables](../environment-variable
 | `cache.db` | `codebase-indexer`, `analytics`, `redirect_webfetch_to_fetch_url.py` | Disposable cache; safe to delete |
 | `sessions/` | `compress_output.py`, `codebase-reviewer`, `record_session_id.py` | Savings events of running sessions (when tracking is on), and session markers |
 | `codebase-reviewer-logs/` | `codebase-reviewer` | A readable log of each session's reviews |
+| `codebase-reviewer-debug/` | `codebase-reviewer` | One file per understand-stage run: the full prompts, the raw replies and every lookup; never pruned |
 | `pr-round-capture.log` | `session_end_pr_rounds.py` and its worker | Counts and errors from pull-request round capture |
 | `fastembed-cache/` | the embedding processes | The downloaded embedding model |
 
