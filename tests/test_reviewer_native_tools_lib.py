@@ -50,6 +50,7 @@ from reasoning_reviewer_lib import (  # noqa: E402
     tool_overhead,
     tool_reserve,
 )
+from reviewer_answers_lib import AnswerBook  # noqa: E402
 from reviewer_db_lib import hash_text  # noqa: E402
 from reviewer_repo_fixture import build_repo_with  # noqa: E402
 from reviewer_tools_lib import ToolExecutor, ToolResult  # noqa: E402
@@ -207,6 +208,37 @@ class SessionUnit(unittest.TestCase):
         session, req = native.NativeToolSession(reviewer(), StubExecutor(), 10_000), FakeReq()
         self.assertEqual(session.read("an answer", None, req), native.ANSWER)
         self.assertEqual((session.calls, session.limit_hit), (0, False))
+
+    def recording(self, budget=20_000):
+        book = AnswerBook(StubExecutor(), {})
+        return native.NativeToolSession(reviewer(), StubExecutor(), budget, menu=("grep", native.ANSWER_TOOL), answers=book)
+
+    def test_asking_again_adds_a_placeholder_and_the_message(self):
+        session = self.recording()
+        self.assertTrue(session.ask_again("call the tool"))
+        self.assertEqual(session.extras()["history"], [{"role": "assistant", "content": native._UNSENT_REPLY},
+                                                       {"role": "user", "content": "call the tool"}])
+
+    def test_only_record_answer_is_offered_on_the_one_request_that_asks_again(self):
+        session = self.recording()
+        session.ask_again("call the tool")
+        self.assertEqual([t["function"]["name"] for t in session.extras()["tools"]], [native.ANSWER_TOOL])
+        session.read("text again", None, FakeReq())
+        self.assertEqual(len(session.extras()["tools"]), 2)
+
+    def test_a_lookup_made_on_the_request_that_asks_again_is_not_run(self):
+        session = self.recording()
+        session.ask_again("call the tool")
+        self.assertEqual(session.read("", [call("grep")], FakeReq()), native.CALLED)
+        self.assertEqual(session.lookups, {})
+        self.assertIn("only record_answer", session.extras()["history"][-1]["content"])
+
+    def test_it_is_not_asked_again_without_room_or_without_record_answer(self):
+        session = self.recording()
+        self.assertFalse(session.ask_again("x" * 50_000))
+        self.assertNotIn("history", session.extras())
+        plain = native.NativeToolSession(reviewer(), StubExecutor(), 10_000)
+        self.assertFalse(plain.ask_again("call the tool"))
 
     def test_it_stops_at_the_limit_and_asks_for_the_answer_without_offering_tools(self):
         session, req = native.NativeToolSession(reviewer(max_calls=2), StubExecutor(), 10_000), FakeReq()

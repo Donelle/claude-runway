@@ -181,8 +181,7 @@ removed, and the setup names above are for a config you add.
 Every config names its changes, its calling model and a judge. The calling model is `google/gemma-4-e2b` (Q4_K_M GGUF) in
 the 14 `pipeline-gguf-*` configs and `gemma-4-12b-coder-fable5-composer2.5` (with a `temperature` of 0.1) in
 the 14 `pipeline-mlx-NN` configs; both use `caller-gemma-4.md` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)).
-**Never load a model of 14B or larger on the MacBook;** the limit does not apply to the Windows desktop. The
-`pipeline-gguf-*` configs load `qwen3-coder-30b-a3b-instruct` (18.63 GB), so they are for the Windows desktop; the
+The `pipeline-gguf-*` configs load `qwen3-coder-30b-a3b-instruct` (18.63 GB) and are for the Windows desktop; the
 `pipeline-mlx-*` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5` and
 `granite-3.3-8b-instruct`, and are for the MacBook.
 
