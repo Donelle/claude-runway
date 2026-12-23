@@ -141,6 +141,26 @@ _STEP_INSTRUCTIONS = {
     ),
 }
 
+# Sent when a step ends with answers missing and the model's reply made no tool call.
+_ASK_AGAIN = (
+    "Your reply made no tool call, so nothing in it was saved: a call written as text is not read. Still missing: {missing}. "
+    "Call the {tool} tool for each."
+)
+# Added for the differences: finding none is a real answer, and asking must not push a model into inventing one.
+_ASK_AGAIN_NONE = " If the change does nothing differently, save nothing: reply without a call."
+
+
+def _missing_answers(step: str, book: AnswerBook) -> str:
+    """The answers `step` should have saved and `book` does not hold, in words for the model; "" when none. An answer that was
+    refused and never saved counts as missing."""
+    if step == BEFORE:
+        return "" if BEFORE in book.answers else f"question '{BEFORE}'"
+    if step == NOW:
+        # How many differences there are is the model's to say, so only saving none at all can be seen.
+        return "" if book.answers else f"question '{NOW}', one call for each difference"
+    numbers = [str(n) for n in book.differences or () if f"{step}:{n}" not in book.answers]
+    return f"question '{step}' for difference(s) {', '.join(numbers)}" if numbers else ""
+
 _OVERVIEW_INSTRUCTIONS = (
     "You are given the files of a change and what its author said about it. Split the files into groups that belong together (one purpose "
     f"or one behaviour), at most {MAX_GROUPS} groups. Reply with ONLY lines of this form, no other text:\n"
@@ -474,8 +494,11 @@ class _Understander:
         last: Any = None
         first = True
         asking = True
+        asked_again = False
         while asking:
             asking = False
+            # Read before the reply is, which changes it: whether this request offered tools at all.
+            had_tools = not session.final
             sent = len(system) + len(message) + session.request_chars
             with self.recorder.request(
                 reviewer=self.reviewer.name, role=UNDERSTAND_ROLE, model=self.reviewer.model, subject=("group", f"{group.number}/{step}"),
@@ -506,6 +529,17 @@ class _Understander:
                     group.problems.append(f"group {group.number} {step}: {note}")
                 elif session.read(reply, calls, req) == CALLED:
                     asking = True
+                elif had_tools and not asked_again:
+                    # A small model may write its `record_answer` calls as ordinary text, which saves nothing. Once per step.
+                    missing = _missing_answers(step, book)
+                    if missing:
+                        message_again = _ASK_AGAIN.format(tool=ANSWER_TOOL, missing=missing)
+                        if step == NOW:
+                            message_again += _ASK_AGAIN_NONE
+                        if session.ask_again(message_again):
+                            asked_again = asking = True
+                            req.note(f"asked again: nothing saved for {missing}")
+                            self.recorder.debug("asked again", message_again, request=current["request"], reviewer=self.reviewer.name, where=where)
         book.keep_unchecked()
         looked = dict(session.lookups)
         for tool, times in (scanned or {}).items():

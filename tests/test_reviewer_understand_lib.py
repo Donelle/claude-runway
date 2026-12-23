@@ -449,6 +449,96 @@ class SavedAndLoaded(Temp):
             files.read_understanding_file(str(path))
 
 
+class Writer:
+    """A scripted model whose replies for a step are given in order, text and calls alike: each item of `script[step]` is a text,
+    a `Reply`, or a round of tool calls. The turn is the number of assistant messages already in the conversation."""
+
+    def __init__(self, script):
+        self.script = script
+        self.seen: list = []
+        self.client = FakeOpenAIClient(self)
+
+    def __call__(self, kwargs):
+        messages = kwargs["messages"]
+        step = next(s for s in und.STEPS if und._STEP_INSTRUCTIONS[s] in messages[0]["content"])
+        self.seen.append((step, kwargs))
+        turns = self.script.get(step, [])
+        done = sum(1 for m in messages if m["role"] == "assistant")
+        item = turns[done] if done < len(turns) else "done"
+        return Reply.calling(*item) if isinstance(item, list) else item
+
+    def requests(self, step):
+        return [kwargs for s, kwargs in self.seen if s == step]
+
+
+AS_TEXT = 'record_answer({"question": "relied_on", "difference": 1, "answer": "FOUND NONE", "citations": []})'
+
+
+class AskingAgain(Temp):
+    def written(self, **steps):
+        """The good script with some steps replaced."""
+        repo = self.repo()
+        model = Writer({**good_script(repo.short), **steps})
+        return repo, model
+
+    def asked(self, model, step):
+        """The messages that asked again in the last request of `step`."""
+        return [m["content"] for m in model.requests(step)[-1]["messages"] if m["role"] == "user" and "made no tool call" in m["content"]]
+
+    def test_a_call_written_as_text_is_asked_for_again_and_saved(self):
+        good = good_script("x")["relied_on"][0]
+        repo, model = self.written(relied_on=[AS_TEXT, good])
+        review = self.run_stage(repo, model.client)
+        self.assertIsNotNone(review.groups[0].differences[0].relied_on)
+        self.assertFalse(any("no answer was saved" in p for p in review.problems))
+        asked = self.asked(model, "relied_on")
+        self.assertEqual(len(asked), 1)
+        self.assertIn("'relied_on' for difference(s) 1", asked[0])
+        # The reply that was not read is not sent back: a placeholder holds its turn.
+        messages = model.requests("relied_on")[1]["messages"]
+        self.assertEqual([m["role"] for m in messages[-2:]], ["assistant", "user"])
+        self.assertNotIn(AS_TEXT, [m["content"] for m in messages])
+
+    def test_text_twice_is_one_extra_request_and_the_step_is_reported_unanswered(self):
+        repo, model = self.written(relied_on=[AS_TEXT, AS_TEXT])
+        review = self.run_stage(repo, model.client)
+        self.assertEqual(len(model.requests("relied_on")), 2)
+        self.assertIsNone(review.groups[0].differences[0].relied_on)
+        self.assertTrue(any("no answer was saved for relied on of difference(s) 1" in p for p in review.problems))
+
+    def test_a_step_with_nothing_missing_is_not_asked_again(self):
+        repo, model = self.written()
+        self.run_stage(repo, model.client)
+        for step in und.STEPS:
+            self.assertEqual(len(model.requests(step)), 2, step)  # the call, then the reply that ends the step
+            self.assertEqual(self.asked(model, step), [])
+
+    def test_a_missing_first_answer_is_asked_for_by_name(self):
+        repo, model = self.written(before=["Refunds took 30 days.", good_script("x")["before"][0]])
+        review = self.run_stage(repo, model.client)
+        self.assertIsNotNone(review.groups[0].before)
+        self.assertIn("question 'before'", self.asked(model, "before")[0])
+
+    def test_the_extra_request_offers_only_record_answer(self):
+        repo, model = self.written(relied_on=[AS_TEXT, good_script("x")["relied_on"][0]])
+        self.run_stage(repo, model.client)
+        first, again, _ = model.requests("relied_on")
+        self.assertEqual([t["function"]["name"] for t in again["tools"]], ["record_answer"])
+        self.assertGreater(len(first["tools"]), 1)
+
+    def test_no_difference_is_asked_once_and_may_be_answered_with_nothing(self):
+        repo, model = self.written(now=[])
+        review = self.run_stage(repo, model.client)
+        self.assertEqual(len(model.requests("now")), 2)
+        self.assertIn("save nothing", self.asked(model, "now")[0])
+        self.assertEqual(review.difference_count, 0)
+
+    def test_a_cut_off_reply_is_not_asked_again(self):
+        repo, model = self.written(relied_on=[Reply.cut_off(AS_TEXT)])
+        self.run_stage(repo, model.client)
+        self.assertEqual(len(model.requests("relied_on")), 1)
+
+
 class Recording(Temp):
     def setUp(self):
         super().setUp()
@@ -483,6 +573,15 @@ class Recording(Temp):
         self.assertEqual({r["role"] for r in rows}, {"understand"})
         self.assertEqual({r["subject_kind"] for r in rows}, {"group"})
         self.assertEqual({r["subject_id"] for r in rows}, {"1/before", "1/now", "1/intended", "1/relied_on"})
+
+    def test_asking_again_is_a_request_of_the_same_step(self):
+        repo = self.repo()
+        _, _, rec = self.recorded(repo, Writer({**good_script(repo.short), "relied_on": [AS_TEXT, good_script(repo.short)["relied_on"][0]]}).client)
+        rows = self.rows("SELECT id FROM requests WHERE subject_id = '1/relied_on'")
+        self.assertEqual(len(rows), 3)  # the text, the call asked for, and the reply that ends the step
+        asked = [n for n in rec._notes if n["text"].startswith("asked again: nothing saved for ")]
+        self.assertEqual(len(asked), 1)
+        self.assertIn(asked[0]["request"], {r["id"] for r in rows})
 
     def test_each_saved_answer_is_a_row_with_its_text_and_citations(self):
         repo, _, _ = self.recorded()
