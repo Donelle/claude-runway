@@ -315,11 +315,11 @@ The `understand` stage runs before any reviewer looks for defects: one model wor
 
 | Question | What is saved |
 | :--- | :--- |
-| Is the model suitable for the stage? | Answer calls accepted or refused (and why), calls to tools it was not offered, and times it was asked again |
+| Is the model suitable for the stage? | Answer calls accepted or refused (and why), calls to tools that are not part of the step, and times it was asked again |
 | Did it answer the stage's questions? | How many of the questions were answered |
-| Are the answers backed by the code, or made up? | Citations found out of those given, unchecked answers, and the searches made for "found none" |
+| Are the answers backed by the code, or made up? | Citations found out of those given, unchecked answers, and the searches made where it answered "found none" |
 
-- **Where they are:** with each run in the reviewer's database, and in the `codebase-reviewer` events of the shared metrics store, which the analytics server reads (`get_metrics`).
+- **Where they are:** in the `codebase-reviewer` events of the shared metrics store, which the analytics server reads (`get_metrics`). The reviewer's own database keeps the records they are worked out from.
 - **What they do not say:** "answered" means an answer was saved in the required form, not that its text addresses the question. "Backed" means the cited lines or sentence exist, not that they support the answer.
 - **Its effect on the review** can only be measured in the harness: run a config that has the stage, run it again with `--no-understand`, and `judge` both. Compare the known defects found, the findings on a clean change and the run time.
 

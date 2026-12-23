@@ -210,14 +210,14 @@ A reviewer that reads only a diff cannot tell what the change did to the code ar
 | Question | Fields | What they count |
 | :--- | :--- | :--- |
 | Is the model suitable for the stage? | `answer_calls`, `answer_calls_accepted` | `record_answer` calls made, and the ones saved |
-| | `refused_for_form`, `refused_for_citation` | Calls refused because they were not in the required form, or because something cited was not there (one call can be both). A call refused for a limit, or for an answer already kept as unchecked, is neither |
-| | `calls_to_tools_not_offered`, `asked_again` | Calls to a tool the model was not offered, and times it was asked again because its reply saved nothing |
+| | `refused_for_form`, `refused_for_citation` | Calls refused because they were not in the required form, or because something cited was not there (one call can be both). A call refused for a limit, for an answer already kept as unchecked, or because the check itself failed, is neither |
+| | `calls_to_tools_not_offered`, `asked_again` | Calls to a tool that is not one of the step's tools (a lookup made after the lookups ran out is not counted), and times the model was asked again because its reply saved nothing |
 | Did it answer the stage's questions? | `before_asked`, `before_answered` | Groups of files asked what the code did before, and answered in the required form |
 | | `differences`, `groups_with_no_difference` | Differences listed (what the code does now), and groups that listed none |
 | | `intended_answered`, `relied_on_answered` | Answers in the required form; each is asked once for each difference, so compare with `differences` |
 | Are the answers backed by the code, or made up? | `citations_given`, `citations_found` | Citations in saved answers, and the ones that were really there |
 | | `unchecked_answers` | Answers kept after being refused |
-| | `found_none`, `found_none_searches` | Answers saying nothing relies on the old behaviour, and the searches the model ran to reach them |
+| | `found_none`, `found_none_searches` | Answers saying nothing relies on the old behaviour, and the searches and reads made in the *relied on* conversations that ended with one. A conversation covers every difference of a group, so they are not split between answers |
 
 "Answered" means an answer was saved in the required form, not that its text addresses the question. "Found" means the cited lines or sentence exist, not that they support the answer.
 

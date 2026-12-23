@@ -114,14 +114,20 @@ def citation_shape_problem(citation: object) -> Optional[str]:
     return None
 
 
+# What a citation of a source that gives no quote is refused with: nothing was looked for, so it is the call's form that is wrong.
+_NEEDS_QUOTE = "needs a 'quote'"
+
+
 def _refused_for(args: dict, problems: Sequence[str]) -> str:
     """Which of "form" and "citation" `problems` are about. A problem of a citation that has the right shape means what it points at
-    was not found; every other problem, a citation of the wrong shape included, means the call is not in the required form."""
+    was not found; every other problem, a citation of the wrong shape or one without its quote included, means the call is not in the
+    required form."""
     citations = args.get("citations")
     shaped = enumerate(citations if isinstance(citations, list) else [], start=1)
     not_found = tuple(f"citation {number}:" for number, citation in shaped if citation_shape_problem(citation) is None)
-    cited = any(problem.startswith(not_found) for problem in problems)
-    form = any(not problem.startswith(not_found) for problem in problems)
+    looked_for = [problem.startswith(not_found) and _NEEDS_QUOTE not in problem for problem in problems]
+    cited = any(looked_for)
+    form = not all(looked_for)
     return ", ".join(name for name, is_one in (("form", form), ("citation", cited)) if is_one)
 
 
@@ -215,8 +221,16 @@ class AnswerBook:
         kept = tuple(c for c in citations[:MAX_CITATIONS] if citation_shape_problem(c) is None) if isinstance(citations, list) else ()
         return Answer(
             question, text[:MAX_ANSWER_CHARS] if isinstance(text, str) else "", kept, False, problems, difference, status,
-            refused_for=_refused_for(args, problems), found=sum(1 for c in kept if self._citation_problem(c) is None),
+            refused_for=_refused_for(args, problems), found=self._found(kept),
         )
+
+    def _found(self, citations: Sequence[dict]) -> Optional[int]:
+        """How many of `citations` are really there, or None when that could not be looked up. It is only counted for the record, and a
+        conversation that ends calls this outside `record`, so it never raises."""
+        try:
+            return sum(1 for c in citations if self._citation_problem(c) is None)
+        except Exception:
+            return None
 
     def status_of(self, question: str, text: object) -> str:
         """The status word `text` begins with for a question that has statuses, else ""."""
@@ -317,7 +331,7 @@ class AnswerBook:
             known = f"the sources are: {', '.join(repr(name) for name in self.sources)}" if self.sources else "this run has no sources, so cite a file"
             return f"there is no source {source!r}; {known}"
         if quote is None:
-            return f"needs a 'quote': the sentence of {source!r} it rests on"
+            return f"{_NEEDS_QUOTE}: the sentence of {source!r} it rests on"
         return None if _flat(quote) in _flat(self.sources[source]) else f"the quote is not in {source!r}; copy the sentence exactly"
 
     def _file_problem(self, citation: dict, quote: Optional[str]) -> Optional[str]:

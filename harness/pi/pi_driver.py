@@ -19,7 +19,7 @@ the change, so `score_run.py` can read it against the list without being told.
 
 One session runs one review of one type (`--type`: understand, reasoning, verifier or classifier) in one container. A verifier
 or classifier session starts from a findings file (`--findings-file`). A session can also be given what the change is for
-(`--context-file`) and, for a reasoning, verifier or classifier session, a saved understanding (`--understanding-file`). The container gets a
+(`--context-file`) and, for a reasoning, verifier or classifier session, a saved understanding (`--understanding-file`; a classifier does not use it). The container gets a
 checked copy of each. The driver does that one job:
 reading configs for a whole run, choosing reviewers, loading models, combining and scoring belong to whoever calls it. It runs
 from the command line, and `run_session(SessionSpec(...), stop=...)` is the same session as a Python function.

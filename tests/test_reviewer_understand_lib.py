@@ -713,6 +713,67 @@ class TheMetrics(OwnDatabases):
         rows = metrics_lib.MetricsStore().detail("codebase-reviewer", limit=1)
         self.assertIn('understanding: {"model-a": {"answer_calls": 4', metrics_lib.format_detail_view("codebase-reviewer", rows))
 
+    def test_a_step_that_failed_partway_did_not_list_no_difference(self):
+        repo = self.repo()
+        good = Model({**good_script(repo.short), "now": [[("grep", {"pattern": "refund"})]]})
+
+        def answer(kwargs):
+            messages = kwargs["messages"]
+            if und._STEP_INSTRUCTIONS["now"] in messages[0]["content"] and any(m["role"] == "tool" for m in messages):
+                raise RuntimeError("down")
+            return good(kwargs)
+
+        got = self.metrics(client=FakeOpenAIClient(answer), repo=repo)
+        self.assertEqual((got["differences"], got["groups_with_no_difference"]), (0, 0))
+
+    def test_every_group_is_counted_and_one_that_listed_none_is_said_to(self):
+        repo = self.repo(two_files=True)
+        got = self.metrics({**good_script(repo.short), "now": []}, repo=repo)
+        self.assertEqual((got["before_asked"], got["differences"], got["groups_with_no_difference"]), (2, 0, 2))
+
+    def test_a_call_repeated_after_the_answer_was_given_up_is_refused_for_neither(self):
+        repo = self.repo()
+        bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
+        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 4}, repo=repo)
+        self.assertEqual((got["answer_calls"] - got["answer_calls_accepted"], got["refused_for_citation"], got["refused_for_form"]), (4, 3, 0))
+
+    def test_a_call_can_be_refused_for_both(self):
+        repo = self.repo()
+        bad = {"question": "before", "answer": "Refunds took 30 days.", "extra": 1,
+               "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
+        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        self.assertEqual((got["refused_for_citation"], got["refused_for_form"], got["before_answered"]), (3, 3, 0))
+
+    def test_a_source_cited_without_a_quote_is_a_fault_of_form(self):
+        repo = self.repo()
+        bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [{"source": f"commit {repo.short}"}]}
+        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        self.assertEqual((got["refused_for_form"], got["refused_for_citation"]), (3, 0))
+
+    def test_searches_of_a_conversation_that_ended_with_found_none_are_all_counted(self):
+        repo = self.repo()
+        script = good_script(repo.short)
+        script["now"] = [[script["now"][0][0], ("record_answer", dict(script["now"][0][0][1], difference=2))]]
+        script["intended"] = []
+        none = ("record_answer", {"question": "relied_on", "difference": 2, "answer": "FOUND NONE nothing else", "citations": []})
+        script["relied_on"] = [[("grep", {"pattern": "refund"})], [("read_file", {"path": "faq.txt"})], [script["relied_on"][0][0], none]]
+        got = self.metrics(script, repo=repo)
+        self.assertEqual((got["found_none"], got["found_none_searches"]), (1, 2))  # one of the two was for the other difference
+
+    def test_a_fault_in_counting_does_not_lose_the_run(self):
+        with mock.patch.object(db.RunRecorder, "_count_understanding", side_effect=ValueError("broken")):
+            self.recorded()
+        self.assertEqual(self.rows("SELECT COUNT(*) AS n FROM runs")[0]["n"], 1)
+        self.assertNotIn("understanding", metrics_lib.MetricsStore().detail("codebase-reviewer", limit=1)[0]["metadata"])
+
+    def test_citations_that_cannot_be_looked_up_again_do_not_end_the_conversation(self):
+        repo = self.repo()
+        book = und.new_book(repo.executor, {}, und.BEFORE)
+        book.record({"question": "before", "answer": "x", "citations": [cite("policy.txt", "before", 1, "not there")]})
+        with mock.patch.object(book, "_citation_problem", side_effect=OSError("gone")):
+            self.assertEqual(book.keep_unchecked(), 1)
+        self.assertIsNone(book.answers["before"].found)
+
     def test_a_run_without_the_stage_says_nothing_about_it(self):
         with db.RunRecorder(source="test", review_type="reasoning"):
             pass

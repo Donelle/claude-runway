@@ -716,7 +716,7 @@ class _Request:
 
     def understanding(self, items: list) -> None:
         """The answers an understand conversation saved, one dict each (`group`, `question`, `difference`, `status`, `checked`, `answer`,
-        `citations`, `citations_given`, `citations_verified`, `problems`, `lookups`), written to `understanding_items` when the run
+        `citations`, `citations_given`, `citations_verified`, `problems`, `lookups`, `refused_for`), written to `understanding_items` when the run
         closes. This is the one table that holds text the model wrote (the answers it saved with `record_answer`): never its prompt, its
         raw reply or what a lookup returned, which only the debug file holds. Call it on the last request of the conversation."""
         try:
@@ -1118,6 +1118,14 @@ class RunRecorder:
         return counts
 
     def _understanding_metrics(self) -> dict:
+        """`_count_understanding`, or nothing when it fails: a fault in counting must not lose the run's record."""
+        try:
+            return self._count_understanding()
+        except Exception as exc:
+            _warn(f"could not work out the understand stage's metrics ({type(exc).__name__}: {exc})")
+            return {}
+
+    def _count_understanding(self) -> dict:
         """Whether the understand stage gave useful information, for the summary event, per model: was the model suitable for it,
         did it answer the stage's questions, and are the answers backed by the code. `{"understanding": {model: counts}}`, or nothing
         when the stage did not run. Numbers only: the answers themselves stay in the local `understanding_items` table."""
@@ -1151,7 +1159,9 @@ class RunRecorder:
                 "before_asked": len({group for group, step, _ in steps if step == "before"}),
                 "before_answered": in_form["before"],
                 "differences": len(of["now"]),
-                "groups_with_no_difference": len({group for group, step, r in steps if step == "now" and r.get("outcome") == ANSWERED}
+                # A group listed none only when its whole conversation was answered: one that failed partway was not understood.
+                "groups_with_no_difference": len({group for group, step, _ in steps if step == "now"}
+                                                 - {group for group, step, r in steps if step == "now" and r.get("outcome") != ANSWERED}
                                                  - {str(i["group"]) for i in of["now"]}),
                 "intended_answered": in_form["intended"],
                 "relied_on_answered": in_form["relied_on"],
@@ -1159,7 +1169,8 @@ class RunRecorder:
                 "citations_found": sum(int(i.get("citations_verified") or 0) for i in items),
                 "unchecked_answers": sum(1 for i in items if not i.get("checked")),
                 "found_none": len(none_found),
-                # The searches the model made itself: the tools it ran in the conversations that ended in "found none".
+                # The tools the model ran itself in the "relied on" conversations that ended with a "found none". One conversation covers
+                # every difference of a group, so these cannot be split between its answers.
                 "found_none_searches": sum(1 for group, step, c in calls if step == "relied_on" and group in none_groups
                                            and c["tool"] not in (ANSWER_TOOL, OFF_MENU) and c.get("elapsed_ms") is not None),
             }
