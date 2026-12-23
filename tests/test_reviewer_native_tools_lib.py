@@ -115,18 +115,24 @@ class FakeReq:
         self.tool_calls: list = []
         self.shown: list = []
         self.elapsed: list = []
+        self.refusals: list = []
         self.notes: list = []
 
     def tool_round(self, round_number, limit_hit=False):
         self.rounds.append((round_number, limit_hit))
 
-    def tool_call(self, tool, result_chars, *, truncated=False, error=False, round_number=0, shown_chars=None, elapsed_ms=None):
+    def tool_call(self, tool, result_chars, *, truncated=False, error=False, round_number=0, shown_chars=None, elapsed_ms=None,
+                  refusal=""):
+        self.refusals.append(refusal)
         self.tool_calls.append((tool, result_chars, truncated, error, round_number))
         self.shown.append(shown_chars)
         self.elapsed.append(elapsed_ms)
 
     def note(self, text, detail=()):
         self.notes.append(text)
+
+    def asked_again(self):
+        self.notes.append("asked again")
 
 
 def call(name, **args):
@@ -1040,10 +1046,10 @@ class Recording(unittest.TestCase):
         return rec
 
     def test_schema_has_the_table_and_the_columns(self):
-        self.assertEqual(db.SCHEMA_VERSION, 12)
+        self.assertEqual(db.SCHEMA_VERSION, 13)
         self.record([VERDICT], StubExecutor())
-        self.assertTrue({"need_round", "need_limit_hit"} <= {r["name"] for r in self.rows("PRAGMA table_info(requests)")})
-        self.assertTrue({"request_id", "round", "tool", "result_chars", "truncated", "error", "shown_chars", "elapsed_ms"}
+        self.assertTrue({"need_round", "need_limit_hit", "asked_again"} <= {r["name"] for r in self.rows("PRAGMA table_info(requests)")})
+        self.assertTrue({"request_id", "round", "tool", "result_chars", "truncated", "error", "shown_chars", "elapsed_ms", "refusal"}
                         <= {r["name"] for r in self.rows("PRAGMA table_info(tool_calls)")})
 
     def test_the_review_event_carries_the_tool_calls_per_stage_and_the_requests_that_hit_the_limit(self):
@@ -1128,7 +1134,7 @@ class Recording(unittest.TestCase):
         conn.commit()
         conn.close()
         db.connect(self.db_path).close()
-        self.assertTrue({"need_round", "need_limit_hit"} <= {r["name"] for r in self.rows("PRAGMA table_info(requests)")})
+        self.assertTrue({"need_round", "need_limit_hit", "asked_again"} <= {r["name"] for r in self.rows("PRAGMA table_info(requests)")})
         self.assertEqual(self.rows("SELECT COUNT(*) AS n FROM tool_calls")[0]["n"], 0)
         self.assertEqual(self.rows("PRAGMA user_version")[0][0], db.SCHEMA_VERSION)
 
