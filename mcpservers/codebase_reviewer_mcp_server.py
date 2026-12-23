@@ -91,7 +91,7 @@ from reviewer_report_lib import ReportError, report as reviewer_report
 from reviewer_scheduler_lib import describe_plan, plan_stages
 from reviewer_tools_lib import ToolExecutor
 from reviewer_understand_lib import UnderstandingReview, recheck, source_texts
-from runway_defaults import CODEBASE_REVIEWER_SERVER
+from runway_defaults import CODEBASE_REVIEWER_SERVER, STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER
 
 mcp = MCPServer(CODEBASE_REVIEWER_SERVER)
 
@@ -331,7 +331,7 @@ def _supply_understanding(state: RunState, understood: UnderstandingReview, revi
     """Gives the run the understanding a file held, its citations checked again against this repository and this change's own texts.
     A classifier that starts from findings never shows anything to the reasoning stage or the verifiers, which are what use it, so it
     only says it was not used."""
-    if review_type == "classifier" and from_findings:
+    if review_type == STAGE_CLASSIFIER and from_findings:
         state.notes.append("the understanding file was read but not used: a classifier that starts from findings has no stage that shows it to a model")
         return
     sources = source_texts(state.context)
@@ -384,7 +384,7 @@ def _run_review(review_type: str, values: dict) -> str:
             chunk_chars=values.get("chunk_chars"),
             context=context,
             # Only the classifier's requests need token probabilities, which the native API the other stages use lacks.
-            probability_client=new_probability_client() if review_type == "classifier" else None,
+            probability_client=new_probability_client() if review_type == STAGE_CLASSIFIER else None,
             recorder=recorder,
         )
         if supplied is not None:
@@ -403,19 +403,19 @@ def _run_review(review_type: str, values: dict) -> str:
 
 
 def _run_reasoning(values: dict) -> str:
-    return _run_review("reasoning", values)
+    return _run_review(STAGE_REASONING, values)
 
 
 def _run_verifier(values: dict) -> str:
-    return _run_review("verifier", values)
+    return _run_review(STAGE_VERIFIER, values)
 
 
 def _run_classifier(values: dict) -> str:
-    return _run_review("classifier", values)
+    return _run_review(STAGE_CLASSIFIER, values)
 
 
 def _run_understand(values: dict) -> str:
-    return _run_review("understand", values)
+    return _run_review(STAGE_UNDERSTAND, values)
 
 
 # The keys the reasoning, verifier and classifier types share: all start from the same diff.
@@ -457,7 +457,7 @@ UNDERSTANDING_FILE = Param(
 )
 
 REVIEW_TYPES = {
-    "understand": ReviewType(
+    STAGE_UNDERSTAND: ReviewType(
         summary=(
             "Runs the active understand reviewer over the diff base_ref...head_ref and returns what it understood, nothing else: for "
             "each group of files that belong together, what the code did before, each difference the change makes, whether the author's "
@@ -469,7 +469,7 @@ REVIEW_TYPES = {
         params=DIFF_PARAMS,
         run=_run_understand,
     ),
-    "reasoning": ReviewType(
+    STAGE_REASONING: ReviewType(
         summary=(
             "Runs every active reasoning reviewer over the diff base_ref...head_ref and returns ALL their findings, "
             "grouped by class with duplicates merged. Findings are not verified or classified."
@@ -477,7 +477,7 @@ REVIEW_TYPES = {
         params=DIFF_PARAMS + (UNDERSTANDING_FILE,),
         run=_run_reasoning,
     ),
-    "verifier": ReviewType(
+    STAGE_VERIFIER: ReviewType(
         summary=(
             "Runs the reasoning reviewers over the diff base_ref...head_ref, drops every finding whose quoted code is not in the "
             "file (ungrounded), then has every active verifier reviewer confirm each remaining finding with a concrete failing "
@@ -489,7 +489,7 @@ REVIEW_TYPES = {
         params=DIFF_PARAMS + (UNDERSTANDING_FILE, FINDINGS_FILE_FOR_VERIFIER),
         run=_run_verifier,
     ),
-    "classifier": ReviewType(
+    STAGE_CLASSIFIER: ReviewType(
         summary=(
             "Runs the verifier review (reasoning, grounding, verification), then has every active classifier reviewer check each "
             "finding that was not rejected against every rubric entry: does it fall under that entry's definition? The answer is the "

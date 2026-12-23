@@ -450,7 +450,7 @@ class _Pipeline:
         return SessionRequest(
             review=state.review, stage=self.stages[state.index], reviewer=entry.name, model=entry.model,
             position=entry.position, reviewers=copy.deepcopy(entry.session_file), findings_file=state.input_file,
-            understanding_file=(state.understanding_file if self.stages[state.index] in ("reasoning", "verifier") else None))
+            understanding_file=(state.understanding_file if self.stages[state.index] in (STAGE_REASONING, STAGE_VERIFIER) else None))
 
     def _call(self, request: SessionRequest) -> tuple:
         """In a worker thread: `(started, result, error)`."""
@@ -621,6 +621,7 @@ class _Pipeline:
                 "reviewer": request.reviewer, "model": request.model, "position": request.position,
                 "reviewers": request.reviewers,
                 "findings_file": None if request.findings_file is None else str(request.findings_file),
+                "understanding_file": None if request.understanding_file is None else str(request.understanding_file),
             },
             "result": saved,
             "error": error,

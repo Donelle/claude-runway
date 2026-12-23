@@ -166,8 +166,8 @@ name.
 ## The configs that ship
 
 **File names.** A config that runs one stage is `[stage]-[format]-[model].json`. A config that runs more than one is
-`pipeline-[format]-[setup].json`, where the setup says which stages run (`all` for the configs below, which run all three
-stages); a config of one change is `pipeline-[format]-[NN].json`, where NN is that change's own number:
+`pipeline-[format]-[setup].json`, where the setup says which stages run (`all` for the configs below, which run reasoning,
+verifier and classifier); a config of one change is `pipeline-[format]-[NN].json`, where NN is that change's own number:
 
 | Setup | Stages |
 | :--- | :--- |
@@ -175,7 +175,8 @@ stages); a config of one change is `pipeline-[format]-[NN].json`, where NN is th
 | `reason-verifier` | reasoning, verifier |
 | `verifier-classifier` | verifier, classifier |
 
-`[format]` is `gguf` or `mlx`. Only the three-stage configs ship now (below): the ones that ran one or two stages were
+`[format]` is `gguf` or `mlx`. Only `all` configs ship now (below; `pipeline-mlx-01` also runs
+[the understand stage](#the-understand-stage), which its name does not say): the ones that ran one or two stages were
 removed, and the setup names above are for a config you add.
 
 Every config names its changes, its calling model and a judge. The calling model is `google/gemma-4-e2b` (Q4_K_M GGUF) in
@@ -216,11 +217,11 @@ suffix such as `@4bit` when only one build is there; with a second one, change t
 
 Reviewing the whole change set takes minutes (an earlier full MLX pipeline run took about 8, and 17 with the Gemma caller;
 one run each, not re-timed), so checking one change means paying for all 14. The 14 `pipeline-gguf-*` configs (Windows
-desktop) and the 14 `pipeline-mlx-NN` configs (MacBook) review one change each, through all three stages, so a prompt,
+desktop) and the 14 `pipeline-mlx-NN` configs (MacBook) review one change each, through reasoning, verifier and classifier, so a prompt,
 parser or grounding change can be tried against one known defect in a short run. The number in a name is the change's own
 (`pipeline-gguf-08` and `pipeline-mlx-08` review `change-08`), and there is no `change-07`, so no `-07`. The configs of one
 format share the reviewers, models, prompt files, tools, caller and judge (`google/gemma-4-12b`, with `judge-gemma-4.md`),
-and differ in the change, the rubric and the judge's expected defect. The two formats have the same rubric and judge
+and differ in the change, the rubric and the judge's expected defect. (`pipeline-mlx-01` has its understand reviewer besides.) The two formats have the same rubric and judge
 findings for the same change, since those describe the change, not the model.
 
 - **Rubric.** The change's own entry or entries first, then another change's entry (two for a clean change, which has none
@@ -263,8 +264,8 @@ relies on the old behaviour. It runs in a session of its own, and the reasoning 
 saved (`understanding.json` in the review's findings folder). It needs the reasoning stage. A review goes on without it
 when it gives nothing, and the run is then incomplete; an answer it could not give is a warning.
 
-`run <config> --no-understand` leaves the stage and its model out and changes nothing else, so the two runs show what the
-stage costs and what it changes.
+`run <config> --no-understand` leaves the stage and its model out. The verifier then gets no understanding, and so no context file either (below); everything else
+is the same, so the two runs show what the stage costs and what it changes.
 
 **Context files** (`context/<change>.json`) say what a requester would have said about each change: the introducing
 commit's own message and the language of each file, in the review tool's `context_file` format. The understand and
@@ -272,7 +273,8 @@ reasoning sessions of every run with a reasoning stage are given the change's fi
 session is given it when it is also given an understanding, which may quote the description.
 
 **No leaks.** A config is refused when a context file of one of its changes, or a prompt it uses, holds a defect's claim,
-its fixing commit (short or whole) or that commit's message. The check finds copies, not paraphrases.
+its fixing commit (short or whole) or that commit's message. The check finds a copy of the claim, the commit, or the whole message or its first line;
+not a copied part of the message's body, and not a paraphrase.
 
 **What measures it** is what the review finds: run a config with the stage and with `--no-understand`, and `judge` both.
 The judge says how many known defects were found, and the report gives the findings on a clean change and the time. The

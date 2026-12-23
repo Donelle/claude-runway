@@ -1132,10 +1132,6 @@ class WithTheRealModelDriver(Base):
         self.assertEqual(studio.loads(), ["gemma", "deepseek", "llama"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # ---------------------------------------------------------------------------
 # The understand stage
 # ---------------------------------------------------------------------------
@@ -1174,6 +1170,10 @@ class TheUnderstandStage(Base):
         self.assertEqual(files.read_understanding_file(str(saved)).difference_count, 1)
         self.assertEqual(outcome.reviews[0].understanding, understood())
         self.assertEqual(outcome.status, "complete")
+        sessions = (self.findings_dir / "change-6" / "run-1" / "sessions").glob("*.json")
+        requests = [json.loads(path.read_text(encoding="utf-8"))["request"] for path in sessions]
+        self.assertEqual({request["stage"]: request["understanding_file"] for request in requests},
+                         {stage: None if path is None else str(path) for stage, path in given.items()})
 
     def test_an_answer_it_could_not_give_is_a_warning_and_the_review_is_complete(self):
         outcome = self.run_it(WITH_UNDERSTAND, world=ONE_FINDING,
@@ -1200,3 +1200,7 @@ class TheUnderstandStage(Base):
     def test_it_needs_the_reasoning_stage(self):
         with self.assertRaisesRegex(ValueError, "needs the reasoning stage"):
             self.run_it(doc(UNDERSTAND, ("v1", "verifier")), supplied=lambda review: supplied_findings("x = 1"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -52,6 +52,7 @@ from reasoning_reviewer_lib import (
 )
 from reviewer_db_lib import NULL_RECORDER
 from reviewer_scheduler_lib import run_stages
+from runway_defaults import STAGE_CLASSIFIER
 from verifier_reviewer_lib import UNCHECKED, VerifiedReview, evidence_lines, preflight_models, run_verified_review, standing
 
 # Findings beyond this many are not classified (each costs one request per rubric entry per classifier) and come back unchecked.
@@ -332,7 +333,7 @@ def _classify_one(
             requests += 1
             result.counts.requests += 1
             with recorder.request(
-                reviewer=reviewer.name, role="classifier", model=reviewer.model, subject=("finding", index + 1),
+                reviewer=reviewer.name, role=STAGE_CLASSIFIER, model=reviewer.model, subject=("finding", index + 1),
                 prompt_chars=len(system) + len(message), reply_format="probability", translator=None, prompt_hash=prompt_hash,
             ) as req:
                 value = probability(client, reviewer.model, system, message, temperature=reviewer.temperature)
@@ -382,7 +383,7 @@ def _record(recorder: Any, number: int, item: Classified) -> None:
         text = f"unchecked: {item.note}"
     if item.overlap:
         text += f" (overlap, also fits {', '.join(item.overlapping)})"
-    recorder.note("classifier", text, detail=tuple(describe_finding(item.finding)))
+    recorder.note(STAGE_CLASSIFIER, text, detail=tuple(describe_finding(item.finding)))
 
 
 def classify_findings(
@@ -412,7 +413,7 @@ def classify_findings(
     verification = list(statuses) if statuses is not None else [""] * len(findings)
     if len(verification) != len(findings):
         raise ValueError(f"statuses has {len(verification)} item(s) for {len(findings)} finding(s)")
-    if not config.active_reviewers("classifier"):
+    if not config.active_reviewers(STAGE_CLASSIFIER):
         review.classified = [Classified(f, UNCHECKED, v, note="no classifier is active") for f, v in zip(findings, verification, strict=True)]
         _record_all(recorder, review)
         return review
@@ -430,7 +431,7 @@ def classify_findings(
         def run_classifier(reviewer: Reviewer, role: str) -> ClassifierResult:
             return _classify_one(reviewer, checked, rubric, probability_client or client, probability_fn, recorder)
 
-        report = run_stages(config, loader, run_classifier, max_reviewers, roles=("classifier",), recorder=recorder)
+        report = run_stages(config, loader, run_classifier, max_reviewers, roles=(STAGE_CLASSIFIER,), recorder=recorder)
         review.outcomes = list(report.outcomes)
         review.warnings.extend(report.warnings)
         answers: dict = {index: [] for index in range(len(checked))}
@@ -488,7 +489,7 @@ def run_classified_review(
     The resident classifier models are checked BEFORE the reasoning stage starts (the verifier's are checked inside
     `run_verified_review`, also first), so a classifier model that is not loaded is reported at once and not after
     minutes of reasoning. Raises what `run_verified_review` raises."""
-    preflight_models(config, loader, ("classifier",))
+    preflight_models(config, loader, (STAGE_CLASSIFIER,))
     verified = run_verified_review(
         config, loader, client, diff_text, repo_root, head_ref, max_reviewers, chunk_chars=chunk_chars, lessons=lessons,
         complete=complete, read_file=read_file, recorder=recorder, executor=executor,

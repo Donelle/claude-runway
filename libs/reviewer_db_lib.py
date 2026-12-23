@@ -80,6 +80,8 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
+from runway_defaults import STAGE_CLASSIFIER
+
 # 12: the understanding_items table (a new table, made for an older file when it is opened, since the version differs).
 # 11: tool_calls.elapsed_ms. A file at the old version is only migrated when its version differs, so a new column bumps this.
 # Version 10 added requests.need_cannot_tell, which nothing reads or writes any more: a file that has it keeps it and its old
@@ -1082,7 +1084,7 @@ class RunRecorder:
         Nothing (no keys) when the stage did not run, so a review without classifiers is not reported as having
         classified zero findings. Counts only: the rubric's entry names and definitions are the user's own text and stay in the
         local `classifications` table."""
-        if "classifier" not in self._stage_names:
+        if STAGE_CLASSIFIER not in self._stage_names:
             return {}
         counts = {f"classified_{level}": 0 for level in ("low", "moderate", "high")}
         counts.update(unclassified=0, overlaps=0)

@@ -42,6 +42,7 @@ from codebase_reviewer_config_lib import ConfigError, stat_if_present
 from reasoning_reviewer_lib import Alternate, Finding, FindingGroup, ReasoningReview, ReplyCount, ReviewError
 from reviewer_answers_lib import MAX_ANSWER_CHARS, MAX_CITATIONS, MAX_DIFFERENCES, QUESTIONS, Answer, citation_shape_problem
 from reviewer_understand_lib import DifferenceEntry, GroupResult, UnderstandingReview
+from runway_defaults import STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER
 from verifier_reviewer_lib import CONFIRMED, DISPUTED, REJECTED, UNCHECKED, Decision, VerificationReview
 
 RESULTS_VERSION = 1
@@ -59,7 +60,7 @@ KEY_CHARS = 40
 
 _FINDING_KEYS = ("file", "line_start", "line_end", "class", "claim", "failing_input", "quote", "reviewers", "alternates", "verification")
 _ALTERNATE_KEYS = ("line_start", "line_end", "claim", "failing_input", "quote", "reviewers")
-_STAGES = ("verifier", "classifier")
+_STAGES = (STAGE_VERIFIER, STAGE_CLASSIFIER)
 
 
 # ---------------------------------------------------------------------------
@@ -318,8 +319,8 @@ def read_findings_file(path: str, stage: str) -> FindingsInput:
         items = []
     for number, item in enumerate(items):
         where = f"findings[{number}]"
-        finding = _finding(item, where, problems, alternates_ok=stage == "verifier")
-        if stage == "classifier" and isinstance(item, dict):
+        finding = _finding(item, where, problems, alternates_ok=stage == STAGE_VERIFIER)
+        if stage == STAGE_CLASSIFIER and isinstance(item, dict):
             status = item.get("verification")
             if "verification" not in item:
                 problems.append(f"{where}: missing 'verification' (what the verifier made of it: {', '.join(STANDING_STATUSES)})")
@@ -348,11 +349,11 @@ def supplied_reasoning(findings: Sequence[Finding], stage: str) -> ReasoningRevi
         for name in (*finding.reviewers, *(who for alternate in finding.alternates for who in alternate.reviewers)):
             if name not in names:
                 names.append(name)
-    skipped = "reasoning" if stage == "verifier" else "reasoning and verifier"
+    skipped = STAGE_REASONING if stage == STAGE_VERIFIER else f"{STAGE_REASONING} and {STAGE_VERIFIER}"
     return ReasoningReview(
         groups=[FindingGroup(cls=cls, findings=tuple(items)) for cls, items in sorted(by_class.items())],
         reviewers_run=names,
-        warnings=[f"The findings were read from a findings file: the {skipped} stage{'s' if stage != 'verifier' else ''} did not run."],
+        warnings=[f"The findings were read from a findings file: the {skipped} stage{'s' if stage != STAGE_VERIFIER else ''} did not run."],
     )
 
 

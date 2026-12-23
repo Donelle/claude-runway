@@ -934,6 +934,11 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"no active {other} reviewer"):
                     d.reviewers_from_config(path, other)
 
+    def test_an_understand_reviewer_converts_for_its_own_type(self):
+        path = self.write({"reviewers": [{**self.REVIEWER, "name": "u", "type": ["understand"], "tools": ["read_file", "grep"]}, self.REVIEWER]})
+        converted = d.reviewers_from_config(path, "understand")
+        self.assertIn(["understand"], [reviewer["type"] for reviewer in converted["reviewers"]])
+
     def test_every_real_config_converts_for_each_type_it_has_a_reviewer_of(self):
         configs = [c for c in sorted((REPO_ROOT / "harness" / "live-tests" / "configs").glob("*.json")) if ".baselines." not in c.name]
         self.assertTrue(configs)
@@ -945,7 +950,7 @@ class ConfigTests(unittest.TestCase):
                 with self.subTest(config=config.name, role=role):
                     d.reviewers_from_config(config, role)
                     seen.add(role)
-        self.assertEqual(seen, {"understand", "reasoning", "verifier", "classifier"})
+        self.assertLessEqual({"reasoning", "verifier", "classifier"}, seen)
 
     def test_only_a_classifier_session_is_given_the_rubric_and_a_classifier(self):
         # A full pipeline config's rubric holds the change list's claims, so a reasoning or verifier session must not hold it.
@@ -2362,10 +2367,6 @@ class DockerfileTests(unittest.TestCase):
         self.assertNotIn("API_KEY", self.text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ContextAndUnderstandingTests(SessionTests):
     """A session given the change's context file and a saved understanding, and a session of the understand stage itself."""
 
@@ -2434,3 +2435,7 @@ class ContextAndUnderstandingTests(SessionTests):
         expected = d.ExpectedCall("verifier", HEAD, d.C_FINDINGS_FILE, context_file=d.C_CONTEXT_FILE,
                                   understanding_file=d.C_UNDERSTANDING_FILE)
         self.assertEqual(expected.mismatches({"type": "verifier", "params": params}), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

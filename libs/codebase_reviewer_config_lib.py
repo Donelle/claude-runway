@@ -674,7 +674,7 @@ def _check_cross_references(entries: list, rubric: list, problems: list) -> None
     _check_understand(entries, problems)
     if not rubric:
         for reviewer in entries:
-            if reviewer.active and "classifier" in reviewer.roles:
+            if reviewer.active and STAGE_CLASSIFIER in reviewer.roles:
                 problems.append(
                     f"reviewer {reviewer.name!r} is an active classifier but 'rubric' has no entries to classify against"
                 )

@@ -20,8 +20,8 @@
   run       the precheck again, then the test, with a line for each event and a report in the run's folder under
             `logs/`. `--runs` replaces the config's `testing.runs`. `--plan-only` only shows the model load plan: it needs
             LM Studio and nothing else, and creates nothing. `--timeout` is the limit of one session, in seconds. Ctrl+C
-            stops the run. `--no-understand` leaves the understand stage and its model out of a config that has it, and changes
-            nothing else, so the two runs can be compared. HOWEVER IT ENDS, its last line starts `run ended`, which is what a watcher of the output waits for
+            stops the run. `--no-understand` leaves the understand stage and its model out of a config that has it (the verifier
+            then gets no context file either), so the two runs can be compared. HOWEVER IT ENDS, its last line starts `run ended`, which is what a watcher of the output waits for
             (an argument the parser refuses stops it before that).
   stop      asks the active run (or the judge of one) to stop, waits for it, and says what it unloaded and what may be
             left. It asks only the one it finds first, and names any other it then sees. A judge stops between two

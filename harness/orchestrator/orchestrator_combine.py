@@ -202,7 +202,7 @@ def _judge_section(stage: str, reviewer: str, section: dict, given: Optional[Seq
         return failed("its results hold more than one entry for the reviewer")
     if not entries:
         # With nothing grounded the review tool returns before it asks any verifier, so there is no entry to have.
-        if stage == "verifier" and not listed:
+        if stage == STAGE_VERIFIER and not listed:
             return SessionVerdict(reviewer, USABLE, section=section)
         return failed("its results hold no entry for the reviewer, although there was something to check")
     entry = entries[0]

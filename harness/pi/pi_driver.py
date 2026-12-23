@@ -19,7 +19,7 @@ the change, so `score_run.py` can read it against the list without being told.
 
 One session runs one review of one type (`--type`: understand, reasoning, verifier or classifier) in one container. A verifier
 or classifier session starts from a findings file (`--findings-file`). A session can also be given what the change is for
-(`--context-file`) and, for a reasoning or verifier session, a saved understanding (`--understanding-file`). The container gets a
+(`--context-file`) and, for a reasoning, verifier or classifier session, a saved understanding (`--understanding-file`). The container gets a
 checked copy of each. The driver does that one job:
 reading configs for a whole run, choosing reviewers, loading models, combining and scoring belong to whoever calls it. It runs
 from the command line, and `run_session(SessionSpec(...), stop=...)` is the same session as a Python function.
@@ -71,7 +71,7 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "l
 
 import change_set_lib as changesets  # noqa: E402
 from codebase_reviewer_config_lib import ROLES, ConfigError, read_settings, validate_reviewers  # noqa: E402
-from runway_defaults import MCP_SERVERS_KEY  # noqa: E402
+from runway_defaults import MCP_SERVERS_KEY, STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
 
 DEFAULT_IMAGE = "claude-runway-pi:dev"
 # What the container calls the host. Docker Desktop provides the name; on Linux `--add-host ...:host-gateway` does.
@@ -141,9 +141,9 @@ REVIEW_REFUSAL_PREFIX = "Error:"
 READ_ONLY_TOOLS = ("read", "grep", "find", "ls")
 
 # The review types that start from the diff and take no findings file.
-FROM_THE_DIFF = ("understand", "reasoning")
+FROM_THE_DIFF = (STAGE_UNDERSTAND, STAGE_REASONING)
 # The types that take a saved understanding (`understanding_file`); the understand stage is what writes one.
-TAKES_UNDERSTANDING = ("reasoning", "verifier", "classifier")
+TAKES_UNDERSTANDING = (STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER)
 # {repo} is replaced with the repository's path inside the container, {base} and {head} with the two tags it holds, and
 # {findings}, {context} and {understanding} with those files' paths (plain replace, so the JSON braces need no escaping).
 REASONING_PARAMS = '{"repo_path": "{repo}", "base_ref": "{base}", "head_ref": "{head}"}'
@@ -182,10 +182,10 @@ def params_template(review_type: str, *, context: bool = False, understanding: b
 def default_prompt(review_type: str, *, context: bool = False, understanding: bool = False) -> str:
     """What Pi is asked in a session of `review_type`, with the placeholders still in it (see `fill_prompt`)."""
     params = params_template(review_type, context=context, understanding=understanding)
-    if review_type == "understand":
+    if review_type == STAGE_UNDERSTAND:
         return UNDERSTAND_PROMPT.replace("{params}", params)
-    plain = REASONING_PARAMS if review_type == "reasoning" else FINDINGS_PARAMS
-    words = DEFAULT_PROMPT if review_type == "reasoning" else FINDINGS_PROMPT.replace("{type}", review_type)
+    plain = REASONING_PARAMS if review_type == STAGE_REASONING else FINDINGS_PARAMS
+    words = DEFAULT_PROMPT if review_type == STAGE_REASONING else FINDINGS_PROMPT.replace("{type}", review_type)
     return words.replace(plain, params)
 
 
@@ -551,7 +551,7 @@ def reviewers_file(model: str, context_length: int, load_on_demand: bool) -> dic
                 "model": model,
                 "prompt": "You review a Python change for real defects: wrong results, crashes on valid input, injection, resource leaks.",
                 "active": True,
-                "type": ["reasoning"],
+                "type": [STAGE_REASONING],
                 "loadOnDemand": load_on_demand,
                 "contextLength": context_length,
             }
@@ -606,7 +606,7 @@ def has_active(reviewers: dict, review_type: str) -> bool:
     return any(r.get("active", True) and review_type in r["type"] for r in reviewers["reviewers"])
 
 
-def reviewers_from_config(path: Path, review_type: str = "reasoning") -> dict:
+def reviewers_from_config(path: Path, review_type: str = STAGE_REASONING) -> dict:
     """The reviewers file out of a `harness/live-tests/configs/*.json` config, so the models and contexts the harness
     already records are not copied into a second place.
 
@@ -658,9 +658,9 @@ def session_reviewers(reviewers: dict, review_type: str) -> dict:
     known defects, and only a classifier session may hold them. The review tool refuses an active classifier with no rubric, so
     the role is taken out of every reviewer, and a reviewer left with no role is dropped. The orchestrator makes each session's
     file itself; this is for a session started on its own."""
-    if review_type == "classifier":
+    if review_type == STAGE_CLASSIFIER:
         return reviewers
-    entries = [{**entry, "type": [role for role in entry["type"] if role != "classifier"]}
+    entries = [{**entry, "type": [role for role in entry["type"] if role != STAGE_CLASSIFIER]}
                if isinstance(entry, dict) and isinstance(entry.get("type"), list) else entry
                for entry in reviewers["reviewers"]]
     return {**reviewers, "rubric": [],
@@ -1233,7 +1233,7 @@ def copy_understanding_file(source: Path, folder: Path) -> None:
 
 
 def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model: str, reviewers: dict, context_length: int, lmstudio_url: str,
-                    mcp_timeout: Optional[int] = None, lmstudio_timeout: Optional[int] = None, *, review_type: str = "reasoning",
+                    mcp_timeout: Optional[int] = None, lmstudio_timeout: Optional[int] = None, *, review_type: str = STAGE_REASONING,
                     findings_file: Optional[Path] = None, review_id: str = "",
                   caller_temperature: Optional[float] = None, context_file: Optional[Path] = None,
                     understanding_file: Optional[Path] = None) -> Mounts:
@@ -1345,7 +1345,7 @@ class SessionSpec:
     model: str  # Pi's calling model, as LM Studio lists it
     reviewers: dict  # the reviewers file's content (`rubric` and `reviewers`); a promptFile in it is an absolute host path
     lmstudio_url: str  # LM Studio as the CONTAINER sees it (see `container_url`)
-    review_type: str = "reasoning"
+    review_type: str = STAGE_REASONING
     change: str = DEFAULT_CHANGE
     cache: Optional[Path] = None  # the folder of the fetched changes; None is `CHANGE_CACHE`
     findings_file: Optional[Path] = None  # required for a verifier or classifier session, refused for one from the diff
@@ -1495,7 +1495,7 @@ def host_model_check(host_url: str, model: str) -> Optional[str]:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Run Pi in a throwaway container against the codebase-reviewer, with caps.")
     p.add_argument("--model", required=True, help="the model Pi calls the reviewer with, as LM Studio lists it (`lms ls`)")
-    p.add_argument("--type", choices=ROLES, default="reasoning", help="the review the session runs (default reasoning). Every type "
+    p.add_argument("--type", choices=ROLES, default=STAGE_REASONING, help="the review the session runs (default reasoning). Every type "
                    "but reasoning needs a --config with an active reviewer of the type; verifier and classifier also need "
                    "--findings-file")
     p.add_argument("--findings-file", type=Path, metavar="PATH", help="the findings file a verifier or classifier session starts "
@@ -1503,7 +1503,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--context-file", type=Path, metavar="PATH", help="a file saying what the change is for "
                    "(libs/reviewer_context_lib.py has the format); the container gets a read-only copy")
     p.add_argument("--understanding-file", type=Path, metavar="PATH", help="a saved understanding (the `understanding` section of a "
-                   "results file) for a reasoning or verifier session; the container gets a read-only copy")
+                   "results file) for a reasoning, verifier or classifier session; the container gets a read-only copy")
     p.add_argument("--review-id", default="", help="an ID stored in the run's record, to group the sessions of one review")
     p.add_argument("--config", type=Path, help="a harness/live-tests/configs/*.json file: its reviewers (and rubric) become the reviewer's "
                    "REVIEWERS_FILE, so models and contexts are read from where the harness records them. Instead of --reviewer-model")
@@ -1570,7 +1570,7 @@ def main(argv: Optional[list] = None) -> int:
         print(f"error: --type {args.type} needs --findings-file (the findings it works on) and --config (its reviewer; the one "
               "built from the arguments is a reasoning reviewer)", file=sys.stderr)
         return 2
-    if args.type == "understand" and not args.config:
+    if args.type == STAGE_UNDERSTAND and not args.config:
         print("error: --type understand needs --config (its reviewer; the one built from the arguments is a reasoning reviewer)",
               file=sys.stderr)
         return 2

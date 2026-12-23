@@ -55,7 +55,7 @@ import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMiss
 from orchestrator_config import BASELINES_SUFFIX, LiveTest  # noqa: E402
 from reviewer_files_lib import finding_to_dict, reasoning_findings  # noqa: E402
 from verifier_reviewer_lib import REJECTED, flatten  # noqa: E402
-from runway_defaults import STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
+from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
 
 REPORT_JSON = "report.json"
 REPORT_MD = "report.md"
@@ -132,7 +132,7 @@ def score_review(review, change: changesets.Change, reasoning_reviewers: Sequenc
     """`{"before": score, "after": score or None, "reviewers": {name: score}}` of one `ReviewResult`. `after` is None
     when the run has no verifier stage: findings that were only grounded for a classifier are not "after verification".
     `before` is None when the run has no reasoning stage: nothing was raised, so there is nothing to score there."""
-    reasoning = review.stage("reasoning")
+    reasoning = review.stage(STAGE_REASONING)
     verdicts = {verdict.reviewer: verdict for verdict in (reasoning.reviewers if reasoning else ())}
     per_reviewer = {name: _reviewer_score(verdicts.get(name), change) for name in reasoning_reviewers}
     if reasoning is None:  # a stage of the run that did not run still has a result, so this one was never selected
@@ -351,11 +351,11 @@ def _repeat_check(test: LiveTest, listed: Sequence[dict]) -> dict:
 def code_checks(test: LiveTest, status: str, listed: Sequence[dict]) -> list:
     """The checks of a run with no reasoning stage, as `{"check", "passed", "detail"}`; none for any other run.
     `passed` is None when it was not checked. `listed` is the report's reviews."""
-    if "reasoning" in test.stages:
+    if STAGE_REASONING in test.stages:
         return []
     names = [NO_STAGE_ERRORS]
-    names += [QUOTES] if test.stages[0] == "verifier" else []
-    names += [ANSWERS, REPEATS] if "classifier" in test.stages else []
+    names += [QUOTES] if test.stages[0] == STAGE_VERIFIER else []
+    names += [ANSWERS, REPEATS] if STAGE_CLASSIFIER in test.stages else []
     never_ran = {control.STOPPED: "the run was stopped", control.COULD_NOT_START: "the run could not start"}
     if status in never_ran:
         return [_not_checked(name, never_ran[status]) for name in names]
@@ -433,7 +433,7 @@ def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> 
     for stage in demand.stages:
         for name, model in stage.reviewers:
             # The understand stage's section holds no request counts, and 0 would read as "it asked nothing".
-            counted = None if stage.role == "understand" else 0
+            counted = None if stage.role == STAGE_UNDERSTAND else 0
             rows[(stage.role, name)] = {"stage": stage.role, "reviewer": name, "model": model, "sessions": 0,
                                         "usable": 0, "failed": 0, "stopped": 0, "unsaved": 0, "requests": counted,
                                         "replies": counted, "readable": counted, "seconds": 0.0}
@@ -757,7 +757,7 @@ def render(report: dict) -> str:
     wrong =[report["error"], *report["check_failures"], *report["reasons"], *report["report_problems"]]
     if any(wrong):
         lines += ["", "## What went wrong", *(f"- {one_line(item, 600)}" for item in wrong if item)]
-    fixed = "reasoning" not in run["stages"]
+    fixed = STAGE_REASONING not in run["stages"]
     if report["checks"]:
         lines += ["", "## Checks", *(f"- {check_text(check)}" for check in report["checks"])]
     lines += ["", "## Findings raised", *_totals_lines("Before verification", found["before"]),

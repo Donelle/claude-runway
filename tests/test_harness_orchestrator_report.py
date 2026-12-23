@@ -604,10 +604,6 @@ class SessionFileTests(unittest.TestCase):
         self.assertIn("denied.json", problems[0])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class UnderstandingTextTests(unittest.TestCase):
     ANSWER = {"answer": "it prints y\nnow", "status": "STATED", "checked": False}
 
@@ -626,3 +622,7 @@ class UnderstandingTextTests(unittest.TestCase):
         saved = {"review": "change-01/run-1", "stage": "understand", "reviewer": "u", "status": "usable", "seconds": 2.0}
         (row,) = reports.reviewer_table(demand, [saved], None)
         self.assertEqual((row["sessions"], row["requests"], row["seconds"]), (1, None, 2.0))
+
+
+if __name__ == "__main__":
+    unittest.main()

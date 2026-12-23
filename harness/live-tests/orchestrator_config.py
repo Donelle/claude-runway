@@ -63,8 +63,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Union
 
-from runway_defaults import STAGE_REASONING, STAGE_VERIFIER
-
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
 CONFIGS = HERE / "configs"
@@ -73,6 +71,7 @@ for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi",
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
+from runway_defaults import STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
 import change_set_lib as changesets  # noqa: E402
 import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[reportMissingImports]
 # The three below are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
@@ -92,8 +91,7 @@ REVIEWER_KEYS = ("reviewers", "rubric")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge")
 CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature")
-JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature",
-              "findings")
+JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature", "findings")
 FINDINGS_ENTRY_KEYS = ("key", "defects")
 # What `testing.judge.findings` says for every change and every known defect.
 ALL = "all"
@@ -512,7 +510,7 @@ def _must_drop(folder: Path, supplied: Mapping, problems: list) -> dict:
     change's findings do not hold is a problem: the check on it could never pass."""
     path = folder / EXPECTED_FILE
     try:
-        listed = json.loads(path.read_text(encoding="utf-8"))["verifier"]
+        listed = json.loads(path.read_text(encoding="utf-8"))[STAGE_VERIFIER]
         if not isinstance(listed, dict) or not all(
                 isinstance(claims, list) and all(isinstance(claim, str) for claim in claims) for claims in listed.values()):
             raise ValueError("'verifier' must map each change to a list of claims")

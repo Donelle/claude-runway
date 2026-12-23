@@ -86,6 +86,7 @@ from reviewer_understand_lib import (
     understand_only_text,
     understand_step,
 )
+from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER
 from verifier_reviewer_lib import (
     UNCHECKED,
     VerificationReview,
@@ -226,7 +227,7 @@ def reason(state: RunState, action: Action) -> None:
     state.reasoning = run_reasoning_review(
         state.config, state.loader, state.client, state.diff, state.repo_root, state.max_reviewers,
         chunk_chars=state.chunk_chars, lessons=state.lessons, complete=state.complete, recorder=state.recorder,
-        executor=_executor(state, "reasoning"), context=_with_understanding(state.context, state.understanding),
+        executor=_executor(state, STAGE_REASONING), context=_with_understanding(state.context, state.understanding),
     )
     state.findings = [finding for group in state.reasoning.groups for finding in group.findings]
 
@@ -248,7 +249,7 @@ def verify(state: RunState, action: Action) -> None:
     # What the change replaced or removed where a finding points, from the diff the run already has: shown to the verifiers as the
     # old version of the cited lines.
     index = old_code_index(state.diff)
-    executor = _executor(state, "verifier")
+    executor = _executor(state, STAGE_VERIFIER)
     understanding, sources = state.understanding, source_texts(state.context)
     # Only what the understand stage cited for the finding's file, read again from the repository: never its answers or its statuses.
     evidence: Optional[Callable[[Finding], str]] = None
@@ -356,10 +357,10 @@ _STEP_FUNCTIONS: dict = {UNDERSTAND: understand, REASON: reason, GROUND: ground,
 # The order each review type has always run in, and the roles whose resident models are checked up front (in this order:
 # the classifier's check came before the verifier's, which came before the reasoning stage's own).
 _RULES: dict = {
-    "understand": ((UNDERSTAND,), ()),
-    "reasoning": ((UNDERSTAND, REASON), ()),
-    "verifier": ((UNDERSTAND, REASON, GROUND, VERIFY), ("verifier",)),
-    "classifier": ((UNDERSTAND, REASON, GROUND, VERIFY, CLASSIFY), ("classifier", "verifier")),
+    STAGE_UNDERSTAND: ((UNDERSTAND,), ()),
+    STAGE_REASONING: ((UNDERSTAND, REASON), ()),
+    STAGE_VERIFIER: ((UNDERSTAND, REASON, GROUND, VERIFY), (STAGE_VERIFIER,)),
+    STAGE_CLASSIFIER: ((UNDERSTAND, REASON, GROUND, VERIFY, CLASSIFY), (STAGE_CLASSIFIER, STAGE_VERIFIER)),
 }
 
 
@@ -448,7 +449,7 @@ def refusal(state: RunState, action: object) -> Optional[str]:
 
 
 # The steps that send tools, and the reviewer role each is run by. GROUND and CLASSIFY send none.
-_TOOL_STEP_ROLES = {UNDERSTAND: UNDERSTAND_ROLE, REASON: "reasoning", VERIFY: "verifier"}
+_TOOL_STEP_ROLES = {UNDERSTAND: UNDERSTAND_ROLE, REASON: STAGE_REASONING, VERIFY: STAGE_VERIFIER}
 
 
 def _check_tool_support(state: RunState, policy: Optional[Policy] = None) -> None:
@@ -489,7 +490,7 @@ def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
     if understand_runs:
         # The understand stage runs before `reason`, so the reasoning stage's own check (in `run_stages`) would come only after up to
         # 1 + 4 x 8 conversations: its resident models are checked here too, last, as that check always came after the others.
-        roles += ("reasoning",)
+        roles += (STAGE_REASONING,)
     for role in roles:
         preflight_models(state.config, state.loader, (role,))
     steps = 0
@@ -540,7 +541,7 @@ def run_orchestrated(state: RunState, policy: Policy, *, max_steps: int = MAX_ST
 # the stage the type is named after (the verifier's own grounding is part of that stage: it needs the repository, not a model).
 # The understand stage is not among them, but it does not run either: a run that has no `reason` has nothing to give its answers to
 # (`RulesPolicy` skips it, `refusal` refuses it). An understanding file (`supply_understanding`) can still give the verifiers its evidence.
-_SUPPLIED_BY_FINDINGS = {"verifier": (REASON,), "classifier": (REASON, GROUND, VERIFY)}
+_SUPPLIED_BY_FINDINGS = {STAGE_VERIFIER: (REASON,), STAGE_CLASSIFIER: (REASON, GROUND, VERIFY)}
 
 
 def supply_findings(state: RunState, supplied: FindingsInput, review_type: str) -> None:
@@ -558,7 +559,7 @@ def supply_findings(state: RunState, supplied: FindingsInput, review_type: str) 
     state.supplied = _SUPPLIED_BY_FINDINGS[review_type]
     state.findings = findings
     state.reasoning = supplied_reasoning(findings, review_type)
-    if review_type == "classifier":
+    if review_type == STAGE_CLASSIFIER:
         state.verification = VerificationReview(
             verified=[Verified(finding, status) for finding, status in zip(findings, supplied.statuses, strict=True)], supplied=True
         )
@@ -585,11 +586,11 @@ def results_of(state: RunState, *, review_type: str, run_id: str, review_id: str
     if UNDERSTAND in state.done and state.understanding is not None:
         results["understanding"] = understanding_section(state.understanding)
     if REASON in state.done and state.reasoning is not None:
-        results["reasoning"] = reasoning_section(state.reasoning)
+        results[STAGE_REASONING] = reasoning_section(state.reasoning)
     if (GROUND in state.done or VERIFY in state.done) and state.verification is not None:
-        results["verifier"] = verifier_section(state.verification)
+        results[STAGE_VERIFIER] = verifier_section(state.verification)
     if CLASSIFY in state.done and state.classification is not None:
-        results["classifier"] = classifier_section(state.classification)
+        results[STAGE_CLASSIFIER] = classifier_section(state.classification)
     return results
 
 

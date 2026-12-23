@@ -1344,10 +1344,6 @@ class WhatAContainerCanSeeTests(Base):
         self.assertEqual(sorted(p.name for p in self.database.parent.glob("report*")), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class UnderstandStageCommandTests(Base):
     """The understand stage at the command line: `--no-understand` and the files each session is given."""
 
@@ -1379,3 +1375,7 @@ class UnderstandStageCommandTests(Base):
         self.assertIn("context_file", specs[0].prompt)
         self.assertIn("understanding_file", specs[1].prompt)
         self.assertNotIn("context_file", specs[2].prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()
