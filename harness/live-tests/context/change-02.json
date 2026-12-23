@@ -1,0 +1,9 @@
+{
+  "description": "only verify private cert when verity is true",
+  "changes": [
+    {
+      "file": "requests/models.py",
+      "language": "Python"
+    }
+  ]
+}

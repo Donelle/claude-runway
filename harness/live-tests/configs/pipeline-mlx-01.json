@@ -1,5 +1,6 @@
 {
   "stages": [
+    "understand",
     "reasoning",
     "verifier",
     "classifier"
@@ -19,6 +20,23 @@
     }
   ],
   "reviewers": [
+    {
+      "name": "understand",
+      "model": "openai/gpt-oss-20b",
+      "promptFile": "../prompts/understand-gpt-oss.md",
+      "active": true,
+      "type": [
+        "understand"
+      ],
+      "tools": [
+        "read_file",
+        "grep"
+      ],
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 32768,
+      "temperature": 0.2
+    },
     {
       "name": "reviewer-general",
       "model": "meta-llama-3.1-8b-instruct",

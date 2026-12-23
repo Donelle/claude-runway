@@ -44,3 +44,9 @@ UTC_TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 LOCAL_COMPRESS_SERVER = "local-compress"
 CODEBASE_INDEXER_SERVER = "codebase-indexer"
 CODEBASE_REVIEWER_SERVER = "codebase-reviewer"
+
+# The names of the stages used in the testing pipeline. These correspond to the keys in the config and the stages each server recognizes.
+STAGE_REASONING = "reasoning"
+STAGE_UNDERSTAND = "understand"
+STAGE_VERIFIER = "verifier"
+STAGE_CLASSIFIER = "classifier"

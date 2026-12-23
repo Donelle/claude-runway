@@ -1,0 +1,13 @@
+{
+  "description": "fix: tidyup and ignore non style csi sequences",
+  "changes": [
+    {
+      "file": "ansi.go",
+      "language": "Go"
+    },
+    {
+      "file": "main.go",
+      "language": "Go"
+    }
+  ]
+}

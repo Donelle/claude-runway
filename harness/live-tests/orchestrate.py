@@ -4,7 +4,7 @@
     .venv/bin/python harness/live-tests/orchestrate.py list
     .venv/bin/python harness/live-tests/orchestrate.py precheck
     .venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N]
-                                                       [--timeout S]
+                                                       [--timeout S] [--no-understand]
     .venv/bin/python harness/live-tests/orchestrate.py stop                  # from another terminal
     .venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M]
                                                        [--allow-same-model] [--timeout S]
@@ -20,7 +20,8 @@
   run       the precheck again, then the test, with a line for each event and a report in the run's folder under
             `logs/`. `--runs` replaces the config's `testing.runs`. `--plan-only` only shows the model load plan: it needs
             LM Studio and nothing else, and creates nothing. `--timeout` is the limit of one session, in seconds. Ctrl+C
-            stops the run. HOWEVER IT ENDS, its last line starts `run ended`, which is what a watcher of the output waits for
+            stops the run. `--no-understand` leaves the understand stage and its model out of a config that has it, and changes
+            nothing else, so the two runs can be compared. HOWEVER IT ENDS, its last line starts `run ended`, which is what a watcher of the output waits for
             (an argument the parser refuses stops it before that).
   stop      asks the active run (or the judge of one) to stop, waits for it, and says what it unloaded and what may be
             left. It asks only the one it finds first, and names any other it then sees. A judge stops between two
@@ -78,6 +79,7 @@ from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
 from reasoning_reviewer_lib import output_limit_for, split_diff  # noqa: E402
 from runway_defaults import LMSTUDIO_URL  # noqa: E402
 from verifier_reviewer_lib import git_file_reader  # noqa: E402
+from runway_defaults import STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
 
 EXIT_OK, EXIT_NOT_CLEAN, EXIT_CANNOT_RUN, EXIT_STOPPED = 0, 1, 2, 3
 RUN_ENDED = "run ended"  # how the last line of every `run` starts
@@ -332,10 +334,10 @@ def command_precheck(setup: Setup, memory_gb: Optional[float]) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _load_test(setup: Setup, wanted: str, runs: Optional[int] = None) -> configs.LiveTest:
+def _load_test(setup: Setup, wanted: str, runs: Optional[int] = None, understand: bool = True) -> configs.LiveTest:
     try:
         return configs.load(configs.find(wanted, setup.configs_dir), change_list=setup.change_list,
-                            findings_dir=setup.findings_dir, runs=runs)
+                            findings_dir=setup.findings_dir, runs=runs, understand=understand)
     except configs.NotRunnable as exc:
         raise CannotRun(f"{wanted} cannot be run:", *(f"  - {line}" for line in exc.problems)) from exc
 
@@ -362,12 +364,23 @@ def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, 
     url = pi_driver.container_url(setup.lmstudio_url)
 
     def run_session(request, stop: threading.Event) -> object:
+        change = request.review.key.split("/")[0]
+        # What the change is for. A verifier is shown none of it, except a sentence an understanding quoted, so it is given the
+        # file only with an understanding. A classifier only checks a finding against the rubric.
+        told = request.stage in pi_driver.FROM_THE_DIFF or (
+            request.stage == STAGE_VERIFIER and request.understanding_file is not None)
+        context = test.contexts.get(change) if told else None
+        prompt = None
+        if test.caller_prompt:
+            prompt = pi_driver.caller_prompt(test.caller_prompt, request.stage, context=context is not None,
+                                             understanding=request.understanding_file is not None)
         spec = pi_driver.SessionSpec(
             model=test.caller, reviewers=request.reviewers, lmstudio_url=url, review_type=request.stage,
-            change=request.review.key.split("/")[0], cache=setup.cache, findings_file=request.findings_file,
+            change=change, cache=setup.cache, findings_file=request.findings_file, context_file=context,
+            understanding_file=request.understanding_file,
             review_id=request.review.review_id, context_length=demand.needs[test.caller].context, timeout=timeout,
             image=setup.image, docker=setup.docker, keep_events=True, caller_temperature=test.caller_temperature,
-            prompt=pi_driver.caller_prompt(test.caller_prompt, request.stage) if test.caller_prompt else None)
+            prompt=prompt)
         # Isolated: a Ctrl+C here must reach only this process, or the `docker` client ends before the stop is seen.
         return setup.session(spec, stop=stop, spawn=pi_driver.spawn_isolated)
 
@@ -378,7 +391,7 @@ def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
     """The pipeline's `reader_for`, needed only with reasoning and classifier stages and no verifier stage: a changed
     file's text as that review sees it, read as the review tool reads it. Every change's file list is read now, so that a
     git that fails stops the run before it starts."""
-    if "reasoning" not in test.stages or "classifier" not in test.stages or "verifier" in test.stages:
+    if STAGE_REASONING not in test.stages or STAGE_CLASSIFIER not in test.stages or STAGE_VERIFIER in test.stages:
         return None
     made = {}
     by_id = {change.change_id: change for change in changesets.load_change_set(setup.change_list)}
@@ -401,7 +414,7 @@ def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
 
 def supplier(test: configs.LiveTest) -> Optional[Callable]:
     """The pipeline's `supplied`, for a run with no reasoning stage: the fixed findings of the change a review is of."""
-    if "reasoning" in test.stages:
+    if STAGE_REASONING in test.stages:
         return None
     return lambda review: test.supplied[review.key.split("/")[0]]
 
@@ -456,8 +469,8 @@ def _report(setup: Setup, test: configs.LiveTest, result, folder: Path, **about)
 
 
 def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Optional[float], timeout: int,
-                runs: Optional[int] = None) -> int:
-    test = _load_test(setup, wanted, runs)
+                runs: Optional[int] = None, understand: bool = True) -> int:
+    test = _load_test(setup, wanted, runs, understand)
     if only_plan:
         return plan_only(setup, test, memory_gb)
     with control.MachineLock(setup.lock_path) as lock:
@@ -650,6 +663,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--runs", type=_from_one,
                      help="how many times to review each change (default: the config's testing.runs)")
     run.add_argument("--plan-only", action="store_true", help="only show the model load plan; load and create nothing")
+    run.add_argument("--no-understand", action="store_true",
+                     help="leave the understand stage and its model out, to compare a run with and without it")
     run.add_argument("--memory-gb", type=float, help=budget_help)
     run.add_argument("--timeout", type=_from_one, default=pi_driver.DEFAULT_TIMEOUT_SECONDS,
                      help=f"seconds one session may take (default {pi_driver.DEFAULT_TIMEOUT_SECONDS})")
@@ -691,7 +706,7 @@ def _command(args: argparse.Namespace, setup: Setup) -> int:
             return command_judge(setup, args.run, judge_model=args.judge_model, allow_same=args.allow_same_model,
                                  timeout=args.timeout)
         return command_run(setup, args.config, only_plan=args.plan_only, memory_gb=args.memory_gb, timeout=args.timeout,
-                           runs=args.runs)
+                           runs=args.runs, understand=not args.no_understand)
     except CannotRun as exc:
         for line in exc.lines:
             setup.out(line)

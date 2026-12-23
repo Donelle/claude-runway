@@ -1,0 +1,17 @@
+{
+  "description": "Add DEFAULT_MAX_BULK to regulate the maximum number of documents that may be sent at a time\nin bulk through a DocManager. pysolr does not break large numbers of documents into separate\nadd requests, and pushing many documents through it at once may result in MemoryError.",
+  "changes": [
+    {
+      "file": "mongo_connector/constants.py",
+      "language": "Python"
+    },
+    {
+      "file": "mongo_connector/doc_managers/elastic_doc_manager.py",
+      "language": "Python"
+    },
+    {
+      "file": "mongo_connector/doc_managers/solr_doc_manager.py",
+      "language": "Python"
+    }
+  ]
+}

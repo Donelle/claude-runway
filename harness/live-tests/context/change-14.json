@@ -1,0 +1,17 @@
+{
+  "description": "- fixed func call syntax on lower to lower()\n- added test cases for trying to test GETS on mixed-case schemas",
+  "changes": [
+    {
+      "file": "requests/adapters.py",
+      "language": "Python"
+    },
+    {
+      "file": "requests/sessions.py",
+      "language": "Python"
+    },
+    {
+      "file": "test_requests.py",
+      "language": "Python"
+    }
+  ]
+}

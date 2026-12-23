@@ -1,0 +1,21 @@
+{
+  "description": "On update, create new list buckets if necessary.",
+  "changes": [
+    {
+      "file": "mongo_connector/doc_managers/doc_manager_base.py",
+      "language": "Python"
+    },
+    {
+      "file": "tests/test_elastic.py",
+      "language": "Python"
+    },
+    {
+      "file": "tests/test_mongo.py",
+      "language": "Python"
+    },
+    {
+      "file": "tests/test_solr.py",
+      "language": "Python"
+    }
+  ]
+}

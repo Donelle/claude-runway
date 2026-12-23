@@ -144,6 +144,65 @@ class LoadTests(Base):
         self.assertEqual(len(test.demand().stages), 3)
 
 
+class UnderstandStageTests(Base):
+    """The understand stage's place in a run, its context files and the leak check, with a change list of the test's own."""
+
+    CLAIM = "The total is printed before the last row is added to it."
+
+    def setUp(self):
+        super().setUp()
+        defect = {"id": "F1", "claim": self.CLAIM, "fix": "b" * 40, "message": "add the last row first",
+                  "lines": {"a.py": ["1"]}}
+        change = {"id": "change-01", "repository": "https://example.invalid/r", "licence": "MIT", "commit": "a" * 40,
+                  "defects": [defect]}
+        self.change_list = self.write({"changes": [change]}, "change_set.json")
+
+    def a_config(self, **over):
+        data = a_config(**over)
+        data["reviewers"].append({"name": "reads-first", "model": "gpt", "prompt": "p", "active": True,
+                                  "type": ["understand"], "tools": ["read_file", "grep"], "loadOnDemand": True,
+                                  "contextLength": 32768, "contextShare": 0.6})
+        data["stages"] = over.get("stages", ["understand", *STAGES])
+        return data
+
+    def loaded(self, data, **options):
+        return configs.load(self.write(data), change_list=self.change_list, **options)
+
+    def refused(self, data):
+        with self.assertRaises(configs.NotRunnable) as caught:
+            self.loaded(data)
+        return "\n".join(caught.exception.problems)
+
+    def test_it_runs_first_and_can_be_left_out_with_its_model(self):
+        test = self.loaded(self.a_config())
+        self.assertEqual(test.stages, ("understand", *STAGES))
+        self.assertIn("gpt", test.demand().needs)
+        without = self.loaded(self.a_config(), understand=False)
+        self.assertEqual(without.stages, STAGES)
+        self.assertNotIn("gpt", without.demand().needs)
+        self.assertEqual(without.reviewers_doc, test.reviewers_doc)
+
+    def test_it_needs_the_reasoning_stage(self):
+        self.assertIn("needs the 'reasoning' stage", self.refused(self.a_config(stages=["understand", "verifier"])))
+
+    def test_a_change_with_a_context_file_is_given_it_with_and_without_the_stage(self):
+        self.assertEqual(self.loaded(self.a_config()).contexts, {})
+        path = self.write({"description": "print a total"}, "context/change-01.json")
+        for understand in (True, False):
+            with self.subTest(understand=understand):
+                self.assertEqual(self.loaded(self.a_config(), understand=understand).contexts, {"change-01": path})
+
+    def test_a_context_file_that_gives_the_defect_away_is_refused(self):
+        for said in (self.CLAIM, "b" * 7, "Add the last row first"):
+            with self.subTest(said=said):
+                self.write({"description": said}, "context/change-01.json")
+                self.assertIn("context file of change-01", self.refused(self.a_config()))
+
+    def test_a_prompt_that_gives_a_defect_away_is_refused(self):
+        data = self.a_config()
+        data["reviewers"][-1]["prompt"] = f"Remember: {self.CLAIM}"
+        self.assertIn("reviewer 'reads-first': prompt holds the claim", self.refused(data))
+
 class CallerContextTests(Base):
     def test_without_one_the_calling_model_gets_the_default(self):
         test = self.load(a_config())

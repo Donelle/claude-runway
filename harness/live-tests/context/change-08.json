@@ -1,0 +1,9 @@
+{
+  "description": "Fix hangs on streaming uploads with HTTPDigestAuth\n\nWhen using Digest Authentication, the client resends the same request\nafter the server responds with the 401 \"Unauthorized\". However, when\ndoing streaming uploads, it gets stuck because the body data (a\nfile-like object) is already consumed at the initial request.\n\nThe patch fixes this by rewinding the file-like object before\nresending the request.",
+  "changes": [
+    {
+      "file": "requests/auth.py",
+      "language": "Python"
+    }
+  ]
+}

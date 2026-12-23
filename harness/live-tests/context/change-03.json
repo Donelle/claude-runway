@@ -1,0 +1,9 @@
+{
+  "description": "Change if to ternary operator in IF_LOG_ and LOG_IF_ macro to not interfere with if/else branches (fix #27).",
+  "changes": [
+    {
+      "file": "include/plog/Log.h",
+      "language": "C++"
+    }
+  ]
+}

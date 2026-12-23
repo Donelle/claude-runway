@@ -1,0 +1,9 @@
+{
+  "description": "Added csv multiline support.",
+  "changes": [
+    {
+      "file": "include/plog/CsvFormatter.h",
+      "language": "C++"
+    }
+  ]
+}

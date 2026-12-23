@@ -46,6 +46,8 @@ from verifier_reviewer_lib import (  # noqa: E402
     ground_step,
 )
 
+from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
+
 # What became of one session.
 USABLE = "usable"
 FAILED = "failed"
@@ -58,6 +60,9 @@ NO_USABLE_REVIEWER = "no usable reviewer"
 MISMATCH = "verifiers disagree on the findings"  # their grounded lists differ, so nothing was combined
 DEPENDENCY_FAILED = "skipped: an earlier stage has no result"
 NOT_RUN = "not run"  # the run was stopped, or ended early, before this stage could be combined
+
+# A stage's section of the results file is named after its type, except this one.
+_SECTIONS = {STAGE_UNDERSTAND: "understanding"}
 
 # A stage with one of these leaves the review without a result it was asked for.
 INCOMPLETE_OUTCOMES = frozenset({NO_USABLE_REVIEWER, MISMATCH, DEPENDENCY_FAILED, NOT_RUN})
@@ -135,9 +140,12 @@ def judge_session(stage: str, reviewer: str, review_id: str, result: Any, *, err
                           "one is the review")
         if review_id and files[0].get("review_id") != review_id:
             return failed("its results file is not of this review (the review ID differs)")
-        section = files[0].get(stage)
+        name = _SECTIONS.get(stage, stage)
+        section = files[0].get(name)
         if not isinstance(section, dict):
-            return failed(f"its results file has no {stage} section")
+            return failed(f"its results file has no {name} section")
+        if stage == STAGE_UNDERSTAND:
+            return _judge_understanding(reviewer, section)
         return _judge_section(stage, reviewer, _capped_section(section), given, rubric)
     except Exception as exc:  # the data comes out of a container: whatever shape it has, this reviewer alone fails
         return failed(f"its results do not have the expected shape ({type(exc).__name__}: {exc})")
@@ -155,6 +163,20 @@ def _why_not_passed(result: Any, status: int) -> str:
     return "; ".join(parts)
 
 
+def _judge_understanding(reviewer: str, section: dict) -> SessionVerdict:
+    """The understand stage's rules. It failed when it understood nothing: no group, or every group failed, which is the
+    review tool's own rule. A missing or unchecked answer is a result, not a failure."""
+    if not all(isinstance(line, str) for key in ("problems", "warnings") for line in section[key]):
+        raise TypeError("problems or warnings hold something other than text")
+    groups = section["groups"]
+    if not all(isinstance(group, dict) and isinstance(group["differences"], list) for group in groups):
+        raise TypeError("a group is not as the review tool saves it")
+    if not any(group["failed"] is not True for group in groups):
+        said = [*section["problems"], *(line for group in groups for line in group["problems"])]
+        return SessionVerdict(reviewer, FAILED, "it understood nothing" + (f": {str(said[0])[:300]}" if said else ""))
+    return SessionVerdict(reviewer, USABLE, section=section)
+
+
 def _judge_section(stage: str, reviewer: str, section: dict, given: Optional[Sequence],
                    rubric: Optional[Sequence[str]]) -> SessionVerdict:
     """The rules that look inside the results: a session can pass while its reviewer failed."""
@@ -164,7 +186,7 @@ def _judge_section(stage: str, reviewer: str, section: dict, given: Optional[Seq
 
     # Read everything combining will read, here, so bad data fails this reviewer and not the whole stage later.
     listed: list = []
-    if stage != "reasoning":
+    if stage != STAGE_REASONING:
         listed = [finding_from_dict(item) for item in section["findings"]]
     for item in section.get("ungrounded", []):
         finding_from_dict(item["finding"])
@@ -189,9 +211,9 @@ def _judge_section(stage: str, reviewer: str, section: dict, given: Optional[Seq
     if entry["requests"] > 0 and entry["readable"] <= 0:
         return failed(f"it sent {entry['requests']} request(s) and got no readable reply")
 
-    if stage == "reasoning":
+    if stage == STAGE_REASONING:
         reasoning_findings(entry)
-    elif stage == "verifier":
+    elif stage == STAGE_VERIFIER:
         decisions = verifier_decisions(entry)
         _check_positions(decisions, len(listed))
         _check_positions(entry["gave_up"], len(listed))
@@ -272,8 +294,15 @@ def stage_notes(verdicts: Sequence[SessionVerdict]) -> tuple:
         if verdict.status == FAILED:
             problems.append(f"reviewer {verdict.reviewer!r}: {verdict.reason}")
         elif verdict.status == USABLE and verdict.section is not None:
-            problems.extend(verdict.section["errors"])
-            warnings.extend(line for line in verdict.section["warnings"] if line not in warnings)
+            section = verdict.section
+            if "groups" in section:
+                # The understand stage's problems are what it could not answer: said, and no reason to call the review incomplete.
+                found = [*section["warnings"], *section["problems"],
+                         *(str(line) for group in section["groups"] for line in group.get("problems", ()))]
+            else:
+                problems.extend(section["errors"])
+                found = section["warnings"]
+            warnings.extend(line for line in found if line not in warnings)
     return tuple(problems), tuple(warnings)
 
 

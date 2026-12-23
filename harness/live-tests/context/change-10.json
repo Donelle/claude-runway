@@ -1,0 +1,13 @@
+{
+  "description": "Fixed support for sharding, and authenticate main connection in mongo_connector.py",
+  "changes": [
+    {
+      "file": "mongo-connector/mongo_connector.py",
+      "language": "Python"
+    },
+    {
+      "file": "mongo-connector/oplog_manager.py",
+      "language": "Python"
+    }
+  ]
+}

@@ -17,12 +17,14 @@ in neither. This checkout is not mounted (only the reviewer's own `libs/` and `m
 database folder, writable), so neither is the change list, which sits in it under `harness/live-tests/`. The JSON summary names
 the change, so `score_run.py` can read it against the list without being told.
 
-One session runs one review of one type (`--type`: reasoning, verifier or classifier) in one container. A verifier or classifier
-session starts from a findings file (`--findings-file`), of which the container gets a checked copy. The driver does that one job:
+One session runs one review of one type (`--type`: understand, reasoning, verifier or classifier) in one container. A verifier
+or classifier session starts from a findings file (`--findings-file`). A session can also be given what the change is for
+(`--context-file`) and, for a reasoning or verifier session, a saved understanding (`--understanding-file`). The container gets a
+checked copy of each. The driver does that one job:
 reading configs for a whole run, choosing reviewers, loading models, combining and scoring belong to whoever calls it. It runs
 from the command line, and `run_session(SessionSpec(...), stop=...)` is the same session as a Python function.
 
-A session passes only when Pi's `review` call that RAN was the one the session is for (type, repository, refs and findings file)
+A session passes only when Pi's `review` call that RAN was the one the session is for (type, repository, refs and files)
 and the results file of that review came back.
 
 A development tool, not product code (CI does not lint or type-check `harness/`; the logic here is covered by
@@ -100,8 +102,10 @@ C_CONFIG = "/config"  # the reviewers file, read-only
 C_AGENT = "/agent"  # PI_CODING_AGENT_DIR: Pi's settings, models.json and mcp.json for this run only
 C_RESULTS = "/results"  # where the review tool saves its structured results (REVIEW_OUTPUT_DIR), for this run only
 C_DB = "/db"  # the harness database and the reviewer's text logs, shared by every session and kept between runs
-C_FINDINGS = "/findings"  # a verifier or classifier session only: a copy of its findings file, read-only
+C_FINDINGS = "/findings"  # only when the session has files to start from: a copy of each, read-only
 C_FINDINGS_FILE = f"{C_FINDINGS}/findings.json"
+C_CONTEXT_FILE = f"{C_FINDINGS}/context.json"
+C_UNDERSTANDING_FILE = f"{C_FINDINGS}/understanding.json"
 C_VENV_PYTHON = "/opt/venv/bin/python"
 # The image's own `timeout`: Pi runs under it, so a container cannot outlive its time limit even if this process is killed
 # outright (on Windows a killed process runs no cleanup). It fires BACKSTOP_MARGIN_SECONDS after the session's limit, so the
@@ -136,8 +140,12 @@ REVIEW_REFUSAL_PREFIX = "Error:"
 # Pi's own read-only tools. Never `bash`, `edit` or `write`: the run needs to look, not change.
 READ_ONLY_TOOLS = ("read", "grep", "find", "ls")
 
+# The review types that start from the diff and take no findings file.
+FROM_THE_DIFF = ("understand", "reasoning")
+# The types that take a saved understanding (`understanding_file`); the understand stage is what writes one.
+TAKES_UNDERSTANDING = ("reasoning", "verifier", "classifier")
 # {repo} is replaced with the repository's path inside the container, {base} and {head} with the two tags it holds, and
-# {findings} with the findings file's path (plain replace, so the JSON braces need no escaping).
+# {findings}, {context} and {understanding} with those files' paths (plain replace, so the JSON braces need no escaping).
 REASONING_PARAMS = '{"repo_path": "{repo}", "base_ref": "{base}", "head_ref": "{head}"}'
 # A verifier or classifier session starts from a findings file.
 FINDINGS_PARAMS = '{"repo_path": "{repo}", "base_ref": "{base}", "head_ref": "{head}", "findings_file": "{findings}"}'
@@ -150,25 +158,49 @@ FINDINGS_PROMPT = (
     "An MCP tool named review is available. Call it once with type \"{type}\" and params "
     + FINDINGS_PARAMS + ". Then list the findings it returns, one per line. Do not edit any file."
 )
+# An understand session returns what the change does, not findings.
+UNDERSTAND_PROMPT = (
+    "An MCP tool named review is available. Call it once with type \"understand\" and params {params}. Then list what it "
+    "returns. Do not edit any file."
+)
 # What a caller prompt of one's own must hold, so that one text serves every stage.
 CALLER_PROMPT_PLACEHOLDERS = ("{type}", "{params}")
 
 
-def default_prompt(review_type: str) -> str:
+def params_template(review_type: str, *, context: bool = False, understanding: bool = False) -> str:
+    """The params of a session's `review` call, with the placeholders still in them (see `fill_prompt`). `context` and
+    `understanding` say whether the session is given those files."""
+    params = REASONING_PARAMS if review_type in FROM_THE_DIFF else FINDINGS_PARAMS
+    extra = ""
+    if context:
+        extra += ', "context_file": "{context}"'
+    if understanding:
+        extra += ', "understanding_file": "{understanding}"'
+    return params[:-1] + extra + "}"
+
+
+def default_prompt(review_type: str, *, context: bool = False, understanding: bool = False) -> str:
     """What Pi is asked in a session of `review_type`, with the placeholders still in it (see `fill_prompt`)."""
-    return DEFAULT_PROMPT if review_type == "reasoning" else FINDINGS_PROMPT.replace("{type}", review_type)
+    params = params_template(review_type, context=context, understanding=understanding)
+    if review_type == "understand":
+        return UNDERSTAND_PROMPT.replace("{params}", params)
+    plain = REASONING_PARAMS if review_type == "reasoning" else FINDINGS_PARAMS
+    words = DEFAULT_PROMPT if review_type == "reasoning" else FINDINGS_PROMPT.replace("{type}", review_type)
+    return words.replace(plain, params)
 
 
-def caller_prompt(template: str, review_type: str) -> str:
+def caller_prompt(template: str, review_type: str, *, context: bool = False, understanding: bool = False) -> str:
     """A caller prompt of one's own for a session of `review_type`: `{type}` and `{params}` filled in, the placeholders
     inside the params still in it (see `fill_prompt`). The params are the default prompt's, so only the words differ."""
-    params = REASONING_PARAMS if review_type == "reasoning" else FINDINGS_PARAMS
+    params = params_template(review_type, context=context, understanding=understanding)
     return template.replace("{type}", review_type).replace("{params}", params)
 
 
-def fill_prompt(prompt: str, head_ref: str, findings_file: Optional[str]) -> str:
+def fill_prompt(prompt: str, head_ref: str, findings_file: Optional[str], context_file: Optional[str] = None,
+                understanding_file: Optional[str] = None) -> str:
     return (prompt.replace("{repo}", C_REPO).replace("{base}", changesets.BASE_REF).replace("{head}", head_ref)
-            .replace("{findings}", findings_file or ""))
+            .replace("{findings}", findings_file or "").replace("{context}", context_file or "")
+            .replace("{understanding}", understanding_file or ""))
 
 
 class SessionError(Exception):
@@ -191,11 +223,13 @@ class ExpectedCall:
     findings_file: Optional[str] = None
     repo_path: str = C_REPO
     base_ref: str = changesets.BASE_REF
+    context_file: Optional[str] = None
+    understanding_file: Optional[str] = None
 
     def mismatches(self, args: object) -> list:
         """What is wrong with the arguments of a `review` call; empty when it is this session's call.
 
-        The refs are checked as well as the type and the findings file: swapped refs would review another diff and the run would
+        The refs are checked as well as the type and the files: swapped refs would review another diff and the run would
         still look like a review. `head_ref` left out (or "HEAD") is accepted, because the container's repository has the change
         checked out, so it is the same commit. Other params (`context_lines`, `chunk_chars`, `pr`) are the caller's choice."""
         if not isinstance(args, dict):
@@ -213,9 +247,11 @@ class ExpectedCall:
             problems.append(f"base_ref was {_shown(params.get('base_ref'))}, not {self.base_ref!r}")
         if params.get("head_ref", "HEAD") not in (self.head_ref, "HEAD"):
             problems.append(f"head_ref was {_shown(params.get('head_ref'))}, not {self.head_ref!r}")
-        if params.get("findings_file") != self.findings_file:
-            wanted = "none" if self.findings_file is None else repr(self.findings_file)
-            problems.append(f"findings_file was {_shown(params.get('findings_file'))}, not {wanted}")
+        for name, path in (("findings_file", self.findings_file), ("context_file", self.context_file),
+                           ("understanding_file", self.understanding_file)):
+            if params.get(name) != path:
+                wanted = "none" if path is None else repr(path)
+                problems.append(f"{name} was {_shown(params.get(name))}, not {wanted}")
         return problems
 
 # ---------------------------------------------------------------------------
@@ -481,7 +517,7 @@ class Mounts:
     agent: Path
     results: Path
     db: Path
-    findings: Optional[Path] = None  # only a verifier or classifier session has one
+    findings: Optional[Path] = None  # the files a session starts from; None when it has none
 
     def as_list(self) -> list:
         """(host path, container path, writable) for every mount. This list is ALL the container can see of the host."""
@@ -1153,35 +1189,54 @@ def copy_prompt_files(reviewers: dict, config_dir: Path, checkouts: tuple) -> di
     return copied
 
 
-def copy_findings_file(source: Path, review_type: str, folder: Path) -> None:
-    """Copies the findings file `source` to `folder/findings.json` and checks the COPY, which is what the container is given,
-    with the review tool's own reader. Raises SessionError.
+def _copy_input(source: Path, kind: str, folder: Path, name: str, check: Callable[[str], object]) -> None:
+    """Copies the session's `kind` file `source` to `folder/name` and checks the COPY, which is what the container is
+    given, with the review tool's own reader `check`. Raises SessionError.
 
     A copy, because the source may sit under `harness/live-tests/logs/`, which no mount may reach, and because the container
-    then gets this one file and nothing beside it. The reader refuses any key it does not know, so a file that is not a
-    findings file (the change list, say) never gets in, and it never repeats a value from the file."""
+    then gets this one file and nothing beside it."""
     # libs/ is on sys.path since this module was imported; imported here to keep the driver's own imports light.
     from reasoning_reviewer_lib import ReviewError
-    from reviewer_files_lib import MAX_FINDINGS_FILE_BYTES, read_findings_file
+    from reviewer_files_lib import MAX_FINDINGS_FILE_BYTES
     if not source.is_file():
-        raise SessionError(f"findings file {source} is not a file")
-    folder.mkdir()
-    target = folder / "findings.json"
+        raise SessionError(f"{kind} file {source} is not a file")
+    folder.mkdir(exist_ok=True)
+    target = folder / name
     try:
         with open(source, "rb") as handle:
             target.write_bytes(handle.read(MAX_FINDINGS_FILE_BYTES + 1))  # one byte over: the reader refuses it as too long
-        read_findings_file(str(target), review_type)
+        check(str(target))
     except OSError as exc:
-        raise SessionError(f"cannot read the findings file {source}: {exc}") from exc
+        raise SessionError(f"cannot read the {kind} file {source}: {exc}") from exc
     except ReviewError as exc:
         # The reader names the copy; the user knows the file by its own path.
         raise SessionError(str(exc).replace(repr(str(target)), repr(str(source))).replace(str(target), str(source))) from exc
 
 
+def copy_findings_file(source: Path, review_type: str, folder: Path) -> None:
+    """The findings file, as `folder/findings.json`. The reader refuses any key it does not know, so a file that is not a
+    findings file (the change list, say) never gets in, and it never repeats a value from the file."""
+    from reviewer_files_lib import read_findings_file
+    _copy_input(source, "findings", folder, "findings.json", lambda path: read_findings_file(path, review_type))
+
+
+def copy_context_file(source: Path, folder: Path) -> None:
+    """The context file, as `folder/context.json`. Its content is checked against the change by the review tool."""
+    from reviewer_context_lib import read_context_file
+    _copy_input(source, "context", folder, "context.json", read_context_file)
+
+
+def copy_understanding_file(source: Path, folder: Path) -> None:
+    """The understanding file, as `folder/understanding.json`."""
+    from reviewer_files_lib import read_understanding_file
+    _copy_input(source, "understanding", folder, "understanding.json", read_understanding_file)
+
+
 def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model: str, reviewers: dict, context_length: int, lmstudio_url: str,
                     mcp_timeout: Optional[int] = None, lmstudio_timeout: Optional[int] = None, *, review_type: str = "reasoning",
                     findings_file: Optional[Path] = None, review_id: str = "",
-                  caller_temperature: Optional[float] = None) -> Mounts:
+                  caller_temperature: Optional[float] = None, context_file: Optional[Path] = None,
+                    understanding_file: Optional[Path] = None) -> Mounts:
     """Fills `scratch` with everything the container mounts and returns the Mounts. Raises SessionError (ChangeRepoError for
     the repository). The one mount that is not in `scratch` or this checkout's code is the harness database folder, which is
     only named here: `ensure_harness_db` creates it, just before a container starts."""
@@ -1203,9 +1258,15 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
     (agent / "mcp.json").write_text(
         json.dumps(mcp_file(lmstudio_url, mcp_timeout, lmstudio_timeout, review_id), indent=2), encoding="utf-8")
     findings = None
-    if findings_file is not None:
+    if findings_file is not None or context_file is not None or understanding_file is not None:
         findings = scratch / "findings"
+        findings.mkdir()
+    if findings is not None and findings_file is not None:
         copy_findings_file(Path(findings_file), review_type, findings)
+    if findings is not None and context_file is not None:
+        copy_context_file(Path(context_file), findings)
+    if findings is not None and understanding_file is not None:
+        copy_understanding_file(Path(understanding_file), findings)
     return Mounts(REPO_ROOT / "libs", REPO_ROOT / "mcpservers", repo, config, agent, results, harness_db_dir(REPO_ROOT), findings)
 
 
@@ -1287,7 +1348,9 @@ class SessionSpec:
     review_type: str = "reasoning"
     change: str = DEFAULT_CHANGE
     cache: Optional[Path] = None  # the folder of the fetched changes; None is `CHANGE_CACHE`
-    findings_file: Optional[Path] = None  # required for a verifier or classifier session, refused for a reasoning one
+    findings_file: Optional[Path] = None  # required for a verifier or classifier session, refused for one from the diff
+    context_file: Optional[Path] = None  # what the change is for (`context_file` of the review tool)
+    understanding_file: Optional[Path] = None  # a saved understanding; refused for an understand session, which makes one
     review_id: str = ""  # groups the run records of one review; stored by the review tool itself
     context_length: int = DEFAULT_CONTEXT_LENGTH  # Pi's own model entry; the reviewers carry theirs
     caller_temperature: Optional[float] = None  # Pi's own model entry too; None sends no temperature
@@ -1317,9 +1380,11 @@ class PreparedSession:
 def _check_spec(spec: SessionSpec) -> None:
     if spec.review_type not in ROLES:
         raise SessionError(f"unknown review type {spec.review_type!r}; the types are {', '.join(ROLES)}")
-    if spec.review_type == "reasoning" and spec.findings_file is not None:
-        raise SessionError("a reasoning session takes no findings file: the review starts from the diff")
-    if spec.review_type != "reasoning" and spec.findings_file is None:
+    if spec.review_type in FROM_THE_DIFF and spec.findings_file is not None:
+        raise SessionError(f"session type {spec.review_type} takes no findings file: the review starts from the diff")
+    if spec.understanding_file is not None and spec.review_type not in TAKES_UNDERSTANDING:
+        raise SessionError(f"session type {spec.review_type} takes no understanding file: it is the stage that makes one")
+    if spec.review_type not in FROM_THE_DIFF and spec.findings_file is None:
         raise SessionError(f"a {spec.review_type} session needs a findings file: without one the review tool runs the earlier "
                            "stages too, and a session runs one reviewer")
     if min(spec.max_turns, spec.max_tool_calls, spec.timeout) < 1:
@@ -1349,19 +1414,26 @@ def prepared_session(spec: SessionSpec):
             spec.timeout if spec.mcp_timeout is None else spec.mcp_timeout,
             spec.timeout if spec.lmstudio_timeout is None else spec.lmstudio_timeout,
             review_type=spec.review_type, findings_file=spec.findings_file, review_id=spec.review_id,
-            caller_temperature=spec.caller_temperature)
+            caller_temperature=spec.caller_temperature, context_file=spec.context_file,
+            understanding_file=spec.understanding_file)
         problems = unsafe_mounts(mounts, Path.home(), REPO_ROOT)
         if problems:
             raise SessionError("refusing to start, a mount would expose the host:\n  " + "\n  ".join(problems))
         findings = C_FINDINGS_FILE if spec.findings_file is not None else None
-        prompt = fill_prompt(spec.prompt or default_prompt(spec.review_type), changesets.HEAD_REF, findings)
+        context = C_CONTEXT_FILE if spec.context_file is not None else None
+        understanding = C_UNDERSTANDING_FILE if spec.understanding_file is not None else None
+        template = spec.prompt or default_prompt(spec.review_type, context=context is not None,
+                                                 understanding=understanding is not None)
+        prompt = fill_prompt(template, changesets.HEAD_REF, findings, context, understanding)
         # The random part: one caller may start several sessions in the same second, from the same process.
         name = f"claude-runway-pi-{os.getpid()}-{int(time.time())}-{uuid.uuid4().hex[:8]}"
         command = docker_run_command(
             docker=spec.docker, image=spec.image, name=name, mounts=mounts, model=spec.model, prompt=prompt,
             memory=spec.memory, cpus=spec.cpus, pids_limit=spec.pids_limit,
             time_limit_seconds=spec.timeout + BACKSTOP_MARGIN_SECONDS)
-        yield PreparedSession(name, command, mounts, scratch, ExpectedCall(spec.review_type, changesets.HEAD_REF, findings))
+        expected = ExpectedCall(spec.review_type, changesets.HEAD_REF, findings, context_file=context,
+                                understanding_file=understanding)
+        yield PreparedSession(name, command, mounts, scratch, expected)
     finally:
         _remove_tree(scratch)
 
@@ -1423,10 +1495,15 @@ def host_model_check(host_url: str, model: str) -> Optional[str]:
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Run Pi in a throwaway container against the codebase-reviewer, with caps.")
     p.add_argument("--model", required=True, help="the model Pi calls the reviewer with, as LM Studio lists it (`lms ls`)")
-    p.add_argument("--type", choices=ROLES, default="reasoning", help="the review the session runs (default reasoning). verifier and "
-                   "classifier run that one stage on --findings-file, and need a --config with an active reviewer of the type")
+    p.add_argument("--type", choices=ROLES, default="reasoning", help="the review the session runs (default reasoning). Every type "
+                   "but reasoning needs a --config with an active reviewer of the type; verifier and classifier also need "
+                   "--findings-file")
     p.add_argument("--findings-file", type=Path, metavar="PATH", help="the findings file a verifier or classifier session starts "
                    "from (libs/reviewer_files_lib.py has the format). It is checked, and the container gets a read-only copy")
+    p.add_argument("--context-file", type=Path, metavar="PATH", help="a file saying what the change is for "
+                   "(libs/reviewer_context_lib.py has the format); the container gets a read-only copy")
+    p.add_argument("--understanding-file", type=Path, metavar="PATH", help="a saved understanding (the `understanding` section of a "
+                   "results file) for a reasoning or verifier session; the container gets a read-only copy")
     p.add_argument("--review-id", default="", help="an ID stored in the run's record, to group the sessions of one review")
     p.add_argument("--config", type=Path, help="a harness/live-tests/configs/*.json file: its reviewers (and rubric) become the reviewer's "
                    "REVIEWERS_FILE, so models and contexts are read from where the harness records them. Instead of --reviewer-model")
@@ -1443,8 +1520,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the folder of the fetched changes (default: harness/live-tests/logs/changes). A change that is not there is "
                    "fetched into it from its public repository. The container sees a scratch repository built from it, not the folder")
     p.add_argument("--prompt", help="what Pi is asked; {repo} is replaced by the repository's path in the container, "
-                   "{base} and {head} by the two tags it holds (the change's parent and the change), {findings} by the findings file's "
-                   "path (nothing in a reasoning session). The review call is checked against the session whatever the prompt says")
+                   "{base} and {head} by the two tags it holds (the change's parent and the change), {findings}, {context} and "
+                   "{understanding} by those files' paths (nothing when not given). The review call is checked against the session "
+                   "whatever the prompt says")
     p.add_argument("--host-lmstudio-url", help="LM Studio as this machine sees it, for the preflight check "
                    "(default: CLAUDE_RUNWAY_LMSTUDIO_URL, else LM Studio's own default)")
     p.add_argument("--lmstudio-url", help="LM Studio as the container sees it "
@@ -1485,12 +1563,16 @@ def main(argv: Optional[list] = None) -> int:
     if args.config and (args.reviewer_model or args.load_on_demand):
         print("error: --config carries its own reviewers; do not combine it with --reviewer-model or --load-on-demand", file=sys.stderr)
         return 2
-    if args.type == "reasoning" and args.findings_file:
-        print("error: --findings-file is for --type verifier or classifier: a reasoning review starts from the diff", file=sys.stderr)
+    if args.type in FROM_THE_DIFF and args.findings_file:
+        print(f"error: --findings-file is for --type verifier or classifier: type {args.type} starts from the diff", file=sys.stderr)
         return 2
-    if args.type != "reasoning" and not (args.findings_file and args.config):
+    if args.type not in FROM_THE_DIFF and not (args.findings_file and args.config):
         print(f"error: --type {args.type} needs --findings-file (the findings it works on) and --config (its reviewer; the one "
               "built from the arguments is a reasoning reviewer)", file=sys.stderr)
+        return 2
+    if args.type == "understand" and not args.config:
+        print("error: --type understand needs --config (its reviewer; the one built from the arguments is a reasoning reviewer)",
+              file=sys.stderr)
         return 2
     if args.config:
         try:
@@ -1518,15 +1600,21 @@ def main(argv: Optional[list] = None) -> int:
     spec = SessionSpec(
         model=args.model, reviewers=reviewers, lmstudio_url=lmstudio_in_container, review_type=args.type, change=args.change,
         cache=cache, findings_file=args.findings_file.expanduser() if args.findings_file else None, review_id=args.review_id,
+        context_file=args.context_file.expanduser() if args.context_file else None,
+        understanding_file=args.understanding_file.expanduser() if args.understanding_file else None,
         context_length=args.context_length, prompt=args.prompt, max_turns=args.max_turns, max_tool_calls=args.max_tool_calls,
         timeout=args.timeout, mcp_timeout=args.mcp_timeout, lmstudio_timeout=args.lmstudio_timeout, image=args.image,
         docker=args.docker, memory=args.memory, cpus=args.cpus, pids_limit=args.pids_limit)
     # The rest of the session's settings and its findings file, also before anything slow.
     try:
         _check_spec(spec)
-        if spec.findings_file is not None:
-            with tempfile.TemporaryDirectory(prefix="claude-runway-pi-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="claude-runway-pi-") as tmp:
+            if spec.findings_file is not None:
                 copy_findings_file(spec.findings_file, spec.review_type, Path(tmp) / "findings")
+            if spec.context_file is not None:
+                copy_context_file(spec.context_file, Path(tmp) / "findings")
+            if spec.understanding_file is not None:
+                copy_understanding_file(spec.understanding_file, Path(tmp) / "findings")
     except SessionError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
