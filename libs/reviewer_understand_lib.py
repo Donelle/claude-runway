@@ -13,7 +13,8 @@ MAX_GROUPS; a change of one file has no overview):
   1. BEFORE: what did the changed code do before the change? One answer for the group.
   2. NOW: what does it do now that it did not do before? One answer for each difference (at most MAX_DIFFERENCES).
   3. INTENDED: for each difference, did the author say it was meant? STATED (quote the sentence), CONFLICT (quote two) or NOT STATED.
-  4. RELIED ON: for each difference, does anything still rely on the old behaviour? DEPENDENTS (cite the lines) or FOUND NONE.
+  4. RELIED ON: where do the values the changed code tests come from, and is any now handled differently, or does anything still use a
+     removed or renamed name? For each difference, DEPENDENTS (cite the lines) or FOUND NONE.
 
 Each step is its own tool conversation (`reviewer_native_tools_lib`) in which the model looks things up and saves each answer with
 `record_answer` (`reviewer_answers_lib`). The tool checks every citation exists, at once, so a model can correct it; an answer that
@@ -112,7 +113,8 @@ _STEP_INSTRUCTIONS = {
     BEFORE: (
         "Question: what did the changed code do BEFORE the change? Read the old version (compare, or read_file with version 'before'). "
         "Save ONE answer with record_answer: question 'before', answer = what the old code did, in a few sentences, citations = the old "
-        "lines it rests on (path, version 'before', start_line, and a quote copied exactly from those lines). If every file is new, say "
+        "lines it rests on (path, version 'before', start_line, and a quote copied exactly from those lines). State each condition the "
+        "old code tested with all of its parts: everything that had to be true for it to act. If every file is new, say "
         "so, and cite its first lines with version 'after'."
     ),
     NOW: (
@@ -132,12 +134,19 @@ _STEP_INSTRUCTIONS = {
         "Never decide that something was intended from the code alone."
     ),
     RELIED_ON: (
-        "Question: does anything rely on what the code did before? For every numbered difference save one record_answer call: question "
-        "'relied_on', difference = its number, answer beginning with exactly one of these words and then a sentence: DEPENDENTS "
-        "(something still relies on the old behaviour, or on a name the change removed, renamed or gave another meaning: citations = its "
-        "lines, with version 'after') or FOUND NONE (you looked and found nothing: the tool records where you looked). Use find_mentions "
-        "for each name that was removed, renamed or changed in meaning, grep for how it is used, and the list of changes above, which "
-        "shows who still mentions each deleted or renamed file."
+        "Question: where do the values come from that the changed code tests, and is any of them now handled differently? Do these in "
+        "order. 1: take each condition the change added, removed or altered and name the value it tests. 2: grep that name. 3: a line "
+        "that only receives the value from a caller, or stores what it was handed, does not give it: in the results, find the lines of "
+        "other files that hand it over. A line that gives it the value of something with a different name is not the end either: grep "
+        "that other name. Repeat this until you see the lines that give the value itself (a constant, an empty value or an outside "
+        "input). 4: compare what the old code did and what the new code does with each value you found. "
+        "5: do the same for any name the change removed, renamed or gave another meaning: use find_mentions for each, grep for how it is "
+        "used, and read the list of changes above, which shows who still mentions each deleted or renamed file. "
+        "For every numbered difference save one record_answer call: question 'relied_on', difference = its number, answer beginning "
+        "with exactly one of these words and then a sentence: DEPENDENTS (a value that is really set somewhere is now handled "
+        "differently: say which value, and cite the line that sets it; or something still uses a removed or renamed name: cite its "
+        "lines; with version 'after') or FOUND NONE (nothing you traced is handled differently or still uses such a name: the tool "
+        "records where you looked)."
     ),
 }
 
@@ -556,18 +565,20 @@ class _Understander:
         system = self._system(step)
         menu = self._menu(step)
         room, reference = self._sizes(system, menu)
-        about = self._about(room)
-        # Every part of the head has a share of the room (the author's texts a quarter, `extra` a third, the file list and the earlier
-        # answers a sixth each), so a group of many files or many differences cannot push the changed code out of the request.
-        files = _cut(self._file_list(group.files), room // 6)
+        # The question ends the message and is always sent whole. Every part of the head has a share of what it leaves (the author's
+        # texts a quarter, `extra` a third, the file list and the earlier answers a sixth each), so a group of many files or many
+        # differences cannot push the changed code, or the message, past its room.
+        tail = "\n" + _STEP_INSTRUCTIONS[step]
+        shared = room - len(tail)
+        about = self._about(shared)
+        files = _cut(self._file_list(group.files), shared // 6)
         extra, scanned = "", {}
         if step == RELIED_ON:
             changes, scanned = self._changes_text(group)
-            extra = _cut(changes, room // 3)
+            extra = _cut(changes, shared // 3)
             if extra != changes:
                 group.problems.append(f"group {group.number} {step}: the list of changes was cut to fit in the request")
-        head = about + f"Group {group.number} of {total}: the files\n{files}\n\n" + _cut(self._earlier(group, step), room // 6) + extra
-        tail = "\n" + _STEP_INSTRUCTIONS[step]
+        head = about + f"Group {group.number} of {total}: the files\n{files}\n\n" + _cut(self._earlier(group, step), shared // 6) + extra
         code = self._code(group.files, room - len(head) - len(tail) - 100)
         message = head + ("Changed code of this group:\n" + code if code else "") + tail
         return self._converse(group, step, message, system, menu, book, reference, scanned)
