@@ -8,6 +8,7 @@ with the all-in-one review of the same config and the same replies. Tests of the
 """
 
 import copy
+import dataclasses
 import io
 import json
 import sys
@@ -995,6 +996,17 @@ class ArgumentsThatCannotWork(Base):
         ):
             with self.subTest(label):
                 self.refused("was not made from this reviewers file", written, demand=demand_of(other))
+
+    def test_a_demand_with_its_stages_in_another_order(self):
+        """The stages run in the demand's order, and `understand` hands its answers on only when it runs first."""
+        config = validate_reviewers(copy.deepcopy(WITH_UNDERSTAND))
+        real = memory.demand_from_config(config, CALLER, ("understand", "reasoning", "verifier"))
+        first, second, third = real.stages
+        for label, stages in (("understand after reasoning", (second, first, third)),
+                              ("verifier before reasoning", (first, third, second))):
+            with self.subTest(label):
+                self.refused("was not made from this reviewers file", WITH_UNDERSTAND,
+                             demand=dataclasses.replace(real, stages=stages))
 
     def test_any_selection_of_whole_stages_is_accepted(self):
         config = validate_reviewers(copy.deepcopy(SEVERAL))
