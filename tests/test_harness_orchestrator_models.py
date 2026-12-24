@@ -1074,6 +1074,7 @@ class TheModelChecks(unittest.TestCase):
 
         check = m.model_checker(URL, http, lambda *a: asked.append(a[1]) or (0.9, (None, None)))
         for roles, cap, classifies in [(("reasoning",), 40, False), (("verifier",), 2000, False),
+                                       (("understand",), 2000, False),
                                        (("caller", "reasoning"), 2000, False), (("classifier",), 40, True),
                                        (("reasoning", "classifier"), 40, True)]:
             asked.clear()

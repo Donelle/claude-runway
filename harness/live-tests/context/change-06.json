@@ -1,0 +1,9 @@
+{
+  "description": "improve `proxy_manager_for` re-usability by subclass",
+  "changes": [
+    {
+      "file": "requests/adapters.py",
+      "language": "Python"
+    }
+  ]
+}

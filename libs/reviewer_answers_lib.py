@@ -29,7 +29,7 @@ code as any programming language. Standard library only; the tool executor is pa
 stage, which imports the tool loop, which imports this one).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Sequence
 
 ANSWER_TOOL = "record_answer"
@@ -61,15 +61,23 @@ class Answer:
     # question has none).
     difference: Optional[int] = None
     status: str = ""
+    # For an unchecked answer, what it was refused for (`refused_for` of `Recorded`) and how many of its citations were really there. Only
+    # the stage's metrics read them, so they are not part of what makes two answers equal (a results file does not hold them).
+    refused_for: str = field(default="", compare=False)
+    found: Optional[int] = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
 class Recorded:
-    """What the model is told about a call: the same three fields the tool loop reads from the executor's `ToolResult`."""
+    """What the model is told about a call: the same three fields the tool loop reads from the executor's `ToolResult`.
+
+    `refused_for` is for the record, not the model: why a call was refused, "form" (the call is not in the required form), "citation"
+    (something it cited is not there), "form, citation", or "" for a saved call and for one that was refused for neither."""
 
     text: str
     error: bool = False
     truncated: bool = False
+    refused_for: str = ""
 
 
 def _flat(text: str) -> str:
@@ -104,6 +112,23 @@ def citation_shape_problem(citation: object) -> Optional[str]:
     if end is not None and (not _line_number(end) or end < start):
         return "'end_line' must be a whole number, 'start_line' or more"
     return None
+
+
+# What a citation of a source that gives no quote is refused with: nothing was looked for, so it is the call's form that is wrong.
+_NEEDS_QUOTE = "needs a 'quote'"
+
+
+def _refused_for(args: dict, problems: Sequence[str]) -> str:
+    """Which of "form" and "citation" `problems` are about. A problem of a citation that has the right shape means what it points at
+    was not found; every other problem, a citation of the wrong shape or one without its quote included, means the call is not in the
+    required form."""
+    citations = args.get("citations")
+    shaped = enumerate(citations if isinstance(citations, list) else [], start=1)
+    not_found = tuple(f"citation {number}:" for number, citation in shaped if citation_shape_problem(citation) is None)
+    looked_for = [problem.startswith(not_found) and _NEEDS_QUOTE not in problem for problem in problems]
+    cited = any(looked_for)
+    form = not all(looked_for)
+    return ", ".join(name for name, is_one in (("form", form), ("citation", cited)) if is_one)
 
 
 def answer_key(question: str, difference: Optional[int] = None) -> str:
@@ -159,10 +184,11 @@ class AnswerBook:
     def _record(self, args: dict) -> Recorded:
         question = args.get("question")
         if not isinstance(question, str) or question not in self.questions:
-            return Recorded(f"question must be one of {', '.join(repr(q) for q in self.questions)} (got {question!r})", error=True)
+            return Recorded(
+                f"question must be one of {', '.join(repr(q) for q in self.questions)} (got {question!r})", error=True, refused_for="form")
         difference, bad_difference = self._difference(question, args)
         if bad_difference is not None:
-            return Recorded(bad_difference, error=True)
+            return Recorded(bad_difference, error=True, refused_for="form")
         key = answer_key(question, difference)
         label = key.replace(":", " about difference ")
         kept = self.answers.get(key)
@@ -180,21 +206,31 @@ class AnswerBook:
         self._last_refused[key] = (args, tuple(problems), question, difference, status)
         self._refusals[key] = self._refusals.get(key, 0) + 1
         left = MAX_REFUSALS - self._refusals[key]
+        why = _refused_for(args, problems)
         if left > 0:
-            return Recorded(f"not saved:\n{wrong}\nFix this and call {ANSWER_TOOL} again ({left} more tries for {label!r}).", error=True)
+            return Recorded(
+                f"not saved:\n{wrong}\nFix this and call {ANSWER_TOOL} again ({left} more tries for {label!r}).", error=True, refused_for=why)
         if kept is not None:
             # A checked answer is never replaced by one that failed the check.
-            return Recorded(f"not saved:\n{wrong}\nThe earlier answer to {label!r} stays. Go on.", error=True)
+            return Recorded(f"not saved:\n{wrong}\nThe earlier answer to {label!r} stays. Go on.", error=True, refused_for=why)
         self.answers[key] = self._unchecked(*self._last_refused[key])
-        return Recorded(f"kept as unchecked, no tries left:\n{wrong}\nDo not record {label!r} again. Go on.", error=True)
+        return Recorded(f"kept as unchecked, no tries left:\n{wrong}\nDo not record {label!r} again. Go on.", error=True, refused_for=why)
 
-    @staticmethod
-    def _unchecked(args: dict, problems: tuple, question: str, difference: Optional[int], status: str) -> Answer:
+    def _unchecked(self, args: dict, problems: tuple, question: str, difference: Optional[int], status: str) -> Answer:
         text, citations = args.get("answer"), args.get("citations")
+        kept = tuple(c for c in citations[:MAX_CITATIONS] if citation_shape_problem(c) is None) if isinstance(citations, list) else ()
         return Answer(
-            question, text[:MAX_ANSWER_CHARS] if isinstance(text, str) else "",
-            tuple(c for c in citations[:MAX_CITATIONS] if citation_shape_problem(c) is None) if isinstance(citations, list) else (), False, problems, difference, status,
+            question, text[:MAX_ANSWER_CHARS] if isinstance(text, str) else "", kept, False, problems, difference, status,
+            refused_for=_refused_for(args, problems), found=self._found(kept),
         )
+
+    def _found(self, citations: Sequence[dict]) -> Optional[int]:
+        """How many of `citations` are really there, or None when that could not be looked up. It is only counted for the record, and a
+        conversation that ends calls this outside `record`, so it never raises."""
+        try:
+            return sum(1 for c in citations if self._citation_problem(c) is None)
+        except Exception:
+            return None
 
     def status_of(self, question: str, text: object) -> str:
         """The status word `text` begins with for a question that has statuses, else ""."""
@@ -295,7 +331,7 @@ class AnswerBook:
             known = f"the sources are: {', '.join(repr(name) for name in self.sources)}" if self.sources else "this run has no sources, so cite a file"
             return f"there is no source {source!r}; {known}"
         if quote is None:
-            return f"needs a 'quote': the sentence of {source!r} it rests on"
+            return f"{_NEEDS_QUOTE}: the sentence of {source!r} it rests on"
         return None if _flat(quote) in _flat(self.sources[source]) else f"the quote is not in {source!r}; copy the sentence exactly"
 
     def _file_problem(self, citation: dict, quote: Optional[str]) -> Optional[str]:

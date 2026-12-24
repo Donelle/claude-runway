@@ -29,6 +29,9 @@ difference it is about, the status word it began with, whether every citation wa
 given and found, what was wrong with them, and how many times each lookup tool was run. This is the one table that holds text a model wrote, and
 only what it passed to `record_answer`: never the prompt, the model's raw reply or what a lookup returned. Those go to the DEBUG FILE
 (`codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, `RunRecorder.debug`), written whole when a run closes and never pruned, for the stages that ask for it.
+A refused `record_answer` call also keeps what it was refused for (`tool_calls.refusal`: form, citation or both), and a request whose reply
+saved nothing, so that the model was asked again, is marked (`requests.asked_again`). From these and `understanding_items` the review event
+gets the understand stage's metrics, per model: numbers only.
 Per stage: start and end. Per request: start and end, reviewer, model, role, what it was about, prompt
 and reply size in characters, prompt and reply tokens, the latency (submission to the final token, measured
 here), the time to first token and the average time between tokens (both from LM Studio's own stats, in
@@ -80,13 +83,17 @@ import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
+from reviewer_answers_lib import ANSWER_TOOL
+from runway_defaults import STAGE_UNDERSTAND, STAGE_CLASSIFIER
+
 # 12: the understanding_items table (a new table, made for an older file when it is opened, since the version differs).
+# 13: `tool_calls.refusal` and `requests.asked_again`, which the understand stage's metrics are worked out from.
 # 11: tool_calls.elapsed_ms. A file at the old version is only migrated when its version differs, so a new column bumps this.
 # Version 10 added requests.need_cannot_tell, which nothing reads or writes any more: a file that has it keeps it and its old
 # values, and a new file is made without it. Dropping a column from the schema needs no new version. A server still running the
 # code that wrote the column cannot record into a file without it (a new one, or one migrated from below version 10) until it
 # is restarted; its reviews still work, since recording fails open.
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 14
 
 # A locked database costs a run at most this long, once, when it closes.
 BUSY_TIMEOUT_SECONDS = 2.0
@@ -235,7 +242,8 @@ CREATE TABLE IF NOT EXISTS requests (
     problem_summary TEXT,
     log_ref TEXT,
     need_round INTEGER,
-    need_limit_hit INTEGER
+    need_limit_hit INTEGER,
+    asked_again INTEGER
 );
 CREATE TABLE IF NOT EXISTS tool_calls (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -247,7 +255,8 @@ CREATE TABLE IF NOT EXISTS tool_calls (
     truncated INTEGER NOT NULL DEFAULT 0,
     error INTEGER NOT NULL DEFAULT 0,
     shown_chars INTEGER,
-    elapsed_ms INTEGER
+    elapsed_ms INTEGER,
+    refusal TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_tool_calls_run ON tool_calls (run_id);
 CREATE TABLE IF NOT EXISTS model_loads (
@@ -296,7 +305,8 @@ CREATE TABLE IF NOT EXISTS understanding_items (
     citations_given INTEGER NOT NULL DEFAULT 0,
     citations_verified INTEGER NOT NULL DEFAULT 0,
     problems TEXT,
-    lookups TEXT
+    lookups TEXT,
+    refused_for TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_understanding_items_run ON understanding_items (run_id);
 CREATE INDEX IF NOT EXISTS idx_requests_run ON requests (run_id);
@@ -325,6 +335,9 @@ _ADDED_COLUMNS = (
     ("requests", "need_limit_hit", "INTEGER"),
     ("tool_calls", "shown_chars", "INTEGER"),
     ("tool_calls", "elapsed_ms", "INTEGER"),
+    ("tool_calls", "refusal", "TEXT"),
+    ("requests", "asked_again", "INTEGER"),
+    ("understanding_items", "refused_for", "TEXT"),
 )
 
 
@@ -545,8 +558,11 @@ class _NullHandle:
     def tool_round(self, round_number: int, limit_hit: bool = False) -> None:
         pass
 
+    def asked_again(self) -> None:
+        pass
+
     def tool_call(self, tool: str, result_chars: int, *, truncated: bool = False, error: bool = False, round_number: int = 0,
-                  shown_chars: Optional[int] = None, elapsed_ms: Optional[int] = None) -> None:
+                  shown_chars: Optional[int] = None, elapsed_ms: Optional[int] = None, refusal: str = "") -> None:
         pass
 
     def understanding(self, items: list) -> None:
@@ -676,26 +692,33 @@ class _Request:
         except Exception as exc:
             _warn(f"could not record a tool round ({type(exc).__name__}: {exc})")
 
+    def asked_again(self) -> None:
+        """Marks this request as one whose reply made no tool call, so the model was asked once more for its answers."""
+        try:
+            self._row["asked_again"] = 1
+        except Exception as exc:
+            _warn(f"could not record that a model was asked again ({type(exc).__name__}: {exc})")
+
     def tool_call(self, tool: str, result_chars: int, *, truncated: bool = False, error: bool = False, round_number: int = 0,
-                  shown_chars: Optional[int] = None, elapsed_ms: Optional[int] = None) -> None:
+                  shown_chars: Optional[int] = None, elapsed_ms: Optional[int] = None, refusal: str = "") -> None:
         """One tool call this request's reply made: the tool's name (a fixed name, never text the model wrote), how many
         characters came back, whether the tool cut it (`truncated`) or it was an error, and how many of those characters reached the
         model (`shown_chars`; None when not known): the reference budget can cut a result the tool did not, and `truncated` does not
-        say so. `elapsed_ms` is how long the tool took to run, None for a call that was not run. Written to `tool_calls` when the run
-        closes."""
+        say so. `elapsed_ms` is how long the tool took to run, None for a call that was not run. `refusal` is why an answer call was
+        refused ("form", "citation" or both), "" otherwise. Written to `tool_calls` when the run closes."""
         try:
             self._row.setdefault("tool_calls", []).append(
                 {"round": int(round_number), "tool": str(tool), "result_chars": int(result_chars),
                  "truncated": 1 if truncated else 0, "error": 1 if error else 0,
                  "shown_chars": None if shown_chars is None else int(shown_chars),
-                 "elapsed_ms": None if elapsed_ms is None else int(elapsed_ms)}
+                 "elapsed_ms": None if elapsed_ms is None else int(elapsed_ms), "refusal": str(refusal)}
             )
         except Exception as exc:
             _warn(f"could not record a tool call ({type(exc).__name__}: {exc})")
 
     def understanding(self, items: list) -> None:
         """The answers an understand conversation saved, one dict each (`group`, `question`, `difference`, `status`, `checked`, `answer`,
-        `citations`, `citations_given`, `citations_verified`, `problems`, `lookups`), written to `understanding_items` when the run
+        `citations`, `citations_given`, `citations_verified`, `problems`, `lookups`, `refused_for`), written to `understanding_items` when the run
         closes. This is the one table that holds text the model wrote (the answers it saved with `record_answer`): never its prompt, its
         raw reply or what a lookup returned, which only the debug file holds. Call it on the last request of the conversation."""
         try:
@@ -1050,6 +1073,7 @@ class RunRecorder:
             "findings": self._counts.get("findings"),
             "confirmed": self._counts.get("confirmed"),
             **self._classification_counts(),
+            **self._understanding_metrics(),
             "requests": len(self._requests),
             "tool_calls": tool_calls,
             "tool_limit_hits": limit_hits,
@@ -1082,7 +1106,7 @@ class RunRecorder:
         Nothing (no keys) when the stage did not run, so a review without classifiers is not reported as having
         classified zero findings. Counts only: the rubric's entry names and definitions are the user's own text and stay in the
         local `classifications` table."""
-        if "classifier" not in self._stage_names:
+        if STAGE_CLASSIFIER not in self._stage_names:
             return {}
         counts = {f"classified_{level}": 0 for level in ("low", "moderate", "high")}
         counts.update(unclassified=0, overlaps=0)
@@ -1094,6 +1118,65 @@ class RunRecorder:
             if record.get("overlap"):
                 counts["overlaps"] += 1
         return counts
+
+    def _understanding_metrics(self) -> dict:
+        """`_count_understanding`, or nothing when it fails: a fault in counting must not lose the run's record."""
+        try:
+            return self._count_understanding()
+        except Exception as exc:
+            _warn(f"could not work out the understand stage's metrics ({type(exc).__name__}: {exc})")
+            return {}
+
+    def _count_understanding(self) -> dict:
+        """Whether the understand stage gave useful information, for the summary event, per model: was the model suitable for it,
+        did it answer the stage's questions, and are the answers backed by the code. `{"understanding": {model: counts}}`, or nothing
+        when the stage did not run. Numbers only: the answers themselves stay in the local `understanding_items` table."""
+        # The overview request only splits the files into groups: it offers no tool and answers no question.
+        asked = [r for r in self._requests if r.get("role") == STAGE_UNDERSTAND and r.get("subject_id") != "overview"]
+        if not asked:
+            return {}
+        from reviewer_native_tools_lib import OFF_MENU  # here, so that reading this database does not load the tool loop
+
+        models: dict = {}
+        for request in asked:
+            models.setdefault(request.get("model") or "unknown", []).append(request)
+        metrics: dict = {}
+        for model, requests in models.items():
+            # A conversation's requests are labelled `<group>/<step>`.
+            steps = [(*str(r.get("subject_id") or "/").partition("/")[::2], r) for r in requests]
+            items = [item for r in requests for item in r.get("understanding_items") or []]
+            calls = [(group, step, call) for group, step, r in steps for call in r.get("tool_calls") or []]
+            answer_calls = [call for _, _, call in calls if call["tool"] == ANSWER_TOOL]
+            of = {question: [i for i in items if i["question"] == question] for question in ("before", "now", "intended", "relied_on")}
+            in_form = {question: sum(1 for i in found if "form" not in (i.get("refused_for") or "")) for question, found in of.items()}
+            none_found = [i for i in of["relied_on"] if i.get("status") == "found none"]
+            none_groups = {str(i["group"]) for i in none_found}
+            metrics[model] = {
+                "answer_calls": len(answer_calls),
+                "answer_calls_accepted": sum(1 for c in answer_calls if not c["error"]),
+                "refused_for_form": sum(1 for c in answer_calls if "form" in c.get("refusal", "")),
+                "refused_for_citation": sum(1 for c in answer_calls if "citation" in c.get("refusal", "")),
+                "calls_to_tools_not_offered": sum(1 for _, _, c in calls if c["tool"] == OFF_MENU),
+                "asked_again": sum(1 for r in requests if r.get("asked_again")),
+                "before_asked": len({group for group, step, _ in steps if step == "before"}),
+                "before_answered": in_form["before"],
+                "differences": len(of["now"]),
+                # A group listed none only when its whole conversation was answered: one that failed partway was not understood.
+                "groups_with_no_difference": len({group for group, step, _ in steps if step == "now"}
+                                                 - {group for group, step, r in steps if step == "now" and r.get("outcome") != ANSWERED}
+                                                 - {str(i["group"]) for i in of["now"]}),
+                "intended_answered": in_form["intended"],
+                "relied_on_answered": in_form["relied_on"],
+                "citations_given": sum(int(i.get("citations_given") or 0) for i in items),
+                "citations_found": sum(int(i.get("citations_verified") or 0) for i in items),
+                "unchecked_answers": sum(1 for i in items if not i.get("checked")),
+                "found_none": len(none_found),
+                # The tools the model ran itself in the "relied on" conversations that ended with a "found none". One conversation covers
+                # every difference of a group, so these cannot be split between its answers.
+                "found_none_searches": sum(1 for group, step, c in calls if step == "relied_on" and group in none_groups
+                                           and c["tool"] not in (ANSWER_TOOL, OFF_MENU) and c.get("elapsed_ms") is not None),
+            }
+        return {"understanding": metrics}
 
     def _write_database(self, db_path: Path, ended: float, outcome: str, error: Optional[str], machine: dict, summary: dict) -> None:
         conn = connect(db_path)
@@ -1135,28 +1218,29 @@ class RunRecorder:
                         req.get("reply_tokens"), req.get("reasoning_tokens"), req.get("latency_ms"), req.get("ttft_ms"),
                         req.get("inter_token_ms"), req.get("tokens_per_second"), req.get("generation_ms"), req.get("stop_reason"),
                         req["outcome"], req.get("problems") or 0, summarize_problems(req.get("problem_texts") or []), req["id"],
-                        req.get("need_round"), req.get("need_limit_hit"),
+                        req.get("need_round"), req.get("need_limit_hit"), req.get("asked_again"),
                     ))
                 conn.executemany(
                     "INSERT INTO requests (id, run_id, stage, setup_id, reviewer, model, role, subject_kind, subject_id, started_at, "
                     "ended_at, wall_s, prompt_chars, reply_chars, prompt_tokens, reply_tokens, reasoning_tokens, latency_ms, ttft_ms, "
-                    "inter_token_ms, tokens_per_second, generation_ms, stop_reason, outcome, problems, problem_summary, log_ref, need_round, need_limit_hit) "
-                    "VALUES (" + ", ".join("?" * 29) + ")",
+                    "inter_token_ms, tokens_per_second, generation_ms, stop_reason, outcome, problems, problem_summary, log_ref, need_round, need_limit_hit, asked_again) "
+                    "VALUES (" + ", ".join("?" * 30) + ")",
                     request_rows,
                 )
                 conn.executemany(
-                    "INSERT INTO tool_calls (run_id, request_id, round, tool, result_chars, truncated, error, shown_chars, elapsed_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO tool_calls (run_id, request_id, round, tool, result_chars, truncated, error, shown_chars, elapsed_ms, "
+                    "refusal) VALUES (" + ", ".join("?" * 10) + ")",
                     [(self.run_id, req["id"], call["round"], call["tool"], call["result_chars"], call["truncated"], call["error"],
-                      call["shown_chars"], call["elapsed_ms"])
+                      call["shown_chars"], call["elapsed_ms"], call.get("refusal") or None)
                      for req in self._requests for call in req.get("tool_calls") or []],
                 )
                 conn.executemany(
                     "INSERT INTO understanding_items (run_id, request_id, group_no, question, difference, status, checked, answer, "
-                    "citations, citations_given, citations_verified, problems, lookups) VALUES (" + ", ".join("?" * 13) + ")",
+                    "citations, citations_given, citations_verified, problems, lookups, refused_for) VALUES (" + ", ".join("?" * 14) + ")",
                     [(self.run_id, req["id"], item["group"], item["question"], item.get("difference"), item.get("status") or "",
                       1 if item.get("checked") else 0, item.get("answer") or "", json.dumps(item.get("citations") or [], default=str),
                       int(item.get("citations_given") or 0), int(item.get("citations_verified") or 0),
-                      json.dumps(item.get("problems") or [], default=str), json.dumps(item.get("lookups") or {}, sort_keys=True))
+                      json.dumps(item.get("problems") or [], default=str), json.dumps(item.get("lookups") or {}, sort_keys=True), item.get("refused_for") or "")
                      for req in self._requests for item in req.get("understanding_items") or []],
                 )
                 conn.executemany(

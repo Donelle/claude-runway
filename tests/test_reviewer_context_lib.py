@@ -290,6 +290,25 @@ class WhatIsRefused(ContextCase):
         self.assertNotIn("not a file of the head commit", message)
 
 
+class TheShapeAlone(unittest.TestCase):
+    """What can be checked with no change to check against, for a caller that only hands the file on."""
+
+    def test_every_key_and_value_a_context_file_has_passes(self):
+        ctx.check_shape("about.json", {"description": "d", "issue": "i", "changes": [
+            {"file": "a", "language": "text", "see_also": [{"file": "b", "lines": [1, 2]}]}]})
+        ctx.check_shape("about.json", {})
+
+    def test_what_a_context_file_does_not_have_is_reported_together(self):
+        with self.assertRaises(ReviewError) as raised:
+            ctx.check_shape("about.json", {"other": 1, "issue": 2, "changes": [
+                "text", {"id": "c1", "see_also": [3, {"lines": "all"}]}, {"see_also": {}}]})
+        said = str(raised.exception)
+        for part in ("the top level", "issue", "changes[0]", "changes[1]", "changes[1].see_also[0]", "changes[1].see_also[1].lines",
+                     "changes[2].see_also"):
+            with self.subTest(part=part):
+                self.assertIn(part, said)
+
+
 class CommitMessagesFromGit(unittest.TestCase):
     def test_merges_and_commits_outside_the_range_are_left_out(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,7 +1,9 @@
 """Runs each review's sessions in order, as many at once as asked, and combines each stage as it ends.
 
-A REVIEW is one change reviewed once. Its stages (reasoning, then verification, then classification) run in order, each
-reviewer in a session of its own, and what one stage passes on is written to a findings file for the next. Reviews are
+A REVIEW is one change reviewed once. Its stages (understanding, reasoning, verification, then classification) run in order,
+each reviewer in a session of its own. The understand stage passes what it understood on as an understanding file, which the
+reasoning and verifier sessions are given; a review goes on without it when the stage gives nothing. From reasoning on, what
+one stage passes on is written to a findings file for the next. Reviews are
 independent of one another. `orchestrator_combine` decides which sessions can be used and merges them; the model driver
 of `orchestrator_models` decides which models are loaded.
 
@@ -30,8 +32,8 @@ WHAT IT HOLDS TO:
 
 SAVED FILES, under `<findings folder>/<review key>/`: `sessions/<stage>-<position>-<reviewer>.json` (what was asked for,
 the whole result and the verdict on it; the result of a session that did not pass also holds Pi's events, see
-`RunResult.events`) and `verifier-input.json` and `classifier-input.json` (each stage's input,
-supplied findings included).
+`RunResult.events`) `verifier-input.json` and `classifier-input.json` (each stage's input,
+supplied findings included) and `understanding.json` (what the understand stage understood).
 
 Standard library only, apart from the sibling libs.
 """
@@ -53,6 +55,7 @@ if str(REPO_ROOT / "libs") not in sys.path:
 
 from codebase_reviewer_config_lib import ConfigError, validate_reviewers  # noqa: E402
 from reviewer_files_lib import FindingsInput, findings_document  # noqa: E402
+from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
 
 import orchestrator_combine as combining  # noqa: E402
 import orchestrator_memory as memory  # noqa: E402
@@ -83,12 +86,13 @@ class SessionRequest:
     """One reviewer's session: everything the runner needs that the pipeline decides."""
 
     review: Review
-    stage: str  # the review type: "reasoning", "verifier" or "classifier"
+    stage: str  # the review type: "understand", "reasoning", "verifier" or "classifier"
     reviewer: str
     model: str  # the reviewer's model
     position: int  # 1-based, in the stage's order
     reviewers: dict  # this session's reviewers file: the one entry, and the rubric
-    findings_file: Optional[Path]  # None for a reasoning session
+    findings_file: Optional[Path]  # None for an understand or a reasoning session
+    understanding_file: Optional[Path] = None  # for a reasoning or verifier session, when the understand stage gave one
 
 
 SessionRunner = Callable[[SessionRequest, threading.Event], object]
@@ -113,6 +117,7 @@ class ReviewResult:
     verification: Optional[tuple] = None
     ungrounded: tuple = ()
     classification: Optional[tuple] = None
+    understanding: Optional[dict] = None  # the understand stage's section of its results file; None when it gave none
 
     def stage(self, name: str) -> Optional[combining.StageResult]:
         return next((result for result in self.stages if result.stage == name), None)
@@ -184,6 +189,8 @@ class _ReviewState:
         self.verdicts: dict = {}  # position -> SessionVerdict, for the current stage
         self.size = len(entries)
         self.input_file: Optional[Path] = None
+        self.understanding: Optional[dict] = None
+        self.understanding_file: Optional[Path] = None
         self.results: dict = {}  # stage index -> StageResult
         self.findings: tuple = ()
         self.verification: Optional[tuple] = None
@@ -235,13 +242,15 @@ class _Pipeline:
             raise ValueError("max_running must be 1 or more")
         if not self.stages:
             raise ValueError("there is no stage to run")
-        reasoning = "reasoning" in self.stages
+        reasoning = STAGE_REASONING in self.stages
+        if STAGE_UNDERSTAND in self.stages and not reasoning:
+            raise ValueError("the understand stage needs the reasoning stage: a run without it starts from supplied findings")
         if not reasoning and self.supplied is None:
             raise ValueError("a run with no reasoning stage needs supplied: the findings each review starts from")
         if reasoning and self.supplied is not None:
             raise ValueError("a run with a reasoning stage takes no supplied findings: its findings are the ones that "
                              "stage raises")
-        if reasoning and "classifier" in self.stages and "verifier" not in self.stages and self.reader_for is None:
+        if reasoning and STAGE_CLASSIFIER in self.stages and STAGE_VERIFIER not in self.stages and self.reader_for is None:
             raise ValueError("a run with a classifier and no verifier stage needs reader_for: the findings are grounded "
                              "before they are classified, as the review tool does")
 
@@ -252,7 +261,7 @@ class _Pipeline:
             findings = tuple(start.findings)
             if not findings:  # or a run that checked nothing would read as complete
                 raise ValueError(f"review {state.review.key!r} was supplied no findings")
-            if self.stages[0] == "classifier":
+            if self.stages[0] == STAGE_CLASSIFIER:
                 statuses = tuple(start.statuses)
                 if len(statuses) != len(findings):
                     raise ValueError(f"review {state.review.key!r} was supplied {len(findings)} finding(s) and "
@@ -265,7 +274,7 @@ class _Pipeline:
         first = self.stages[0]
         for state in self.states:
             path = self.folder / state.review.key / f"{first}-input.json"
-            statuses = state.statuses if first == "classifier" else None
+            statuses = state.statuses if first == STAGE_CLASSIFIER else None
             if not self._write(path, findings_document(state.findings, statuses)):
                 return  # the run is ending: nothing is started
             state.input_file = path
@@ -296,7 +305,7 @@ class _Pipeline:
                 entry = {**copy.deepcopy(written[name]), "type": [stage.role], "loadOnDemand": False}
                 # Only a classifier session is given the rubric: its entries describe the known defects, so a reasoning or
                 # verifier session must not hold them. The review tool accepts an empty rubric until a classifier is active.
-                rubric = copy.deepcopy(doc.get("rubric", [])) if stage.role == "classifier" else []
+                rubric = copy.deepcopy(doc.get("rubric", [])) if stage.role == STAGE_CLASSIFIER else []
                 session_file = {"rubric": rubric, "reviewers": [entry]}
                 entries.append(_Entry(position, name, model, session_file))
             stages.append(entries)
@@ -440,7 +449,8 @@ class _Pipeline:
     def _request(self, state: _ReviewState, entry: _Entry) -> SessionRequest:
         return SessionRequest(
             review=state.review, stage=self.stages[state.index], reviewer=entry.name, model=entry.model,
-            position=entry.position, reviewers=copy.deepcopy(entry.session_file), findings_file=state.input_file)
+            position=entry.position, reviewers=copy.deepcopy(entry.session_file), findings_file=state.input_file,
+            understanding_file=(state.understanding_file if self.stages[state.index] in (STAGE_REASONING, STAGE_VERIFIER) else None))
 
     def _call(self, request: SessionRequest) -> tuple:
         """In a worker thread: `(started, result, error)`."""
@@ -463,7 +473,7 @@ class _Pipeline:
 
     def _judge(self, state: _ReviewState, entry: _Entry, request: SessionRequest, result: object,
                error: Optional[str]) -> combining.SessionVerdict:
-        classifying = request.stage == "classifier"
+        classifying = request.stage == STAGE_CLASSIFIER
         return combining.judge_session(
             request.stage, entry.name, request.review.review_id, result, error=error, stop_asked=self.stop.is_set(),
             given=state.given if classifying else None,
@@ -490,12 +500,15 @@ class _Pipeline:
         def result(outcome: str, error: str = "") -> combining.StageResult:
             return combining.StageResult(stage, outcome, verdicts, problems, warnings, error)
 
+        if stage == STAGE_UNDERSTAND:
+            self._finish_understanding(state, result, usable)
+            return
         if not usable:
             self._end_review(state, result(combining.NO_USABLE_REVIEWER), combining.DEPENDENCY_FAILED)
             return
-        if stage == "reasoning":
+        if stage == STAGE_REASONING:
             state.findings = tuple(combining.combine_reasoning(usable))
-        elif stage == "verifier":
+        elif stage == STAGE_VERIFIER:
             try:
                 verified, ungrounded = combining.combine_verification(usable)
             except combining.VerifierMismatch as exc:
@@ -512,14 +525,36 @@ class _Pipeline:
             return
         self._pass_on(state, done)
 
+    def _finish_understanding(self, state: _ReviewState, result: Callable, usable: list) -> None:
+        """Saves what was understood and moves the review on. With nothing usable it goes on all the same, as the review tool
+        does: the later stages run without it, and the failed stage leaves the review incomplete."""
+        done = result(combining.COMBINED if usable else combining.NO_USABLE_REVIEWER)
+        if usable:  # the config rules allow one understand reviewer
+            state.understanding = usable[0].section
+            path = self.folder / state.review.key / "understanding.json"
+            if not self._write(path, state.understanding):
+                state.results[state.index] = done
+                state.index += 1
+                state.verdicts = {}
+                return  # the run is ending: the later stages are reported as not run
+            state.understanding_file = path
+        state.results[state.index] = done
+        state.index += 1
+        state.verdicts = {}
+        following = self.stages[state.index]  # there is one: the understand stage needs the reasoning stage
+        said = "combined, passed to" if usable else f"{done.outcome}, going on to"
+        self.tell(f"{state.review.key}: understand {said} {following}")
+        state.pending = list(self.entries[state.index])
+        state.size = len(state.pending)
+
     def _pass_on(self, state: _ReviewState, done: combining.StageResult) -> None:
         """Writes what the next stage takes, or ends the review when there is nothing to take."""
         following = self.stages[state.index + 1]
         statuses = None
-        if following == "verifier":
+        if following == STAGE_VERIFIER:
             findings: tuple = state.findings
         else:
-            if done.stage == "reasoning":  # no verifier stage: ground here, as the review tool does
+            if done.stage == STAGE_REASONING:  # no verifier stage: ground here, as the review tool does
                 verified, ungrounded = [], []
                 if state.findings:
                     assert self.reader_for is not None  # checked before anything ran
@@ -586,6 +621,7 @@ class _Pipeline:
                 "reviewer": request.reviewer, "model": request.model, "position": request.position,
                 "reviewers": request.reviewers,
                 "findings_file": None if request.findings_file is None else str(request.findings_file),
+                "understanding_file": None if request.understanding_file is None else str(request.understanding_file),
             },
             "result": saved,
             "error": error,
@@ -608,5 +644,6 @@ class _Pipeline:
                     result = combining.StageResult(stage, combining.NOT_RUN, verdicts, problems, warnings)
                 stages.append(result)
             reviews.append(ReviewResult(
-                state.review, tuple(stages), state.findings, state.verification, state.ungrounded, state.classification))
+                state.review, tuple(stages), state.findings, state.verification, state.ungrounded, state.classification,
+                state.understanding))
         return PipelineOutcome(tuple(reviews), stopped=stopped, error=self.error)

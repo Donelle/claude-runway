@@ -55,6 +55,7 @@ from reviewer_native_tools_lib import (
     tool_notice,
 )
 from reviewer_scheduler_lib import run_stages
+from runway_defaults import STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER
 
 # Sizing. A token count depends on the model's vocabulary, which is not known
 # here, so chunk sizes use a deliberately low characters-per-token guess: a
@@ -819,7 +820,7 @@ def instructions_from_file(reviewer: Reviewer, role: str) -> bool:
     for a reviewer without a `promptFile`."""
     if not reviewer.prompt_file:
         return False
-    return role == "reasoning" or tuple(reviewer.roles) == ("verifier",)
+    return role == STAGE_REASONING or tuple(reviewer.roles) == (STAGE_VERIFIER,)
 
 
 def with_tool_notice(reviewer: Reviewer, system: str, executor: object) -> str:
@@ -1554,7 +1555,7 @@ def _review_one(
             message = about + chunk
             sent = len(system) + len(message) + (session.request_chars if session is not None else 0)
             with recorder.request(
-                reviewer=reviewer.name, role="reasoning", model=reviewer.model, subject=("chunk", number),
+                reviewer=reviewer.name, role=STAGE_REASONING, model=reviewer.model, subject=("chunk", number),
                 prompt_chars=sent, reply_format=reviewer.reply_format, translator=reviewer.translator,
                 prompt_hash=prompt_hash,
             ) as req:
@@ -1671,7 +1672,7 @@ def run_reasoning_review(
     loaded raises the scheduler's `ModelNotLoadedError` before anything runs.
     A reviewer that fails does not stop the others: it is reported in
     `errors` and the rest of the findings still come back."""
-    if not config.active_reviewers("reasoning"):
+    if not config.active_reviewers(STAGE_REASONING):
         raise ReviewError("no active reasoning reviewer is configured; nothing to run")
     if chunk_chars is not None and chunk_chars < MIN_CHUNK_CHARS:
         raise ReviewError(_below_minimum(chunk_chars))  # before any model is loaded, not once per reviewer
@@ -1703,7 +1704,7 @@ def run_reasoning_review(
         context = context_tokens_for(reviewer, loader)
         return _review_one(reviewer, chunks_for, client, complete_fn, instructions, lessons, recorder, executor, context)
 
-    report = run_stages(config, loader, run_reviewer, max_reviewers, roles=("reasoning",), recorder=recorder)
+    report = run_stages(config, loader, run_reviewer, max_reviewers, roles=(STAGE_REASONING,), recorder=recorder)
     review = ReasoningReview(warnings=list(report.warnings), outcomes=list(report.outcomes))
     review.warnings.extend(context.warnings if context is not None else ())
     unsent = [section.path for section in sections if not _render_section(section)[1]]
@@ -1734,14 +1735,14 @@ def stage_status_line(followed_by: Sequence[str] = ()) -> str:
     review (`followed_by`, any of "verifier" and "classifier"). With none, the findings are plain reasoning output and
     the line says nothing was checked; with some, it names what each later stage did to them and what is still missing,
     so a pipeline that ran every stage is never described as having run none."""
-    ran = [stage for stage in ("verifier", "classifier") if stage in followed_by]
+    ran = [stage for stage in (STAGE_VERIFIER, STAGE_CLASSIFIER) if stage in followed_by]
     if not ran:
         return "These findings are NOT verified and NOT classified: no verifier or classifier stage ran."
-    missing = [word for stage, word in (("verifier", "verified"), ("classifier", "classified")) if stage not in ran]
-    before = " and ".join({"verifier": "verification", "classifier": "classification"}[stage] for stage in ran)
+    missing = [word for stage, word in ((STAGE_VERIFIER, "verified"), (STAGE_CLASSIFIER, "classified")) if stage not in ran]
+    before = " and ".join({STAGE_VERIFIER: "verification", STAGE_CLASSIFIER: "classification"}[stage] for stage in ran)
     line = f"These are the reasoning stage's findings, before {before}: the result of the later stage(s) is reported separately."
     if missing:
-        line += f" They are NOT {' and NOT '.join(missing)}: no {'verifier' if 'verified' in missing else 'classifier'} stage ran."
+        line += f" They are NOT {' and NOT '.join(missing)}: no {STAGE_VERIFIER if 'verified' in missing else STAGE_CLASSIFIER} stage ran."
     return line
 
 

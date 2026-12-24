@@ -1,0 +1,9 @@
+{
+  "description": "Add ability to change maxFiles/maxFileSize after initialization",
+  "changes": [
+    {
+      "file": "include/plog/Appenders/RollingFileAppender.h",
+      "language": "C++"
+    }
+  ]
+}

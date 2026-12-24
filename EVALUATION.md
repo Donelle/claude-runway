@@ -11,7 +11,7 @@ This repo has two independent core pieces (Qdrant memory, local compression) plu
 
 - **Four controlled protocols (A, B, C, E)**, each testing a different mechanism on its own: run a task, run it again under the other condition, compare `/usage`.
 - **One live diagnostic estimate (D)**, which is explicitly NOT a measured protocol — see its own intro.
-- **One quality check (F)**, which is explicitly not a token measurement: it asks whether the local reviewers find what matters.
+- **One check of the local code reviewer (F)**, which is not a token protocol: it asks whether the reviewer finds what matters and, with Track G, whether it saves review tokens.
 - **One observational measurement (G)**, the track that measures the review loop's cost: how many Copilot review rounds a pull request takes and what Claude spends answering each, read from real pull requests and session transcripts instead of from a controlled run.
 
 Read "Measuring cleanly" first when you run A, B, C or E — it covers real mistakes made while first trying to test this. Track G is not run that way, and says what replaces those rules.
@@ -45,7 +45,7 @@ Read "Measuring cleanly" first when you run A, B, C or E — it covers real mist
   - [Step E4: Measure the fixed overhead](#step-e4-measure-the-fixed-overhead)
   - [Step E5: remember:recall ratio (diagnostic only)](#step-e5-rememberrecall-ratio-diagnostic-only)
   - [Step E6: Why this track is harder to run than A-C](#step-e6-why-this-track-is-harder-to-run-than-a-c)
-- [Track F: Local code review quality (not a token measurement)](#track-f-local-code-review-quality-not-a-token-measurement)
+- [Track F: Local code review: does it find what matters and save review tokens?](#track-f-local-code-review-does-it-find-what-matters-and-save-review-tokens)
 - [Track G: The cost of the review loop (Claude's tokens per review round, observed)](#track-g-the-cost-of-the-review-loop-claudes-tokens-per-review-round-observed)
   - [What it asks](#what-it-asks)
   - [What is measured](#what-is-measured)
@@ -288,23 +288,56 @@ Same role as Track D's savings estimate — a cheap diagnostic number, not a pas
 - **Small N is structural** — credible scenarios have to come from real, previously-researched findings, so this track won't reach Track A's 8-12-task sample size. Treat results as directional.
 - **Reuse value compounds over a memory's lifetime in a way one baseline/treatment pairing can't capture** — a stored finding reused 5 times pays for itself 5 times over, but this protocol only measures a single reuse instance per scenario.
 
-## Track F: Local code review quality (not a token measurement)
+## Track F: Local code review: does it find what matters and save review tokens?
 
-This track asks a different question from A to E: not "does it use fewer tokens" but "do the local-model reviewers find what matters, without crying wolf". It is measured by the harness in `harness/` (see `harness/README.md`), which runs the codebase reviewer against a real LM Studio, every reviewer in a Pi session in a Docker container. Nothing in `harness/` is run by CI.
+Every number about the local code reviewer (the opt-in `codebase-reviewer` server) rolls up to one question: **does having it find what matters, and reduce the tokens spent on code reviews** (Claude's, Copilot's and any other reviewer's)? It is answered in parts:
+
+| Question | Measured from |
+| :--- | :--- |
+| Does it find the defects that matter, without crying wolf? | The harness, on changes with known defects |
+| Is the `understand` stage giving the review useful information? | Every review that runs the stage, and the harness with and without it |
+| What does a review take? | The reviewer's own database, every review |
+| Does it reduce what code review costs in tokens? | [Track G](#track-g-the-cost-of-the-review-loop-claudes-tokens-per-review-round-observed) |
+
+### Does it find what matters?
+
+This is measured in testing, by the harness in `harness/` (see `harness/README.md`), which runs the codebase reviewer against a real LM Studio, every reviewer in a Pi session in a Docker container. CI runs the harness's unit tests, which use no model; it never runs a live test.
 
 - **The test code:** real commits of four public repositories (mongo-connector, requests, plog and freeze; Python, C++ and Go). 11 of them introduced 12 defects that a later commit fixed, and 3 are clean changes, with no known defect.
-- **The change set** (`harness/live-tests/change_set.json`): it holds each change's commit and known defects (what was wrong, the commit that fixed it, its message and the lines it changed), and which changes are clean. Nothing is credited to a finding by the lines it names, because that says where a model looked, not what it claimed. A run's report lists every finding whole, counts the findings raised (before and after verification) and the ones on clean changes, and, when a classifier ran, gives each finding's rubric entry, level and average probability.
-- **The judge** (`orchestrate.py judge`) is a second local model that says whether each finding gives the fix's reason, a different reason on a line the fix changed, or neither, and which known defects were found. Nothing checks the judge, so a person reads a sample.
+- **The change set** (`harness/live-tests/change_set.json`): it holds each change's commit and known defects (what was wrong, the commit that fixed it, its message and the lines it changed), and which changes are clean. Nothing is credited to a finding by the lines it names, because that says where a model looked, not what it claimed. A run's report lists every finding whole, counts the findings raised (before and after verification) and the ones on clean changes, gives the run time and, when a classifier ran, each finding's rubric entry, level and average probability.
+- **The judge** (`orchestrate.py judge`) is a second local model that says for each finding whether it gives the fix's reason, a different reason on a line the fix changed, or neither, and which known defects were found. A finding on a clean change counts as a false alarm. A defect in a review with a finding it could not judge is "not known", never "missed". Nothing checks the judge, so a person reads a sample.
 - **Tests** are the configs in `harness/live-tests/configs/`, run with `harness/live-tests/orchestrate.py`. A run with no reasoning stage starts from fixed findings: a verifier's result is listed and counted, a classifier's is only checked for working code.
 - **Model choice**: `harness/README.md` lists the builds the live tests run for each role. Use an `-Instruct` build: a base model never ends its turn, and the checks made before a run report that.
-- **Not measured today:** parity with Copilot. Nothing in the harness compares its findings with a pull request's past reviews.
 
-How to run it so the result means something:
+### Is the `understand` stage giving the review useful information?
+
+The `understand` stage runs before any reviewer looks for defects: one model works out what the code did before, what it does now, whether that was intended and what still relies on the old behaviour. In everyday use there are no known defects to compare with, so every review that runs the stage saves metrics about the answers themselves. No model scores them and there are no pass marks; read them per model.
+
+| Question | What is saved |
+| :--- | :--- |
+| Is the model suitable for the stage? | Answer calls accepted or refused (and why), calls to tools that are not part of the step, and times it was asked again |
+| Did it answer the stage's questions? | How many of the questions were answered |
+| Are the answers backed by the code, or made up? | Citations found out of those given, unchecked answers, and the searches made where it answered "found none" |
+
+- **Where they are:** in the `codebase-reviewer` events of the shared metrics store, which the analytics server reads (`get_metrics`). The reviewer's own database keeps the records they are worked out from.
+- **What they do not say:** "answered" means an answer was saved in the required form, not that its text addresses the question. "Backed" means the cited lines or sentence exist, not that they support the answer.
+- **Its effect on the review** can only be measured in the harness: run a config that has the stage, run it again with `--no-understand`, and `judge` both. Compare the known defects found, the findings on a clean change and the run time.
+
+### What does a review take?
+
+Every review records its time per stage and per model load, the models used, the findings raised and confirmed, the classification counts when a classifier ran, and the pull request number when it is given. `python tools/codebase_reviewer_report.py review_times` summarizes the times. "Confirmed" means the verifiers agreed with a finding, not that it is correct.
+
+### Does it save review tokens?
+
+[Track G](#track-g-the-cost-of-the-review-loop-claudes-tokens-per-review-round-observed) measures this: the Copilot rounds a pull request takes, and Claude's tokens per round, with and without the local reviewer. Copilot's own tokens and cost cannot be observed, so its rounds stand in for them. The local models' time is not a token. When savings tracking is on, the diff a review kept out of the session is also credited to the savings tracker, which is an estimate ([Track D](#track-d-the-live-per-session-savings-tracker-cr-savings--an-estimate-not-a-fourth-measured-track)).
+
+### Running the harness so the result means something
 
 - Compare changes on identical input: the same changes, the same model, with `--runs` greater than 1 once a reviewer's temperature is above 0.
 - A finding that is not one of the known defects is not automatically wrong: the code is real and may have defects nobody has listed, on a clean change too. Treat the counts as "to be judged", and judge a sample by hand.
 - Four repositories and 12 defects: treat results as directional, as with Track E.
 - The repositories are public, so a model may have seen a fix while it was trained.
+- **Not measured today:** parity with Copilot. Nothing in the harness compares its findings with a pull request's past reviews.
 
 ## Track G: The cost of the review loop (Claude's tokens per review round, observed)
 

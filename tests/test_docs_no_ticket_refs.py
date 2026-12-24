@@ -170,6 +170,7 @@ class NoTicketRefsInMarkdownTests(unittest.TestCase):
 CODE_FIXTURE_ALLOWLIST: dict[str, set[str] | None] = {
     # the messages of other projects' commits, quoted as they are
     "harness/live-tests/change_set.json": {"#15", "#188", "#189", "#565"},
+    "harness/live-tests/context/change-03.json": {"#27"},
     # this file's own sample strings
     "tests/test_docs_no_ticket_refs.py": None,
     # prompts and descriptions fed to the autowork cost matcher

@@ -46,6 +46,7 @@ for _directory in (REPO_ROOT / "libs", HERE, HERE / "libs"):
 import change_set_lib as changesets  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
 from verifier_reviewer_lib import REJECTED  # noqa: E402
+from runway_defaults import STAGE_REASONING, STAGE_CLASSIFIER  # noqa: E402
 
 JUDGE_JSON = "judge.json"
 JUDGE_MD = "judge.md"
@@ -124,7 +125,7 @@ def findings_of(report: Mapping) -> list:
     finding it was never asked about. A review with no result lists none."""
     rows: list = []
     # What a finding that stands at the end is called, when no classifier answered for it.
-    standing = (NOT_CLASSIFIED, "the classifier stage gave no result") if "classifier" in report["run"]["stages"] else (KEPT, "")
+    standing = (NOT_CLASSIFIED, "the classifier stage gave no result") if STAGE_CLASSIFIER in report["run"]["stages"] else (KEPT, "")
     for item in report["reviews"]:
         result = item["result"]
         if result is None:
@@ -322,7 +323,7 @@ def defects_found(report: Mapping, compared: Sequence, changes: Sequence, expect
     whole; a run with no reasoning stage raised nothing, so its review is whole when its result is complete."""
     by_id = {change.change_id: change for change in changes}
     listed = expected_defects(expected)
-    reasoned = "reasoning" in report["run"]["stages"]
+    reasoned = STAGE_REASONING in report["run"]["stages"]
     found: dict = {}
     for item in report["reviews"]:
         if listed is not None and item["change"] not in listed:
@@ -372,8 +373,8 @@ def rubric_counts_text(found: Mapping) -> str:
 
 
 def own_model_problem(model: str, report: Mapping) -> Optional[str]:
-    """Why `model` should not judge this run: it is one of the reviewers' models (reasoning, verifier, classifier), which wrote
-    or checked the findings and gave the rubric's answer, so it would grade its own work. None when it is not. The calling model
+    """Why `model` should not judge this run: it is one of the reviewers' models (understand, reasoning, verifier, classifier),
+    which helped write or check the findings or gave the rubric's answer, so it would grade its own work. None when it is not. The calling model
     is not one of them: it only sends the call to the review tool and writes none of the findings, so it may judge."""
     used = {row["model"] for row in report["reviewers"]}
     if model in used:
@@ -396,7 +397,7 @@ def build(report: Mapping, changes: Sequence, model: str, ask: Callable[[str, st
             "run": report["run"]["folder"], "config": report["run"]["config"], "counts": counts(compared),
             "expected": expected if expected is None or expected == "all" else listed,
             "defects": defects_found(report, compared, changes, expected),
-            "rubric": rubric_counts(compared) if "classifier" in report["run"]["stages"] else None, "findings": compared}
+            "rubric": rubric_counts(compared) if STAGE_CLASSIFIER in report["run"]["stages"] else None, "findings": compared}
 
 
 # ---------------------------------------------------------------------------

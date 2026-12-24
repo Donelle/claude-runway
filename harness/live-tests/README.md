@@ -15,7 +15,7 @@ and the config's models downloaded. A run takes minutes, so run them by hand.
 ```
 .venv/bin/python harness/live-tests/orchestrate.py list
 .venv/bin/python harness/live-tests/orchestrate.py precheck
-.venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N] [--timeout S]
+.venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N] [--timeout S] [--no-understand]
 .venv/bin/python harness/live-tests/orchestrate.py stop
 .venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M] [--allow-same-model] [--timeout S]
 ```
@@ -26,7 +26,7 @@ On Windows use `.venv\Scripts\python.exe`.
 | :--- | :--- |
 | `list` | Every config in `configs/`: runnable (with its stages, changes, runs and calling model), or every reason it is not. With LM Studio not answering, it says the models were not checked. Loads nothing |
 | `precheck` | Takes the machine's lock, then checks that no harness container is left, Docker, the image, LM Studio, the memory budget and the commits of the change set. Creates the database when it is missing, without opening one that is there. Fetches the commits that are missing from their public repositories into `logs/changes/`. Names models a killed run may have left. Removes and unloads nothing |
-| `run` | The precheck (fetching only the changes the config reviews), then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`. `--timeout` is one session's limit in seconds (default 600). **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
+| `run` | The precheck (fetching only the changes the config reviews), then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`. `--timeout` is one session's limit in seconds (default 600). `--no-understand` leaves [the understand stage](#the-understand-stage) out. **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
 | `stop` | Run it from another terminal. Asks the active run to stop, waits for it, and says what it unloaded, what may be left and whether any harness container remains. While a run is still in its precheck there is nothing to ask yet: run it again. **It asks only the run it finds first.** If it then sees another one holding the lock, it says so, leaves it running and does not check containers, which may be that run's: run `stop` again to stop it |
 | `judge` | After a run has ended (with or without a reasoning stage; one with none starts from fixed findings): loads the judge model, has it say for every finding the run's report lists whether it states a known defect of its change, and writes `judge.json` and `judge.md` beside the report: what each finding is, which defects were found (with `testing.judge.findings`, which were expected and whether each was) and, when the run had a classifier, the rubric's answer beside the judge's. How it runs is the config's `testing.judge` (`--judge-model` replaces its model); one of the run's reviewers' models is refused unless `--allow-same-model` (the calling model is not). It unloads what it loaded and does not change the run's report. A judge result already in the folder is replaced (a line says which model's), and the last line, however it ends, starts `judge ended` (an argument the parser refuses stops it before that). Ctrl+C, or `stop` (which asks it between two findings), stops it with exit code 3: nothing is written and the model is unloaded. See [the judge](../README.md#the-judge-what-each-finding-states) |
 
@@ -166,8 +166,8 @@ name.
 ## The configs that ship
 
 **File names.** A config that runs one stage is `[stage]-[format]-[model].json`. A config that runs more than one is
-`pipeline-[format]-[setup].json`, where the setup says which stages run (`all` for the configs below, which run all three
-stages); a config of one change is `pipeline-[format]-[NN].json`, where NN is that change's own number:
+`pipeline-[format]-[setup].json`, where the setup says which stages run (`all` for the configs below, which run reasoning,
+verifier and classifier); a config of one change is `pipeline-[format]-[NN].json`, where NN is that change's own number:
 
 | Setup | Stages |
 | :--- | :--- |
@@ -175,7 +175,8 @@ stages); a config of one change is `pipeline-[format]-[NN].json`, where NN is th
 | `reason-verifier` | reasoning, verifier |
 | `verifier-classifier` | verifier, classifier |
 
-`[format]` is `gguf` or `mlx`. Only the three-stage configs ship now (below): the ones that ran one or two stages were
+`[format]` is `gguf` or `mlx`. Only `all` configs ship now (below; `pipeline-mlx-01` also runs
+[the understand stage](#the-understand-stage), which its name does not say): the ones that ran one or two stages were
 removed, and the setup names above are for a config you add.
 
 Every config names its changes, its calling model and a judge. The calling model is `google/gemma-4-e2b` (Q4_K_M GGUF) in
@@ -204,6 +205,8 @@ the `review` call as text in 18 of 18 sessions, and none of them made a tool cal
 | `pipeline-mlx-01` to `-15` | all three | reasoning: `meta-llama-3.1-8b-instruct` (`reviewer-general`, `reasoning-meta-llama.md`) and `qwen3-4b-instruct-2507-mlx` (`reasoning-thinking`, `reasoning-qwen3.md`); verifier: `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5` (both `verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reasoning and verifier reviewer. [One change each](#a-single-change), no `-07` | one each | Apple Silicon |
 | `pipeline-gguf-01` to `-15` | all three | reasoning: `qwen3-coder-30b-a3b-instruct` (`reviewer-general`) and `qwen/qwen3-4b-2507` (`reviewer-reuse`); verifier: `qwen2.5-7b-instruct` and `qwen/qwen3.5-9b`; classifier: `granite-3.3-8b-instruct` (all Q4_K_M GGUF). [One change each](#a-single-change), no `-07` | one each | Windows desktop |
 
+`pipeline-mlx-01` also runs [the understand stage](#the-understand-stage), with `openai/gpt-oss-20b` as its reviewer.
+
 **Runs on.** MLX builds run on Apple Silicon only; GGUF builds run on any platform LM Studio runs on. An id can resolve
 to a different build on another machine, so the same config can test different builds on the two machines. Check with
 `lms ls --json` before recording a result.  [prompts/README.md](prompts/README.md) maps the builds the live tests run to their source and
@@ -214,11 +217,11 @@ suffix such as `@4bit` when only one build is there; with a second one, change t
 
 Reviewing the whole change set takes minutes (an earlier full MLX pipeline run took about 8, and 17 with the Gemma caller;
 one run each, not re-timed), so checking one change means paying for all 14. The 14 `pipeline-gguf-*` configs (Windows
-desktop) and the 14 `pipeline-mlx-NN` configs (MacBook) review one change each, through all three stages, so a prompt,
+desktop) and the 14 `pipeline-mlx-NN` configs (MacBook) review one change each, through reasoning, verifier and classifier, so a prompt,
 parser or grounding change can be tried against one known defect in a short run. The number in a name is the change's own
 (`pipeline-gguf-08` and `pipeline-mlx-08` review `change-08`), and there is no `change-07`, so no `-07`. The configs of one
 format share the reviewers, models, prompt files, tools, caller and judge (`google/gemma-4-12b`, with `judge-gemma-4.md`),
-and differ in the change, the rubric and the judge's expected defect. The two formats have the same rubric and judge
+and differ in the change, the rubric and the judge's expected defect. (`pipeline-mlx-01` has its understand reviewer besides.) The two formats have the same rubric and judge
 findings for the same change, since those describe the change, not the model.
 
 - **Rubric.** The change's own entry or entries first, then another change's entry (two for a clean change, which has none
@@ -252,6 +255,30 @@ findings for the same change, since those describe the change, not the model.
 | `pipeline-gguf-13`, `pipeline-mlx-13` | `change-13` | mongo-connector | F11, F12 | `off-by-one-growing-a-sequence`, `length-taken-before-null-check`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
 | `pipeline-gguf-14`, `pipeline-mlx-14` | `change-14` | requests | F13 | `case-folded-on-one-side`, `setting-gated-on-unrelated-flag`, `change-applied-to-one-copy` |
 | `pipeline-gguf-15`, `pipeline-mlx-15` | `change-15` | requests | clean | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
+
+## The understand stage
+
+A config whose `stages` hold `understand` (or that leaves `stages` out and has an understand reviewer) first has one
+model work out what the change does: what the code did before, what it does now, whether that was intended and what else
+relies on the old behaviour. It runs in a session of its own, and the reasoning and verifier sessions are given what it
+saved (`understanding.json` in the review's findings folder). It needs the reasoning stage. A review goes on without it
+when it gives nothing, and the run is then incomplete; an answer it could not give is a warning.
+
+`run <config> --no-understand` leaves the stage and its model out. The verifier then gets no understanding, and so no context file either (below); everything else
+is the same, so the two runs show what the stage costs and what it changes.
+
+**Context files** (`context/<change>.json`) say what a requester would have said about each change: the introducing
+commit's own message and the language of each file, in the review tool's `context_file` format. The understand and
+reasoning sessions of every run with a reasoning stage are given the change's file, with the stage or without it. A verifier
+session is given it when it is also given an understanding, which may quote the description.
+
+**No leaks.** A config is refused when a context file of one of its changes, or a prompt it uses, holds a defect's claim,
+its fixing commit (short or whole) or that commit's message. The check finds a copy of the claim, the commit, or the whole message or its first line;
+not a copied part of the message's body, and not a paraphrase.
+
+**What measures it** is what the review finds: run a config with the stage and with `--no-understand`, and `judge` both.
+The judge says how many known defects were found, and the report gives the findings on a clean change and the time. The
+stage's answers are not scored. `report.md` prints them, to be read when a defect is missed. A run is one sample.
 
 ## A verifier or classifier alone
 
@@ -338,7 +365,8 @@ always 0 and the bar would pass without testing anything.
 ## Where a run is recorded
 
 Each session writes its own record into one database, `logs/db/codebase-reviewer.db` (one per machine, kept between runs,
-separate from the real one under `~/.claude`). The report says whether every session's record is there. See
+separate from the real one under `~/.claude`), and each review's summary event, with the understand stage's numbers, into `logs/db/metrics.db`. To
+read those events with the analytics server, start it with `CLAUDE_RUNWAY_METRICS_DB` set to that file. The report says whether every session's record is there. See
 [../pi/README.md](../pi/README.md).
 
 The unit tests of all this are in `tests/test_harness_orchestrator_*.py` and, for the change set, `tests/test_harness_change_set.py`

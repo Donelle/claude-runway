@@ -1,0 +1,9 @@
+{
+  "description": "Avoid altering dictionary size during iteration, by gathering keys that need to be deleted first.\n\nFixes `RuntimeError` on Python 3 introduced in 53ea23128e375ef84511fd2b22b740eca15d0854",
+  "changes": [
+    {
+      "file": "requests/sessions.py",
+      "language": "Python"
+    }
+  ]
+}

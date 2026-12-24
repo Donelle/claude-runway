@@ -8,6 +8,7 @@ with the all-in-one review of the same config and the same replies. Tests of the
 """
 
 import copy
+import dataclasses
 import io
 import json
 import sys
@@ -30,6 +31,7 @@ import orchestrator_models as models  # noqa: E402
 import orchestrator_pipeline as pipeline  # noqa: E402
 import reviewer_files_lib as files  # noqa: E402
 import reviewer_orchestrator_lib as review_tool  # noqa: E402
+import reviewer_understand_lib as understanding_lib  # noqa: E402
 from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
@@ -995,6 +997,17 @@ class ArgumentsThatCannotWork(Base):
             with self.subTest(label):
                 self.refused("was not made from this reviewers file", written, demand=demand_of(other))
 
+    def test_a_demand_with_its_stages_in_another_order(self):
+        """The stages run in the demand's order, and `understand` hands its answers on only when it runs first."""
+        config = validate_reviewers(copy.deepcopy(WITH_UNDERSTAND))
+        real = memory.demand_from_config(config, CALLER, ("understand", "reasoning", "verifier"))
+        first, second, third = real.stages
+        for label, stages in (("understand after reasoning", (second, first, third)),
+                              ("verifier before reasoning", (first, third, second))):
+            with self.subTest(label):
+                self.refused("was not made from this reviewers file", WITH_UNDERSTAND,
+                             demand=dataclasses.replace(real, stages=stages))
+
     def test_any_selection_of_whole_stages_is_accepted(self):
         config = validate_reviewers(copy.deepcopy(SEVERAL))
         for roles in (("reasoning",), ("reasoning", "verifier"), ("reasoning", "classifier"),
@@ -1129,6 +1142,76 @@ class WithTheRealModelDriver(Base):
         # The checks load every model once; after the last session nothing more is loaded.
         self.assertEqual(studio.loads(), loads_at_session[-1][1])
         self.assertEqual(studio.loads(), ["gemma", "deepseek", "llama"])
+
+
+# ---------------------------------------------------------------------------
+# The understand stage
+# ---------------------------------------------------------------------------
+
+
+UNDERSTAND = ("u1", "understand", {"tools": ["read_file", "grep"]})
+WITH_UNDERSTAND = doc(UNDERSTAND, ("r1", "reasoning"), ("v1", "verifier"), ("c1", "classifier"))
+
+
+def understood(*, group_failed=False, problems=()):
+    """An understanding as the review tool saves it: one group with one difference."""
+    answer = understanding_lib.Answer("now", "it prints y", ({"path": "a.py", "version": "after", "start_line": 1, "end_line": 1},), True, (), 1, "")
+    group = understanding_lib.GroupResult(number=1, files=("a.py",), failed=group_failed)
+    group.differences.append(understanding_lib.DifferenceEntry(1, answer, None, None))
+    group.problems = list(problems)
+    return files.understanding_section(understanding_lib.UnderstandingReview(reviewer="u1", groups=[group]))
+
+
+class TheUnderstandStage(Base):
+    def understanding(self, section):
+        """A `before` hook that answers the understand session with `section`."""
+        def before(request, stop):
+            if request.stage != "understand":
+                return None
+            results = {"type": "understand", "review_id": request.review.review_id, "understanding": section}
+            return RunResult(review_type="understand", stopped_by="completed", review_calls=1, results=[results])
+        return before
+
+    def test_it_runs_first_and_its_answers_reach_the_reasoning_and_verifier_sessions(self):
+        outcome = self.run_it(WITH_UNDERSTAND, world=ONE_FINDING, before=self.understanding(understood()))
+        self.assertEqual(self.sessions.stages_run(), ["understand", "reasoning", "verifier", "classifier"])
+        given = {request.stage: request.understanding_file for request in self.sessions.requests}
+        saved = self.findings_dir / "change-6" / "run-1" / "understanding.json"
+        self.assertEqual(given, {"understand": None, "reasoning": saved, "verifier": saved, "classifier": None})
+        self.assertIsNone(self.sessions.requests[0].findings_file)
+        self.assertEqual(files.read_understanding_file(str(saved)).difference_count, 1)
+        self.assertEqual(outcome.reviews[0].understanding, understood())
+        self.assertEqual(outcome.status, "complete")
+        sessions = (self.findings_dir / "change-6" / "run-1" / "sessions").glob("*.json")
+        requests = [json.loads(path.read_text(encoding="utf-8"))["request"] for path in sessions]
+        self.assertEqual({request["stage"]: request["understanding_file"] for request in requests},
+                         {stage: None if path is None else str(path) for stage, path in given.items()})
+
+    def test_an_answer_it_could_not_give_is_a_warning_and_the_review_is_complete(self):
+        outcome = self.run_it(WITH_UNDERSTAND, world=ONE_FINDING,
+                              before=self.understanding(understood(problems=("intended: no answer was saved",))))
+        stage = outcome.reviews[0].stage("understand")
+        self.assertEqual(stage.problems, ())
+        self.assertIn("intended: no answer was saved", stage.warnings)
+        self.assertTrue(outcome.reviews[0].complete)
+
+    def test_a_stage_that_understood_nothing_is_failed_and_the_review_goes_on_without_it(self):
+        outcome = self.run_it(WITH_UNDERSTAND, world=ONE_FINDING, before=self.understanding(understood(group_failed=True)))
+        self.assertEqual(self.sessions.stages_run(), ["understand", "reasoning", "verifier", "classifier"])
+        self.assertEqual({request.understanding_file for request in self.sessions.requests}, {None})
+        review = outcome.reviews[0]
+        self.assertEqual(review.stage("understand").outcome, combine.NO_USABLE_REVIEWER)
+        self.assertEqual(review.stage("reasoning").outcome, combine.COMBINED)
+        self.assertIsNone(review.understanding)
+        self.assertEqual(outcome.status, "incomplete")
+
+    def test_it_is_given_no_rubric(self):
+        self.run_it(WITH_UNDERSTAND, world=ONE_FINDING, before=self.understanding(understood()))
+        self.assertEqual(self.sessions.requests[0].reviewers["rubric"], [])
+
+    def test_it_needs_the_reasoning_stage(self):
+        with self.assertRaisesRegex(ValueError, "needs the reasoning stage"):
+            self.run_it(doc(UNDERSTAND, ("v1", "verifier")), supplied=lambda review: supplied_findings("x = 1"))
 
 
 if __name__ == "__main__":

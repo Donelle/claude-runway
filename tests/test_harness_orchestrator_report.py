@@ -604,5 +604,25 @@ class SessionFileTests(unittest.TestCase):
         self.assertIn("denied.json", problems[0])
 
 
+class UnderstandingTextTests(unittest.TestCase):
+    ANSWER = {"answer": "it prints y\nnow", "status": "STATED", "checked": False}
+
+    def test_each_answer_is_one_line_and_an_unchecked_one_says_so(self):
+        section = {"groups": [{"number": 1, "files": ["a.py"], "failed": False, "before": None,
+                               "differences": [{"number": 2, "now": self.ANSWER, "intended": None, "relied_on": None}]}]}
+        lines = reports.understanding_lines(section)
+        self.assertIn("  - before: no answer saved", lines)
+        self.assertIn("  - difference 2, now: [STATED] it prints y now (unchecked)", lines)
+
+    def test_a_review_the_stage_gave_nothing_shows_nothing(self):
+        self.assertEqual(reports.understanding_lines(None), [])
+
+    def test_the_stages_requests_are_not_counted_as_none(self):
+        demand = SimpleNamespace(stages=[SimpleNamespace(role="understand", reviewers=[("u", "m")])])
+        saved = {"review": "change-01/run-1", "stage": "understand", "reviewer": "u", "status": "usable", "seconds": 2.0}
+        (row,) = reports.reviewer_table(demand, [saved], None)
+        self.assertEqual((row["sessions"], row["requests"], row["seconds"]), (1, None, 2.0))
+
+
 if __name__ == "__main__":
     unittest.main()

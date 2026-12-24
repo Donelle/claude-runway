@@ -352,8 +352,8 @@ def answer_item(group: int, answer: Answer, lookups: Mapping[str, int]) -> dict:
     return {
         "group": group, "question": answer.question, "difference": answer.difference, "status": answer.status.lower(),
         "checked": answer.checked, "answer": answer.answer, "citations": list(answer.citations), "citations_given": given,
-        "citations_verified": given if answer.checked else max(given - len(bad), 0), "problems": list(answer.problems),
-        "lookups": dict(lookups),
+        "citations_verified": given if answer.checked else answer.found if answer.found is not None else max(given - len(bad), 0),
+        "problems": list(answer.problems), "lookups": dict(lookups), "refused_for": answer.refused_for,
     }
 
 
@@ -539,6 +539,7 @@ class _Understander:
                         if session.ask_again(message_again):
                             asked_again = asking = True
                             req.note(f"asked again: nothing saved for {missing}")
+                            req.asked_again()
                             self.recorder.debug("asked again", message_again, request=current["request"], reviewer=self.reviewer.name, where=where)
         book.keep_unchecked()
         looked = dict(session.lookups)

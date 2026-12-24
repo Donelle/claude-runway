@@ -35,6 +35,12 @@ never reaches a session. It works with or without a reasoning stage.
 maximum). With none the judge is asked at 0, and Pi sends the calling model no temperature, so it runs at what LM Studio
 has for it.
 
+THE UNDERSTAND STAGE is run like the others when `stages` selects it (or is left out and a reviewer has that type). It needs
+the reasoning stage. `load(..., understand=False)` leaves it and its model out and changes nothing else, so that one config can
+be run with and without it. CONTEXT FILES (`context/<change>.json` beside the change list) are given to sessions of a run
+with a reasoning stage, with the understand stage or without (`orchestrate.session_runner` says which sessions). A context file or a prompt that holds a defect's claim, its fixing
+commit or that commit's message is refused (`understanding_set_lib.leaks`).
+
 A config with NO REASONING STAGE runs its first stage on fixed findings: `findings/<stage>/<change>.json`, in the review
 tool's findings-file format and with nothing in it that says which finding is right. Its changes default to the ones
 that have such a file. For a verifier run, `findings/expected.json` says which findings grounding has to drop (a wrong
@@ -65,13 +71,15 @@ for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi",
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
+from runway_defaults import STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
 import change_set_lib as changesets  # noqa: E402
+import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[reportMissingImports]
 # The three below are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_pipeline as pipeline  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
-from codebase_reviewer_config_lib import (ROLES, ConfigError, read_settings, validate_reviewers,  # noqa: E402
-                                          validate_temperature)
+from codebase_reviewer_config_lib import (ROLES, UNDERSTAND_ROLE, ConfigError, read_settings,  # noqa: E402
+                                          validate_reviewers, validate_temperature)
 from reasoning_reviewer_lib import ReviewError  # noqa: E402
 from reviewer_files_lib import read_findings_file  # noqa: E402
 from verifier_reviewer_lib import flatten  # noqa: E402
@@ -159,6 +167,8 @@ class LiveTest:
     # them from here: checking the reviewers file again at the end of a run would read its prompt files again, and a file
     # renamed meanwhile would cost the run its report.
     temperatures: Mapping = field(default_factory=dict)
+    # `{change: path}` of the changes that have a context file; empty for a run with no reasoning stage.
+    contexts: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -500,7 +510,7 @@ def _must_drop(folder: Path, supplied: Mapping, problems: list) -> dict:
     change's findings do not hold is a problem: the check on it could never pass."""
     path = folder / EXPECTED_FILE
     try:
-        listed = json.loads(path.read_text(encoding="utf-8"))["verifier"]
+        listed = json.loads(path.read_text(encoding="utf-8"))[STAGE_VERIFIER]
         if not isinstance(listed, dict) or not all(
                 isinstance(claims, list) and all(isinstance(claim, str) for claim in claims) for claims in listed.values()):
             raise ValueError("'verifier' must map each change to a list of claims")
@@ -518,10 +528,42 @@ def _must_drop(folder: Path, supplied: Mapping, problems: list) -> dict:
     return wanted
 
 
+def _prompt_texts(doc: dict, caller_prompt: str, problems: list) -> list:
+    """`(what it is, its text)` for every prompt a session of the config is given. A prompt file that cannot be read cannot
+    be checked, so it is a problem."""
+    found = [("testing.caller.promptFile", caller_prompt)]
+    for entry in doc.get("reviewers", []):
+        where = f"reviewer {entry.get('name')!r}"
+        found.append((f"{where}: prompt", str(entry.get("prompt") or "")))
+        if entry.get("promptFile"):
+            try:
+                found.append((f"{where}: promptFile", Path(entry["promptFile"]).read_text(encoding="utf-8", errors="replace")))
+            except OSError as exc:
+                problems.append(f"{where}: promptFile cannot be read ({type(exc).__name__}: {exc})")
+    return found
+
+
+def _contexts(changes: Sequence, change_list: Optional[Path], problems: list) -> dict:
+    """`{change: context file}` for the changes that have one, each checked for leaks of its own change."""
+    found: dict = {}
+    for change in changes:
+        path = understanding.context_path(change.change_id, change_list)
+        if path is None:
+            continue
+        try:
+            said = understanding.context_text(path)
+        except understanding.UnderstandingSetError as exc:
+            problems.append(f"context file of {change.change_id}: {exc}")
+            continue
+        problems += [f"context file of {change.change_id} {leak}" for leak in understanding.leaks(said, [change])]
+        found[change.change_id] = path
+    return found
+
+
 def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Optional[Path] = None,
-         runs: Optional[int] = None) -> LiveTest:
+         runs: Optional[int] = None, understand: bool = True) -> LiveTest:
     """The live test of the config at `path`. Raises NotRunnable with every reason that can be found. `runs`, when
-    given, replaces the config's `testing.runs`."""
+    given, replaces the config's `testing.runs`. `understand=False` leaves the understand stage out."""
     path = Path(path).resolve()
     data = _read(path)
     problems: list = []
@@ -555,10 +597,14 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
         for role in stages:
             if role not in active:
                 problems.append(f"stage {role!r} is selected, but no active reviewer has that type")
+        if not understand:
+            stages = tuple(role for role in stages if role != UNDERSTAND_ROLE)
+    if UNDERSTAND_ROLE in stages and STAGE_REASONING not in stages:
+        problems.append(f"stage {UNDERSTAND_ROLE!r} needs the 'reasoning' stage: a run without it starts from fixed findings")
     supplied: dict = {}
     must_drop: dict = {}
     # Read whatever else is wrong, as long as the stages are known.
-    if stages and "reasoning" not in stages:
+    if stages and STAGE_REASONING not in stages:
         folder = Path(findings_dir) if findings_dir is not None else FINDINGS
         testing = data.get("testing")
         if not isinstance(testing, dict) or "changes" not in testing:
@@ -568,10 +614,16 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
                 problems.append(f"no reasoning stage, and there are no fixed findings for a {stages[0]} run in "
                                 f"{folder / stages[0]}")
         supplied = _fixed_findings(folder, stages[0], tuple(c for c in changes if c in known), problems)
-        if stages[0] == "verifier" and supplied:
+        if stages[0] == STAGE_VERIFIER and supplied:
             must_drop = _must_drop(folder, supplied, problems)
     # After the changes are settled: a run with no reasoning stage and no `testing.changes` reviews the ones with fixed findings.
     judge = _judge(data, path.parent, problems, change_set, changes)
+    by_id = {change.change_id: change for change in change_set}
+    reviewed = [by_id[change] for change in changes if change in by_id]
+    contexts = _contexts(reviewed, change_list, problems) if STAGE_REASONING in stages else {}
+    if doc is not None:
+        for what, text in _prompt_texts(doc, caller.prompt, problems):
+            problems += [f"{what} {leak}" for leak in understanding.leaks(text, reviewed)]
     longest = f"{'x' * LONGEST_RUN_FOLDER_NAME}-{max(changes, key=len, default='')}-r{runs}"
     too_long = _review_id_problem(longest)
     if too_long:
@@ -579,7 +631,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     if problems or doc is None:
         raise NotRunnable(problems)
     return LiveTest(path.stem, path, stages, doc, changes, runs, caller.model, max_running, supplied, must_drop,
-                    caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures)
+                    caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures, contexts)
 
 
 def remembering(estimator: Callable) -> Callable:

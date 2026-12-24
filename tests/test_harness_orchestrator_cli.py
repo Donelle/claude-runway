@@ -16,6 +16,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -1341,6 +1342,39 @@ class WhatAContainerCanSeeTests(Base):
                 self.assertNotIn(word, text)
         # The database folder, which every container can write, holds no report either.
         self.assertEqual(sorted(p.name for p in self.database.parent.glob("report*")), [])
+
+
+class UnderstandStageCommandTests(Base):
+    """The understand stage at the command line: `--no-understand` and the files each session is given."""
+
+    def test_the_stage_is_left_out_of_the_plan_when_asked(self):
+        self.lm.sizes["gpt"] = fake.gib(4)
+        reader = ("reads", "gpt", "understand",
+                  {"tools": ["read_file", "grep"], "contextLength": 32768, "contextShare": 0.6})
+        self.config("reads", stages=("understand", "reasoning", "verifier", "classifier"), reviewers=[*REVIEWERS, reader])
+        self.assertEqual(self.run_command("run", "reads", "--plan-only", "--memory-gb", "64"), 0, self.text())
+        self.assertIn("gpt", self.text())
+        self.said.clear()
+        self.assertEqual(self.run_command("run", "reads", "--plan-only", "--memory-gb", "64", "--no-understand"), 0, self.text())
+        self.assertNotIn("gpt", self.text())
+
+    def test_each_session_is_given_the_files_of_its_stage(self):
+        specs: list = []
+        context = self.root / "context.json"
+        test = SimpleNamespace(caller="gemma", contexts={"change-02": context}, caller_prompt="{type} {params}",
+                               caller_temperature=None)
+        demand = SimpleNamespace(needs={"gemma": SimpleNamespace(context=8192)})
+        run = orchestrate.session_runner(self.setup(session=lambda spec, **_how: specs.append(spec)), test, demand, 60)
+        saved = self.root / "understanding.json"
+        for stage, understanding in (("understand", None), ("reasoning", saved), ("classifier", None), ("verifier", saved),
+                                     ("verifier", None)):
+            run(SimpleNamespace(stage=stage, reviewers={}, findings_file=None, understanding_file=understanding,
+                                review=SimpleNamespace(key="change-02/run-1", review_id="r")), threading.Event())
+        self.assertEqual([(spec.context_file, spec.understanding_file) for spec in specs],
+                         [(context, None), (context, saved), (None, None), (context, saved), (None, None)])
+        self.assertIn("context_file", specs[0].prompt)
+        self.assertIn("understanding_file", specs[1].prompt)
+        self.assertNotIn("context_file", specs[2].prompt)
 
 
 if __name__ == "__main__":

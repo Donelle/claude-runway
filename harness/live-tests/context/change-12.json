@@ -1,0 +1,9 @@
+{
+  "description": "fix: write output to file or out.svg",
+  "changes": [
+    {
+      "file": "main.go",
+      "language": "Go"
+    }
+  ]
+}

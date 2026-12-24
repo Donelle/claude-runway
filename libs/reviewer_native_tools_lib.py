@@ -445,6 +445,7 @@ class NativeToolSession:
             name = call.name if on_menu else OFF_MENU
             names.append(name)
             elapsed_ms = None  # only a call that was run has a time
+            why = ""  # why an answer call was refused (`Recorded.refused_for`), for the record only
             if self.beyond >= self.max_answer_calls if recording else self.calls >= self.max_calls:
                 body, truncated, error = _OVER_CAP.format(limit=self.max_answer_calls if recording else self.max_calls), False, True
             elif not recording and (asked or not lookups_open):
@@ -455,10 +456,12 @@ class NativeToolSession:
                 args, bad = _arguments(call.arguments)
                 if args is None:
                     body, truncated, error = bad or "error: bad arguments", False, True
+                    why = "form" if recording else ""
                 else:
                     started = time.monotonic()
                     result = self.answers.record(args) if recording and self.answers is not None else self.executor.run(call.name, args)
                     elapsed_ms = round((time.monotonic() - started) * 1000)
+                    why = getattr(result, "refused_for", "")
                     if not recording:
                         self.lookups[call.name] = self.lookups.get(call.name, 0) + 1
                     body, truncated, error = (f"error: {result.text}" if result.error else result.text), result.truncated, result.error
@@ -475,7 +478,8 @@ class NativeToolSession:
                     self.trace(call.name, call.arguments, body)
                 except Exception:  # a debug log that cannot be written must never end the review
                     pass
-            req.tool_call(name, len(body), truncated=truncated, error=error, round_number=number, shown_chars=shown, elapsed_ms=elapsed_ms)
+            req.tool_call(
+                name, len(body), truncated=truncated, error=error, round_number=number, shown_chars=shown, elapsed_ms=elapsed_ms, refusal=why)
         self.beyond += refused  # once for the reply, however many it asked for: a burst must not end the saving
         self.rounds = number
         req.note(f"called {len(calls)} tool(s): {', '.join(names)}")

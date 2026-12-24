@@ -6,7 +6,9 @@ outside everything a container can see, which it must be: a model that could rea
 NOTHING HERE SAYS WHICH KNOWN DEFECT A FINDING FOUND. A finding's line range says where a model looked, not what it claimed, so
 crediting by line would give a defect to any finding on nearby lines. The report keeps every finding whole, with what each
 stage made of it (verifier status, classified rubric entry, level and average probability), for whoever judges them; the one
-count that needs no judging is the findings on the clean changes.
+count that needs no judging is the findings on the clean changes. It also shows what the understand stage answered,
+for a person to read: nothing scores those answers. What the stage is for is measured by the defects found with and without
+it.
 
 THE RULE THAT MATTERS MOST: something that was not measured is NEVER shown as nothing found. A reviewer that failed, a
 stage with no usable reviewer, verifiers that disagreed and a stage that never ran are "not counted", with the reason. A
@@ -53,6 +55,7 @@ import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMiss
 from orchestrator_config import BASELINES_SUFFIX, LiveTest  # noqa: E402
 from reviewer_files_lib import finding_to_dict, reasoning_findings  # noqa: E402
 from verifier_reviewer_lib import REJECTED, flatten  # noqa: E402
+from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
 
 REPORT_JSON = "report.json"
 REPORT_MD = "report.md"
@@ -129,7 +132,7 @@ def score_review(review, change: changesets.Change, reasoning_reviewers: Sequenc
     """`{"before": score, "after": score or None, "reviewers": {name: score}}` of one `ReviewResult`. `after` is None
     when the run has no verifier stage: findings that were only grounded for a classifier are not "after verification".
     `before` is None when the run has no reasoning stage: nothing was raised, so there is nothing to score there."""
-    reasoning = review.stage("reasoning")
+    reasoning = review.stage(STAGE_REASONING)
     verdicts = {verdict.reviewer: verdict for verdict in (reasoning.reviewers if reasoning else ())}
     per_reviewer = {name: _reviewer_score(verdicts.get(name), change) for name in reasoning_reviewers}
     if reasoning is None:  # a stage of the run that did not run still has a result, so this one was never selected
@@ -142,7 +145,7 @@ def score_review(review, change: changesets.Change, reasoning_reviewers: Sequenc
             if verdict.status == combining.USABLE:
                 raised.extend(reasoning_findings(verdict.entry or {}))
         before = _raised(raised, change, _lost_something(reasoning))
-    verifier = review.stage("verifier")
+    verifier = review.stage(STAGE_VERIFIER)
     partial = before is not None and bool(before.get("partial"))
     if verifier is None:
         after = None
@@ -300,7 +303,7 @@ def _quote_problems(test: LiveTest, listed: Sequence[dict]) -> list:
 def _nothing_to_classify(item: Mapping) -> bool:
     """Whether the review's classifier stage was skipped because the verifier stage before it left nothing."""
     stages = {stage["stage"]: stage["outcome"] for stage in item["result"]["stages"]} if item["result"] else {}
-    return stages.get("classifier") == combining.NOTHING_TO_CHECK
+    return stages.get(STAGE_CLASSIFIER) == combining.NOTHING_TO_CHECK
 
 
 def _answer_problems(test: LiveTest, listed: Sequence[dict]) -> list:
@@ -314,7 +317,7 @@ def _answer_problems(test: LiveTest, listed: Sequence[dict]) -> list:
             continue
         rows = result["classification"]
         # What the classifiers were given: the file's findings when they are first, else what the verifier did not reject.
-        if test.stages[0] == "classifier":
+        if test.stages[0] == STAGE_CLASSIFIER:
             given = [unit.claim for unit in _units(test, item["change"])]
         else:
             given = [row["finding"]["claim"] for row in result["verification"] or () if row["status"] != REJECTED]
@@ -348,11 +351,11 @@ def _repeat_check(test: LiveTest, listed: Sequence[dict]) -> dict:
 def code_checks(test: LiveTest, status: str, listed: Sequence[dict]) -> list:
     """The checks of a run with no reasoning stage, as `{"check", "passed", "detail"}`; none for any other run.
     `passed` is None when it was not checked. `listed` is the report's reviews."""
-    if "reasoning" in test.stages:
+    if STAGE_REASONING in test.stages:
         return []
     names = [NO_STAGE_ERRORS]
-    names += [QUOTES] if test.stages[0] == "verifier" else []
-    names += [ANSWERS, REPEATS] if "classifier" in test.stages else []
+    names += [QUOTES] if test.stages[0] == STAGE_VERIFIER else []
+    names += [ANSWERS, REPEATS] if STAGE_CLASSIFIER in test.stages else []
     never_ran = {control.STOPPED: "the run was stopped", control.COULD_NOT_START: "the run could not start"}
     if status in never_ran:
         return [_not_checked(name, never_ran[status]) for name in names]
@@ -429,9 +432,11 @@ def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> 
     rows: dict = {}
     for stage in demand.stages:
         for name, model in stage.reviewers:
+            # The understand stage's section holds no request counts, and 0 would read as "it asked nothing".
+            counted = None if stage.role == STAGE_UNDERSTAND else 0
             rows[(stage.role, name)] = {"stage": stage.role, "reviewer": name, "model": model, "sessions": 0,
-                                        "usable": 0, "failed": 0, "stopped": 0, "unsaved": 0, "requests": 0,
-                                        "replies": 0, "readable": 0, "seconds": 0.0}
+                                        "usable": 0, "failed": 0, "stopped": 0, "unsaved": 0, "requests": counted,
+                                        "replies": counted, "readable": counted, "seconds": 0.0}
     saved = set()
     for session in sessions:
         row = rows.get((session["stage"], session["reviewer"]))
@@ -442,7 +447,8 @@ def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> 
         if session["status"] in ("usable", "failed", "stopped"):
             row[session["status"]] += 1
         for key in ("requests", "replies", "readable"):
-            row[key] += session.get(key, 0)
+            if row[key] is not None:
+                row[key] += session.get(key, 0)
         row["seconds"] = round(row["seconds"] + (session["seconds"] or 0.0), 1)
     for review in outcome.reviews if outcome else ():
         for stage in review.stages:
@@ -463,6 +469,7 @@ def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> 
 def _review_data(review, *, verified: bool) -> dict:
     return {
         "complete": review.complete,
+        "understanding": review.understanding,
         "stages": [{
             "stage": stage.stage, "outcome": stage.outcome, "error": stage.error, "problems": list(stage.problems),
             "warnings": list(stage.warnings),
@@ -529,10 +536,10 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
     demand = inventory.demand
     by_id = {change.change_id: change for change in change_set}
     chosen = [by_id[change] for change in test.changes]
-    reasoning = [name for stage in demand.stages if stage.role == "reasoning" for name, _model in stage.reviewers]
+    reasoning = [name for stage in demand.stages if stage.role == STAGE_REASONING for name, _model in stage.reviewers]
     results = {item.review.key: item for item in (run.outcome.reviews if run.outcome else ())}
-    verifying = "verifier" in test.stages
-    reasoned = "reasoning" in test.stages
+    verifying = STAGE_VERIFIER in test.stages
+    reasoned = STAGE_REASONING in test.stages
     listed = []
     for review in reviews:
         change, number = review.key.split("/run-")
@@ -657,6 +664,32 @@ def _count_line(result: dict, fixed: bool) -> str:
     return "Counts: " + "; ".join(parts) + "."
 
 
+def _answer_text(answer: object) -> str:
+    """One saved answer of the understand stage in a line. It came out of a container, so any shape is taken."""
+    if not isinstance(answer, Mapping):
+        return "no answer saved"
+    status = f"[{one_line(answer.get('status'), 40)}] " if answer.get("status") else ""
+    unchecked = "" if answer.get("checked") is True else " (unchecked)"
+    return f"{status}{one_line(answer.get('answer'), 600)}{unchecked}"
+
+
+def understanding_lines(section: Optional[Mapping]) -> list:
+    """What the understand stage answered, group by group; nothing for a review it gave nothing."""
+    if not section:
+        return []
+    lines = ["Understanding (what the stage answered):"]
+    for group in section.get("groups", ()):
+        failed = " FAILED" if group.get("failed") else ""
+        lines.append(f"- group {one_line(group.get('number'), 10)}{failed}: {one_line(', '.join(map(str, group.get('files', ()))))}")
+        lines.append(f"  - before: {_answer_text(group.get('before'))}")
+        for entry in group.get("differences", ()):
+            number = one_line(entry.get("number"), 10)
+            lines.append(f"  - difference {number}, now: {_answer_text(entry.get('now'))}")
+            lines.append(f"    - intended: {_answer_text(entry.get('intended'))}")
+            lines.append(f"    - relied on: {_answer_text(entry.get('relied_on'))}")
+    return lines
+
+
 def _feedback_lines(result: dict, fixed: bool) -> list:
     """Every finding the review raised, and what the furthest stage that has a result made of it. A finding the verifiers
     rejected, or that was dropped as ungrounded, is listed too, as such: the report is what a person (or a judge) reads
@@ -724,7 +757,7 @@ def render(report: dict) -> str:
     wrong =[report["error"], *report["check_failures"], *report["reasons"], *report["report_problems"]]
     if any(wrong):
         lines += ["", "## What went wrong", *(f"- {one_line(item, 600)}" for item in wrong if item)]
-    fixed = "reasoning" not in run["stages"]
+    fixed = STAGE_REASONING not in run["stages"]
     if report["checks"]:
         lines += ["", "## Checks", *(f"- {check_text(check)}" for check in report["checks"])]
     lines += ["", "## Findings raised", *_totals_lines("Before verification", found["before"]),
@@ -754,13 +787,17 @@ def render(report: dict) -> str:
             lines += [f"  - warning: {one_line(warning, 600)}" for warning in stage["warnings"]]
             if stage["error"]:
                 lines.append(f"  - error: {one_line(stage['error'], 600)}")
+        understood = understanding_lines(result.get("understanding"))
+        if understood:
+            lines += ["", *understood]
         lines += ["", _count_line(result, fixed), "", *_feedback_lines(result, fixed)]
     lines += ["", "## Reviewers",
               "| Stage | Reviewer | Reviewer model | Temperature | Sessions | Usable | Failed | Requests | Replies | Readable | Seconds |",
               "|---|---|---|---|---|---|---|---|---|---|---|"]
     for row in report["reviewers"]:
         cells = [row["stage"], row["reviewer"], row["model"], _temperature_text(row["temperature"]),
-                 *(row[key] for key in ("sessions", "usable", "failed", "requests", "replies", "readable", "seconds"))]
+                 *("-" if row[key] is None else row[key]
+                   for key in ("sessions", "usable", "failed", "requests", "replies", "readable", "seconds"))]
         lines.append("| " + " | ".join(one_line(cell).replace("|", "\\|") for cell in cells) + " |")
     unsaved = [f"{one_line(row['stage'])} {one_line(row['reviewer'])}: {row['unsaved']}"
                for row in report["reviewers"] if row["unsaved"]]

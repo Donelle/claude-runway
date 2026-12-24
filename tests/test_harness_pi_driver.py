@@ -701,6 +701,8 @@ class DockerCommandTests(unittest.TestCase):
         self.assertEqual(server["command"], d.C_VENV_PYTHON)
         self.assertEqual(server["exposure"], "direct")
         self.assertEqual(server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB"], f"{d.C_DB}/codebase-reviewer.db")
+        # In the mounted folder too, so the review's summary event outlives the container.
+        self.assertEqual(server["env"]["CLAUDE_RUNWAY_METRICS_DB"], f"{d.C_DB}/metrics.db")
         self.assertEqual(server["env"]["REVIEW_OUTPUT_DIR"], d.C_RESULTS)
         self.assertEqual(server["env"]["REVIEWERS_FILE"], f"{d.C_CONFIG}/reviewers.json")
         self.assertEqual(server["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"], "http://host.docker.internal:1234/v1")
@@ -934,6 +936,11 @@ class ConfigTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, f"no active {other} reviewer"):
                     d.reviewers_from_config(path, other)
 
+    def test_an_understand_reviewer_converts_for_its_own_type(self):
+        path = self.write({"reviewers": [{**self.REVIEWER, "name": "u", "type": ["understand"], "tools": ["read_file", "grep"]}, self.REVIEWER]})
+        converted = d.reviewers_from_config(path, "understand")
+        self.assertIn(["understand"], [reviewer["type"] for reviewer in converted["reviewers"]])
+
     def test_every_real_config_converts_for_each_type_it_has_a_reviewer_of(self):
         configs = [c for c in sorted((REPO_ROOT / "harness" / "live-tests" / "configs").glob("*.json")) if ".baselines." not in c.name]
         self.assertTrue(configs)
@@ -945,7 +952,7 @@ class ConfigTests(unittest.TestCase):
                 with self.subTest(config=config.name, role=role):
                     d.reviewers_from_config(config, role)
                     seen.add(role)
-        self.assertEqual(seen, {"reasoning", "verifier", "classifier"})
+        self.assertLessEqual({"reasoning", "verifier", "classifier"}, seen)
 
     def test_only_a_classifier_session_is_given_the_rubric_and_a_classifier(self):
         # A full pipeline config's rubric holds the change list's claims, so a reasoning or verifier session must not hold it.
@@ -2360,6 +2367,110 @@ class DockerfileTests(unittest.TestCase):
     def test_it_never_bakes_the_checkout_or_a_credential_in(self):
         self.assertNotRegex(self.text, r"(?m)^\s*(COPY|ADD)\s+(?!--from)")
         self.assertNotIn("API_KEY", self.text)
+
+
+class ContextAndUnderstandingTests(SessionTests):
+    """A session given the change's context file and a saved understanding, and a session of the understand stage itself."""
+
+    CONTEXT = {"description": "say what failed"}
+    UNDERSTANDING = {"reviewer": "u", "problems": [], "warnings": [], "groups": [
+        {"number": 1, "files": ["libs/version_lib.py"], "failed": False, "before": None, "differences": [], "problems": [],
+         "lookups": {}}]}
+
+    def extra_file(self, name, data) -> Path:
+        path = self.folder / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def understand_spec(self, **changes) -> "d.SessionSpec":
+        entry = reviewer("understand", tools=["read_file", "grep"])
+        return self.spec("understand", reviewers={"rubric": [], "reviewers": [entry]}, findings_file=None, **changes)
+
+    def test_each_type_runs_alone_and_returns_its_results(self):
+        """The parent's cases run once, in the parent."""
+
+    def test_a_verifier_gets_only_a_copy_of_its_findings_file_read_only(self):
+        """The parent's cases run once, in the parent."""
+
+    def test_the_files_are_copied_in_and_the_call_must_name_them(self):
+        spec = self.spec(context_file=self.extra_file("about.json", self.CONTEXT),
+                         understanding_file=self.extra_file("seen.json", self.UNDERSTANDING))
+        given = {"context_file": d.C_CONTEXT_FILE, "understanding_file": d.C_UNDERSTANDING_FILE}
+        container = self.container_for(calls=[review_call(review_args(**given))])
+        result = d.run_session(spec, spawn=container)
+        self.assertEqual(result.exit_status(), 0, result)
+        self.assertEqual(sorted(container.findings), ["context.json", "understanding.json"])
+        self.assertEqual(json.loads(container.findings["context.json"]), self.CONTEXT)
+        for path in (d.C_CONTEXT_FILE, d.C_UNDERSTANDING_FILE):
+            self.assertIn(path, container.command[-1])
+
+    def test_a_call_that_leaves_a_file_out_is_not_the_sessions_call(self):
+        spec = self.spec(context_file=self.extra_file("about.json", self.CONTEXT))
+        result = d.run_session(spec, spawn=self.container_for())  # the plain reasoning call
+        self.assertNotEqual(result.exit_status(), 0)
+        self.assertIn("context_file was None", " ".join(result.call_errors))
+
+    def test_an_understand_session_needs_no_findings_file_and_is_asked_for_differences(self):
+        container = FakeContainer([review_call(review_args("understand"))], results=("understand",))
+        result = d.run_session(self.understand_spec(), spawn=container)
+        self.assertEqual(result.exit_status(), 0, result)
+        self.assertIn('type "understand"', container.command[-1])
+        self.assertNotIn("findings", container.command[-1])
+
+    def test_an_understand_session_takes_neither_a_findings_file_nor_an_understanding(self):
+        for name, path in (("findings_file", self.findings_file()),
+                           ("understanding_file", self.extra_file("seen.json", self.UNDERSTANDING))):
+            with self.subTest(name=name):
+                spec = dataclasses.replace(self.understand_spec(), **{name: path})
+                with self.assertRaisesRegex(d.SessionError, "takes no"):
+                    d.run_session(spec, spawn=FakeContainer([]))
+
+    def test_an_understanding_file_the_review_tool_could_not_read_is_refused_by_its_own_name(self):
+        bad = self.extra_file("seen.json", {"groups": "none"})
+        with self.assertRaisesRegex(d.SessionError, re.escape(str(bad))):
+            d.run_session(self.spec(understanding_file=bad), spawn=FakeContainer([]))
+
+    def test_a_context_file_with_keys_or_values_it_does_not_have_is_refused(self):
+        """A change list has `changes` at the top like a context file, and only its entries give it away."""
+        cases = {
+            "a change list": {"changes": [{"id": "c1", "defects": [{"claim": "the answer"}]}]},
+            "another top key": {"defects": []},
+            "a wrong value": {"description": {"claim": "the answer"}},
+            "a wrong related entry": {"changes": [{"file": "a", "see_also": [{"file": "b", "claim": "the answer"}]}]},
+        }
+        for name, data in cases.items():
+            with self.subTest(name=name):
+                bad = self.extra_file("about.json", data)
+                with self.assertRaisesRegex(d.SessionError, re.escape(str(bad))) as raised:
+                    d.run_session(self.spec(context_file=bad), spawn=FakeContainer([]))
+                self.assertNotIn("the answer", str(raised.exception))
+
+    def test_a_context_file_with_everything_a_context_file_has_is_taken(self):
+        full = {"description": "d", "issue": "i", "changes": [
+            {"file": "a", "language": "text", "see_also": [{"file": "b", "lines": [1, 2]}]}]}
+        d.copy_context_file(self.extra_file("about.json", full), self.folder / "copy")
+        self.assertEqual(json.loads((self.folder / "copy" / "context.json").read_text(encoding="utf-8")), full)
+
+    def test_the_command_refuses_a_file_or_type_the_session_cannot_take(self):
+        about = str(self.extra_file("about.json", {"defects": []}))
+        seen = str(self.extra_file("seen.json", {"groups": "none"}))
+        base = ["--dry-run", "--model", "m", "--cache", str(cache())]
+        for argv, said in ((["--context-file", about], "about.json"), (["--understanding-file", seen], "seen.json"),
+                           (["--type", "understand"], "needs --config")):
+            with self.subTest(argv=argv[0]):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = d.main(base + argv)
+                self.assertEqual((code, out.getvalue()), (2, ""))
+                self.assertIn(said, err.getvalue())
+
+    def test_a_caller_prompt_of_ones_own_names_the_files_it_is_given(self):
+        made = d.caller_prompt("{type}\n{params}", "verifier", context=True, understanding=True)
+        prompt = d.fill_prompt(made, HEAD, d.C_FINDINGS_FILE, d.C_CONTEXT_FILE, d.C_UNDERSTANDING_FILE)
+        params = json.loads(prompt.split("\n", 1)[1])
+        expected = d.ExpectedCall("verifier", HEAD, d.C_FINDINGS_FILE, context_file=d.C_CONTEXT_FILE,
+                                  understanding_file=d.C_UNDERSTANDING_FILE)
+        self.assertEqual(expected.mismatches({"type": "verifier", "params": params}), [])
 
 
 if __name__ == "__main__":

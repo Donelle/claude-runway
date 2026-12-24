@@ -70,6 +70,7 @@ from reasoning_reviewer_lib import (
 from reviewer_db_lib import NULL_RECORDER
 from reviewer_native_tools_lib import CALLED, NativeToolSession, no_room_warning, room_is_usable
 from reviewer_scheduler_lib import check_resident_models, plan_stages, run_stages
+from runway_defaults import STAGE_REASONING, STAGE_VERIFIER
 
 # Lines of code shown above and below the lines a finding cites; shrunk when the verifier's context is small.
 CODE_RADIUS_LINES = 15
@@ -372,7 +373,7 @@ def build_verifier_prompt(reviewer: Reviewer) -> str:
     prompt can be changed per model without touching the server. (The reply is still read by `parse_verdict`, so the file has to
     describe that JSON verdict.) Any other verifier, including one that shares its file with a reasoning role, is as it always was."""
     own = load_prompt(reviewer)
-    if instructions_from_file(reviewer, "verifier"):
+    if instructions_from_file(reviewer, STAGE_VERIFIER):
         return own
     return "\n\n".join([own, VERIFY_INSTRUCTIONS, VERIFY_OUTPUT_FORMAT])
 
@@ -590,7 +591,7 @@ def _verify_one(
             message = base
             sent = len(system) + len(message) + (session.request_chars if session is not None else 0)
             with recorder.request(
-                reviewer=reviewer.name, role="verifier", model=reviewer.model, subject=("finding", index + 1),
+                reviewer=reviewer.name, role=STAGE_VERIFIER, model=reviewer.model, subject=("finding", index + 1),
                 prompt_chars=sent, reply_format="json", translator=None, prompt_hash=prompt_hash,
             ) as req:
                 result.counts.requests += 1
@@ -680,7 +681,7 @@ def verify_step(
     `executor` is what a verifier with `tools` runs its tool calls through (`reviewer_native_tools_lib`); a finding that every
     verifier left unanswered after using all their tool calls is `unchecked` with a note that says so."""
     review = VerificationReview(ungrounded=ungrounded)
-    if not config.active_reviewers("verifier"):
+    if not config.active_reviewers(STAGE_VERIFIER):
         review.verified = [Verified(f, UNCHECKED, note="no verifier is active") for f in grounded]
         return review
     checked = list(grounded[:MAX_VERIFIED_FINDINGS])
@@ -700,7 +701,7 @@ def verify_step(
         context = context_tokens_for(reviewer, loader)
         return _verify_one(reviewer, checked, read, client, complete_fn, recorder, executor, context, old_code, evidence)
 
-    report = run_stages(config, loader, run_verifier, max_reviewers, roles=("verifier",), recorder=recorder)
+    report = run_stages(config, loader, run_verifier, max_reviewers, roles=(STAGE_VERIFIER,), recorder=recorder)
     review.outcomes = list(report.outcomes)
     review.warnings.extend(report.warnings)
     answers: dict = {index: [] for index in range(len(checked))}
@@ -769,7 +770,7 @@ def preflight_models(config: ReviewersConfig, loader: ModelLoader, roles: Sequen
     """Checks, before the reasoning stage starts, that the models `roles` need and that must already be loaded are loaded,
     so a model that is not is reported at once and not after minutes of reasoning. Does nothing when no reasoning
     reviewer is active (the reasoning stage then refuses on its own, and a later stage has nothing to run on)."""
-    if config.active_reviewers("reasoning"):
+    if config.active_reviewers(STAGE_REASONING):
         check_resident_models(plan_stages(config, tuple(roles)), loader)
 
 
@@ -797,7 +798,7 @@ def run_verified_review(
     `read_file` defaults to `git_file_reader` at `head_ref` for the files in the diff. The resident
     verifier models are checked BEFORE the reasoning stage starts, so a verifier model that is not loaded
     is reported at once and not after minutes of reasoning. Raises what `run_reasoning_review` raises."""
-    preflight_models(config, loader, ("verifier",))
+    preflight_models(config, loader, (STAGE_VERIFIER,))
     reasoning = run_reasoning_review(
         config, loader, client, diff_text, repo_root, max_reviewers, chunk_chars=chunk_chars, lessons=lessons, complete=complete,
         recorder=recorder, executor=executor,

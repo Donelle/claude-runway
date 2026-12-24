@@ -24,8 +24,12 @@ A development tool, not product code: CI does not lint or type-check `harness/`.
 
 `run_pipeline` takes the reviews, the reviewers file, the model driver, and **a function that runs one session** and
 returns the driver's `RunResult`. It is not told which change a review is of or where the answers are: the caller binds
-those. A review's stages run in order (reasoning, then verification and classification, as selected); reviews are
-independent.
+those. A review's stages run in order (understanding, reasoning, verification and classification, as selected); reviews
+are independent.
+
+**The understand stage** passes on a file of its own: the session's `understanding` section is saved as
+`understanding.json`, and the reasoning and verifier sessions get its path. It needs the reasoning stage. When it gives
+nothing usable the review goes on without it, as the review tool does.
 
 **A run with no reasoning stage starts from findings the caller supplies** (`supplied`, asked once for each review before
 anything runs): findings for a verifier, or findings with what verification made of each for a classifier. The pipeline
@@ -37,7 +41,7 @@ a whole stage is accepted**, because that is how stages are selected, so the cal
 
 - **Each session** gets a reviewers file with that one reviewer as written, but `loadOnDemand: false` (the model driver
   loads the models, so the review tool in the container only checks), and the rubric. A verifier or classifier session
-  also gets its stage's findings file.
+  also gets its stage's findings file, and a reasoning or verifier session the understanding file when there is one.
 - **Order.** When every model fits at once, one review is finished before the next; otherwise one stage runs for every
   review before the next stage.
 - **Several at once** (`max_running`). The model driver is only asked while no session is running, because it may unload
@@ -69,7 +73,9 @@ alternate, where the tool lists two. A verifier gets the lowered numbers either 
 **A session can pass while its reviewer failed**, so each result is looked into. A reviewer failed when its session
 could not run or did not pass; saved no results file of its stage, or more than one (nothing says which call was the
 review); saved one for another review; has an `error` in its entry, or no entry when there was something to check; sent
-requests and got no readable reply; or saved data of the wrong shape, two entries for the reviewer included. A
+requests and got no readable reply; or saved data of the wrong shape, two entries for the reviewer included. An
+understand reviewer failed when it understood nothing (no group of files, or every group failed); an answer it could not
+give is a warning. A
 classifier failed too when its results list other findings than it was given, or an answer does not rate each rubric
 entry once (an entry left out would count as 0, "does not fit"). A failed reviewer's output is saved and not combined.
 No session is retried.
@@ -78,6 +84,7 @@ No session is retried.
 | :-- | :-- | :-- |
 | Every reviewer usable, no problems | run | complete |
 | A reviewer failed, or its model could not be had, and others are usable | run on the usable results | incomplete |
+| The understand reviewer failed | run, without its answers | incomplete |
 | A usable reviewer reported a problem (an unread reply, say) | run | incomplete |
 | No usable reviewer, or the verifiers' lists of grounded findings differ | skipped | incomplete |
 | Nothing to pass on: no findings, all ungrounded, or all rejected | skipped as "nothing to check" | unchanged |
@@ -96,6 +103,7 @@ Under the findings folder the caller gives, in a folder per review:
   written as soon as it ends. The result holds Pi's events (`result.events`) only when the session did not pass. When an unexpected error ends the run, the sessions still running are stopped, waited for
   and saved too. A reviewer whose model could not be had ran no session, so it has no file.
 - `verifier-input.json` and `classifier-input.json`: what each of those stages was given.
+- `understanding.json`: what the understand stage saved, as the later sessions were given it.
 
 The combined results are returned to the caller; the report is the test side's (`../live-tests/orchestrator_report.py`).
 

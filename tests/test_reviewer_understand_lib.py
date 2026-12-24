@@ -24,6 +24,7 @@ REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(REPO_ROOT / "libs"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
+import metrics_lib  # noqa: E402
 import reviewer_db_lib as db  # noqa: E402
 import reviewer_files_lib as files  # noqa: E402
 import reviewer_understand_lib as und  # noqa: E402
@@ -539,7 +540,9 @@ class AskingAgain(Temp):
         self.assertEqual(len(model.requests("relied_on")), 1)
 
 
-class Recording(Temp):
+class OwnDatabases(Temp):
+    """Every database the run writes is in the test's own folder."""
+
     def setUp(self):
         super().setUp()
         self.db_path = self.dir / "r.db"
@@ -567,6 +570,8 @@ class Recording(Temp):
             review = self.run_stage(repo, client or Model(good_script(repo.short)).client, recorder=rec)
         return repo, review, rec
 
+
+class Recording(OwnDatabases):
     def test_each_conversation_is_a_request_with_the_understand_role(self):
         self.recorded()
         rows = self.rows("SELECT role, subject_kind, subject_id, reviewer FROM requests ORDER BY started_at, id")
@@ -640,6 +645,163 @@ class Recording(Temp):
         review = self.run_stage(repo, Model(good_script(repo.short)).client, recorder=db.NULL_RECORDER)
         self.assertFalse(review.failed)
         db.NULL_RECORDER.debug("kind", "text", request="r", reviewer="x", where="w")
+
+
+class TheMetrics(OwnDatabases):
+    """What the review event says about the understand stage, per model: is the model suitable for it, did it answer the stage's
+    questions, and are the answers backed by the files."""
+
+    def metrics(self, script=None, client=None, repo=None):
+        repo = repo or self.repo()
+        self.recorded(repo, client or Model(script or good_script(repo.short)).client)
+        event = metrics_lib.MetricsStore().detail("codebase-reviewer", limit=1)[0]
+        return event["metadata"]["understanding"]["model-a"]
+
+    def test_a_stage_that_worked(self):
+        self.assertEqual(self.metrics(), {
+            "answer_calls": 4, "answer_calls_accepted": 4, "refused_for_form": 0, "refused_for_citation": 0,
+            "calls_to_tools_not_offered": 0, "asked_again": 0,
+            "before_asked": 1, "before_answered": 1, "differences": 1, "groups_with_no_difference": 0,
+            "intended_answered": 1, "relied_on_answered": 1,
+            "citations_given": 5, "citations_found": 5, "unchecked_answers": 0, "found_none": 0, "found_none_searches": 0})
+
+    def test_a_quote_that_is_not_there_counts_against_the_backing_and_not_the_form(self):
+        repo = self.repo()
+        bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
+        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        self.assertEqual((got["refused_for_citation"], got["refused_for_form"], got["answer_calls_accepted"]), (3, 0, 3))
+        self.assertEqual((got["before_answered"], got["unchecked_answers"]), (1, 1))
+        self.assertEqual((got["citations_given"], got["citations_found"]), (5, 4))
+
+    def test_an_answer_not_in_the_required_form_is_not_counted_as_answered(self):
+        repo = self.repo()
+        bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": []}
+        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        self.assertEqual((got["refused_for_form"], got["refused_for_citation"]), (3, 0))
+        self.assertEqual((got["before_asked"], got["before_answered"], got["unchecked_answers"]), (1, 0, 1))
+
+    def test_a_citation_of_the_wrong_shape_does_not_take_a_found_one_off_the_count(self):
+        repo = self.repo()
+        bad = {"question": "before", "answer": "Refunds took 30 days.",
+               "citations": [cite("policy.txt", "before", 1, OLD_LINE), {"path": "policy.txt"}]}
+        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        self.assertEqual((got["citations_given"], got["citations_found"]), (5, 5))  # the malformed one is not a citation given
+        self.assertEqual((got["refused_for_form"], got["refused_for_citation"]), (3, 0))
+
+    def test_a_model_asked_again_is_counted(self):
+        repo = self.repo()
+        script = {**good_script(repo.short), "relied_on": [AS_TEXT, good_script(repo.short)["relied_on"][0]]}
+        got = self.metrics(client=Writer(script).client, repo=repo)
+        self.assertEqual((got["asked_again"], got["relied_on_answered"]), (1, 1))
+        self.assertEqual(self.rows("SELECT COUNT(*) AS n FROM requests WHERE asked_again = 1")[0]["n"], 1)
+
+    def test_found_none_comes_with_the_searches_the_model_made_itself(self):
+        repo = self.repo()
+        script = good_script(repo.short, relied="FOUND NONE nothing else mentions it")
+        script["relied_on"] = [[("grep", {"pattern": "refund"})], *script["relied_on"]]
+        got = self.metrics(script, repo=repo)
+        self.assertEqual((got["found_none"], got["found_none_searches"]), (1, 1))  # not the stage's own scan of the change set
+
+    def test_a_call_to_a_tool_not_offered_is_counted(self):
+        repo = self.repo()
+        script = good_script(repo.short)
+        script["before"] = [[("delete_file", {"path": "policy.txt"})], *script["before"]]
+        self.assertEqual(self.metrics(script, repo=repo)["calls_to_tools_not_offered"], 1)
+
+    def test_the_analytics_detail_view_shows_them(self):
+        self.metrics()
+        rows = metrics_lib.MetricsStore().detail("codebase-reviewer", limit=1)
+        self.assertIn('understanding: {"model-a": {"answer_calls": 4', metrics_lib.format_detail_view("codebase-reviewer", rows))
+
+    def test_a_step_that_failed_partway_did_not_list_no_difference(self):
+        repo = self.repo()
+        good = Model({**good_script(repo.short), "now": [[("grep", {"pattern": "refund"})]]})
+
+        def answer(kwargs):
+            messages = kwargs["messages"]
+            if und._STEP_INSTRUCTIONS["now"] in messages[0]["content"] and any(m["role"] == "tool" for m in messages):
+                raise RuntimeError("down")
+            return good(kwargs)
+
+        got = self.metrics(client=FakeOpenAIClient(answer), repo=repo)
+        self.assertEqual((got["differences"], got["groups_with_no_difference"]), (0, 0))
+
+    def test_every_group_is_counted_and_one_that_listed_none_is_said_to(self):
+        repo = self.repo(two_files=True)
+        got = self.metrics({**good_script(repo.short), "now": []}, repo=repo)
+        self.assertEqual((got["before_asked"], got["differences"], got["groups_with_no_difference"]), (2, 0, 2))
+
+    def test_a_call_repeated_after_the_answer_was_given_up_is_refused_for_neither(self):
+        repo = self.repo()
+        bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
+        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 4}, repo=repo)
+        self.assertEqual((got["answer_calls"] - got["answer_calls_accepted"], got["refused_for_citation"], got["refused_for_form"]), (4, 3, 0))
+
+    def test_a_call_can_be_refused_for_both(self):
+        repo = self.repo()
+        bad = {"question": "before", "answer": "Refunds took 30 days.", "extra": 1,
+               "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
+        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        self.assertEqual((got["refused_for_citation"], got["refused_for_form"], got["before_answered"]), (3, 3, 0))
+
+    def test_a_source_cited_without_a_quote_is_a_fault_of_form(self):
+        repo = self.repo()
+        bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [{"source": f"commit {repo.short}"}]}
+        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        self.assertEqual((got["refused_for_form"], got["refused_for_citation"]), (3, 0))
+
+    def test_searches_of_a_conversation_that_ended_with_found_none_are_all_counted(self):
+        repo = self.repo()
+        script = good_script(repo.short)
+        script["now"] = [[script["now"][0][0], ("record_answer", dict(script["now"][0][0][1], difference=2))]]
+        script["intended"] = []
+        none = ("record_answer", {"question": "relied_on", "difference": 2, "answer": "FOUND NONE nothing else", "citations": []})
+        script["relied_on"] = [[("grep", {"pattern": "refund"})], [("read_file", {"path": "faq.txt"})], [script["relied_on"][0][0], none]]
+        got = self.metrics(script, repo=repo)
+        self.assertEqual((got["found_none"], got["found_none_searches"]), (1, 2))  # one of the two was for the other difference
+
+    def test_a_fault_in_counting_does_not_lose_the_run(self):
+        with mock.patch.object(db.RunRecorder, "_count_understanding", side_effect=ValueError("broken")):
+            self.recorded()
+        self.assertEqual(self.rows("SELECT COUNT(*) AS n FROM runs")[0]["n"], 1)
+        self.assertNotIn("understanding", metrics_lib.MetricsStore().detail("codebase-reviewer", limit=1)[0]["metadata"])
+
+    def test_citations_that_cannot_be_looked_up_again_do_not_end_the_conversation(self):
+        repo = self.repo()
+        book = und.new_book(repo.executor, {}, und.BEFORE)
+        book.record({"question": "before", "answer": "x", "citations": [cite("policy.txt", "before", 1, "not there")]})
+        with mock.patch.object(book, "_citation_problem", side_effect=OSError("gone")):
+            self.assertEqual(book.keep_unchecked(), 1)
+        self.assertIsNone(book.answers["before"].found)
+
+    def test_a_run_without_the_stage_says_nothing_about_it(self):
+        with db.RunRecorder(source="test", review_type="reasoning"):
+            pass
+        self.assertNotIn("understanding", metrics_lib.MetricsStore().detail("codebase-reviewer", limit=1)[0]["metadata"])
+
+    def test_an_older_database_gains_the_columns(self):
+        self.recorded()
+        conn = sqlite3.connect(str(self.db_path))
+        try:
+            conn.execute("ALTER TABLE tool_calls DROP COLUMN refusal")
+            conn.execute("ALTER TABLE requests DROP COLUMN asked_again")
+            conn.execute("ALTER TABLE understanding_items DROP COLUMN refused_for")
+            conn.execute("PRAGMA user_version=12")
+            conn.commit()
+        finally:
+            conn.close()
+        self.recorded(Repo(self.dir / "again"))
+        self.assertEqual(len(self.rows("SELECT DISTINCT run_id FROM tool_calls")), 2)
+        self.assertEqual({r["refusal"] for r in self.rows("SELECT refusal FROM tool_calls")}, {None})
+        self.assertEqual({r["refused_for"] for r in self.rows("SELECT refused_for FROM understanding_items")}, {None, ""})
+
+    def test_what_an_answer_was_refused_for_is_saved_with_it(self):
+        """Whether a question was answered in the required form is worked out from this, so the row has to hold it."""
+        item = {"group": 1, "question": "before", "status": "", "checked": False, "answer": "x", "refused_for": "form, citation"}
+        with db.RunRecorder(source="test", review_type="understand") as recorder:
+            with recorder.request(reviewer="u", role="understand", model="m", subject=("group", 1), prompt_chars=1) as request:
+                request.understanding([item])
+        self.assertEqual([r["refused_for"] for r in self.rows("SELECT refused_for FROM understanding_items")], ["form, citation"])
 
 
 class TheAnswerItem(unittest.TestCase):

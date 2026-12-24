@@ -78,6 +78,7 @@ import math
 import os
 import stat
 from dataclasses import dataclass
+from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Union
 
@@ -91,9 +92,9 @@ LEVELS = ("low", "moderate", "high")
 # confirms or drops a finding), then every classifier (each matches a finding to a
 # rubric entry). Each stage depends on the one before it, except that `understand`
 # is optional: with none active the later stages run as they always did.
-ROLES = ("understand", "reasoning", "verifier", "classifier")
+ROLES = (STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER)
 # The one role that cannot be combined with another in a reviewer's `type`, and the tools such a reviewer needs to look anything up.
-UNDERSTAND_ROLE = "understand"
+UNDERSTAND_ROLE = STAGE_UNDERSTAND
 UNDERSTAND_TOOLS = ("read_file", "grep")
 
 # How a reasoning reviewer's reply is read. `lines` is the default: plain
@@ -673,7 +674,7 @@ def _check_cross_references(entries: list, rubric: list, problems: list) -> None
     _check_understand(entries, problems)
     if not rubric:
         for reviewer in entries:
-            if reviewer.active and "classifier" in reviewer.roles:
+            if reviewer.active and STAGE_CLASSIFIER in reviewer.roles:
                 problems.append(
                     f"reviewer {reviewer.name!r} is an active classifier but 'rubric' has no entries to classify against"
                 )
@@ -852,7 +853,7 @@ def advisories(config: ReviewersConfig) -> list:
       answers), only repeat each other;
     - a reviewer with a `promptFile` is not given the built-in reply instructions (the file replaces them), so
       its replies are only readable when the file describes the format `replyFormat` selects."""
-    reasoning = config.active_reviewers("reasoning")
+    reasoning = config.active_reviewers(STAGE_REASONING)
     notes: list = []
     if len(reasoning) == 1:
         notes.append(
@@ -885,8 +886,8 @@ def advisories(config: ReviewersConfig) -> list:
                 f"Reviewers {', '.join(repr(n) for n in names)} use the same model ({model!r}) and the same prompt, so they "
                 "will raise the same findings: give each its own lens, or drop all but one."
             )
-    for reviewer in config.active_reviewers("verifier"):
-        if reviewer.prompt_file and tuple(reviewer.roles) == ("verifier",):
+    for reviewer in config.active_reviewers(STAGE_VERIFIER):
+        if reviewer.prompt_file and tuple(reviewer.roles) == (STAGE_VERIFIER,):
             notes.append(
                 f"Reviewer {reviewer.name!r} is a verifier with a 'promptFile', which replaces the built-in verifier instructions, so "
                 "its file has to tell the model how to verify and to reply with the JSON verdict (verdict, failing_input, "
@@ -959,7 +960,7 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
         state = "active" if r.active else "inactive"
         load = "loaded on demand" + (f", context {r.context_length}" if r.context_length else "") if r.load_on_demand else "must already be loaded"
         extras = ""
-        if "reasoning" in r.roles:
+        if STAGE_REASONING in r.roles:
             if r.reply_format != DEFAULT_REPLY_FORMAT:
                 extras += f"; reply format: {r.reply_format}"
             if r.translator:
