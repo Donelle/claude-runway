@@ -1046,7 +1046,7 @@ class Recording(unittest.TestCase):
         return rec
 
     def test_schema_has_the_table_and_the_columns(self):
-        self.assertEqual(db.SCHEMA_VERSION, 13)
+        self.assertEqual(db.SCHEMA_VERSION, 14)
         self.record([VERDICT], StubExecutor())
         self.assertTrue({"need_round", "need_limit_hit", "asked_again"} <= {r["name"] for r in self.rows("PRAGMA table_info(requests)")})
         self.assertTrue({"request_id", "round", "tool", "result_chars", "truncated", "error", "shown_chars", "elapsed_ms", "refusal"}

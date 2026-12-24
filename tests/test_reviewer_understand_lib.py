@@ -785,6 +785,7 @@ class TheMetrics(OwnDatabases):
         try:
             conn.execute("ALTER TABLE tool_calls DROP COLUMN refusal")
             conn.execute("ALTER TABLE requests DROP COLUMN asked_again")
+            conn.execute("ALTER TABLE understanding_items DROP COLUMN refused_for")
             conn.execute("PRAGMA user_version=12")
             conn.commit()
         finally:
@@ -792,6 +793,15 @@ class TheMetrics(OwnDatabases):
         self.recorded(Repo(self.dir / "again"))
         self.assertEqual(len(self.rows("SELECT DISTINCT run_id FROM tool_calls")), 2)
         self.assertEqual({r["refusal"] for r in self.rows("SELECT refusal FROM tool_calls")}, {None})
+        self.assertEqual({r["refused_for"] for r in self.rows("SELECT refused_for FROM understanding_items")}, {None, ""})
+
+    def test_what_an_answer_was_refused_for_is_saved_with_it(self):
+        """Whether a question was answered in the required form is worked out from this, so the row has to hold it."""
+        item = {"group": 1, "question": "before", "status": "", "checked": False, "answer": "x", "refused_for": "form, citation"}
+        with db.RunRecorder(source="test", review_type="understand") as recorder:
+            with recorder.request(reviewer="u", role="understand", model="m", subject=("group", 1), prompt_chars=1) as request:
+                request.understanding([item])
+        self.assertEqual([r["refused_for"] for r in self.rows("SELECT refused_for FROM understanding_items")], ["form, citation"])
 
 
 class TheAnswerItem(unittest.TestCase):

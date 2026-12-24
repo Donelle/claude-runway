@@ -57,6 +57,44 @@ def read_context_file(path: str) -> "tuple[str, dict]":
     return str(resolved), data
 
 
+def check_shape(shown: str, data: dict) -> None:
+    """Raises `ReviewError` when `data`, a `read_context_file` answer, holds a key or a kind of value a context file does not have, at any
+    level. It needs no change to check against (`build_context` does that), so a caller that hands the file on can first refuse one
+    that is not a context file at all, such as a change list."""
+    problems: list = []
+    unknown_keys(data, _TOP_KEYS, "the top level", problems)
+    _optional_text(data, "description", "", problems)
+    _optional_text(data, "issue", "", problems)
+    changes = data.get("changes", [])
+    if not isinstance(changes, list):
+        problems.append(f"changes: must be a list (got {type_name(changes)})")
+        changes = []
+    for number, entry in enumerate(changes):
+        where = f"changes[{number}]"
+        if not isinstance(entry, dict):
+            problems.append(f"{where}: must be an object (got {type_name(entry)})")
+            continue
+        unknown_keys(entry, _CHANGE_KEYS, where, problems)
+        _optional_text(entry, "file", f"{where}.", problems)
+        _optional_text(entry, "language", f"{where}.", problems)
+        see_also = entry.get("see_also", [])
+        if not isinstance(see_also, list):
+            problems.append(f"{where}.see_also: must be a list (got {type_name(see_also)})")
+            continue
+        for index, related in enumerate(see_also):
+            inner = f"{where}.see_also[{index}]"
+            if not isinstance(related, dict):
+                problems.append(f"{inner}: must be an object (got {type_name(related)})")
+                continue
+            unknown_keys(related, _SEE_ALSO_KEYS, inner, problems)
+            _optional_text(related, "file", f"{inner}.", problems)
+            lines = related.get("lines", [])
+            if not isinstance(lines, list) or not all(isinstance(n, int) for n in lines):
+                problems.append(f"{inner}.lines: must be a list of whole numbers")
+    if problems:
+        raise problems_error(PARAM, shown, problems)
+
+
 def _capped(text: str, limit: int, what: str, warnings: list) -> str:
     text = text.strip()
     if len(text) <= limit:
@@ -279,5 +317,6 @@ __all__ = [
     "MAX_COMMITS",
     "MAX_LANGUAGE_CHARS",
     "read_context_file",
+    "check_shape",
     "build_context",
 ]

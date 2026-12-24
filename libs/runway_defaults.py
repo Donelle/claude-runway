@@ -45,7 +45,7 @@ LOCAL_COMPRESS_SERVER = "local-compress"
 CODEBASE_INDEXER_SERVER = "codebase-indexer"
 CODEBASE_REVIEWER_SERVER = "codebase-reviewer"
 
-# The names of the stages used in the testing pipeline. These correspond to the keys in the config and the stages each server recognizes.
+# The names of the review stages: the types a reviewers file and a harness config name, used by the review server's libraries and the harness.
 STAGE_REASONING = "reasoning"
 STAGE_UNDERSTAND = "understand"
 STAGE_VERIFIER = "verifier"

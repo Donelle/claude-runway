@@ -93,7 +93,7 @@ from runway_defaults import STAGE_UNDERSTAND, STAGE_CLASSIFIER
 # values, and a new file is made without it. Dropping a column from the schema needs no new version. A server still running the
 # code that wrote the column cannot record into a file without it (a new one, or one migrated from below version 10) until it
 # is restarted; its reviews still work, since recording fails open.
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 # A locked database costs a run at most this long, once, when it closes.
 BUSY_TIMEOUT_SECONDS = 2.0
@@ -305,7 +305,8 @@ CREATE TABLE IF NOT EXISTS understanding_items (
     citations_given INTEGER NOT NULL DEFAULT 0,
     citations_verified INTEGER NOT NULL DEFAULT 0,
     problems TEXT,
-    lookups TEXT
+    lookups TEXT,
+    refused_for TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_understanding_items_run ON understanding_items (run_id);
 CREATE INDEX IF NOT EXISTS idx_requests_run ON requests (run_id);
@@ -336,6 +337,7 @@ _ADDED_COLUMNS = (
     ("tool_calls", "elapsed_ms", "INTEGER"),
     ("tool_calls", "refusal", "TEXT"),
     ("requests", "asked_again", "INTEGER"),
+    ("understanding_items", "refused_for", "TEXT"),
 )
 
 
@@ -1234,11 +1236,11 @@ class RunRecorder:
                 )
                 conn.executemany(
                     "INSERT INTO understanding_items (run_id, request_id, group_no, question, difference, status, checked, answer, "
-                    "citations, citations_given, citations_verified, problems, lookups) VALUES (" + ", ".join("?" * 13) + ")",
+                    "citations, citations_given, citations_verified, problems, lookups, refused_for) VALUES (" + ", ".join("?" * 14) + ")",
                     [(self.run_id, req["id"], item["group"], item["question"], item.get("difference"), item.get("status") or "",
                       1 if item.get("checked") else 0, item.get("answer") or "", json.dumps(item.get("citations") or [], default=str),
                       int(item.get("citations_given") or 0), int(item.get("citations_verified") or 0),
-                      json.dumps(item.get("problems") or [], default=str), json.dumps(item.get("lookups") or {}, sort_keys=True))
+                      json.dumps(item.get("problems") or [], default=str), json.dumps(item.get("lookups") or {}, sort_keys=True), item.get("refused_for") or "")
                      for req in self._requests for item in req.get("understanding_items") or []],
                 )
                 conn.executemany(

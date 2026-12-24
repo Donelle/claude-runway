@@ -701,6 +701,8 @@ class DockerCommandTests(unittest.TestCase):
         self.assertEqual(server["command"], d.C_VENV_PYTHON)
         self.assertEqual(server["exposure"], "direct")
         self.assertEqual(server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB"], f"{d.C_DB}/codebase-reviewer.db")
+        # In the mounted folder too, so the review's summary event outlives the container.
+        self.assertEqual(server["env"]["CLAUDE_RUNWAY_METRICS_DB"], f"{d.C_DB}/metrics.db")
         self.assertEqual(server["env"]["REVIEW_OUTPUT_DIR"], d.C_RESULTS)
         self.assertEqual(server["env"]["REVIEWERS_FILE"], f"{d.C_CONFIG}/reviewers.json")
         self.assertEqual(server["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"], "http://host.docker.internal:1234/v1")
@@ -2427,6 +2429,40 @@ class ContextAndUnderstandingTests(SessionTests):
         bad = self.extra_file("seen.json", {"groups": "none"})
         with self.assertRaisesRegex(d.SessionError, re.escape(str(bad))):
             d.run_session(self.spec(understanding_file=bad), spawn=FakeContainer([]))
+
+    def test_a_context_file_with_keys_or_values_it_does_not_have_is_refused(self):
+        """A change list has `changes` at the top like a context file, and only its entries give it away."""
+        cases = {
+            "a change list": {"changes": [{"id": "c1", "defects": [{"claim": "the answer"}]}]},
+            "another top key": {"defects": []},
+            "a wrong value": {"description": {"claim": "the answer"}},
+            "a wrong related entry": {"changes": [{"file": "a", "see_also": [{"file": "b", "claim": "the answer"}]}]},
+        }
+        for name, data in cases.items():
+            with self.subTest(name=name):
+                bad = self.extra_file("about.json", data)
+                with self.assertRaisesRegex(d.SessionError, re.escape(str(bad))) as raised:
+                    d.run_session(self.spec(context_file=bad), spawn=FakeContainer([]))
+                self.assertNotIn("the answer", str(raised.exception))
+
+    def test_a_context_file_with_everything_a_context_file_has_is_taken(self):
+        full = {"description": "d", "issue": "i", "changes": [
+            {"file": "a", "language": "text", "see_also": [{"file": "b", "lines": [1, 2]}]}]}
+        d.copy_context_file(self.extra_file("about.json", full), self.folder / "copy")
+        self.assertEqual(json.loads((self.folder / "copy" / "context.json").read_text(encoding="utf-8")), full)
+
+    def test_the_command_refuses_a_file_or_type_the_session_cannot_take(self):
+        about = str(self.extra_file("about.json", {"defects": []}))
+        seen = str(self.extra_file("seen.json", {"groups": "none"}))
+        base = ["--dry-run", "--model", "m", "--cache", str(cache())]
+        for argv, said in ((["--context-file", about], "about.json"), (["--understanding-file", seen], "seen.json"),
+                           (["--type", "understand"], "needs --config")):
+            with self.subTest(argv=argv[0]):
+                out, err = io.StringIO(), io.StringIO()
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    code = d.main(base + argv)
+                self.assertEqual((code, out.getvalue()), (2, ""))
+                self.assertIn(said, err.getvalue())
 
     def test_a_caller_prompt_of_ones_own_names_the_files_it_is_given(self):
         made = d.caller_prompt("{type}\n{params}", "verifier", context=True, understanding=True)

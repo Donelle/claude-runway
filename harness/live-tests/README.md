@@ -365,7 +365,8 @@ always 0 and the bar would pass without testing anything.
 ## Where a run is recorded
 
 Each session writes its own record into one database, `logs/db/codebase-reviewer.db` (one per machine, kept between runs,
-separate from the real one under `~/.claude`). The report says whether every session's record is there. See
+separate from the real one under `~/.claude`), and each review's summary event, with the understand stage's numbers, into `logs/db/metrics.db`. To
+read those events with the analytics server, start it with `CLAUDE_RUNWAY_METRICS_DB` set to that file. The report says whether every session's record is there. See
 [../pi/README.md](../pi/README.md).
 
 The unit tests of all this are in `tests/test_harness_orchestrator_*.py` and, for the change set, `tests/test_harness_change_set.py`

@@ -119,6 +119,7 @@ TIMEOUT_EXIT_CODE = 124  # `timeout`'s own exit code for a command it had to end
 # It is `db/` and never `logs/` above it: older logs can print the change list's claims.
 HARNESS_DB_SUBDIR = ("harness", "live-tests", "logs", "db")
 DB_FILE_NAME = "codebase-reviewer.db"
+METRICS_FILE_NAME = "metrics.db"
 # The fetched commits of the change set, one bare repository each. Never mounted: a session gets a repository built from one.
 CHANGE_CACHE = REPO_ROOT / "harness" / "live-tests" / "logs" / "changes"
 # The only folders of a checkout a reviewer's `promptFile` may be copied from.
@@ -737,6 +738,8 @@ def mcp_file(lmstudio_url: str, mcp_timeout: Optional[int] = None, lmstudio_time
     env = {
         "REVIEWERS_FILE": f"{C_CONFIG}/reviewers.json",
         "CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB": f"{C_DB}/{DB_FILE_NAME}",
+        # The summary event of each review. Without this it lands under the container's HOME and is removed with the container.
+        "CLAUDE_RUNWAY_METRICS_DB": f"{C_DB}/{METRICS_FILE_NAME}",
         "CLAUDE_RUNWAY_LMSTUDIO_URL": lmstudio_url,
         "REVIEW_OUTPUT_DIR": C_RESULTS,
     }
@@ -1221,9 +1224,10 @@ def copy_findings_file(source: Path, review_type: str, folder: Path) -> None:
 
 
 def copy_context_file(source: Path, folder: Path) -> None:
-    """The context file, as `folder/context.json`. Its content is checked against the change by the review tool."""
-    from reviewer_context_lib import read_context_file
-    _copy_input(source, "context", folder, "context.json", read_context_file)
+    """The context file, as `folder/context.json`. A file holding a key or a kind of value a context file does not have is refused, so
+    another file (the change list, say) never gets in. Its content is checked against the change by the review tool."""
+    from reviewer_context_lib import check_shape, read_context_file
+    _copy_input(source, "context", folder, "context.json", lambda path: check_shape(*read_context_file(path)))
 
 
 def copy_understanding_file(source: Path, folder: Path) -> None:
@@ -1354,7 +1358,7 @@ class SessionSpec:
     review_id: str = ""  # groups the run records of one review; stored by the review tool itself
     context_length: int = DEFAULT_CONTEXT_LENGTH  # Pi's own model entry; the reviewers carry theirs
     caller_temperature: Optional[float] = None  # Pi's own model entry too; None sends no temperature
-    prompt: Optional[str] = None  # None is `default_prompt(review_type)`; the call check applies to any prompt
+    prompt: Optional[str] = None  # None is `default_prompt` for the type and the files given; the call check applies to any prompt
     max_turns: int = DEFAULT_MAX_TURNS
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     timeout: int = DEFAULT_TIMEOUT_SECONDS
