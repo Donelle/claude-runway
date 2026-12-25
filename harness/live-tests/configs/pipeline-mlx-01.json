@@ -39,7 +39,8 @@
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 132768,
-      "temperature": 0.2
+      "temperature": 0.2,
+      "timeoutSeconds": 900
     },
     {
       "name": "reviewer-general",
@@ -60,9 +61,9 @@
       ],
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 16384,
+      "contextLength": 32768,
       "temperature": 0.2,
-      "timeoutSeconds": 700
+      "timeoutSeconds": 900
     },
     {
       "temperature": 0.2,
@@ -85,31 +86,10 @@
         "find_mentions",
         "history"
       ],
-      "timeoutSeconds": 700
+      "timeoutSeconds": 900
     },
     {
       "name": "verifier-1",
-      "model": "qwen3-4b-instruct-2507-mlx",
-      "promptFile": "../prompts/verifier-base.md",
-      "active": true,
-      "type": [
-        "verifier"
-      ],
-      "loadOnDemand": true,
-      "contextLength": 16384,
-      "temperature": 0.2,
-      "contextShare": 0.4,
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ]
-    },
-    {
-      "name": "verifier-2",
       "model": "gemma-4-12b-coder-fable5-composer2.5",
       "promptFile": "../prompts/verifier-base.md",
       "active": true,
@@ -127,7 +107,8 @@
         "compare",
         "find_mentions",
         "history"
-      ]
+      ],
+      "timeoutSeconds": 900
     },
     {
       "name": "classifier",
@@ -145,7 +126,7 @@
     "changes": [
       "change-01"
     ],
-    "runs": 1,
+    "runs": 3,
     "caller": {
       "model": "gemma-4-12b-coder-fable5-composer2.5",
       "promptFile": "../prompts/caller-gemma-4.md",
