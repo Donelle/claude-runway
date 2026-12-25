@@ -154,7 +154,7 @@ class TheWorkedExample(unittest.TestCase):
     def test_every_model_is_checked_once_and_only_while_loaded(self):
         run = Run(self, budget=21)
         run.finish()
-        self.assertEqual(sorted(run.studio.chats), [("deepseek", 2000), ("gemma", 2000), ("llama", 40)])
+        self.assertEqual(sorted(run.studio.chats), [("deepseek", 2000), ("gemma", 2000), ("llama", 2000)])
         run.safe()  # a request to a model that was not loaded is a violation
 
     def test_a_model_with_nothing_left_to_do_is_unloaded_at_once(self):
@@ -1073,10 +1073,10 @@ class TheModelChecks(unittest.TestCase):
             return {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}
 
         check = m.model_checker(URL, http, lambda *a: asked.append(a[1]) or (0.9, (None, None)))
-        for roles, cap, classifies in [(("reasoning",), 40, False), (("verifier",), 2000, False),
+        for roles, cap, classifies in [(("reasoning",), 2000, False), (("verifier",), 2000, False),
                                        (("understand",), 2000, False),
                                        (("caller", "reasoning"), 2000, False), (("classifier",), 40, True),
-                                       (("reasoning", "classifier"), 40, True)]:
+                                       (("reasoning", "classifier"), 2000, True)]:
             asked.clear()
             caps.clear()
             self.assertIsNone(check("a", memory.ModelNeed("a", roles, True, None)))

@@ -302,6 +302,7 @@ def complete(
     *,
     tools: Optional[Sequence[dict]] = None,
     history: Optional[Sequence[dict]] = None,
+    timeout: Optional[float] = None,
 ) -> Optional[str]:
     """Returns the completion text, or None if the request failed for any reason
     (connection error, model not found, timeout, HTTP 400, etc.) -- callers must
@@ -326,7 +327,9 @@ def complete(
     so a caller that never passes it makes the request it always made. The calls a reply made are reported by
     take_tool_calls(), and the reply text is then usually empty. `history` is the conversation after the user message
     (the assistant's tool calls and the tool results that answer them), in OpenAI message form, for the next request of a
-    tool conversation."""
+    tool conversation.
+
+    `timeout` is this request's own time limit in seconds; left out, the client's timeout applies."""
     _failure_state.kind = None
     _failure_state.detail = None
     _usage_state.usage = None
@@ -334,6 +337,7 @@ def complete(
     _tool_state.calls = None
     limit = {} if max_tokens is None else {"max_tokens": max_tokens}
     offered = {"tools": list(tools)} if tools else {}
+    timed = {} if timeout is None else {"timeout": timeout}
     try:
         response = oai_client.chat.completions.create(
             model=model,
@@ -345,6 +349,7 @@ def complete(
             temperature=temperature,
             **limit,
             **offered,
+            **timed,
         )
     except CompletionTimeout:
         _failure_state.kind = "timeout"
@@ -378,7 +383,9 @@ MIN_ANSWER_MASS = 0.5
 _TOP_LOGPROBS = 10
 
 
-def yes_probability(oai_client, model: str, system: str, content: str, temperature: float = 0) -> Optional[float]:
+def yes_probability(
+    oai_client, model: str, system: str, content: str, temperature: float = 0, *, timeout: Optional[float] = None,
+) -> Optional[float]:
     """Asks one yes/no question and returns the model's probability of "yes", from 0 to 1, or None if there is none.
 
     The request is made at `temperature` (default 0) and asks for one token and its token probabilities; the answer is
@@ -403,6 +410,7 @@ def yes_probability(oai_client, model: str, system: str, content: str, temperatu
             max_tokens=3,
             logprobs=True,
             top_logprobs=_TOP_LOGPROBS,
+            **({} if timeout is None else {"timeout": timeout}),
         )
     except CompletionTimeout:
         _failure_state.kind = "timeout"

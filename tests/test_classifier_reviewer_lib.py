@@ -271,6 +271,10 @@ class ClassifyFindings(unittest.TestCase):
         _, stub, _ = self._run(cfg(rv("c1")), probs(), [fnd()])
         self.assertEqual(stub.options, [{"temperature": 0}] * len(RUBRIC))
 
+    def test_every_request_is_sent_with_the_classifiers_timeout(self):
+        _, stub, _ = self._run(cfg(replace(rv("c1"), timeout_seconds=700)), probs(), [fnd()])
+        self.assertEqual([options["timeout"] for options in stub.options], [700] * len(RUBRIC))
+
     def test_an_average_below_the_score_drops_the_finding_as_unclassified_and_records_it(self):
         recorder = RecordingRecorder()
         review, _, _ = self._run(cfg(rv("c1")), probs(injection=0.3), [fnd()], recorder=recorder)

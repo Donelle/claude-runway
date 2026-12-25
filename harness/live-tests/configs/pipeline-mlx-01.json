@@ -38,14 +38,14 @@
       ],
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 32768,
+      "contextLength": 132768,
       "temperature": 0.2
     },
     {
       "name": "reviewer-general",
-      "model": "meta-llama-3.1-8b-instruct",
+      "model": "qwen/qwen3.5-9b",
       "prompt": "You review a code change for mistakes it introduces. Look for any issues with variable usage, control flow, and edge cases.",
-      "promptFile": "../prompts/reasoning-meta-llama.md",
+      "promptFile": "../prompts/reasoning-qwen3.md",
       "active": true,
       "type": [
         "reasoning"
@@ -60,13 +60,14 @@
       ],
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 131072,
-      "temperature": 0.2
+      "contextLength": 16384,
+      "temperature": 0.2,
+      "timeoutSeconds": 700
     },
     {
       "temperature": 0.2,
       "name": "reasoning-thinking",
-      "model": "qwen3-4b-instruct-2507-mlx",
+      "model": "qwen/qwen3.8-27b",
       "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
       "promptFile": "../prompts/reasoning-qwen3.md",
       "active": true,
@@ -74,7 +75,7 @@
         "reasoning"
       ],
       "loadOnDemand": true,
-      "contextLength": 16384,
+      "contextLength": 132768,
       "contextShare": 0.4,
       "tools": [
         "read_file",
@@ -83,7 +84,8 @@
         "compare",
         "find_mentions",
         "history"
-      ]
+      ],
+      "timeoutSeconds": 700
     },
     {
       "name": "verifier-1",
@@ -152,7 +154,7 @@
     "judge": {
       "model": "google/gemma-4-12b",
       "contextLength": 16384,
-      "timeoutSeconds": 90,
+      "timeoutSeconds": 180,
       "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [
         {

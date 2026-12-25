@@ -488,6 +488,12 @@ class OutputLimit(unittest.TestCase):
                         object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
         self.assertEqual([options["temperature"] for options in stub.options], [0.7, 0.7])
 
+    def test_every_request_is_sent_with_the_verifiers_timeout(self):
+        stub = StubComplete(lambda *a: verdict())
+        verify_findings(cfg(replace(rv("v1", "model-a"), timeout_seconds=700)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),
+                        object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
+        self.assertEqual([options["timeout"] for options in stub.options], [700, 700])
+
     def test_a_verifier_that_never_stopped_thinking_gives_no_vote_and_the_problem_names_the_limit(self):
         result, client = self._verify(Reply.cut_off("", reasoning_tokens=7000))
         limit = client.calls[0]["max_tokens"]

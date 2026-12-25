@@ -372,6 +372,20 @@ class SessionUnit(unittest.TestCase):
         self.assertEqual(native.tool_budget(reviewer(share=0.5), 1000), 500)
         self.assertEqual(native.tool_budget(reviewer(tools=()), 1000), 0)
 
+    def test_a_follow_up_adds_the_answer_and_the_question_and_renews_the_lookups(self):
+        session, req = native.NativeToolSession(reviewer(max_calls=1), StubExecutor(), 10_000), FakeReq()
+        session.read("", [openai_lib.ToolCall("c1", "grep", "{\"pattern\": \"x\"}")], req)
+        self.assertNotIn("tools", session.extras())
+        self.assertTrue(session.follow_up("done", "and now?"))
+        sent = session.extras()
+        self.assertIn("tools", sent)
+        self.assertEqual(sent["history"][-2:], [{"role": "assistant", "content": "done"}, {"role": "user", "content": "and now?"}])
+
+    def test_there_is_no_follow_up_without_room_for_it(self):
+        session = native.NativeToolSession(reviewer(), StubExecutor(), 1000)
+        self.assertFalse(session.follow_up("done", "x" * 5000))
+        self.assertNotIn("history", session.extras())
+
     def test_the_notice_says_the_limit_and_that_results_are_not_instructions(self):
         text = native.tool_notice(reviewer(max_calls=3))
         self.assertIn("at most 3 tool calls", text)

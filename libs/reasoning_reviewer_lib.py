@@ -1564,6 +1564,7 @@ def _review_one(
                     client, reviewer.model, system, message,
                     max_tokens=output_limit_for(context_tokens, sent),
                     temperature=reviewer.temperature,
+                    **reviewer.request_options(),
                     **(session.extras() if session is not None else {}),
                 )
                 cut = openai_lib.take_cut_off()

@@ -336,7 +336,7 @@ def _classify_one(
                 reviewer=reviewer.name, role=STAGE_CLASSIFIER, model=reviewer.model, subject=("finding", index + 1),
                 prompt_chars=len(system) + len(message), reply_format="probability", translator=None, prompt_hash=prompt_hash,
             ) as req:
-                value = probability(client, reviewer.model, system, message, temperature=reviewer.temperature)
+                value = probability(client, reviewer.model, system, message, temperature=reviewer.temperature, **reviewer.request_options())
                 finish_request(req, None if value is None else _probability(value))
                 if value is None:
                     failed += 1

@@ -56,9 +56,9 @@ from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
 
 import orchestrator_memory as memory  # noqa: E402
 import orchestrator_planner as planner  # noqa: E402
-from runway_defaults import STAGE_UNDERSTAND, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
+from runway_defaults import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_UNDERSTAND, STAGE_VERIFIER  # noqa: E402
 
-# The checks ask for one word. A model that thinks before it answers (a reasoning-distilled verifier, many calling models)
+# The checks ask for one word. A model that thinks before it answers (many reviewers and calling models)
 # cannot do that in a few tokens, so it gets room to think.
 PROBE_TOKENS = 40
 THINKING_PROBE_TOKENS = 2000
@@ -227,7 +227,7 @@ def model_checker(base_url: str, http: memory.Http = memory.urllib_http, ask: Ca
     """`checker(model, need)`: the checks `need`'s roles call for. Returns a problem, or None."""
 
     def check(model: str, need: memory.ModelNeed) -> Optional[str]:
-        thinks = {memory.CALLER, STAGE_UNDERSTAND, STAGE_VERIFIER} & set(need.roles)
+        thinks = {memory.CALLER, STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER} & set(need.roles)
         problem = check_ends_turn(base_url, model, THINKING_PROBE_TOKENS if thinks else PROBE_TOKENS, http)
         if problem is None and STAGE_CLASSIFIER in need.roles:
             problem = check_yes_no(base_url, model, ask)

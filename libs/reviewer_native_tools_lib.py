@@ -528,6 +528,21 @@ class NativeToolSession:
         self._asking_again = True
         return True
 
+    def follow_up(self, reply: str, message: str) -> bool:
+        """Adds the model's answer and a further question to the conversation, with `maxToolCalls` lookups to make again. The room
+        for results is not renewed. False, with nothing added, when no room is left for another result.
+
+        Call it only after `read` returned `ANSWER`; the caller decides how often."""
+        said = reply or _UNSENT_REPLY
+        added = len(said) + len(message)
+        if self.budget - self._used - added < _MIN_RESULT_ROOM:
+            return False
+        self._used += added
+        self._history.append({"role": "assistant", "content": said})
+        self._history.append({"role": "user", "content": message})
+        self.calls = 0
+        return True
+
     def _fit(self, body: str, kept: int = 0) -> "tuple[int, str]":
         """`(characters of body the model will see, the text to send)`: all of it, the part that fits with a marker saying how
         much was cut, or a short stub when the room is used up. Every result but the stub starts with `_LABEL`; the label and

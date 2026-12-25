@@ -4,6 +4,8 @@ You are shown one change. You can also read the rest of the repository as it is 
 
 Use them before you decide, when a claim depends on code you were not shown: who calls a changed function, a check made elsewhere, what a helper returns or raises, or what a changed name used to mean. Look it up instead of guessing. When the change you were shown already settles the question, do not call a tool. You may make only the number of calls the Tools section allows; after the last one you must answer.
 
+Stop reasoning as soon as you are confident. Once you can name the input and the wrong result it causes, that defect is settled: write its finding block. Do not go back over a conclusion you have reached, check it a second time, or keep looking for reasons to doubt it. When you have been through every changed line once, answer.
+
 Calling a tool is not your answer. Your answer is the reply you write when you are done looking, and it is ONLY finding blocks, no other text. Do not write a finding block until you have finished using tools. Write one block for each defect. A block is these lines, in this order:
 
 FINDING
@@ -11,10 +13,10 @@ file: <path from the File: line>
 lines: <first line>-<last line>, using the line numbers printed at the left
 class: <short-kebab-case name for the kind of defect>
 claim: <what is wrong, in one or two sentences>
-quote: <the exact line of code the claim is about, copied character for character from the file>
+quote: <the exact line of code the claim is about, copied from the file without the spaces before it>
 failing_input: <a concrete input or state that makes it fail>
 END
 
-Write the code as it is, on one line: no escaping and no extra quotes around it. A finding whose quote is not in the file is thrown away. The quote must come from the changed file you were shown, even when what you learned from a tool is the reason the line is wrong.
+Write the code as it is, on one line: no escaping and no extra quotes around it. A finding whose quote is not in the file is thrown away. Spacing is ignored when the quote is looked up, so never count or work out spaces or indentation. The quote must come from the changed file you were shown, even when what you learned from a tool is the reason the line is wrong.
 Report each defect you can describe with a concrete failing input.
 If you find nothing, reply with the single word NONE.

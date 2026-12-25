@@ -501,8 +501,8 @@ def answer_to_dict(answer: Answer) -> dict:
 
 def understanding_section(review: UnderstandingReview) -> dict:
     """The understand stage's results, also the whole content of an understanding file: the groups of files, for each its `before`
-    answer and its differences (each with the answers to the questions asked about it), what went wrong and the lookups each step really
-    made. Handing it to another stage (`understanding_file`) skips the stage; the citations are checked again when it is read."""
+    answer and its differences (each with the answers to the questions asked about it), what went wrong, the lookups each step really
+    made and the lines the searches about reliance found. Handing it to another stage (`understanding_file`) skips the stage; the citations are checked again when it is read."""
     groups = []
     for group in review.groups:
         groups.append({
@@ -520,12 +520,13 @@ def understanding_section(review: UnderstandingReview) -> dict:
             ],
             "problems": list(group.problems),
             "lookups": {step: dict(counts) for step, counts in group.lookups.items()},
+            "found": [{"path": path, "line": line} for path, line in group.found],
         })
     return {"reviewer": review.reviewer, "groups": groups, "problems": list(review.problems), "warnings": list(review.warnings)}
 
 
 _UNDERSTANDING_KEYS = ("reviewer", "groups", "problems", "warnings")
-_GROUP_KEYS = ("number", "files", "failed", "before", "differences", "problems", "lookups")
+_GROUP_KEYS = ("number", "files", "failed", "before", "differences", "problems", "lookups", "found")
 _DIFFERENCE_KEYS = ("number", "now", "intended", "relied_on")
 _ANSWER_KEYS = ("question", "difference", "status", "answer", "citations", "checked", "problems")
 MAX_GROUPS_IN_FILE = 8
@@ -626,6 +627,13 @@ def _group(data: object, where: str, problems: list) -> Optional[GroupResult]:
         problems.append(f"{where}: 'lookups' must be an object of {{step: {{tool: how many times}}}}")
     else:
         group.lookups = {str(step): {str(tool): n for tool, n in counts.items()} for step, counts in lookups.items()}
+    found = data.get("found", [])
+    if not isinstance(found, list) or not all(
+        isinstance(at, dict) and set(at) == {"path", "line"} and isinstance(at["path"], str) and _is_count(at["line"], 10**9) for at in found
+    ):
+        problems.append(f"{where}: 'found' must be a list of {{path, line}} objects")
+    else:
+        group.found = [(at["path"], at["line"]) for at in found]
     return group
 
 
