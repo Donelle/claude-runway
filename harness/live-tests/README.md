@@ -132,9 +132,9 @@ of three entries):
 - **`stages`** (left out: every stage an active reviewer has) are the stages the run goes through.
 - **`reviewers`** are the review tool's own reviewers, described in full in
   [the codebase reviewer's reviewers file](../../docs/codebase-reviewer.md). The ones the shipped configs use: `name`,
-  `model`, `prompt` and/or `promptFile`, `active`, `type`, `loadOnDemand`, `contextLength`, `tools` (`read_file`, `grep`,
-  which needs a model that reports `tool_use`), `contextShare` (the share of the reviewer's context kept for what its tool
-  calls return, 0.25 if left out) and `temperature`. A `promptFile` is relative to the config's folder, and the Pi driver refuses one it will not copy into a
+  `model`, `prompt` and/or `promptFile`, `active`, `type`, `loadOnDemand`, `contextLength`, `tools` (`read_file`, `grep`
+  and, in `pipeline-mlx-01`, the other lookup tools; they need a model that reports `tool_use`), `contextShare` (the share of the reviewer's context kept for what its tool
+  calls return, 0.25 if left out), `temperature` and `timeoutSeconds` (the limit of one model request). A `promptFile` is relative to the config's folder, and the Pi driver refuses one it will not copy into a
   container; a `translator` and a `definitionFile` are refused.
 - **`rubric`** holds the entries a classifier checks a finding against: `name`, `level`, `score` (the average probability a
   finding needs to match) and `definition`. **Only a classifier session is given it**; a reasoning or verifier session gets an
@@ -184,10 +184,13 @@ the 14 `pipeline-gguf-*` configs and `gemma-4-12b-coder-fable5-composer2.5` (wit
 the 14 `pipeline-mlx-NN` configs; both use `caller-gemma-4.md` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)).
 The `pipeline-gguf-*` configs load `qwen3-coder-30b-a3b-instruct` (18.63 GB) and are for the Windows desktop; the
 `pipeline-mlx-*` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5` and
-`granite-3.3-8b-instruct`, and are for the MacBook.
+`granite-3.3-8b-instruct`, and are for the MacBook. `pipeline-mlx-01` has reviewers of its own (the table below).
 
 Every reviewer in these configs is loaded with a `contextLength` of 16384, except `reviewer-general` of each `pipeline-mlx-NN`
-(131072). They all review a change with `tools: read_file, grep`; the classifier has none.
+(131072). They all review a change with `tools: read_file, grep`; the classifier has none. `pipeline-mlx-01` differs: 131072
+for its understand reviewer, 32768 for `reviewer-general`, 132768 for `reasoning-thinking`, and all six lookup tools for every
+reviewer but the classifier. Its `timeoutSeconds` of 900 lets one request run longer than a whole session may by default (600
+seconds), so run it with a `--timeout` above 900.
 
 Each `pipeline-gguf-*` and `pipeline-mlx-NN` config reviews one change ([A single change](#a-single-change)). A
 config with no reasoning stage would review the five changes that have fixed findings to start from: `change-02`,
@@ -202,7 +205,8 @@ the `review` call as text in 18 of 18 sessions, and none of them made a tool cal
 
 | Config | Stages | Reviewer models | Changes | Runs on |
 | :--- | :--- | :--- | :--- | :--- |
-| `pipeline-mlx-01` to `-15` | all three | reasoning: `meta-llama-3.1-8b-instruct` (`reviewer-general`, `reasoning-meta-llama.md`) and `qwen3-4b-instruct-2507-mlx` (`reasoning-thinking`, `reasoning-qwen3.md`); verifier: `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5` (both `verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reasoning and verifier reviewer. [One change each](#a-single-change), no `-07` | one each | Apple Silicon |
+| `pipeline-mlx-01` | understand and all three | understand: `openai/gpt-oss-20b` (`understand-gpt-oss.md`); reasoning: `qwen/qwen3.5-9b` (`reviewer-general`) and `qwen/qwen3.8-27b` (`reasoning-thinking`), both `reasoning-qwen3.md`; verifier: `gemma-4-12b-coder-fable5-composer2.5` (`verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reviewer but the classifier | `change-01` | Apple Silicon |
+| `pipeline-mlx-02` to `-15` | all three | reasoning: `meta-llama-3.1-8b-instruct` (`reviewer-general`, `reasoning-meta-llama.md`) and `qwen3-4b-instruct-2507-mlx` (`reasoning-thinking`, `reasoning-qwen3.md`); verifier: `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5` (both `verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reasoning and verifier reviewer. [One change each](#a-single-change), no `-07` | one each | Apple Silicon |
 | `pipeline-gguf-01` to `-15` | all three | reasoning: `qwen3-coder-30b-a3b-instruct` (`reviewer-general`) and `qwen/qwen3-4b-2507` (`reviewer-reuse`); verifier: `qwen2.5-7b-instruct` and `qwen/qwen3.5-9b`; classifier: `granite-3.3-8b-instruct` (all Q4_K_M GGUF). [One change each](#a-single-change), no `-07` | one each | Windows desktop |
 
 `pipeline-mlx-01` also runs [the understand stage](#the-understand-stage), with `openai/gpt-oss-20b` as its reviewer.
@@ -221,7 +225,7 @@ desktop) and the 14 `pipeline-mlx-NN` configs (MacBook) review one change each, 
 parser or grounding change can be tried against one known defect in a short run. The number in a name is the change's own
 (`pipeline-gguf-08` and `pipeline-mlx-08` review `change-08`), and there is no `change-07`, so no `-07`. The configs of one
 format share the reviewers, models, prompt files, tools, caller and judge (`google/gemma-4-12b`, with `judge-gemma-4.md`),
-and differ in the change, the rubric and the judge's expected defect. (`pipeline-mlx-01` has its understand reviewer besides.) The two formats have the same rubric and judge
+and differ in the change, the rubric and the judge's expected defect. (`pipeline-mlx-01` is the exception: its reviewers, models, tools and limits are its own.) The two formats have the same rubric and judge
 findings for the same change, since those describe the change, not the model.
 
 - **Rubric.** The change's own entry or entries first, then another change's entry (two for a clean change, which has none
@@ -232,7 +236,8 @@ findings for the same change, since those describe the change, not the model.
   refused for a clean change.
 - **Prompts.** The `pipeline-gguf-*` configs use `reasoning-qwen3.md` for their reasoning reviewers and `verifier-base.md`
   for their verifiers, whatever the change's language. In the `pipeline-mlx-NN` configs `reviewer-general` uses
-  `reasoning-meta-llama.md`, `reasoning-thinking` uses `reasoning-qwen3.md` and both verifiers use `verifier-base.md`.
+  `reasoning-meta-llama.md`, `reasoning-thinking` uses `reasoning-qwen3.md` and both verifiers use `verifier-base.md`; in
+  `pipeline-mlx-01` both reasoning reviewers use `reasoning-qwen3.md`, and its one verifier `verifier-base.md`.
   `reasoning-qwen3-python.md` and `verifier-qwen3-python.md` are used by no shipped config now.
 - **Cost.** A run takes the models through the stages for its one review. On a machine where they do not all fit at once
   (`orchestrate.py run <config> --plan-only` says which), 14 single runs load each model 14 times where one run of all

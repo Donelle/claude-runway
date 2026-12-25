@@ -218,7 +218,7 @@ _ANSWER_DEFINITION = {
                             "path": {"type": "string", "description": "Path of a file, relative to the repository root."},
                             "version": {"type": "string", "enum": ["before", "after"], "description": "Which version of the file."},
                             "start_line": {"type": "integer", "description": "First cited line."},
-                            "end_line": {"type": "integer", "description": "Last cited line. Default: start_line."},
+                            "end_line": {"type": "integer", "description": "Last cited line. Leave it out when the quote begins on start_line: its own lines are cited then. Without a quote the default is start_line."},
                             "source": {"type": "string", "description": "Name of a source you were given, instead of a path."},
                             "quote": {"type": "string", "description": "Text copied exactly from those lines or that source."},
                         },

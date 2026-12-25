@@ -449,7 +449,17 @@ class RecordAnswer(ChangeSet):
         self.assertEqual((kept.checked, kept.answer), (False, "It was red."))
         self.assertIn("nope.txt", kept.problems[0])
         self.assertIn("already kept", self.record(wrong).text)
+        self.assertFalse(self.book.answers["before"].checked)
         self.assertEqual(self.record({"path": "data.csv", "version": "after", "start_line": 1}, question="now").text, "saved")
+
+    def test_a_right_answer_replaces_one_kept_as_unchecked(self):
+        wrong = {"path": "nope.txt", "version": "after", "start_line": 1}
+        for _ in range(answers.MAX_REFUSALS):
+            self.record(wrong)
+        self.assertEqual(self.record({"path": "data.csv", "version": "after", "start_line": 1}, answer="right").text, "saved")
+        self.assertEqual((self.book.answers["before"].answer, self.book.answers["before"].checked), ("right", True))
+        self.record(wrong, answer="wrong again")
+        self.assertEqual((self.book.answers["before"].answer, self.book.answers["before"].checked), ("right", True))
 
     def test_a_checked_answer_is_not_replaced_by_one_that_failed(self):
         self.record({"path": "data.csv", "version": "after", "start_line": 1}, answer="good")

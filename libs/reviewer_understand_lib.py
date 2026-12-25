@@ -79,6 +79,7 @@ from reviewer_native_tools_lib import (
     tool_notice,
 )
 from reviewer_scheduler_lib import run_stages
+from reviewer_tools_lib import clip_line
 
 MAX_GROUPS = 8
 
@@ -369,6 +370,10 @@ def _one_line(text: str, limit: int = LINE_CHARS) -> str:
 _CODE_NOT_SHOWN = "[more of the changed code is not shown here: read it with compare or read_file]\n"
 
 
+# Ends a text `_cut` shortened. It comes on top of the limit.
+_CUT_NOTE = "\n[cut: more than fits in this request]\n"
+
+
 def _cut(text: str, limit: int) -> str:
     """`text` cut to about `limit` characters at a line, with a note when it was cut; just the note when `limit` leaves no room."""
     if not text or len(text) <= limit:
@@ -377,7 +382,7 @@ def _cut(text: str, limit: int) -> str:
         return "[cut: no room for this in the request]\n"
     cut = text[:limit]
     newline = cut.rfind("\n")
-    return (cut[:newline] if newline > 0 else cut) + "\n[cut: more than fits in this request]\n"
+    return (cut[:newline] if newline > 0 else cut) + _CUT_NOTE
 
 
 def _answer_line(answer: Optional[Answer], what: str, limit: int = 600) -> str:
@@ -406,8 +411,15 @@ def answer_item(group: int, answer: Answer, lookups: Mapping[str, int]) -> dict:
 _FOUND_LINE = re.compile(r"^(.+?):(\d+):")
 
 
-def _found_by(arguments: str, result: str) -> list:
-    """The `(path, line)` of every line a `grep` call found in the code after the change; none for a search of the old code."""
+def _found_by(tool: str, arguments: str, result: str) -> list:
+    """The `(path, line)` of every line a `grep` or `find_mentions` call found in the code after the change; none for another tool or a
+    search of the old code."""
+    if tool == "find_mentions":
+        # Its result has one part for each version, each under its own heading: only the part of the code after the change counts.
+        _, _, after = result.partition("\nAFTER:\n")
+        result = after.partition("\nBEFORE:")[0]
+    elif tool != "grep":
+        return []
     try:
         if json.loads(arguments).get("version") == "before":
             return []
@@ -418,7 +430,8 @@ def _found_by(arguments: str, result: str) -> list:
 
 def _found_text(found: Sequence[tuple], executor: Any, own: Sequence[str]) -> list:
     """The lines at `found`, read from the repository now, under a header for each file. The group's `own` files come last, since a
-    request about them already shows most of theirs. A line that cannot be read is left out."""
+    request about them already shows most of theirs. A line that cannot be read is left out, and a long one is clipped as the
+    search showed it, so it cannot take the room of the others."""
     by_file: dict = {}
     for path, number in found:
         by_file.setdefault(path, set()).add(number)
@@ -428,7 +441,7 @@ def _found_text(found: Sequence[tuple], executor: Any, own: Sequence[str]) -> li
             text, _ = executor.file_lines(path, "after")
         except Exception:  # like a citation that cannot be read again: left out of what is shown, never an error
             text = None
-        shown = [f"    {n:>5} {text[n - 1]}" for n in sorted(by_file[path]) if 1 <= n <= len(text)] if text else []
+        shown = [f"    {n:>5} {clip_line(text[n - 1])}" for n in sorted(by_file[path]) if 1 <= n <= len(text)] if text else []
         if shown:
             lines.extend([f"  {path} (after):", *shown])
     return lines
@@ -556,15 +569,16 @@ class _Understander:
 
     def _converse(self, group: GroupResult, step: str, message: str, system: str, menu: tuple, book: AnswerBook, reference: int,
                   scanned: Optional[dict] = None) -> Optional[str]:
-        """One step's tool conversation. Returns a problem when it could not go on (a request failed), else None. The answers are in
+        """One step's tool conversation. Returns a problem when it could not go on (a request failed), else None. A request that fails
+        after a further question was asked is a problem of the group instead: the step's own question was answered by then. The answers are in
         `book` either way, with refused ones kept as unchecked. Records each request, the answers (on the last request) and the debug
         entries."""
         where = f"group {group.number} {step}"
         current = {"request": ""}
 
         def trace(tool: str, arguments: str, result: str) -> None:
-            if step == RELIED_ON and tool == "grep":
-                group.found.extend(at for at in _found_by(arguments, result) if at not in group.found)
+            if step == RELIED_ON:
+                group.found.extend(at for at in _found_by(tool, arguments, result) if at not in group.found)
             self.recorder.debug("tool call", f"{tool}({arguments})\n\nresult:\n{result}", request=current["request"], reviewer=self.reviewer.name, where=where)
 
         session = NativeToolSession(
@@ -576,6 +590,7 @@ class _Understander:
         first = True
         asking = True
         asked_again = False
+        asked_further = False
         shown_found: set = set()
         further = [_OTHER_NAMES, _TRACE_VALUES] if step == RELIED_ON else []  # only that question has more parts
         while asking:
@@ -605,6 +620,9 @@ class _Understander:
                     problem = _failure_text()
                     req.problem(problem)
                     self.recorder.debug("failure", problem, request=current["request"], reviewer=self.reviewer.name, where=where)
+                    if asked_further:
+                        group.problems.append(f"group {group.number} {step}: a further question failed, the answers saved before it are kept: {problem}")
+                        problem = None
                     break
                 self.recorder.debug("reply", reply, request=current["request"], reviewer=self.reviewer.name, where=where)
                 if cut:
@@ -635,7 +653,7 @@ class _Understander:
                         else:
                             further.pop(0)
                         if session.follow_up(reply, question):
-                            asking = True
+                            asking = asked_further = True
                             req.note("asked a further question about where the values come from")
                             self.recorder.debug("follow up", question, request=current["request"], reviewer=self.reviewer.name, where=where)
                         elif not further:
@@ -879,7 +897,7 @@ def _group_citations(group: GroupResult) -> list:
 def _cited(citations: Sequence[dict], executor: Any, sources: Mapping[str, str], path: str) -> list:
     """The lines of `citations` as text: each file's lines read from the repository now, and each quoted sentence that really is in
     the source it names. A citation of another file than `path` comes first, since nothing else in a request about `path` shows it,
-    so it is the last to be cut. A citation that cannot be read is left out."""
+    so it is the last to be cut. A citation that cannot be read is left out, and a long line is clipped."""
     lines: list = []
     seen: set = set()
     for citation in sorted(citations, key=lambda c: "source" in c or c.get("path") == path):
@@ -907,18 +925,25 @@ def _cited(citations: Sequence[dict], executor: Any, sources: Mapping[str, str],
         shown_end = start + len(shown) - 1
         header = f"lines {start}-{end}" if shown_end == end else f"lines {start}-{shown_end} (the first {len(shown)} of the {end - start + 1} cited)"
         lines.append(f"  {cited} ({version}) {header}:")
-        lines.extend(f"    {start + offset:>5} {line}" for offset, line in enumerate(shown))
+        lines.extend(f"    {start + offset:>5} {clip_line(line)}" for offset, line in enumerate(shown))
     return lines
 
 
 _FOUND_HEADER = "Lines the searches for where the tested values come from found, read from the repository:"
 
 
-def _with_found(cited: list, found: Sequence[tuple], executor: Any, own: Sequence[str]) -> list:
-    """`cited` with the lines at `found`, those of files outside the group first: nothing else shows them, so they are cut last."""
+def _with_found(cited: list, found: Sequence[tuple], executor: Any, own: Sequence[str], limit: Optional[int] = None) -> list:
+    """`cited` with the lines at `found`, those of files outside the group first: nothing else shows them, so they are cut last. With a
+    `limit` on the characters of it all, those have half of it, or what `cited` leaves when that is more, so that neither kind
+    takes the room of the other."""
     outside = _found_text([at for at in found if at[0] not in own], executor, own)
     inside = _found_text([at for at in found if at[0] in own], executor, own)
-    return [*([f"  {_FOUND_HEADER}", *outside] if outside else []), *cited, *([f"  {_FOUND_HEADER}", *inside] if inside else [])]
+    if outside:
+        outside.insert(0, f"  {_FOUND_HEADER}")
+        if limit is not None:
+            room = max(limit // 2, limit - len("\n".join(cited)) - 1)
+            outside = _cut("\n".join(outside), room - len(_CUT_NOTE)).rstrip("\n").split("\n")
+    return [*outside, *cited, *([f"  {_FOUND_HEADER}", *inside] if inside else [])]
 
 
 def reason_context(review: Optional[UnderstandingReview], executor: Any) -> "tuple[str, dict]":
@@ -954,13 +979,13 @@ def reason_context(review: Optional[UnderstandingReview], executor: Any) -> "tup
 def evidence_for(review: Optional[UnderstandingReview], executor: Any, sources: Mapping[str, str], path: str, limit: int) -> str:
     """What the verifier is shown of the understanding for a finding in `path`: the lines cited by the answers of the groups `path` is
     in, whichever file they are in, read from the repository now, and the sentences they quoted from the author's texts that really
-    are in them. Evidence only: no answer, no status, no conclusion. "" when there is none, so a verifier's message is then what it
-    always was. At most about `limit` characters."""
+    are in them; and the lines the searches of those groups found. Evidence only: no answer, no status, no conclusion. "" when there
+    is none, so a verifier's message is then what it always was. At most about `limit` characters."""
     if review is None or limit < 80:
         return ""
     groups = [group for group in review.groups if not group.failed and path in group.files]
     lines = _cited([c for group in groups for c in _group_citations(group)], executor, sources, path)
-    lines = _with_found(lines, [at for group in groups for at in group.found], executor, [name for group in groups for name in group.files])
+    lines = _with_found(lines, [at for group in groups for at in group.found], executor, [name for group in groups for name in group.files], limit)
     return _cut("\n".join(lines) + "\n", limit) if lines else ""
 
 

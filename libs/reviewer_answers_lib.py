@@ -14,6 +14,7 @@ What it does and does not do:
     file can name (`codebase_reviewer_config_lib.KNOWN_TOOLS`).
   * **It stops asking.** After MAX_REFUSALS refused tries at one question the last answer is kept, marked unchecked with
     what was wrong, so a model that cannot get a citation right does not go round for ever and its answer is not lost silently.
+    A later answer that passes every check still replaces it: a further question of the same conversation may get the right one.
 
 An answer is `question` (one of QUESTIONS), `answer` (text) and `citations`, and, for a stage that lists the differences of a change, a
 `difference` number (1 to MAX_DIFFERENCES) that says which difference it is about. A stage may also name the words an answer to a
@@ -221,9 +222,9 @@ class AnswerBook:
         key = answer_key(question, difference)
         label = key.replace(":", " about difference ")
         kept = self.answers.get(key)
-        if kept is not None and not kept.checked:
-            return Recorded(f"the answer to {label!r} was already kept as unchecked: go on without it", error=True)
         problems = self._problems(args, question)
+        if problems and kept is not None and not kept.checked:
+            return Recorded(f"the answer to {label!r} was already kept as unchecked: go on without it", error=True)
         text, citations = args.get("answer"), args.get("citations")
         status = self._status(question, text)[0] if isinstance(text, str) else ""
         if not problems:

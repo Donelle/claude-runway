@@ -33,6 +33,7 @@ from fake_lmstudio import FakeLmStudio  # noqa: E402
 from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
 from reasoning_reviewer_lib import ChangeContext, ReviewError  # noqa: E402
+from reviewer_answers_lib import Answer  # noqa: E402
 from reviewer_repo_fixture import build_repo_with, git, write  # noqa: E402
 from reviewer_tools_lib import ToolExecutor, ToolResult  # noqa: E402
 
@@ -427,9 +428,55 @@ class Handover(Temp):
 
     def test_a_search_of_the_old_code_or_a_refused_one_finds_nothing_to_hand_on(self):
         self.assertEqual(self.searched(version="before")[1].groups[0].found, [])
-        self.assertEqual(und._found_by("not json", "a.txt:1:x"), [])
-        self.assertEqual(und._found_by("[]", "a.txt:1:x"), [])
-        self.assertEqual(und._found_by("{}", "error: grep needs a non-empty 'pattern'"), [])
+        self.assertEqual(und._found_by("grep", "not json", "a.txt:1:x"), [])
+        self.assertEqual(und._found_by("grep", "[]", "a.txt:1:x"), [])
+        self.assertEqual(und._found_by("grep", "{}", "error: grep needs a non-empty 'pattern'"), [])
+        self.assertEqual(und._found_by("read_file", "{}", "a.txt:1:x"), [])
+
+    def test_find_mentions_hands_on_the_lines_after_the_change_only(self):
+        repo = self.repo()
+        script = good_script(repo.short, relied="FOUND NONE")
+        script["relied_on"].insert(0, [("find_mentions", {"text": "30 days"})])  # policy.txt holds it before the change only
+        review = self.run_stage(repo, Model(script).client, rev=reviewer(tools=("read_file", "grep", "find_mentions")))
+        self.assertEqual(review.groups[0].found, [("faq.txt", 1)])
+        gone = repo.executor.run("find_mentions", {"text": "within 30 days of nothing"})
+        self.assertEqual(und._found_by("find_mentions", "{}", gone.text), [])
+
+    def shared_evidence(self, found, files, limit=4000):
+        """The verifier's evidence for a.txt, whose one citation is of its line 5, with `found` lines of other files."""
+        class Files:
+            def file_lines(self, path, version):
+                return files.get(path), None
+        citation = {"path": "a.txt", "version": "before", "start_line": 5}
+        group = und.GroupResult(1, ("a.txt",), before=Answer("before", "x", (citation,), True), found=found)
+        return und.evidence_for(und.UnderstandingReview(groups=[group]), Files(), {}, "a.txt", limit)
+
+    def test_many_found_lines_leave_room_for_the_cited_ones(self):
+        files = {"a.txt": ["the old rule"] * 9, "b.txt": ["the value is set here"] + ["passes it on"] * 400}
+        text = self.shared_evidence([("b.txt", n) for n in range(1, 401)], files)
+        self.assertIn("the value is set here", text)
+        self.assertIn("5 the old rule", text)
+        self.assertIn("[cut", text[: text.index("the old rule")])  # what was left out of the found lines is said
+        self.assertLessEqual(len(text), 4000)
+        self.assertGreater(len(text), 3500)  # the room the citation leaves is used
+
+    def test_found_lines_have_at_least_half_of_the_room(self):
+        files = {"a.txt": ["r" * 200] * 60, "b.txt": ["v" * 100] * 30}
+        class Files:
+            def file_lines(self, path, version):
+                return files[path], None
+        cited = tuple({"path": "a.txt", "version": "before", "start_line": n} for n in range(1, 40))
+        group = und.GroupResult(1, ("a.txt",), before=Answer("before", "x", cited, True), found=[("b.txt", n) for n in range(1, 31)])
+        text = und.evidence_for(und.UnderstandingReview(groups=[group]), Files(), {}, "a.txt", 4000)
+        self.assertGreater(text.count("v" * 100), 15)
+        self.assertGreater(text.count("r" * 200), 5)
+
+    def test_one_very_long_line_does_not_take_the_room_of_the_others(self):
+        files = {"a.txt": ["o" * 50000] * 9, "bundle.txt": ["z" * 50000], "c.txt": ["the value is set here"]}
+        text = self.shared_evidence([("bundle.txt", 1), ("c.txt", 1)], files)
+        self.assertIn("the value is set here", text)
+        self.assertIn("a.txt (before) lines 5-5", text)
+        self.assertEqual(text.count("[line cut: "), 2)
 
     def test_found_lines_that_cannot_be_read_are_left_out_and_the_groups_own_files_come_last(self):
         repo = self.repo()
@@ -676,6 +723,30 @@ class AskingAgain(Temp):
             review = self.run_stage(repo, model.client)
         self.assertEqual(self.follow_ups(model), [und._TRACE_VALUES])
         self.assertEqual(review.problems, [])
+
+    def test_a_further_question_that_fails_keeps_the_answers_saved_before_it(self):
+        repo, model = self.written()
+
+        def answer(kwargs):
+            if kwargs["messages"][-1]["content"] == und._TRACE_VALUES:
+                raise RuntimeError("down")
+            return model(kwargs)
+
+        review = self.run_stage(repo, FakeOpenAIClient(answer))
+        self.assertFalse(review.groups[0].failed)
+        self.assertTrue(review.groups[0].differences[0].relied_on.checked)
+        self.assertTrue(any("a further question failed" in p for p in review.problems))
+        self.assertIn(FAQ_LINE, und.evidence_for(review, repo.executor, {}, "policy.txt", 4000))
+
+    def test_an_answer_given_up_on_is_replaced_by_a_right_one_to_a_further_question(self):
+        good = good_script("x")["relied_on"][0]
+        bad = [("record_answer", {**good[0][1], "citations": [cite("faq.txt", "after", 1, "not in the file")]})]
+        # A larger share: three refusals must leave room for the further question's result.
+        repo, model = self.written(relied_on=[bad, bad, bad, "saved", good])
+        review = self.run_stage(repo, model.client, rev=replace(reviewer(), context_share=0.6))
+        relied = review.groups[0].differences[0].relied_on
+        self.assertTrue(relied.checked)
+        self.assertEqual(relied.problems, ())
 
     def test_a_cut_off_reply_is_not_asked_again(self):
         repo, model = self.written(relied_on=[Reply.cut_off(AS_TEXT)])
@@ -949,7 +1020,6 @@ class TheMetrics(OwnDatabases):
 
 class TheAnswerItem(unittest.TestCase):
     def test_a_partly_unchecked_answer_counts_the_citations_that_were_found(self):
-        from reviewer_answers_lib import Answer
         answer = Answer("before", "text", ({"path": "a"}, {"path": "b"}), False, ("citation 2: no such file",), None, "")
         item = und.answer_item(3, answer, {"grep": 2})
         self.assertEqual((item["group"], item["citations_given"], item["citations_verified"]), (3, 2, 1))
@@ -968,7 +1038,6 @@ class LimitsAreSaidAloud(unittest.TestCase):
     def test_a_long_citation_is_headed_with_the_lines_that_follow(self):
         long = {"path": "a.txt", "version": "after", "start_line": 1, "end_line": 400}
         short = {"path": "a.txt", "version": "after", "start_line": 20, "end_line": 22}
-        from reviewer_answers_lib import Answer
         review = und.UnderstandingReview(groups=[und.GroupResult(1, ("a.txt",), before=Answer("before", "x", (long, short), True))])
         text = und.evidence_for(review, self.Lines(), {}, "a.txt", 4000)
         self.assertIn(f"lines 1-{und.EVIDENCE_LINES_PER_CITATION} (the first {und.EVIDENCE_LINES_PER_CITATION} of the 400 cited)", text)
@@ -976,7 +1045,6 @@ class LimitsAreSaidAloud(unittest.TestCase):
         self.assertIn("a.txt (after) lines 20-22:", text)  # a citation that is shown whole keeps its plain header
 
     def test_a_quote_without_an_end_line_is_shown_with_all_of_its_lines(self):
-        from reviewer_answers_lib import Answer
         citation = {"path": "a.txt", "version": "after", "start_line": 7, "quote": "line 7 line 8 line 9"}
         review = und.UnderstandingReview(groups=[und.GroupResult(1, ("a.txt",), before=Answer("before", "x", (citation,), True))])
         text = und.evidence_for(review, self.Lines(), {}, "a.txt", 4000)
@@ -1006,7 +1074,6 @@ class LimitsAreSaidAloud(unittest.TestCase):
         small = replace(reviewer(), context_length=8192)
         understander = und._Understander(small, diff, ChangeContext(supplied=True, description="d" * 20000), self.Lines(), None, None,
                                          und.NULL_RECORDER, 8192)
-        from reviewer_answers_lib import Answer
         group = und.GroupResult(1, tuple(files_), before=Answer("before", "b" * 700, ()))
         group.differences = [und.DifferenceEntry(n, now=Answer("now", "n" * 700, (), difference=n)) for n in range(1, 9)]
         seen: dict = {}
@@ -1022,7 +1089,6 @@ class LimitsAreSaidAloud(unittest.TestCase):
         names = [f"f{i}.txt" for i in range(250)]
         groups, _ = und.parse_groups("no group lines at all", names)
         self.assertEqual(len(groups[0]), 250)
-        from reviewer_answers_lib import Answer
         review = und.UnderstandingReview(reviewer="u", groups=[und.GroupResult(1, groups[0], before=Answer("before", "b", ()))])
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "u.json"

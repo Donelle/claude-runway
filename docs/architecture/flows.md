@@ -290,7 +290,7 @@ sequenceDiagram
 - Within a stage, up to `MAX_REVIEWERS` reviewers run at once. A `loadOnDemand` model is loaded before its group runs and unloaded afterwards, unless the next stage uses it.
 - A reviewer with `tools` needs a model that reports `tool_use`: the check runs before any model is loaded, and a model that does not report it ends the run as refused. A verifier with `tools` calls them the same way a reasoning reviewer does.
 - With a findings file the stages before the type's own are skipped, and no savings event is written.
-- A failed understand stage does not stop the review: the result's first line says so. The reasoning reviewers are shown its differences as claims to check; the verifiers are shown only the lines and quotes it cited.
+- A failed understand stage does not stop the review: the result's first line says so. The reasoning reviewers are shown its differences as claims to check; the verifiers are shown only the lines and quotes it cited and the lines its searches found.
 - With `REVIEW_OUTPUT_DIR` set, the structured results are also saved there.
 
 Code: [codebase_reviewer_mcp_server.py](../../mcpservers/codebase_reviewer_mcp_server.py), [reviewer_orchestrator_lib.py](../../libs/reviewer_orchestrator_lib.py), [reviewer_scheduler_lib.py](../../libs/reviewer_scheduler_lib.py), [reviewer_db_lib.py](../../libs/reviewer_db_lib.py).

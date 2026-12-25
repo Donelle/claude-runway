@@ -38,7 +38,7 @@
       ],
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 132768,
+      "contextLength": 131072,
       "temperature": 0.2,
       "timeoutSeconds": 900
     },
@@ -126,7 +126,7 @@
     "changes": [
       "change-01"
     ],
-    "runs": 3,
+    "runs": 1,
     "caller": {
       "model": "gemma-4-12b-coder-fable5-composer2.5",
       "promptFile": "../prompts/caller-gemma-4.md",
