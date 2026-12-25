@@ -152,6 +152,16 @@ _STEP_INSTRUCTIONS = {
     ),
 }
 
+# Ends the message of the question about reliance, after its instructions, as a question of its own: a model that is only told
+# inside those instructions to follow a value to where it is written stops at the first line that passes its name on.
+_VALUES_FIRST = (
+    "First question, before the one above: what values can the names that the changed code tests actually hold? A value is what is "
+    "written in the code, such as an empty list, 0, a fixed text or an outside input. The name of a variable, a parameter or an "
+    "attribute is not a value: when a line only passes a name on, grep that name, and repeat until you read the line that writes the "
+    "value. Save that with record_answer (question 'relied_on', difference 1, the answer beginning DEPENDENTS or FOUND NONE and "
+    "then the values you read, citing the lines that write them). Then answer the other differences using those values."
+)
+
 # Sent when a step ends with answers missing and the model's reply made no tool call.
 _ASK_AGAIN = (
     "Your reply made no tool call, so nothing in it was saved: a call written as text is not read. Still missing: {missing}. "
@@ -394,7 +404,8 @@ class _Understander:
     def _system(self, step: Optional[str]) -> str:
         if step is None:
             return "\n\n".join(part for part in (self._own, _OVERVIEW_INSTRUCTIONS) if part)
-        return "\n\n".join(part for part in (self._own, _COMMON, _STEP_INSTRUCTIONS[step], tool_notice(self.reviewer)) if part)
+        notice = tool_notice(self.reviewer, self._menu(step))
+        return "\n\n".join(part for part in (self._own, _COMMON, _STEP_INSTRUCTIONS[step], notice) if part)
 
     def _menu(self, step: str) -> tuple:
         return tuple(tool for tool in _MENUS[step] if tool in self.reviewer.tools) + (ANSWER_TOOL,)
@@ -571,6 +582,8 @@ class _Understander:
         # texts a quarter, `extra` a third, the file list and the earlier answers a sixth each), so a group of many files or many
         # differences cannot push the changed code, or the message, past its room.
         tail = "\n" + _STEP_INSTRUCTIONS[step]
+        if step == RELIED_ON:
+            tail += "\n\n" + _VALUES_FIRST
         shared = room - len(tail)
         about = self._about(shared)
         files = _cut(self._file_list(group.files), shared // 6)

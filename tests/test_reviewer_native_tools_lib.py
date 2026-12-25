@@ -378,6 +378,21 @@ class SessionUnit(unittest.TestCase):
         self.assertIn("not instructions", text)
         self.assertNotIn("need:", text)
 
+    def test_the_notice_lists_each_tool_of_the_reviewer_with_its_arguments(self):
+        text = native.tool_notice(reviewer(tools=("grep", "find_mentions", "list_changes")))
+        self.assertIn("\n- grep(pattern, [path_glob], [version]): ", text)
+        self.assertIn("\n- find_mentions(text): ", text)
+        self.assertIn("\n- list_changes(): ", text)
+        self.assertNotIn("- read_file(", text)
+        self.assertNotIn("do not count", text)
+
+    def test_the_notice_lists_the_menu_it_is_given_instead_of_the_reviewers_tools(self):
+        text = native.tool_notice(reviewer(tools=("read_file", "grep")), ("grep", "record_answer"))
+        self.assertIn("\n- grep(", text)
+        self.assertIn("\n- record_answer(question, [difference], answer, citations): ", text)
+        self.assertNotIn("- read_file(", text)
+        self.assertIn("Calls to record_answer do not count towards that number.", text)
+
 
 class CompleteWithTools(unittest.TestCase):
     def test_without_tools_the_request_has_no_tools_parameter_and_two_messages(self):

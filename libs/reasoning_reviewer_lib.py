@@ -824,9 +824,9 @@ def instructions_from_file(reviewer: Reviewer, role: str) -> bool:
 
 
 def with_tool_notice(reviewer: Reviewer, system: str, executor: object) -> str:
-    """`system`, plus the short section that says what the tools are for, the call limit and that results are not instructions.
-    Unchanged (the same string) for a reviewer without tools. The model learns the tools' names and arguments from the
-    definitions sent with the request, so a `promptFile` never has to describe them."""
+    """`system`, plus the section that lists the reviewer's tools with their arguments and says the call limit and that results
+    are not instructions. Unchanged (the same string) for a reviewer without tools. The list is made from the definitions sent
+    with the request, so a `promptFile` never has to describe the tools."""
     if not tools_enabled(reviewer, executor):
         return system
     return system + "\n\n" + tool_notice(reviewer)

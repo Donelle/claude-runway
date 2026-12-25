@@ -190,6 +190,39 @@ class TheStage(Temp):
         self.assertEqual([s for i, s in enumerate(steps) if i == 0 or steps[i - 1] != s], list(und.STEPS))
         self.assertFalse(any(und._OVERVIEW_INSTRUCTIONS in c["messages"][0]["content"] for c in model.seen))
 
+    def test_each_steps_system_prompt_lists_the_tools_that_request_offers(self):
+        repo = self.repo()
+        model = Model(good_script(repo.short))
+        self.run_stage(repo, model.client)
+        steps = set()
+        for sent in model.seen:
+            if "tools" not in sent:
+                continue
+            system = sent["messages"][0]["content"]
+            steps.add(next(s for s in und.STEPS if und._STEP_INSTRUCTIONS[s] in system))
+            listed = [line[2:line.index("(")] for line in system.split("## Tools\n", 1)[1].splitlines() if line.startswith("- ")]
+            offered = [tool["function"]["name"] for tool in sent["tools"]]
+            # A request after the lookups are used up offers `record_answer` alone; the prompt keeps the step's whole menu.
+            self.assertTrue(set(offered) <= set(listed), (offered, listed))
+            if len(offered) > 1:
+                self.assertEqual(listed, offered)
+        self.assertEqual(steps, set(und.STEPS))
+
+    def test_only_the_reliance_message_ends_with_the_question_about_values(self):
+        repo = self.repo()
+        model = Model(good_script(repo.short))
+        self.run_stage(repo, model.client)
+        steps = set()
+        for sent in model.seen:
+            system, message = sent["messages"][0]["content"], sent["messages"][1]["content"]
+            step = next(s for s in und.STEPS if und._STEP_INSTRUCTIONS[s] in system)
+            steps.add(step)
+            if step == "relied_on":
+                self.assertTrue(message.endswith(und._STEP_INSTRUCTIONS[step] + "\n\n" + und._VALUES_FIRST))
+            else:
+                self.assertNotIn(und._VALUES_FIRST, message)
+        self.assertEqual(steps, set(und.STEPS))
+
     def test_two_files_are_split_by_an_overview_request(self):
         repo = self.repo(two_files=True)
         model = Model(good_script(repo.short), overview="GROUP: policy.txt\nGROUP: notes.txt")
