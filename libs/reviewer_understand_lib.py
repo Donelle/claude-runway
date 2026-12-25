@@ -33,8 +33,10 @@ still fails is kept and marked UNCHECKED, never dropped and never passed on as c
     (`RunRecorder.debug`).
 
 What it hands on (`reason_context`, `evidence_for`): the reasoning stage is shown the differences as claims to check, one line each
-and the full entries for the file of the request; the verifier is shown only EVIDENCE for the finding's file (the lines the answers
-cited, read from the repository, and the sentences they quoted), never an answer or a status, so it cannot be told what to conclude.
+and, for the file of the request, the full entries with the lines they cite; the verifier is shown only EVIDENCE for the finding's
+file (the lines the answers of its group cited, read from the repository, and the sentences they quoted), never an answer or a
+status, so it cannot be told what to conclude. A cited line may be in any file: what a change depends on is often in one it does not
+touch.
 
 Standard library only, apart from the sibling libs. The model clients and the tool executor are passed in, so tests run with stubs.
 """
@@ -62,7 +64,7 @@ from reasoning_reviewer_lib import (
     prompt_hash_of,
     split_diff,
 )
-from reviewer_answers_lib import ANSWER_TOOL, MAX_DIFFERENCES, Answer, AnswerBook, citation_shape_problem
+from reviewer_answers_lib import ANSWER_TOOL, MAX_DIFFERENCES, Answer, AnswerBook, citation_shape_problem, cited_end
 from reviewer_db_lib import NULL_RECORDER
 from reviewer_native_tools_lib import (
     CALLED,
@@ -97,7 +99,7 @@ _MENUS = {
 # Questions answered once for each difference.
 _NUMBERED = (NOW, INTENDED, RELIED_ON)
 
-# What a hand-over line is cut to, and how many lines of a file a verifier is shown for each citation.
+# What a hand-over line is cut to, and how many lines of a file a later stage is shown for each citation.
 LINE_CHARS = 200
 EVIDENCE_LINES_PER_CITATION = 12
 
@@ -778,9 +780,51 @@ def understand_only_text(review: UnderstandingReview) -> str:
     return "\n".join(lines)
 
 
-def reason_context(review: Optional[UnderstandingReview]) -> "tuple[str, dict]":
+def _group_citations(group: GroupResult) -> list:
+    """Every citation of the right shape that the group's answers hold, in the order of the questions."""
+    answers = [group.before] + [getattr(entry, step) for entry in group.differences for step in _NUMBERED]
+    return [c for answer in answers if answer is not None for c in answer.citations if citation_shape_problem(c) is None]
+
+
+def _cited(citations: Sequence[dict], executor: Any, sources: Mapping[str, str], path: str) -> list:
+    """The lines of `citations` as text: each file's lines read from the repository now, and each quoted sentence that really is in
+    the source it names. A citation of another file than `path` comes first, since nothing else in a request about `path` shows it,
+    so it is the last to be cut. A citation that cannot be read is left out."""
+    lines: list = []
+    seen: set = set()
+    for citation in sorted(citations, key=lambda c: "source" in c or c.get("path") == path):
+        if "source" in citation:
+            source, quote = citation.get("source"), citation.get("quote")
+            if isinstance(source, str) and isinstance(quote, str) and " ".join(quote.split()) in " ".join(sources.get(source, "").split()):
+                if (source, quote) not in seen:
+                    seen.add((source, quote))
+                    lines.append(f"  from the {source}: \"{_one_line(quote, 300)}\"")
+            continue
+        cited, version, start = citation.get("path"), citation.get("version"), citation["start_line"]
+        try:
+            text, _ = executor.file_lines(cited, version)
+        except Exception:  # a citation that cannot be read again is left out of what is shown, never an error
+            text = None
+        if text is None:
+            continue
+        end = cited_end(citation, text)
+        key = (cited, version, start, end)
+        if key in seen or end > len(text):
+            continue
+        seen.add(key)
+        shown = text[start - 1 : min(end, start - 1 + EVIDENCE_LINES_PER_CITATION)]
+        # Say which lines follow: a long citation is shown only in part, and a header that named all of it would claim lines not shown.
+        shown_end = start + len(shown) - 1
+        header = f"lines {start}-{end}" if shown_end == end else f"lines {start}-{shown_end} (the first {len(shown)} of the {end - start + 1} cited)"
+        lines.append(f"  {cited} ({version}) {header}:")
+        lines.extend(f"    {start + offset:>5} {line}" for offset, line in enumerate(shown))
+    return lines
+
+
+def reason_context(review: Optional[UnderstandingReview], executor: Any) -> "tuple[str, dict]":
     """`(overview, {path: text})` for the reasoning stage: one line for each difference, and for each file the full entries of the groups
-    it is in. Both are claims to check. ("", {}) when nothing was understood, so a request is then what it always was."""
+    it is in with the lines they cite, read through `executor`. All of it is claims to check. ("", {}) when nothing was understood, so
+    a request is then what it always was."""
     if review is None:
         return "", {}
     overview: list = []
@@ -798,57 +842,24 @@ def reason_context(review: Optional[UnderstandingReview]) -> "tuple[str, dict]":
             overview.append(f"[{group.number}.{entry.number}] {claim} ({'; '.join(marks)})")
         if group.before is not None or group.differences:
             text = group_text(group)
+            citations = _group_citations(group)
             for path in group.files:
-                per_file[path] = per_file.get(path, "") + text + "\n"
+                # No sources: a request already holds the description, the issue and the commit messages a quote is from.
+                lines = _cited(citations, executor, {}, path)
+                cited = "\n  Lines cited above, read from the repository:\n" + "\n".join(lines) if lines else ""
+                per_file[path] = per_file.get(path, "") + text + cited + "\n"
     return "\n".join(overview), per_file
 
 
-def _evidence_citations(review: UnderstandingReview, path: str) -> list:
-    out = []
-    for group in review.groups:
-        if group.failed or path not in group.files:
-            continue
-        for answer in ([group.before] if group.before is not None else []) + [getattr(e, s) for e in group.differences for s in _NUMBERED if getattr(e, s) is not None]:
-            out.extend(c for c in answer.citations if citation_shape_problem(c) is None)
-    return out
-
-
 def evidence_for(review: Optional[UnderstandingReview], executor: Any, sources: Mapping[str, str], path: str, limit: int) -> str:
-    """What the verifier is shown of the understanding for a finding in `path`: the lines of `path` the answers cited, read from the
-    repository now, and the sentences they quoted from the author's texts that really are in them. Evidence only: no answer, no status,
-    no conclusion. "" when there is none, so a verifier's message is then what it always was. At most about `limit` characters."""
+    """What the verifier is shown of the understanding for a finding in `path`: the lines cited by the answers of the groups `path` is
+    in, whichever file they are in, read from the repository now, and the sentences they quoted from the author's texts that really
+    are in them. Evidence only: no answer, no status, no conclusion. "" when there is none, so a verifier's message is then what it
+    always was. At most about `limit` characters."""
     if review is None or limit < 80:
         return ""
-    lines: list = []
-    seen: set = set()
-    for citation in _evidence_citations(review, path):
-        if "source" in citation:
-            source, quote = citation.get("source"), citation.get("quote")
-            if isinstance(source, str) and isinstance(quote, str) and " ".join(quote.split()) in " ".join(sources.get(source, "").split()):
-                if (source, quote) not in seen:
-                    seen.add((source, quote))
-                    lines.append(f"  from the {source}: \"{_one_line(quote, 300)}\"")
-            continue
-        if citation.get("path") != path:
-            continue
-        version, start = citation.get("version"), citation.get("start_line")
-        end = start if citation.get("end_line") is None else citation["end_line"]
-        key = (version, start, end)
-        if key in seen:
-            continue
-        seen.add(key)
-        try:
-            text, _ = executor.file_lines(path, version)
-        except Exception:  # a citation that cannot be read again is left out of the evidence, never an error
-            text = None
-        if text is None or end > len(text):
-            continue
-        shown = text[start - 1 : min(end, start - 1 + EVIDENCE_LINES_PER_CITATION)]
-        # Say which lines follow: a long citation is shown only in part, and a header that named all of it would claim lines not shown.
-        shown_end = start + len(shown) - 1
-        header = f"lines {start}-{end}" if shown_end == end else f"lines {start}-{shown_end} (the first {len(shown)} of the {end - start + 1} cited)"
-        lines.append(f"  {path} ({version}) {header}:")
-        lines.extend(f"    {start + offset:>5} {line}" for offset, line in enumerate(shown))
+    citations = [c for group in review.groups if not group.failed and path in group.files for c in _group_citations(group)]
+    lines = _cited(citations, executor, sources, path)
     return _cut("\n".join(lines) + "\n", limit) if lines else ""
 
 

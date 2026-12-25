@@ -23,13 +23,3 @@ END
 Write the code as it is, on one line: no escaping and no extra quotes around it. A finding whose quote is not in the file is thrown away.
 Report each defect you can describe with a concrete failing input.
 If you find nothing, reply with the single word NONE.
-
-Example of a complete reply with one finding:
-FINDING
-file: report.py
-lines: 12-12
-class: unclosed-file
-claim: The file opened here is never closed, so handles leak when the function is called in a loop.
-quote: f = open(path, "w")
-failing_input: calling save("a.txt") 10000 times exhausts the process's file handles
-END

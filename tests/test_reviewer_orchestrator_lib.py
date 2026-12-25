@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -853,6 +854,25 @@ class TheUnderstandStep(unittest.TestCase):
         # The reasoning stage, which does get the answers, is sent them.
         reasoning_messages = [text for system, text in sent if "checking ONE reported defect" not in system]
         self.assertTrue(any("before: a now: b" in text or "[1.1]" in text for text in reasoning_messages))
+
+    def test_the_reasoning_request_carries_the_cited_lines_when_no_reviewer_has_tools(self):
+        sent: list = []
+
+        def complete_and_keep(client, model, system, text, **options):
+            sent.append(text)
+            return complete(client, model, system, text, **options)
+
+        class Lines:
+            def file_lines(self, path, version):
+                return ["a value set somewhere else"], None
+
+        understanding = understanding_of()
+        understanding.groups[0].differences[0].now = replace(
+            understanding.groups[0].differences[0].now, citations=({"path": "other.py", "version": "after", "start_line": 1},))
+        with mock.patch.object(orch, "ToolExecutor", return_value=Lines()) as built:
+            self.run_type("reasoning", understanding=understanding, complete=complete_and_keep)
+        self.assertEqual(built.call_count, 1)
+        self.assertTrue(any("other.py (after) lines 1-1:" in text and "a value set somewhere else" in text for text in sent))
 
     def test_it_is_recorded_as_a_note(self):
         rec = SpyRecorder()

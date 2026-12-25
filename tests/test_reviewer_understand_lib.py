@@ -328,16 +328,26 @@ class Handover(Temp):
 
     def test_reason_context_has_one_line_per_difference_and_the_group_for_each_file(self):
         repo, review = self.understood()
-        overview, per_file = und.reason_context(review)
+        overview, per_file = und.reason_context(review, repo.executor)
         self.assertIn("[1.1]", overview)
         self.assertIn("intended: stated", overview)
         self.assertIn("relied on: dependents", overview)
         self.assertIn("Group 1", per_file["policy.txt"])
-        self.assertEqual(und.reason_context(None), ("", {}))
+        self.assertEqual(und.reason_context(None, repo.executor), ("", {}))
+
+    def test_reason_context_carries_the_cited_lines_of_every_file_and_no_quoted_sentence_twice(self):
+        repo, review = self.understood()
+        _, per_file = und.reason_context(review, repo.executor)
+        text = per_file["policy.txt"]
+        cited = text[text.index("Lines cited above") :]
+        for line in (OLD_LINE, NEW_LINE, FAQ_LINE):  # faq.txt is not part of the change
+            self.assertIn(line, cited)
+        self.assertLess(cited.index("faq.txt (after)"), cited.index("policy.txt (before)"))
+        self.assertNotIn(STATED_QUOTE, cited)  # a request already holds the commit message it is from
 
     def test_a_failed_group_hands_nothing_on(self):
         review = und.UnderstandingReview(groups=[und.GroupResult(1, ("a.txt",), failed=True)])
-        self.assertEqual(und.reason_context(review), ("", {}))
+        self.assertEqual(und.reason_context(review, None), ("", {}))
 
     def test_the_verifier_gets_cited_lines_and_quotes_but_no_answers(self):
         repo, review = self.understood()
@@ -349,7 +359,9 @@ class Handover(Temp):
         self.assertIn(STATED_QUOTE, text)
         for model_written in ("Refunds took 30 days", "STATED", "DEPENDENTS", "finance asked for 14 days", "before: 30 days now"):
             self.assertNotIn(model_written, text.replace(STATED_QUOTE, ""))
-        self.assertEqual(und.evidence_for(review, repo.executor, sources, "faq.txt", 4000).count("policy.txt"), 0)
+        self.assertLess(text.index("faq.txt (after)"), text.index("policy.txt (before)"), "another file's lines are the last to be cut")
+        # faq.txt is in no group, so a finding there has nothing to be shown.
+        self.assertEqual(und.evidence_for(review, repo.executor, sources, "faq.txt", 4000), "")
         self.assertEqual(und.evidence_for(review, repo.executor, sources, "notes.txt", 4000), "")
         self.assertEqual(und.evidence_for(None, repo.executor, sources, "policy.txt", 4000), "")
         self.assertEqual(und.evidence_for(review, repo.executor, sources, "policy.txt", 10), "")
@@ -831,6 +843,14 @@ class LimitsAreSaidAloud(unittest.TestCase):
         self.assertIn(f"lines 1-{und.EVIDENCE_LINES_PER_CITATION} (the first {und.EVIDENCE_LINES_PER_CITATION} of the 400 cited)", text)
         self.assertNotIn("lines 1-400", text)
         self.assertIn("a.txt (after) lines 20-22:", text)  # a citation that is shown whole keeps its plain header
+
+    def test_a_quote_without_an_end_line_is_shown_with_all_of_its_lines(self):
+        from reviewer_answers_lib import Answer
+        citation = {"path": "a.txt", "version": "after", "start_line": 7, "quote": "line 7 line 8 line 9"}
+        review = und.UnderstandingReview(groups=[und.GroupResult(1, ("a.txt",), before=Answer("before", "x", (citation,), True))])
+        text = und.evidence_for(review, self.Lines(), {}, "a.txt", 4000)
+        self.assertIn("a.txt (after) lines 7-9:", text)
+        self.assertIn("9 line 9", text)
 
     def test_the_verifier_is_told_what_was_cut(self):
         from verifier_reviewer_lib import fit_old_code

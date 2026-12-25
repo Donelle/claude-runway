@@ -213,21 +213,26 @@ def understand(state: RunState, action: Action) -> None:
     )
 
 
-def _with_understanding(context: Optional[ChangeContext], understanding: Optional[UnderstandingReview]) -> Optional[ChangeContext]:
-    """`context` with what the understand stage found added for the reasoning reviewers, or `context` itself (the same object, or
-    None) when nothing was understood, so a run without the stage sends the requests it always did."""
-    differences, per_file = reason_context(understanding)
+def _with_understanding(state: RunState, executor: object) -> Optional[ChangeContext]:
+    """The run's context with what the understand stage found added for the reasoning reviewers, or the context itself (the same
+    object, or None) when nothing was understood, so a run without the stage sends the requests it always did. The lines the stage
+    cited are read through `executor`, the reasoning reviewers' own when they have tools."""
+    if state.understanding is None:
+        return state.context
+    reader = executor or ToolExecutor(state.repo_root, state.head, state.base)
+    differences, per_file = reason_context(state.understanding, reader)
     if not differences and not per_file:
-        return context
-    return replace(context or ChangeContext(), differences=differences, understood=per_file)
+        return state.context
+    return replace(state.context or ChangeContext(), differences=differences, understood=per_file)
 
 
 def reason(state: RunState, action: Action) -> None:
     """Every active reasoning reviewer over the diff (`run_reasoning_review`)."""
+    executor = _executor(state, STAGE_REASONING)
     state.reasoning = run_reasoning_review(
         state.config, state.loader, state.client, state.diff, state.repo_root, state.max_reviewers,
         chunk_chars=state.chunk_chars, lessons=state.lessons, complete=state.complete, recorder=state.recorder,
-        executor=_executor(state, STAGE_REASONING), context=_with_understanding(state.context, state.understanding),
+        executor=executor, context=_with_understanding(state, executor),
     )
     state.findings = [finding for group in state.reasoning.groups for finding in group.findings]
 
@@ -251,7 +256,7 @@ def verify(state: RunState, action: Action) -> None:
     index = old_code_index(state.diff)
     executor = _executor(state, STAGE_VERIFIER)
     understanding, sources = state.understanding, source_texts(state.context)
-    # Only what the understand stage cited for the finding's file, read again from the repository: never its answers or its statuses.
+    # Only what the understand stage cited for the finding's group, read again from the repository: never its answers or its statuses.
     evidence: Optional[Callable[[Finding], str]] = None
     if understanding is not None and not understanding.failed:
         reader = executor or ToolExecutor(state.repo_root, state.head, state.base)
