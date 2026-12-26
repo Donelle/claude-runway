@@ -48,6 +48,7 @@ from verifier_reviewer_lib import (  # noqa: E402
     VerifiedReview,
     build_verifier_message,
     build_verifier_prompt,
+    caching_reader,
     change_file_reader,
     code_window,
     combine,
@@ -272,7 +273,7 @@ class ParseVerdict(unittest.TestCase):
 
     def test_fences_prose_think_envelopes_and_case_are_tolerated(self):
         body = verdict("Confirmed")
-        for text in (f"```json\n{body}\n```", f"Here you go: {body} done", f"<think>maybe {{x}}</think>\n{body}"):
+        for text in (f"```json\n{body}\n```", f"Here you go: {body} done", f"<think>maybe {{x}}</think>\n{body}", f"[THINK]maybe {{x}}[/THINK]{body}"):
             with self.subTest(text=text[:20]):
                 self.assertEqual(parse_verdict(text, "v")[0].verdict, CONFIRMED)
 
@@ -541,9 +542,13 @@ class ADeletedFile(unittest.TestCase):
         (kept,), _ = ground_findings([replace(fnd("limit = 20", "app.py", 0, 0), deleted=True)], self.read())
         self.assertEqual((kept.deleted, kept.line_start), (False, 1))
 
-    def test_without_the_commit_before_the_change_it_is_dropped(self):
-        kept, dropped = ground_findings([fnd("def is_string(x):", "compat.py")], self.read(None))
-        self.assertEqual((kept, len(dropped)), ([], 1))
+    def test_when_the_old_text_cannot_be_read_it_is_dropped_saying_so_and_not_as_a_file_outside_the_change(self):
+        gone = git_file_reader(self.repo, "HEAD", ["compat.py"], base_ref="no-such-commit", deleted_paths=["compat.py"])
+        for read, why in ((self.read(None), "the commit before the change was not given"),
+                          (gone, "git could not read it at the commit before the change")):
+            with self.subTest(why=why):
+                kept, (dropped,) = ground_findings([fnd("def is_string(x):", "compat.py")], caching_reader(read))
+                self.assertEqual((kept, dropped.reason), ([], f"the change deleted compat.py, and its old text could not be read ({why})"))
 
     def test_a_path_deleted_and_made_again_is_read_as_it_is_now(self):
         read = git_file_reader(self.repo, "HEAD", ["app.py"], base_ref="HEAD~1", deleted_paths=["app.py"])

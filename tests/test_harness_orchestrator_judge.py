@@ -230,6 +230,8 @@ class ReadingAReply(unittest.TestCase):
     def test_case_spacing_a_full_stop_blank_lines_and_a_thinking_block_are_forgiven_but_nothing_else(self):
         text = "<think>MATCH: F2 maybe\nREASON: no</think>\n  match: `f1`.\nreason:   it is the swap  "
         self.assertEqual(judging.parse_reply(text, self.IDS), ("F1", "it is the swap"))
+        text = text.replace("<think>", "[THINK]").replace("</think>", "[/THINK]")
+        self.assertEqual(judging.parse_reply(text, self.IDS), ("F1", "it is the swap"))
 
     def test_a_reply_that_is_not_exactly_one_match_and_one_reason_is_refused_with_why(self):
         for text, said in (("", "MATCH line, found 0"), ("MATCH: F1", "REASON line, found 0"), ("REASON: x", "MATCH line, found 0"),

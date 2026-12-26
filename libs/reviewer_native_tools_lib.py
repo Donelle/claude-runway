@@ -256,10 +256,13 @@ _CUT = "\n[cut: {n} more characters did not fit the room for tool results]"
 # The room a result needs to be worth showing at all: less than this and the conversation must answer.
 _MIN_RESULT_ROOM = 200
 _UNSENT_REPLY = "(a reply with no tool call)"  # stands in for the reply `ask_again` leaves out
+# Between the last tool result and what the session itself tells the model after it. Both go in the one tool message: some chat
+# templates refuse a user message that follows tool results, and the whole request with it.
+_AFTER_RESULT = "\n\n[end of the tool result; the next line is from the review server]\n"
 # What the message that asks for the answer may add to the conversation: kept out of the budget, so it cannot overrun it.
-_FINAL_ROOM = max(len(_FINAL.format(limit=10**6)), len(_FINAL_BUDGET))
+_FINAL_ROOM = len(_AFTER_RESULT) + max(len(_FINAL.format(limit=10**6)), len(_FINAL_BUDGET))
 # A session with an answer book may add one more message, when the lookups are used up.
-_RECORD_ROOM = max(len(_RECORD_NOW.format(limit=10**6)), len(_RECORD_NOW_BUDGET))
+_RECORD_ROOM = len(_AFTER_RESULT) + max(len(_RECORD_NOW.format(limit=10**6)), len(_RECORD_NOW_BUDGET))
 # What such a session keeps of its budget for the `record_answer` calls and their results, at most a third of what it has above
 # the least one result needs: lookups cannot use it, or one large file would leave a model unable to save anything.
 _ANSWER_ROOM = 6000
@@ -502,15 +505,15 @@ class NativeToolSession:
         self.rounds = number
         req.note(f"called {len(calls)} tool(s): {', '.join(names)}")
         if self.final:
-            self._history.append(
-                {"role": "user", "content": (_FINAL if self.calls >= self.max_calls else _FINAL_BUDGET).format(limit=self.max_calls)}
-            )
+            self._tell(_FINAL if self.calls >= self.max_calls else _FINAL_BUDGET)
         elif lookups_open and not self._lookups_open and len(self.menu) > 1:
             # Said once, when the lookups run out: only `record_answer` is offered from here on.
-            self._history.append(
-                {"role": "user", "content": (_RECORD_NOW if self.calls >= self.max_calls else _RECORD_NOW_BUDGET).format(limit=self.max_calls)}
-            )
+            self._tell(_RECORD_NOW if self.calls >= self.max_calls else _RECORD_NOW_BUDGET)
         return CALLED
+
+    def _tell(self, message: str) -> None:
+        """Adds `message` under the last tool result (see `_AFTER_RESULT`). Its room was kept out of the budget."""
+        self._history[-1]["content"] += _AFTER_RESULT + message.format(limit=self.max_calls)
 
     def ask_again(self, message: str) -> bool:
         """Adds `message` to the conversation, so the next request asks for the `record_answer` calls the last reply did not make,

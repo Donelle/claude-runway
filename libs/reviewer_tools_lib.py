@@ -95,8 +95,8 @@ MENTION_MAX_LINES = 50
 MENTION_LINE_CHARS = 160
 # The per-file counts `find_mentions` works its totals out from: small (one short line a file), so the limit is only a backstop.
 MAX_COUNT_OUTPUT_BYTES = 5_000_000
-# What `list_changes` may spend on the mentions of deleted and renamed files: characters of its result, names looked up, and
-# seconds after which no further lookup is started. A change set can delete hundreds of files.
+# What `list_changes` may spend on the mentions of deleted and renamed files: characters of its result, names looked up (and as
+# many again without their extension), and seconds after which no further lookup is started. A change set can delete hundreds of files.
 AUTO_MENTION_CHARS = MAX_TOOL_RESULT_CHARS // 2
 AUTO_MENTION_NAMES = 60
 AUTO_MENTION_SECONDS = 10
@@ -607,6 +607,16 @@ class ToolExecutor:
             self._changes = _parse_name_status(named.stdout.decode("utf-8", errors="replace"), counts)
         return self._changes
 
+    def is_deleted(self, path: object) -> bool:
+        """Whether `path` names a file the change deleted. False when git cannot say."""
+        if self.base is None:
+            return False
+        try:
+            clean, problem = self._check_path(path, self.base)
+            return problem is None and any(c.status == "deleted" and c.old_path == clean for c in self.changes())
+        except LookupFailed:
+            return False
+
     def _locate(self, path: object) -> "tuple[str, str, Optional[str]]":
         """`(old path, new path, why not)` for a path of either version: a renamed file is found by its old and its new
         name, a deleted one has no new path and an added one no old path."""
@@ -696,7 +706,8 @@ class ToolExecutor:
     def _mentions_of_gone(self, changes: tuple) -> "tuple[str, bool, bool]":
         """`(text, whether anything was left out, whether every lookup worked)`: who mentions the files the change deleted or
         renamed, in at most AUTO_MENTION_CHARS. Totals for every name first, then lines, so a common name cannot hide the rest.
-        Each name is looked up as it is and then without its extension, which is how code often names a file."""
+        Each name is looked up as it is and then without its extension, which is how code often names a file. Such a short name
+        can also be an ordinary word, so its lines come after those of the full names, the least common first."""
         names: dict = {}
         stems: dict = {}
         for change in changes:
@@ -720,19 +731,21 @@ class ToolExecutor:
         ]
         out = (
             "\n\nMentions of the deleted and renamed files (lines holding the exact name; a name without its extension is listed "
-            "when other lines hold it):"
+            "when other lines hold it, and can also be an ordinary word that has nothing to do with the file):"
         )
         room = AUTO_MENTION_CHARS - len(out) - _NOTE_ROOM
         found: list = []
         silent: list = []
-        asked, complete = 0, True
+        asked, complete = {False: 0, True: 0}, True  # by whether the name is one without its extension
         started = time.monotonic()
 
         def late() -> bool:
             return time.monotonic() - started > AUTO_MENTION_SECONDS
 
         for name, files, without in lookups:
-            if asked == AUTO_MENTION_NAMES or late():
+            if asked[bool(without)] == AUTO_MENTION_NAMES:
+                continue
+            if late():
                 break
             what = files[0].status + (f", {len(files)} files" if len(files) > 1 else "")
             mentions = None
@@ -750,7 +763,8 @@ class ToolExecutor:
             cost = (0 if without else len(repr(name)) + 2) if nobody else len(line)
             if cost > room:
                 break
-            asked, room = asked + 1, room - cost
+            asked[bool(without)] += 1
+            room -= cost
             if nobody:
                 if not without:
                     silent.append(repr(name))
@@ -760,13 +774,15 @@ class ToolExecutor:
                 found.append(mentions)
         if silent:
             out += "\nNo line holds these names, before or after the change: " + ", ".join(silent)
-        left_out = len(lookups) - asked
+        left_out, short_left_out = len(names) - asked[False], len(lookups) - len(names) - asked[True]
         if left_out:
             out += f"\n[{left_out} more name(s) of deleted or renamed files not looked up: call find_mentions for each that matters]"
-        cut = bool(left_out)
+        if short_left_out:
+            out += f"\n[{short_left_out} name(s) not looked up without the extension]"
+        cut = bool(left_out or short_left_out)
         # Names something still mentions first, each with room enough for some lines: a few names shown well say more than all
         # of them shown without a line, and every name's total is above.
-        found.sort(key=lambda m: not m.after)
+        found.sort(key=lambda m: (not m.after, bool(m.without), sum(m.after.values()) if m.without else 0))
         for index, mentions in enumerate(found):
             share = max(room // (len(found) - index), _MIN_MENTION_ROOM) - 2
             if share > room or late():

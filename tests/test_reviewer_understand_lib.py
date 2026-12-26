@@ -191,7 +191,7 @@ class ParseGroups(unittest.TestCase):
         self.assertTrue(notes)
 
     def test_thinking_and_markdown_around_a_line_are_tolerated(self):
-        reply = "<think>GROUP: c.txt</think>\n- **Group 1:** `a.txt`, `b.txt`\n* GROUP 2: c.txt"
+        reply = "<think>GROUP: c.txt</think>[THINK]GROUP: b.txt\n[/THINK]\n- **Group 1:** `a.txt`, `b.txt`\n* GROUP 2: c.txt"
         self.assertEqual(und.parse_groups(reply, self.FILES)[0], [("a.txt", "b.txt"), ("c.txt",)])
 
     def test_more_groups_than_the_limit_are_joined_to_the_last_allowed(self):
@@ -737,7 +737,7 @@ class AskingAgain(Temp):
     def test_that_question_is_repeated_with_only_the_new_lines_while_searches_find_some(self):
         script = [[("grep", {"pattern": "30 days"})], *good_script("x")["relied_on"], "saved", [("grep", {"pattern": "one|30 days"})]]
         repo, model = self.written(relied_on=script)
-        self.run_stage(repo, model.client)
+        self.run_stage(repo, model.client, replace(reviewer(), context_length=16384))  # room for all three questions
         first, second, trace = self.follow_ups(model)
         self.assertIn(FAQ_LINE, first)
         self.assertNotIn("notes.txt", first)

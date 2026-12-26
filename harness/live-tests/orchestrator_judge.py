@@ -217,7 +217,7 @@ def build_request(row: Mapping, change: changesets.Change) -> str:
             "Which known defect, if any, does this finding state?")
 
 
-_THINKING = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_THINKING = re.compile(r"<think>.*?</think>|\[THINK\].*?\[/THINK\]", re.DOTALL | re.IGNORECASE)
 _MATCH = re.compile(r"^[ \t]*MATCH:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _REASON = re.compile(r"^[ \t]*REASON:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 
@@ -225,7 +225,7 @@ _REASON = re.compile(r"^[ \t]*REASON:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE | re.M
 def parse_reply(text: str, ids: Sequence[str]) -> tuple:
     """`(match, reason)` of a reply: `match` is one of `ids` (the known defects of the finding's change) or None for "none". Raises
     `ValueError` saying what is wrong with a reply that is not exactly one `MATCH:` line (one of `ids`, or none) and one
-    `REASON:` line, with no other text (a `<think>` block aside). Never guesses."""
+    `REASON:` line, with no other text (a `<think>` or `[THINK]` block aside). Never guesses."""
     text = _THINKING.sub("", text)
     matches, reasons = _MATCH.findall(text), _REASON.findall(text)
     if len(matches) != 1:

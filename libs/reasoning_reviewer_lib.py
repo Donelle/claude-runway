@@ -1104,7 +1104,7 @@ only removes lines says so. A part of a block cut across requests says "part i o
 continues a line that was too long for one request. "..." means lines were skipped. A line under "File:" such as "renamed from"
 or "deleted file" says what happened to the file: a deleted file's old text is not shown, and if you have tools you can read it
 (and any old file) with version "before". One exception to the rule on BEFORE code: to report what breaks because a file was
-deleted, name that file, give line 0 and quote its old text. Report defects that this change introduces or exposes."""
+deleted, name that file, give line 0 and quote its old text, if you have read it with a tool. Report defects that this change introduces or exposes."""
 
 # What the metadata at the top of a request means. Always in the prompt, with or without a context file and also beside a reviewer's own
 # `promptFile`, because the commit messages are always shown. The second half matters as much as the first: an author's text can state
@@ -1188,27 +1188,28 @@ def _as_line(value: object) -> int:
     return value
 
 
-_THINK_OPEN = "<think>"
-_THINK_CLOSE = "</think>"
+# How reasoning models mark their thinking when the server leaves it in the reply: most write `<think>`, Mistral's write `[THINK]`.
+_THINK_TAGS = (("<think>", "</think>"), ("[THINK]", "[/THINK]"))
 
 
 def _without_thinking(text: str) -> str:
-    """The reply without a reasoning model's leading `<think>...</think>` envelope(s).
+    """The reply without a reasoning model's leading `<think>...</think>` or `[THINK]...[/THINK]` envelope(s).
 
-    A reasoning model (the DeepSeek-R1 distills) writes its chain of thought first, and that often
-    holds braces and brackets, which would otherwise be taken for the start of the JSON. Only an
+    A reasoning model (the DeepSeek-R1 distills, Magistral) writes its chain of thought first, and that often
+    holds braces and brackets, which would otherwise be taken for the start of the JSON, or drafts of its
+    findings, which would be taken for findings. Only an
     envelope at the very start of the reply is removed: a literal `<think>` inside the JSON (a finding
     about code that parses such tags) is part of the payload and is kept. An envelope that is never
     closed means the reply was cut off while thinking, so there is no answer."""
     rest = text.lstrip()
-    if not rest.startswith(_THINK_OPEN):
-        return text
-    while rest.startswith(_THINK_OPEN):
-        end = rest.find(_THINK_CLOSE)
-        if end == -1:
+    thought = False
+    while closing := next((close for start, close in _THINK_TAGS if rest.startswith(start)), None):
+        thought = True
+        _, closed, rest = rest.partition(closing)
+        if not closed:
             return ""
-        rest = rest[end + len(_THINK_CLOSE):].lstrip()
-    return rest
+        rest = rest.lstrip()
+    return rest if thought else text
 
 
 def _last_object_with(key: str, text: str) -> Optional[dict]:
@@ -1271,19 +1272,29 @@ _NONE_REPLY = re.compile(r"\W*NONE\W*", re.IGNORECASE)
 _REPEATABLE_KEYS = ("claim", "quote", "failing_input")
 
 
+def _lines_body(text: str) -> str:
+    """A plain-lines reply without a leading thinking envelope (`_without_thinking`) and a code fence around the whole of it."""
+    body = _without_thinking(text).strip()
+    fence = re.match(r"^```[a-zA-Z]*\s*\n(.*?)\n?```\s*$", body, re.DOTALL)
+    return fence.group(1).strip() if fence else body
+
+
+def _explained_none(text: str) -> bool:
+    """Whether a plain-lines reply read as no findings says something before its `NONE`: the text may describe a defect that was
+    never written as a finding, so whoever reads the review is told."""
+    return not _NONE_REPLY.fullmatch(_lines_body(text))
+
+
 def _items_from_lines(text: str) -> list:
     """The findings in a plain-lines reply, as the dicts `_findings_from_items` reads.
 
     A block starts at a `FINDING` line, or at a key with no block open, and ends at `END`. A line is a
     `key: value` pair when it starts with one of the known keys (case does not matter, nor punctuation such as
     `**` or `-` before it); any other line continues the value above it. `lines` gives the first and last
-    integers in it. Tolerates a code fence and a leading `<think>` envelope. A reply with no block
+    integers in it. Tolerates a code fence and a leading thinking envelope. A reply with no block
     whose last line is the single word `NONE` is no findings: a model may explain itself first. Raises `ValueError` when
     there is neither a block nor that line."""
-    body = _without_thinking(text).strip()
-    fence = re.match(r"^```[a-zA-Z]*\s*\n(.*?)\n?```\s*$", body, re.DOTALL)
-    if fence:
-        body = fence.group(1).strip()
+    body = _lines_body(text)
     items: list = []
     current: Optional[dict] = None
     key = ""
@@ -1598,6 +1609,7 @@ def _review_one(
         result.warnings.append(no_room)
     failed = 0
     last_failure = ""
+    explained: list = []
     prompt_hash = prompt_hash_of(reviewer, use_tools) if recorder is not NULL_RECORDER else None
     for number, chunk in enumerate(chunks, start=1):
         session = NativeToolSession(reviewer, executor, budget) if use_tools else None
@@ -1658,6 +1670,8 @@ def _review_one(
                              detail=tuple(line for f in found for line in describe_finding(f)))
                 else:
                     result.counts.unreadable += 1
+                if not found and not problems and not cut and reviewer.reply_format == "lines" and _explained_none(reply):
+                    explained.append(_chunk_default_file(chunk) or f"chunk {number}")
                 if cut:
                     # Unreadable because it is unfinished: say that, not that the format was wrong. A reply that could
                     # be read keeps its own problems, and is still incomplete.
@@ -1671,6 +1685,10 @@ def _review_one(
             result.warnings.extend(w for w in session.warnings if w not in result.warnings)
     if chunks and failed == len(chunks):
         raise ReviewError(f"every request failed; the last one: {last_failure}")
+    if explained:
+        result.warnings.append(
+            f"reviewer {reviewer.name!r}: wrote text before NONE, which was read as no findings: {', '.join(dict.fromkeys(explained))}"
+        )
     return result
 
 

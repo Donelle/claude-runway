@@ -162,7 +162,8 @@ _STEP_INSTRUCTIONS = {
 # model that is asked about values first answers that part, and says it found none, with the lines that still use the file in front of it.
 _DELETED_RELIED_ON = (
     "Question: does anything still use the deleted file? Do these in order. 1: read the list of changes above: under 'Mentions of the "
-    "deleted and renamed files', the lines after AFTER are in the repository now and hold the name of a file that is gone. "
+    "deleted and renamed files', the lines after AFTER are in the repository now and hold the name of a file that is gone "
+    "(a name without its extension can also be an ordinary word: such a line has nothing to do with the file). "
     "2: for each of those lines, say what it does with the name: code that imports, includes, loads, opens, runs or calls the file "
     "still uses it; a document, a comment or a message only names it. 3: a file can also be used by the name of something it held, or by "
     "a shorter form of its path: search for those when the list shows no use. "
@@ -328,7 +329,7 @@ def new_book(executor: Any, sources: Mapping[str, str], step: Optional[str] = No
 # ---------------------------------------------------------------------------
 
 _GROUP_LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:\*\*)?group\b[^:\n]*:(?:\*\*)?\s*(.*)$", re.IGNORECASE)
-_THINKING = re.compile(r"<think>.*?</think>", re.DOTALL)
+_THINKING = re.compile(r"<think>.*?</think>|\[THINK\].*?\[/THINK\]", re.DOTALL)
 
 
 def parse_groups(reply: str, files: Sequence[str]) -> tuple:

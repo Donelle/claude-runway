@@ -253,8 +253,8 @@ class SessionUnit(unittest.TestCase):
         session.read("", [call("grep", pattern="b")], req)
         extras = session.extras()
         self.assertNotIn("tools", extras)
-        self.assertEqual(extras["history"][-1]["role"], "user")
-        self.assertIn("Answer now", extras["history"][-1]["content"])
+        self.assertEqual(extras["history"][-1]["role"], "tool")  # not a user message: some chat templates refuse one here
+        self.assertTrue(extras["history"][-1]["content"].endswith("\nYou have used all 2 of your tool calls. Answer now."))
         final = FakeReq()
         self.assertEqual(session.read("the answer", None, final), native.ANSWER)
         self.assertTrue(session.limit_hit)

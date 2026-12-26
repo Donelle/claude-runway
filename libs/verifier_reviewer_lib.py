@@ -261,7 +261,12 @@ def _clean_path(path: str) -> str:
 
 class DeletedFileText(str):
     """The old text of a file the change deleted, as a `read_file` returns it: text like any other, and the mark that says it is not
-    the current code, so whoever reads a file through that one function can tell the two apart."""
+    the current code, so whoever reads a file through that one function can tell the two apart.
+
+    `unread` says why the old text could not be read (the text is then empty), so that a finding on the file is not dropped as one on a
+    file the change never touched."""
+
+    unread: str = ""
 
 
 def ground_findings(findings: Sequence[Finding], read_file: Callable[[str], Optional[str]]) -> tuple:
@@ -295,8 +300,11 @@ def ground_findings(findings: Sequence[Finding], read_file: Callable[[str], Opti
             if text is None:
                 ungrounded.append(Ungrounded(finding, f"{finding.file or '(no file)'!r} is not a file in this change"))
                 continue
-            span = locate_quote(finding.quote, text, finding.line_start, finding.line_end)
             deleted = isinstance(text, DeletedFileText)
+            if isinstance(text, DeletedFileText) and text.unread:
+                ungrounded.append(Ungrounded(finding, f"the change deleted {finding.file}, and its old text could not be read ({text.unread})"))
+                continue
+            span = locate_quote(finding.quote, text, finding.line_start, finding.line_end)
             if span is None:
                 place = f"the old text of {finding.file}, which the change deleted" if deleted else finding.file
                 ungrounded.append(Ungrounded(finding, f"its quote is not in {place}"))
@@ -313,7 +321,8 @@ def git_file_reader(
     `head_ref`, or None.
 
     A path in `deleted_paths` (the files the change deleted) that is not at `head_ref` is read at `base_ref`, the commit the
-    change was cut from, and comes back as a `DeletedFileText`. Without a `base_ref` it is None, like any missing file.
+    change was cut from, and comes back as a `DeletedFileText`: an empty one that says why (`unread`) when there is no
+    `base_ref` or git cannot read it there.
 
     Only the paths in `allowed_paths` (the files of the change) are read, so a finding cannot name its way
     to another file, and the text is the exact version that was reviewed. None also for a file that does
@@ -346,10 +355,13 @@ def git_file_reader(
     def read(path: str) -> Optional[str]:
         path = _strip_dot_slash(path)
         text = show(head_ref, path) if path in allowed else None
-        if text is None and base_ref is not None and path in deleted:
-            old = show(base_ref, path)
-            return None if old is None else DeletedFileText(old)
-        return text
+        if text is not None or path not in deleted:
+            return text
+        old = None if base_ref is None else show(base_ref, path)
+        gone = DeletedFileText(old or "")
+        if old is None:
+            gone.unread = "the commit before the change was not given" if base_ref is None else "git could not read it at the commit before the change"
+        return gone
 
     return read
 
@@ -386,9 +398,9 @@ Assume the claim is wrong until the code proves it. Work like a skeptical review
 1. Say what would have to be true for the claim to hold: a value, a branch that is taken, a caller, a check that is missing.
 2. Check each of those things in the code shown. Code you cannot see (a guard, a lock, a validator elsewhere) may exist: if the claim depends on something being absent and the code shown does not settle it, you cannot confirm the claim.
 3. Take the reporter's failing input, or choose a better one, and trace the code line by line with it. Say what the code actually returns, raises or does.
-Confirm ONLY when that trace ends in a wrong result: give the concrete input and the wrong result it produces. If the code handles the input correctly, if the claim is about code that is not there, or if you cannot give a failing input, reject the claim.
+Confirm ONLY when that trace ends in a wrong result: give the concrete input and the wrong result it produces. If the code handles the input correctly, if the claim is about code that is not there (a file the change deleted is the exception, see below), or if you cannot give a failing input, reject the claim.
 
-The request shows the claim, then the file's code with line numbers. A ">" in place of the blank marks the lines the claim is about."""
+The request shows the claim, then the file's code with line numbers. A ">" in place of the blank marks the lines the claim is about. When the request says the change DELETED the file, the code shown is its old text, without line numbers or marks. That this code is gone is then not a reason to reject: the claim is about what is lost or broken without it. Confirm it when something still needs what the old code did and nothing took its place, and name what fails; reject it when nothing needs it any more."""
 
 VERIFY_OUTPUT_FORMAT = """\
 Reply with ONLY a JSON object, no other text:
@@ -529,7 +541,7 @@ def unreadable_reply_excerpt(reply: str) -> tuple:
 def parse_verdict(text: str, reviewer: str) -> tuple:
     """`(decision, problem)` from one verifier reply: exactly one of them is None. Never raises.
 
-    Fences, prose (also prose that quotes code with braces) and a leading `<think>` envelope around the JSON are tolerated; of
+    Fences, prose (also prose that quotes code with braces) and a leading `<think>` or `[THINK]` envelope around the JSON are tolerated; of
     several verdicts the last one counts. A `confirmed` with no
     `failing_input` or no `wrong_result` does not meet the standard (a confirmation needs a concrete failing
     input and the wrong result), so it is a problem, not a confirmation."""
