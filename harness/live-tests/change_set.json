@@ -276,6 +276,23 @@
           }
         }
       ]
+    },
+    {
+      "id": "change-17",
+      "repository": "https://github.com/mongodb-labs/mongo-connector",
+      "licence": "Apache-2.0",
+      "commit": "2234340ad2b9d70a8185399102154e4ba438bf16",
+      "defects": [
+        {
+          "id": "F16",
+          "claim": "The doc manager simulator is deleted although three test files of the repository still import DocManager from it, so those tests fail to import, and the help text still names it as the default doc manager.",
+          "fix": "71d2b3fa7ae5e7b53a0529a8cb36029fb3e585bd",
+          "message": "readded doc_manager_simulator; accidently removed earlier",
+          "deleted": [
+            "mongo-connector/doc_managers/doc_manager_simulator.py"
+          ]
+        }
+      ]
     }
   ]
 }

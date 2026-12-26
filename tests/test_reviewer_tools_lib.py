@@ -151,6 +151,11 @@ class OnlyTheHeadsTrackedFilesAreVisible(RepoCase):
         self.assertFalse(result.error)
         self.assertIn("app/pricing.py:1:def total_price(items):", result.text)
 
+    def test_a_bare_star_as_path_glob_searches_every_folder(self):
+        everywhere = self.ex.run("grep", {"pattern": "total_price"})
+        self.assertIn("app/", everywhere.text)
+        self.assertEqual(self.ex.run("grep", {"pattern": "total_price", "path_glob": "*"}), everywhere)
+
     def test_grep_honours_a_path_glob(self):
         result = self.ex.run("grep", {"pattern": "total_price", "path_glob": "app/*.py"})
         self.assertIn("app/pricing.py", result.text)

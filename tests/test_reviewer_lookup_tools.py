@@ -44,7 +44,9 @@ FIRST_TOOLS = [{'type': 'function',
   'function': {'name': 'read_file',
                'description': "Read a file of the repository as it is at the commit under review, or with version 'before' as it was "
                               'before the change (a file the change deleted can only be read that way). Returns numbered lines (400 at '
-                              'most per call; call again with a later start_line to read on).',
+                              'most per call; call again with a later start_line to read on). Call it when the answer depends on code you '
+                              'were not shown: what a function you see called really does, what a caller passes in, or whether a check is '
+                              'made elsewhere.',
                'parameters': {'type': 'object',
                               'properties': {'path': {'type': 'string',
                                                       'description': 'Path of a tracked file, relative to the repository root.'},
@@ -59,7 +61,9 @@ FIRST_TOOLS = [{'type': 'function',
  {'type': 'function',
   'function': {'name': 'grep',
                'description': "Search the repository at the commit under review (or with version 'before', as it was before the change) "
-                              'with a Perl-compatible regular expression. Returns matching lines as path:line:text (50 at most).',
+                              'with a Perl-compatible regular expression. Returns matching lines as path:line:text (50 at most). '
+                              'Call it to find where something is defined, called or checked, and before you say that something does not '
+                              'exist.',
                'parameters': {'type': 'object',
                               'properties': {'pattern': {'type': 'string',
                                                          'description': 'Perl-compatible regular expression, such as \\bname\\b.'},
@@ -131,6 +135,27 @@ class ListChanges(ChangeSet):
         self.assertIn("guide.txt:1:Read old-guide.md first.", text)
         # Moved under the same name: only the old path is out of date, so that is what is looked for.
         self.assertIn("No line holds these names, before or after the change: 'move/here.txt'", text)
+
+    def test_a_name_used_without_its_extension_is_found_once_and_as_a_whole_word(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "r"
+            base = build_repo_with(root, {
+                "lib/ledger.txt": "the ledger itself has gone\n", "kind.txt": "one\ntwo\nthree\n", "from/place.txt": "a\nb\nc\n",
+                "uses.txt": "load lib.ledger now\nread ledger.txt too\nledgers are another thing\nsee kind\nopen from/place first\nplace it here\n",
+            })
+            (root / "lib/ledger.txt").unlink()
+            (root / "kind.txt").rename(root / "kind.md")
+            (root / "to").mkdir()
+            (root / "from/place.txt").rename(root / "to/place.txt")
+            text = tools.ToolExecutor(root, commit(root, "x"), base).run("list_changes").text
+        self.assertIn("'ledger.txt' (deleted): 1 line(s) in 1 file(s) before the change, 1 line(s) in 1 file(s) after it", text)
+        # The deleted file's own line counts before the change only.
+        self.assertIn("'ledger' (without the extension) (deleted): 2 line(s) in 2 file(s) before the change, 1 line(s) in 1 file(s) after it", text)
+        self.assertIn("uses.txt:1:load lib.ledger now", text)
+        self.assertNotIn("ledgers are another thing", text)
+        self.assertIn("uses.txt:5:open from/place first", text)
+        self.assertNotIn("place it here", text)
+        self.assertNotIn("see kind", text)
 
     def test_nothing_changed(self):
         self.assertIn("no files changed", tools.ToolExecutor(self.root, self.head, self.head).run("list_changes").text)
@@ -524,7 +549,7 @@ class GitSettings(unittest.TestCase):
         ex = self.build(files, {"dead.css": None, "gone\nfile.css": None})
         found = ex._count_mentions("name")
         self.assertEqual((found.before, found.after), ({"a\nb.txt": 1, long_name: 1},) * 2)
-        rows = ex._mention_rows("name", ex.head, {}, found.after)
+        rows = ex._mention_rows(found, ex.head, {}, found.after)
         self.assertEqual(sorted(rows), ["'a\\nb.txt':1:name", f"{long_name!r}:1:name"])
         listed = self.text(ex, "list_changes")
         self.assertIn("'dead.css' (deleted): 1 line(s) in 1 file(s) before the change, 1 line(s) in 1 file(s) after it", listed)

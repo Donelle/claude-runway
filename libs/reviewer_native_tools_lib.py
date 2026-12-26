@@ -82,7 +82,8 @@ _TOOL_DEFINITIONS = {
             "description": (
                 "Read a file of the repository as it is at the commit under review, or with version 'before' as it was before the "
                 "change (a file the change deleted can only be read that way). Returns numbered lines (400 at most per call; "
-                "call again with a later start_line to read on)."
+                "call again with a later start_line to read on). Call it when the answer depends on code you were not shown: what a "
+                "function you see called really does, what a caller passes in, or whether a check is made elsewhere."
             ),
             "parameters": {
                 "type": "object",
@@ -106,7 +107,8 @@ _TOOL_DEFINITIONS = {
             "name": "grep",
             "description": (
                 "Search the repository at the commit under review (or with version 'before', as it was before the change) with a "
-                "Perl-compatible regular expression. Returns matching lines as path:line:text (50 at most)."
+                "Perl-compatible regular expression. Returns matching lines as path:line:text (50 at most). Call it to find where "
+                "something is defined, called or checked, and before you say that something does not exist."
             ),
             "parameters": {
                 "type": "object",
@@ -129,7 +131,7 @@ _TOOL_DEFINITIONS = {
             "name": "list_changes",
             "description": (
                 "List every file the change added, deleted, renamed or edited, with its line counts, and who still mentions each deleted "
-                "or renamed file. Call it first, to see the whole change and not only the part you were shown."
+                "or renamed file. Call it when you need to see the whole change and not only the part you were shown."
             ),
             "parameters": {"type": "object", "properties": {}},
         },

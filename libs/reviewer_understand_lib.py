@@ -115,7 +115,9 @@ _COMMON = (
 
 _STEP_INSTRUCTIONS = {
     BEFORE: (
-        "Question: what did the changed code do BEFORE the change? Read the old version (compare, or read_file with version 'before'). "
+        "Question: what did the changed code do BEFORE the change? A file listed as deleted has nothing left to read or review: do not "
+        "open its old text, say only that the file was deleted, and cite its path with version 'before' and start_line 1, without a "
+        "quote. For every other file, read the old version (compare, or read_file with version 'before'). "
         "Save ONE answer with record_answer: question 'before', answer = what the old code did, in a few sentences, citations = the old "
         "lines it rests on (path, version 'before', start_line, and a quote copied exactly from those lines). State each condition the "
         "old code tested with all of its parts: everything that had to be true for it to act. If every file is new, say "
@@ -126,8 +128,9 @@ _STEP_INSTRUCTIONS = {
         f"question 'now', difference = 1, 2, 3 and so on (at most {MAX_DIFFERENCES}; if there are more, the {MAX_DIFFERENCES} that matter "
         "most), answer = one difference in a sentence or two, written as 'before: ... now: ...', citations = the new lines (version "
         "'after') and the old lines (version 'before') it rests on, each with a quote copied exactly. A difference is a change in what "
-        "the code does (what it returns, accepts, writes, calls or allows), not in how it is written. If nothing it does differs, save "
-        "no answer."
+        "the code does (what it returns, accepts, writes, calls or allows), not in how it is written. A file listed as deleted is always "
+        "one difference, 'before: the file existed now: it is deleted': cite its path with version 'before' and start_line 1, without "
+        "a quote, and do not open its old text. If no file is deleted and nothing the code does differs, save no answer."
     ),
     INTENDED: (
         "Question: was each difference intended? The author's own texts are the sources you may quote; each is named where it is shown "
@@ -145,11 +148,12 @@ _STEP_INSTRUCTIONS = {
         "that other name. Repeat this until you see the lines that give the value itself (a constant, an empty value or an outside "
         "input). 4: compare what the old code did and what the new code does with each value you found. "
         "5: do the same for any name the change removed, renamed or gave another meaning: use find_mentions for each, grep for how it is "
-        "used, and read the list of changes above, which shows who still mentions each deleted or renamed file. "
+        "used, and read the list of changes above, which shows who still mentions each deleted or renamed file. For a deleted file, also "
+        "grep its name without the folder and the extension, in the whole repository: code often names a file that way. "
         "For every numbered difference save one record_answer call: question 'relied_on', difference = its number, answer beginning "
         "with exactly one of these words and then a sentence: DEPENDENTS (a value that is really set somewhere is now handled "
-        "differently: say which value, and cite the line that sets it; or something still uses a removed or renamed name: cite its "
-        "lines; with version 'after') or FOUND NONE (nothing you traced is handled differently or still uses such a name: the tool "
+        "differently: say which value, and cite the line that sets it; or something still uses a removed or renamed name or a deleted "
+        "file: cite its lines; with version 'after') or FOUND NONE (nothing you traced is handled differently or still uses such a name: the tool "
         "records where you looked)."
     ),
 }
@@ -171,7 +175,7 @@ _TRACE_VALUES = (
     "which way does the condition go for exactly that value, before the change and after, and what does the code then do? Then "
     "save one record_answer call for every numbered difference (question 'relied_on', difference = its number): an answer that "
     "begins DEPENDENTS and names the value and what now happens to it, when a value is handled differently, or names the removed "
-    "or renamed name that something still uses, else FOUND NONE. Cite the lines that write the value, with version 'after'."
+    "or renamed name or the deleted file that something still uses, else FOUND NONE. Cite the lines that write the value, with version 'after'."
 )
 
 # Asked before that question when the searches found lines, and about nothing else: a model sees the line that hands a value over under
@@ -190,7 +194,7 @@ _ASK_AGAIN = (
     "Call the {tool} tool for each."
 )
 # Added for the differences: finding none is a real answer, and asking must not push a model into inventing one.
-_ASK_AGAIN_NONE = " If the change does nothing differently, save nothing: reply without a call."
+_ASK_AGAIN_NONE = " If the change deletes no file and does nothing differently, save nothing: reply without a call."
 
 
 def _missing_answers(step: str, book: AnswerBook) -> str:
@@ -503,7 +507,7 @@ class _Understander:
             return _CODE_NOT_SHOWN
         wanted = "".join(section.text for section in self.sections if section.path in files)
         try:
-            chunks = chunk_diff(wanted, room)
+            chunks = chunk_diff(wanted, room, deleted_hint="")  # the questions ask what still uses a deleted file, not what was in it
         except ReviewError:
             return _CODE_NOT_SHOWN
         shown = ""
@@ -515,13 +519,20 @@ class _Understander:
             shown += _CODE_NOT_SHOWN
         return shown
 
-    def _file_list(self, files: Sequence[str]) -> str:
-        changes: dict = {}
+    def _changes(self) -> dict:
+        """Path -> change. The list of changes is a convenience: it is empty when it cannot be read."""
         try:
-            for change in self.executor.changes():
-                changes[change.new_path or change.old_path] = change
-        except Exception:  # the list of changes is a convenience: without it the files are listed bare
-            changes = {}
+            return {change.new_path or change.old_path: change for change in self.executor.changes()}
+        except Exception:
+            return {}
+
+    def _only_deleted(self, files: Sequence[str]) -> bool:
+        """Whether the change deleted every one of `files`, so none of them has a condition left whose values could be followed."""
+        changes = self._changes()
+        return all(path in changes and changes[path].status == "deleted" for path in files)
+
+    def _file_list(self, files: Sequence[str]) -> str:
+        changes = self._changes()
         lines = []
         for path in files:
             change = changes.get(path)
@@ -592,7 +603,8 @@ class _Understander:
         asked_again = False
         asked_further = False
         shown_found: set = set()
-        further = [_OTHER_NAMES, _TRACE_VALUES] if step == RELIED_ON else []  # only that question has more parts
+        # Only that question has more parts, and they follow the values of changed code.
+        further = [_OTHER_NAMES, _TRACE_VALUES] if step == RELIED_ON and not self._only_deleted(group.files) else []
         while asking:
             asking = False
             # Read before the reply is, which changes it: whether this request offered tools at all.
@@ -677,7 +689,7 @@ class _Understander:
         # texts a quarter, `extra` a third, the file list and the earlier answers a sixth each), so a group of many files or many
         # differences cannot push the changed code, or the message, past its room.
         tail = "\n" + _STEP_INSTRUCTIONS[step]
-        if step == RELIED_ON:
+        if step == RELIED_ON and not self._only_deleted(group.files):
             tail += "\n\n" + _VALUES_FIRST
         shared = room - len(tail)
         about = self._about(shared)

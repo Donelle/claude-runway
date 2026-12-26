@@ -562,7 +562,11 @@ def _removed_from(header: list) -> str:
     return ""
 
 
-def _render_section(section: DiffSection) -> tuple:
+# Ends the note shown for a deleted file: how a model with tools reads the text the note leaves out.
+DELETED_HINT = "; with the tools, read it with read_file or grep and version \"before\""
+
+
+def _render_section(section: DiffSection, deleted_hint: str = DELETED_HINT) -> tuple:
     """`(title, blocks)`: one file's change shown as BEFORE and AFTER for each changed block.
 
     Each block is the hunk's old side (unchanged context and removed lines, `      | <code>`, no line numbers) and its new
@@ -571,7 +575,7 @@ def _render_section(section: DiffSection) -> tuple:
     removed; one that only removes lines and keeps no line beside the removal says its AFTER side has nothing left. Because
     every AFTER line carries its own number, a block cut into several requests still gives absolute positions.
 
-    A file the change deleted is one note under its `File:` line (its old text is read with the tools' `version: before`);
+    A file the change deleted is one note under its `File:` line, ending in `deleted_hint`;
     a file renamed without edits likewise, and a rename with edits has the old path under its `File:` line. `blocks` is empty
     when there is nothing to review: binary, or mode-only. A block is `_Block`, or plain text for a note."""
     # Split on "\n" only: str.splitlines() would also split inside a code line holding a form feed or similar.
@@ -642,7 +646,7 @@ def _render_section(section: DiffSection) -> tuple:
     if deleted:
         size = f"{removed_total} line(s)" if removed_total else "no text lines"
         return title, [
-            f"(deleted file, {size}; its old text is not shown here; with the tools, read it with read_file or grep and version \"before\")\n"
+            f"(deleted file, {size}; its old text is not shown here{deleted_hint})\n"
         ]
     if not blocks and old_path and old_path != section.path:
         return title, ["(renamed, its text is unchanged)\n"]
@@ -689,7 +693,9 @@ def _chunks_of(title: str, blocks: list, max_chars: int) -> list:
     return chunks
 
 
-def chunk_diff(diff_text: str, max_chars: int, title_for: Optional[Callable[[str, str], str]] = None) -> list:
+def chunk_diff(
+    diff_text: str, max_chars: int, title_for: Optional[Callable[[str, str], str]] = None, deleted_hint: str = DELETED_HINT,
+) -> list:
     """Every chunk of the whole diff: the files with code in file order, then the files that are only a note (a deleted file, a
     rename with no edits) packed together into shared requests, each under its own `File:` line.
 
@@ -697,11 +703,12 @@ def chunk_diff(diff_text: str, max_chars: int, title_for: Optional[Callable[[str
     all: 120 deleted files would be 120 requests. They come last so a request that holds code is never delayed by them.
 
     `title_for(path, title)` gives the lines to put at the top of each of a file's chunks in place of `title`; what it adds counts
-    toward `max_chars`. The first line has to stay the `File:` line."""
+    toward `max_chars`. The first line has to stay the `File:` line. `deleted_hint` ends the note of a deleted file: "" for a reader
+    that has no use for the old text."""
     chunks: list = []
     notes: list = []
     for section in split_diff(diff_text):
-        title, blocks = _render_section(section)
+        title, blocks = _render_section(section, deleted_hint)
         if title_for is not None:
             title = title_for(section.path, title)
         if blocks and not any(isinstance(block, _Block) for block in blocks):
@@ -1270,8 +1277,9 @@ def _items_from_lines(text: str) -> list:
     A block starts at a `FINDING` line, or at a key with no block open, and ends at `END`. A line is a
     `key: value` pair when it starts with one of the known keys (case does not matter, nor punctuation such as
     `**` or `-` before it); any other line continues the value above it. `lines` gives the first and last
-    integers in it. Tolerates a code fence and a leading `<think>` envelope. A reply with no block that is
-    the single word `NONE` is no findings. Raises `ValueError` when there is neither a block nor `NONE`."""
+    integers in it. Tolerates a code fence and a leading `<think>` envelope. A reply with no block
+    whose last line is the single word `NONE` is no findings: a model may explain itself first. Raises `ValueError` when
+    there is neither a block nor that line."""
     body = _without_thinking(text).strip()
     fence = re.match(r"^```[a-zA-Z]*\s*\n(.*?)\n?```\s*$", body, re.DOTALL)
     if fence:
@@ -1314,7 +1322,8 @@ def _items_from_lines(text: str) -> list:
         numbers = [int(n) for n in re.findall(r"\d+", span)]
         item["line_start"] = numbers[0] if numbers else 0
         item["line_end"] = numbers[-1] if numbers else item["line_start"]
-    if items or _NONE_REPLY.fullmatch(body):
+    last_line = body.splitlines()[-1] if body else ""
+    if items or _NONE_REPLY.fullmatch(body) or _NONE_REPLY.fullmatch(last_line):
         return items
     raise ValueError("no finding blocks in the reply")
 

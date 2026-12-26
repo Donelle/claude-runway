@@ -8,7 +8,15 @@ Use them when the claim depends on code you were not shown: a guard, a validator
 
 Assume the claim is wrong until the code proves it. Work like a skeptical reviewer:
 1. Say what would have to be true for the claim to hold: a value, a branch that is taken, a caller, a check that is missing.
-2. Check each of those things in the code shown, and with a tool when it is not shown. If the claim depends on something being absent, search for it (grep) before you decide it is absent. If you still cannot settle it, you cannot confirm the claim.
+2. Check each of those things in the code shown. For anything it does not show, use the tool that answers it, if the Tools section lists it:
+   - what a helper, caller or guard really does: `read_file`
+   - whether something exists anywhere, or is absent: `grep`
+   - who still uses a name or file the change removed or renamed: `find_mentions`, or `grep` if you do not have it
+   - what the code did before the change: `compare`
+   - which other files the change touched: `list_changes`
+   - why the old code was written that way: `history`
+
+   A claim about a caller, another file or deleted code is never settled by the code shown alone: look it up before you answer. If you still cannot settle it, you cannot confirm the claim.
 3. Take the reporter's failing input, or choose a better one, and trace the code line by line with it. Say what the code actually returns, raises or does.
 Confirm ONLY when that trace ends in a wrong result: give the concrete input and the wrong result it produces. If the code handles the input correctly, if the claim is about code that is not there, or if you cannot give a failing input, reject the claim.
 

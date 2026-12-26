@@ -86,6 +86,7 @@ person to check. Clean does not mean proven correct.
 | `change-14` | psf/requests | `5e94f38001fd` | F13 | `requests/sessions.py` |
 | `change-15` | psf/requests | `4947cd01ae4e` | none (clean) |  |
 | `change-16` | mongodb-labs/mongo-connector | `f67050ed8484` | F14, F15 | `mongo_connector/compat.py` (deleted by the change), `mongo_connector/util.py` |
+| `change-17` | mongodb-labs/mongo-connector | `2234340ad2b9` | F16 | `mongo-connector/doc_managers/doc_manager_simulator.py` (deleted by the change) |
 
 The licences are Apache-2.0 (mongo-connector, requests) and MIT (plog, freeze). No code of these repositories is kept in this one.
 
@@ -130,7 +131,7 @@ A model ships in more than one file format, and the format decides which machine
 
 | Format | Runs on | Builds the live tests run |
 | :-- | :-- | :-- |
-| **MLX** | Apple Silicon (M-series Macs) only | Understand: `openai/gpt-oss-20b`. Reviewer: `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx`, `qwen/qwen3.8-27b`. Classifier: `granite-3.3-8b-instruct`. Verifier: `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5`. Quants not recorded |
+| **MLX** | Apple Silicon (M-series Macs) only | Understand: `openai/gpt-oss-20b`. Reviewer: `qwen/qwen3.8-27b`. Classifier: `granite-3.3-8b-instruct`. Verifier: `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5`, `mellum2.1-12b-a2.5b-thinking`, `mistralai/devstral-small-2-2512` (4-bit). Other quants not recorded |
 | **GGUF** | Any platform LM Studio runs on (Windows, Linux, macOS), Apple Silicon included | Reviewer: Qwen3-Coder-30B-A3B-Instruct Q4_K_M, Qwen3-4B-2507 Q4_K_M. Classifier: Granite-3.3-8B Q4_K_M. Verifier: Qwen2.5-7B-Instruct Q4_K_M, Qwen3.5-9B Q4_K_M |
 
 - **On a machine without Apple Silicon only the GGUF builds run.** A result on an MLX build does not carry over to a GGUF build of the same model.
@@ -210,10 +211,10 @@ Used by the `pipeline-mlx-NN` configs. Their Hugging Face repositories, quants a
 
 | Role | LM Studio id | Hugging Face repository | Download | Live tests that run it |
 | :-- | :-- | :-- | :-- | :-- |
-| **Understand** | `openai/gpt-oss-20b` | `openai/gpt-oss-20b` (MXFP4) | 12.10 GB | `pipeline-mlx-01` |
-| **Reviewer** | `qwen/qwen3.8-27b` | `qwen/qwen3.8-27b` (4-bit) | 16.08 GB | `pipeline-mlx-01` |
-| **Reviewer** | `meta-llama-3.1-8b-instruct` | not recorded | not recorded | the `pipeline-mlx-NN` configs but `-01` |
-| **Reviewer, verifier** | `qwen3-4b-instruct-2507-mlx` | not recorded | not recorded | the `pipeline-mlx-NN` configs but `-01` |
+| **Understand** | `openai/gpt-oss-20b` | `openai/gpt-oss-20b` (MXFP4) | 12.10 GB | `pipeline-mlx-01`, `-02`, `-16`, `-17` |
+| **Reviewer** | `qwen/qwen3.8-27b` | `qwen/qwen3.8-27b` (4-bit) | 16.08 GB | the `pipeline-mlx-NN` configs |
+| **Verifier** | `qwen3-4b-instruct-2507-mlx` | not recorded | not recorded | `pipeline-mlx-03` to `-15` |
+| **Verifier** | `mellum2.1-12b-a2.5b-thinking` | not recorded | not recorded | `pipeline-mlx-02`, `-16`, `-17` |
 | **Verifier, caller** | `gemma-4-12b-coder-fable5-composer2.5` | not recorded | not recorded | the `pipeline-mlx-NN` configs |
 | **Classifier** | `granite-3.3-8b-instruct` | `mlx-community/granite-3.3-8b-instruct-4bit` (4-bit, as recorded for an earlier config; not re-checked) | \~4.6 GB | the `pipeline-mlx-NN` configs |
 

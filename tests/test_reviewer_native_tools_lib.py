@@ -564,7 +564,7 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
     """The `tools` parameter is part of what the model is sent, so a request is sized with it: the system prompt, the code and
     the definitions together stay inside the context, not just the prompt and the code."""
 
-    CONTEXT = 4096
+    CONTEXT = 5120  # small, but with room left for a big tool result beside the prompt and the definitions
 
     def usable_chars(self):
         return (self.CONTEXT - self.CONTEXT // REPLY_RESERVE_DIVISOR) * CHARS_PER_TOKEN_GUESS

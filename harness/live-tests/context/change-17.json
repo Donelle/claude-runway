@@ -1,0 +1,17 @@
+{
+  "description": "removed comments from mongo_conn",
+  "changes": [
+    {
+      "file": "mongo-connector/doc_managers/doc_manager_simulator.py",
+      "language": "Python"
+    },
+    {
+      "file": "mongo-connector/mongo_connector.py",
+      "language": "Python"
+    },
+    {
+      "file": "setup.py",
+      "language": "Python"
+    }
+  ]
+}

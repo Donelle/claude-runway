@@ -182,12 +182,18 @@ class _Hunk:
 
 @dataclass(frozen=True)
 class _Mentions:
-    """How many lines hold `text`: path -> count in each version. `over` says git had more files than were read."""
+    """How many lines hold `text`: path -> count in each version. `over` says git had more files than were read. With `without`,
+    the lines hold `text` as a whole word and none of those texts."""
 
     text: str
     before: dict
     after: dict
     over: bool = False
+    without: tuple = ()
+
+    @property
+    def label(self) -> str:
+        return repr(self.text) + (" (without the extension)" if self.without else "")
 
     @property
     def totals(self) -> str:
@@ -526,7 +532,8 @@ class ToolExecutor:
         problem = _misread_in_any_mode(pattern)
         if problem:
             return _error(problem)
-        paths = [f":(glob){glob}"] if glob else []
+        # A model writes `*` for "everywhere", but in a git glob it stops at the first `/` and would search the top folder only.
+        paths = [f":(glob){glob}"] if glob not in ("", "*") else []
 
         def search(mode: str) -> Optional[_Limited]:
             command = ["grep", "-n", "-I", mode, "--no-color", "-e", pattern, commit, "--", *paths]
@@ -679,8 +686,10 @@ class ToolExecutor:
 
     def _mentions_of_gone(self, changes: tuple) -> "tuple[str, bool, bool]":
         """`(text, whether anything was left out, whether every lookup worked)`: who mentions the files the change deleted or
-        renamed, in at most AUTO_MENTION_CHARS. Totals for every name first, then lines, so a common name cannot hide the rest."""
+        renamed, in at most AUTO_MENTION_CHARS. Totals for every name first, then lines, so a common name cannot hide the rest.
+        Each name is looked up as it is and then without its extension, which is how code often names a file."""
         names: dict = {}
+        stems: dict = {}
         for change in changes:
             if change.status in ("deleted", "renamed"):
                 name = posixpath.basename(change.old_path)
@@ -688,9 +697,22 @@ class ToolExecutor:
                 if name == posixpath.basename(change.new_path):
                     name = change.old_path
                 names.setdefault(name, []).append(change)
+                old, new = posixpath.splitext(change.old_path)[0], posixpath.splitext(change.new_path)[0]
+                stem = old if posixpath.basename(old) == posixpath.basename(new) else posixpath.basename(old)
+                # Only the extension changed: the name without it is still right.
+                if old != new:
+                    stems.setdefault(stem, []).append((change, name))
         if not names:
             return "", False, True
-        out = "\n\nMentions of the deleted and renamed files (lines holding the exact name):"
+        lookups = [(name, files, ()) for name, files in names.items()]
+        lookups += [
+            (stem, [change for change, _ in gone], tuple(dict.fromkeys(name for _, name in gone)))
+            for stem, gone in stems.items() if stem not in names
+        ]
+        out = (
+            "\n\nMentions of the deleted and renamed files (lines holding the exact name; a name without its extension is listed "
+            "when other lines hold it):"
+        )
         room = AUTO_MENTION_CHARS - len(out) - _NOTE_ROOM
         found: list = []
         silent: list = []
@@ -700,7 +722,7 @@ class ToolExecutor:
         def late() -> bool:
             return time.monotonic() - started > AUTO_MENTION_SECONDS
 
-        for name, files in names.items():
+        for name, files, without in lookups:
             if asked == AUTO_MENTION_NAMES or late():
                 break
             what = files[0].status + (f", {len(files)} files" if len(files) > 1 else "")
@@ -709,26 +731,27 @@ class ToolExecutor:
                 if "\n" in name:  # git would look for each part by itself, and no one line can hold the whole
                     line = clip_line(f"\n{name!r} ({what}): not looked up: the name holds a line break")
                 else:
-                    mentions = self._count_mentions(name)
-                    line = clip_line(f"\n{name!r} ({what}): {mentions.totals}")
+                    mentions = self._count_mentions(name, without)
+                    line = clip_line(f"\n{mentions.label} ({what}): {mentions.totals}")
             except LookupFailed as exc:
                 complete = False
                 line = clip_line(f"\n{name!r} ({what}): not looked up: {exc}")
             nobody = mentions is not None and not mentions.before and not mentions.after
             # Names nobody mentions share one line: a change that deletes many files must not spend its room on zeros.
-            cost = len(repr(name)) + 2 if nobody else len(line)
+            cost = (0 if without else len(repr(name)) + 2) if nobody else len(line)
             if cost > room:
                 break
             asked, room = asked + 1, room - cost
             if nobody:
-                silent.append(repr(name))
+                if not without:
+                    silent.append(repr(name))
                 continue
             out += line
             if mentions is not None:
                 found.append(mentions)
         if silent:
             out += "\nNo line holds these names, before or after the change: " + ", ".join(silent)
-        left_out = len(names) - asked
+        left_out = len(lookups) - asked
         if left_out:
             out += f"\n[{left_out} more name(s) of deleted or renamed files not looked up: call find_mentions for each that matters]"
         cut = bool(left_out)
@@ -794,9 +817,15 @@ class ToolExecutor:
 
     # -- who mentions a text ---------------------------------------------------------------------------------------------
 
-    def _grep_text(self, options: list, text: str, commits: list, max_bytes: int, paths: Sequence[str] = ()) -> _Limited:
-        """`git grep` for the exact `text` (`-F`), in `paths` or everywhere; paths ended by NUL so that any file name can be read back."""
-        command = ["--literal-pathspecs", "grep", *options, "-F", "-z", "--no-color", "--no-column", "-e", text, *commits, "--", *paths]
+    def _grep_text(self, options: list, text: str, commits: list, max_bytes: int, paths: Sequence[str] = (),
+                   without: Sequence[str] = ()) -> _Limited:
+        """`git grep` for the exact `text` (`-F`), in `paths` or everywhere; paths ended by NUL so that any file name can be read back.
+        With `without`, `text` must stand as a whole word (a short name is part of many others) on a line with none of those texts."""
+        wanted = ["-e", text]
+        for other in without:
+            wanted += ["--and", "--not", "-e", other]
+        words = ["-w"] if without else []
+        command = ["--literal-pathspecs", "grep", *options, *words, "-F", "-z", "--no-color", "--no-column", *wanted, *commits, "--", *paths]
         done = self._git_limited(command, max_bytes)
         if done is None:
             raise LookupFailed(f"the search for {text[:100]!r} timed out or git is not available")
@@ -805,24 +834,25 @@ class ToolExecutor:
             raise LookupFailed(f"the search failed: {reason[0][:200] if reason else 'git grep returned an error'}")
         return done
 
-    def _count_mentions(self, text: str) -> _Mentions:
+    def _count_mentions(self, text: str, without: tuple = ()) -> _Mentions:
         base = self._need_base()
         # Counted apart from the lines, so the totals are true however few lines are read or shown.
         # `-a`: a text file marked `-diff` or `binary` in .gitattributes counts too, or a name it holds would look unused.
-        done = self._grep_text(["-c", "-a"], text, [base] if base == self.head else [base, self.head], MAX_COUNT_OUTPUT_BYTES)
+        done = self._grep_text(["-c", "-a"], text, [base] if base == self.head else [base, self.head], MAX_COUNT_OUTPUT_BYTES,
+                               without=without)
         counts: dict = {base: {}, self.head: {}}
         # Read record by record, not line by line: a file name may hold a line break, and only the NUL ends it.
         record = re.compile(rf"({re.escape(base)}|{re.escape(self.head)}):([^\0]+)\0(\d+)(?:\n|\Z)")
         for found in record.finditer(done.stdout.decode("utf-8", errors="replace")):
             counts[found[1]][found[2]] = int(found[3])
-        return _Mentions(text, counts[base], counts[self.head], done.over)
+        return _Mentions(text, counts[base], counts[self.head], done.over, without)
 
     def _mention_lines(self, mentions: _Mentions, limit: int) -> "tuple[str, bool]":
         """`(text, whether anything was left out)` in about `limit` characters: the totals, the count of each file, then the
         lines that fit. Files outside the change set come first: they are the ones the change may have forgotten."""
         base = self._need_base()
         touched = {p: c.status for c in self.changes() for p in (c.old_path, c.new_path) if p}
-        out = clip_line(f"{mentions.text!r}: {mentions.totals}")
+        out = clip_line(f"{mentions.label}: {mentions.totals}")
         paths = sorted({*mentions.before, *mentions.after}, key=lambda p: (p in touched, p))
         rows = []
         for path in paths:
@@ -839,7 +869,7 @@ class ToolExecutor:
         sides = []
         # What still holds the text now comes first: that is what the change may have broken.
         for label, commit, counts in (("AFTER", self.head, mentions.after), ("BEFORE", base, mentions.before)):
-            sides.append((label, sum(counts.values()), self._mention_rows(mentions.text, commit, touched, counts) if counts else []))
+            sides.append((label, sum(counts.values()), self._mention_rows(mentions, commit, touched, counts) if counts else []))
         # The first side has three quarters, or more when the second needs less or its own first line does; the second has the rest.
         first_line = len(sides[0][2][0]) if sides[0][2] else 0
         share = min(room, max(room * 3 // 4, room - len("\n".join(sides[1][2][:MENTION_MAX_LINES])), first_line))
@@ -856,15 +886,16 @@ class ToolExecutor:
                 cut = True
         return out, cut or has_line_cut(out)
 
-    def _mention_rows(self, text: str, commit: str, touched: dict, counts: dict) -> list:
-        """The lines of `commit` holding `text` as `path:line:text`, those outside the change set first. `counts` are the files
-        known to hold it."""
-        found = self._found_rows(self._grep_text(["-n", "-I"], text, [commit], MAX_GREP_OUTPUT_BYTES), commit)
+    def _mention_rows(self, mentions: _Mentions, commit: str, touched: dict, counts: dict) -> list:
+        """The lines of `commit` that `mentions` counted as `path:line:text`, those outside the change set first. `counts` are the
+        files known to hold one."""
+        text, without = mentions.text, mentions.without
+        found = self._found_rows(self._grep_text(["-n", "-I"], text, [commit], MAX_GREP_OUTPUT_BYTES, without=without), commit)
         # What git treats as binary is read apart, so the long lines of a real binary cannot use up the output limit of the rest.
         seen = {path for path, _number, _line in found}
         marked = [path for path in sorted(counts) if path not in seen][:_MARKED_FILES]
         if marked:
-            found += self._found_rows(self._grep_text(["-n", "-a"], text, [commit], MAX_GREP_OUTPUT_BYTES, marked), commit)
+            found += self._found_rows(self._grep_text(["-n", "-a"], text, [commit], MAX_GREP_OUTPUT_BYTES, marked, without), commit)
         rows = []
         for path, number, line in found:
             shown = "[a line of a binary file, not shown]" if "\0" in line else _around(line, text)

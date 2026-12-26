@@ -138,6 +138,34 @@ class Temp(unittest.TestCase):
                                    context=repo.context, **kw)
 
 
+class ADeletedFile(Temp):
+    def test_it_is_answered_without_its_old_text_and_what_still_uses_it_is_asked(self):
+        root = self.dir / "repo"
+        build_repo_with(root, {"policy.txt": f"{OLD_LINE}\n", "faq.txt": "See policy for refunds.\n"})
+        git(root, "rm", "-q", "policy.txt")
+        git(root, "commit", "-q", "-m", "Remove the policy")
+        head, base = git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "HEAD~1")
+        gone = {"path": "policy.txt", "version": "before", "start_line": 1}
+        model = Model({
+            "before": [[("record_answer", {"question": "before", "answer": "The file was deleted.", "citations": [gone]})]],
+            "now": [[("record_answer", {"question": "now", "difference": 1, "answer": "before: the file existed now: it is deleted",
+                                        "citations": [gone]})]],
+            "relied_on": [[("record_answer", {"question": "relied_on", "difference": 1, "answer": "DEPENDENTS the faq names it",
+                                              "citations": [cite("faq.txt", "after", 1, "See policy for refunds.")]})]],
+        }, overview="GROUP: policy.txt")
+        review = und.understand_step(config(reviewer()), loader(), model.client, git(root, "diff", base, head), 1,
+                                     executor=ToolExecutor(root, head, base))
+        group = review.groups[0]
+        self.assertTrue(group.before.checked)
+        self.assertEqual([(d.now.checked, d.relied_on.status) for d in group.differences], [(True, "DEPENDENTS")])
+        asked = "\n".join(m["content"] or "" for call in model.seen for m in call["messages"] if m["role"] == "user")
+        self.assertIn("its old text is not shown here)", asked)
+        self.assertNotIn(OLD_LINE, asked)
+        self.assertIn("faq.txt:1:See policy for refunds.", asked)
+        for question in (und._VALUES_FIRST, und._TRACE_VALUES, "handed over under another name"):
+            self.assertNotIn(question, asked)
+
+
 class ParseGroups(unittest.TestCase):
     FILES = ["a.txt", "b.txt", "c.txt"]
 

@@ -23,7 +23,7 @@
     {
       "name": "understand",
       "model": "openai/gpt-oss-20b",
-      "promptFile": "../prompts/understand-gpt-oss.md",
+      "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
       "active": true,
       "type": [
         "understand"
@@ -39,12 +39,11 @@
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 131072,
-      "temperature": 0.2,
-      "timeoutSeconds": 900
+      "temperature": 0.2
     },
     {
       "temperature": 0.2,
-      "name": "reasoning-thinking",
+      "name": "reasoning",
       "model": "qwen/qwen3.8-27b",
       "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
       "promptFile": "../prompts/reasoning-qwen3.md",
@@ -62,8 +61,7 @@
         "compare",
         "find_mentions",
         "history"
-      ],
-      "timeoutSeconds": 900
+      ]
     },
     {
       "name": "verifier-1",
@@ -84,8 +82,28 @@
         "compare",
         "find_mentions",
         "history"
+      ]
+    },
+    {
+      "name": "verifier-2",
+      "model": "mellum2.1-12b-a2.5b-thinking",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
       ],
-      "timeoutSeconds": 900
+      "tools": [
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
+      ],
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 31072,
+      "temperature": 0.2
     },
     {
       "name": "classifier",

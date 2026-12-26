@@ -303,7 +303,7 @@ Every number about the local code reviewer (the opt-in `codebase-reviewer` serve
 
 This is measured in testing, by the harness in `harness/` (see `harness/README.md`), which runs the codebase reviewer against a real LM Studio, every reviewer in a Pi session in a Docker container. CI runs the harness's unit tests, which use no model; it never runs a live test.
 
-- **The test code:** real commits of four public repositories (mongo-connector, requests, plog and freeze; Python, C++ and Go). 12 of them introduced 14 defects that a later commit fixed, and 3 are clean changes, with no known defect.
+- **The test code:** real commits of four public repositories (mongo-connector, requests, plog and freeze; Python, C++ and Go). 13 of them introduced 15 defects that a later commit fixed, and 3 are clean changes, with no known defect.
 - **The change set** (`harness/live-tests/change_set.json`): it holds each change's commit and known defects (what was wrong, the commit that fixed it, its message and the lines it changed or the deleted file it brought back), and which changes are clean. Nothing is credited to a finding by the lines it names, because that says where a model looked, not what it claimed. A run's report lists every finding whole, counts the findings raised (before and after verification) and the ones on clean changes, gives the run time and, when a classifier ran, each finding's rubric entry, level and average probability.
 - **The judge** (`orchestrate.py judge`) is a second local model that says for each finding whether it gives the fix's reason, a different reason on a line the fix changed, or neither, and which known defects were found. A finding on a clean change counts as a false alarm. A defect in a review with a finding it could not judge is "not known", never "missed". Nothing checks the judge, so a person reads a sample.
 - **Tests** are the configs in `harness/live-tests/configs/`, run with `harness/live-tests/orchestrate.py`. A run with no reasoning stage starts from fixed findings: a verifier's result is listed and counted, a classifier's is only checked for working code.
@@ -335,7 +335,7 @@ Every review records its time per stage and per model load, the models used, the
 
 - Compare changes on identical input: the same changes, the same model, with `--runs` greater than 1 once a reviewer's temperature is above 0.
 - A finding that is not one of the known defects is not automatically wrong: the code is real and may have defects nobody has listed, on a clean change too. Treat the counts as "to be judged", and judge a sample by hand.
-- Four repositories and 14 defects: treat results as directional, as with Track E.
+- Four repositories and 15 defects: treat results as directional, as with Track E.
 - The repositories are public, so a model may have seen a fix while it was trained.
 - **Not measured today:** parity with Copilot. Nothing in the harness compares its findings with a pull request's past reviews.
 

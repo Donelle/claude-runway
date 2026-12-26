@@ -1,0 +1,147 @@
+{
+  "stages": [
+    "understand",
+    "reasoning",
+    "verifier",
+    "classifier"
+  ],
+  "rubric": [
+    {
+      "name": "removed-code-still-used-elsewhere",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A module, function or file is removed although code outside the change still imports or calls it, so that code fails when it loads or runs."
+    },
+    {
+      "name": "empty-treated-as-missing",
+      "level": "high",
+      "score": 0.5,
+      "definition": "An empty collection, string or zero is told apart from a missing value (None, null, nil) by an identity or null check, so the empty case takes the wrong branch and produces an empty or wrong result where the empty value was meant to behave like \"nothing set\"."
+    },
+    {
+      "name": "change-applied-to-one-copy",
+      "level": "high",
+      "score": 0.5,
+      "definition": "A rule is changed in one of several places that implement the same logic (two branches, two call sites, a sibling function), so the copies now disagree for some input."
+    }
+  ],
+  "reviewers": [
+    {
+      "name": "understand",
+      "model": "openai/gpt-oss-20b",
+      "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
+      "active": true,
+      "type": [
+        "understand"
+      ],
+      "tools": [
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
+      ],
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 131072,
+      "temperature": 0.2
+    },
+    {
+      "temperature": 0.2,
+      "name": "reasoning-thinking",
+      "model": "qwen/qwen3.8-27b",
+      "promptFile": "../prompts/reasoning-qwen3.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 132768,
+      "contextShare": 0.4,
+      "tools": [
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
+      ],
+      "maxToolCalls": 30
+    },
+    {
+      "name": "verifier-1",
+      "model": "mistralai/devstral-small-2-2512",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 31072,
+      "temperature": 0.2,
+      "contextShare": 0.4,
+      "tools": [
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions"
+      ]
+    },
+    {
+      "name": "verifier-2",
+      "model": "mellum2.1-12b-a2.5b-thinking",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "tools": [
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
+      ],
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 31072,
+      "temperature": 0.2
+    },
+    {
+      "name": "classifier",
+      "model": "granite-3.3-8b-instruct",
+      "prompt": "You check whether a reported defect falls under a category's definition.",
+      "active": true,
+      "type": [
+        "classifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 16384
+    }
+  ],
+  "testing": {
+    "changes": [
+      "change-17"
+    ],
+    "runs": 1,
+    "caller": {
+      "model": "gemma-4-12b-coder-fable5-composer2.5",
+      "promptFile": "../prompts/caller-gemma-4.md",
+      "temperature": 0.1
+    },
+    "judge": {
+      "model": "google/gemma-4-12b",
+      "contextLength": 16384,
+      "timeoutSeconds": 90,
+      "promptFile": "../prompts/judge-gemma-4.md",
+      "findings": [
+        {
+          "key": "change-17"
+        }
+      ]
+    }
+  }
+}

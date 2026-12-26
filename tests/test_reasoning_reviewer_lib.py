@@ -1643,6 +1643,21 @@ class LinesReplyFormat(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(lines_of(text), ([], []))
 
+    def test_an_explanation_that_ends_with_none_on_its_own_line_is_no_findings(self):
+        for text in ("The change only removes comments.\n\nNONE", "It is a fix, not a defect.\n**NONE**\n", "<think>hm</think>Fine.\nNone."):
+            with self.subTest(text=text):
+                self.assertEqual(lines_of(text), ([], []))
+
+    def test_none_anywhere_but_alone_on_the_last_line_is_one_problem(self):
+        for text in ("NONE\nBut the loop may never end.", "The answer is NONE", "NONE of the callers check it.", "<think>\nNONE", ""):
+            with self.subTest(text=text):
+                found, problems = lines_of(text)
+                self.assertEqual((found, len(problems)), ([], 1))
+
+    def test_a_finding_before_a_last_line_none_is_kept(self):
+        found, problems = lines_of(block(claim="real") + "\nNONE")
+        self.assertEqual(([f.claim for f in found], problems), (["real"], []))
+
     def test_prose_with_no_block_is_one_problem(self):
         found, problems = lines_of("I could not find anything wrong.")
         self.assertEqual(found, [])
