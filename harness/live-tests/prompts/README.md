@@ -45,7 +45,7 @@ model is told can change as we learn what suits it, with no code change: a `prom
 | File | What it is |
 |---|---|
 | [`reasoning-model-example.md`](reasoning-model-example.md) | A starting point for a reasoning reviewer that reads the repository with tools: when to report a defect, the order to work in, and the finding-block reply format. It holds no example finding: a model may copy one into its own reply. Copy it to `reasoning-<model>.md` to start a prompt for a model. |
-| [`reasoning-qwen3.md`](reasoning-qwen3.md) | For Qwen3 models as reasoning reviewers with tools: when to call them, and the finding-block reply, with no example finding. Language-neutral. Used by `reasoning-thinking` in the `pipeline-mlx-NN` configs, by both reasoning reviewers of `pipeline-mlx-01`, and by both reasoning reviewers of every `pipeline-gguf-*` config. |
+| [`reasoning-qwen3.md`](reasoning-qwen3.md) | For Qwen3 models as reasoning reviewers with tools: when to call them, and the finding-block reply, with no example finding. Language-neutral. Used by `reasoning-thinking` in the `pipeline-mlx-NN` configs (the only reasoning reviewer of `pipeline-mlx-01`), and by both reasoning reviewers of every `pipeline-gguf-*` config. |
 | [`reasoning-qwen3-python.md`](reasoning-qwen3-python.md) | The Qwen3 file for Python changes. It sets the bar for a finding (a literal failing input, followed line by line), lists where defects in Python tend to be (places to look, not defects to report) and gives two worked replies. No shipped config uses it now. |
 | [`reasoning-meta-llama.md`](reasoning-meta-llama.md) | For `meta-llama-3.1-8b-instruct` as a reasoning reviewer with tools. Used by `reviewer-general` in the `pipeline-mlx-NN` configs other than `pipeline-mlx-01`. |
 | [`understand-gpt-oss.md`](understand-gpt-oss.md) | The lens of the understand reviewer (`openai/gpt-oss-20b` in `pipeline-mlx-01`). The stage's own instructions are added after it, so it only says how to treat the author's claims. |
@@ -62,7 +62,7 @@ The files that are not for Python do not say what to look for: the reviewer's in
 
 The builds are split by where they run. **MLX runs on Apple Silicon only; GGUF runs on any platform LM Studio runs on, Apple Silicon included.** A machine without Apple Silicon can only run the GGUF rows, and a result on an MLX build does not describe the GGUF build of the same model. An id is not a format: the id in a row is what `lms ls` showed for the build in that row, and the same id on another machine may load a different build.
 
-**Apple Silicon only (MLX).** The `pipeline-mlx-NN` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5`, and `granite-3.3-8b-instruct` as the classifier; `pipeline-mlx-01` uses `openai/gpt-oss-20b`, `qwen/qwen3.5-9b` and `qwen/qwen3.8-27b` in place of the first two. Their sources, formats and quants were not recorded here: run `lms ls --json` on the Mac and add them.
+**Apple Silicon only (MLX).** The `pipeline-mlx-NN` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5`, and `granite-3.3-8b-instruct` as the classifier; `pipeline-mlx-01` uses `openai/gpt-oss-20b` and `qwen/qwen3.8-27b` in place of the first two. Their sources, formats and quants were not recorded here: run `lms ls --json` on the Mac and add them.
 
 **Any platform (GGUF).** The `pipeline-gguf-*` configs, from `lms ls --json` on the Windows desktop:
 
