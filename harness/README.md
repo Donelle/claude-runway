@@ -110,7 +110,7 @@ in its parent, and the fix must be about it. Then:
    the reviewed commit deleted there are no lines to print: list the file under `deleted`, instead of `lines` or beside it.
 2. Add the entry with the next `change-NN`, an unused `F` id, and the repository's licence. Do not use `change-07` or `F6`
    again: that entry was removed because its defect was already in the parent commit.
-3. Add `pipeline-gguf-NN` and `pipeline-mlx-NN`, `NN` being the change's number: copy the config of a change in the same language, set `testing.changes` to the new change, give it a rubric (its own entry, another change's entry and `change-applied-to-one-copy`) and a `testing.judge.findings` entry for it, and list it in [live-tests/README.md](live-tests/README.md#a-single-change).
+3. Add `pipeline-gguf-NN` and `pipeline-mlx-NN`, `NN` being the change's number: copy the config of a change in the same language, set `testing.changes` to the new change, give it a rubric (its own entry, another change's entry and `change-applied-to-one-copy`) and a `testing.judge.findings` entry for it.
 
 Never change the commit of an existing entry: that changes what a recorded result was measured on.
 
@@ -141,18 +141,18 @@ A model ships in more than one file format, and the format decides which machine
 
 The models behind the `codebase-reviewer` need to hold large contexts (e.g., git diffs, pull request comments, project style guides) and communicate structured, actionable suggestions in idiomatic English.
 
-When you report or compare a result, name the build (format and quant, for example "Qwen2.5-Coder-7B 4-bit MLX"), not just the family: LM Studio ids do not carry the quant reliably, and an id can change when a second build of the same model is installed. `live-tests/prompts/README.md` has the LM Studio id, source repository and quant of the builds the GGUF configs run; [live-tests/README.md](live-tests/README.md) lists every config and its models. The sections below recommend models by role. Only some are run by a shipped config now, and each says so.
+When you report or compare a result, name the build (format and quant, for example "Qwen2.5-Coder-7B 4-bit MLX"), not just the family: LM Studio ids do not carry the quant reliably, and an id can change when a second build of the same model is installed. `live-tests/prompts/README.md` has the LM Studio id, source repository and quant of the builds the GGUF configs run; the models a config runs are named in the config itself (`live-tests/configs/`). The sections below recommend models by role, whether or not a config runs them now.
 
 - **Qwen2.5-Coder-7B-Instruct**
-  - **MLX Repo (the build earlier live tests ran):** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`, no shipped config names it now; `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` is a different conversion
-  - **GGUF build earlier live tests ran on Windows:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` (`Q4_K_M` \~4.7 GB), no shipped config names it now
+  - **MLX Repo (the build earlier live tests ran):** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`; `mlx-community/Qwen2.5-Coder-7B-Instruct-4bit` is a different conversion
+  - **GGUF build earlier live tests ran on Windows:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-GGUF` (`Q4_K_M` \~4.7 GB)
   - **Embedded Template:** Native ChatML (`<|im_start|>`, `<|im_end|>`)
   - **Reply format and prompt:** `lines`. As a reasoning reviewer it used a prompt file of its own (removed with the configs that named it), which replaced the built-in reply instructions, and an inline `prompt` that said what that reviewer looks for. No live test uses a `translator`: no measured model needs one. `json` is also a reply format; see `live-tests/prompts/README.md`.
   - **Why it works out of the box:** Unlike the Base variant, the `-Instruct` checkpoint contains pre-configured stop criteria in its tokenizer config. It handles multi-file diffs and refactoring without hallucinating follow-up text.
 
 - **Seed-Coder-8B-Instruct**
-  - **GGUF build:** `unsloth/Seed-Coder-8B-Instruct-GGUF` (`Q4_K_S` \~4.8 GB), LM Studio id `seed-coder-8b-instruct`, no shipped config names it now
-  - **MLX build:** `mlx-community/Seed-Coder-8B-Instruct-6bit` (\~6.7 GB), the same id, no shipped config names it now
+  - **GGUF build:** `unsloth/Seed-Coder-8B-Instruct-GGUF` (`Q4_K_S` \~4.8 GB), LM Studio id `seed-coder-8b-instruct`
+  - **MLX build:** `mlx-community/Seed-Coder-8B-Instruct-6bit` (\~6.7 GB), the same id
   - **Reply format and prompt:** `lines`, built-in reply instructions, no `promptFile`.
 
 ### 2. Code Classifier Models
@@ -160,21 +160,20 @@ When you report or compare a result, name the build (format and quant, for examp
 For each finding the classifier answers, one rubric entry at a time, whether the finding falls under that entry's definition, and its answer is the model's probability of "yes" read from its token probabilities. A classifier therefore has to return token probabilities (the reasoning-distilled DeepSeek builds, whose reply starts with their thinking, do not), and it has to rate the entries on a scale the rubric's `score` cut-offs fit.
 
 - **Qwen2.5-Coder-7B-Instruct** (4-bit MLX)
-  - **MLX Repo:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`, no shipped config names it now
+  - **MLX Repo:** `lmstudio-community/Qwen2.5-Coder-7B-Instruct-MLX-4bit` (\~4.3 GB), LM Studio id `qwen2.5-coder-7b-instruct-mlx`
   - **Embedded Template:** Native ChatML
 
 - **Granite-3.3-8B-Instruct** (4-bit MLX)
-  - **MLX Repo:** `mlx-community/granite-3.3-8b-instruct-4bit`, LM Studio id `granite-3.3-8b-instruct`, the classifier of the `pipeline-mlx-NN` configs (check which build the id loads with `lms ls --json`)
-  - **GGUF build the live tests run on Windows:** `lmstudio-community/granite-3.3-8b-instruct-GGUF` (`Q4_K_M` \~4.9 GB), the classifier of every `pipeline-gguf-*` config
+  - **MLX Repo:** `mlx-community/granite-3.3-8b-instruct-4bit`, LM Studio id `granite-3.3-8b-instruct` (check which build the id loads with `lms ls --json`)
+  - **GGUF build the live tests run on Windows:** `lmstudio-community/granite-3.3-8b-instruct-GGUF` (`Q4_K_M` \~4.9 GB)
 
 ### 3. Code Verifier Models
 
 Code verification requires explicit logic-tracing to catch off-by-one errors, race conditions, or unhandled null branches. These reasoning-distilled models generate hidden thinking chains before issuing an assessment.
 
 - **Mellum2.1-12B-A2.5B-Thinking**
-  - **MLX Repo (the build earlier live tests ran):** `mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit` (\~9.9 GB, above the range this section is for), LM Studio id `mellum2.1-12b-a2.5b-thinking`, no shipped config names it now
-  - **Prompt:** the built-in verifier instructions, no `promptFile`
-  - **Measured on 2026-12-13,** on the Mac at temperature 0, with the same prompt for both models, on 43 hand-checked claims about the change set's commits and other commits of the same repositories (19 real defects, 24 wrong claims), one run each. The claims are not in the repository.
+  - **MLX Repo (the build earlier live tests ran):** `mlx-community/Mellum2.1-12B-A2.5B-Thinking-6bit` (\~9.9 GB, above the range this section is for), LM Studio id `mellum2.1-12b-a2.5b-thinking`
+  - **Measured on 2026-12-13,** on the Mac at temperature 0, with the built-in verifier instructions for both models, on 43 hand-checked claims about the change set's commits and other commits of the same repositories (19 real defects, 24 wrong claims), one run each. The claims are not in the repository.
 
     | Verifier | Real defects confirmed | Wrong claims rejected |
     | :-- | :-- | :-- |
@@ -184,50 +183,51 @@ Code verification requires explicit logic-tracing to catch off-by-one errors, ra
 - **DeepSeek-R1-Distill-Qwen-7B**
   - **MLX Repo:** `mlx-community/DeepSeek-R1-Distill-Qwen-7B-4bit` (\~4.3 GB)
   - **Higher-Precision MLX:** `mlx-community/DeepSeek-R1-Distill-Qwen-7B-8bit` (\~8.1 GB)
-  - **GGUF build earlier live tests ran on Windows:** `lmstudio-community/DeepSeek-R1-Distill-Qwen-7B-GGUF` (`Q4_K_M` \~4.7 GB), no shipped config names it now
+  - **GGUF build earlier live tests ran on Windows:** `lmstudio-community/DeepSeek-R1-Distill-Qwen-7B-GGUF` (`Q4_K_M` \~4.7 GB)
   - **Embedded Template:** Reasoning ChatML (outputs `<think>...</think>` before the answer)
   - **Why it works out of the box:** Distilled from DeepSeek-R1 onto Qwen2.5. Traces execution paths step-by-step and automatically stops generation once the final verdict is reached.
 
 - **DeepSeek-R1-Distill-Llama-8B**
   - **MLX Repo:** `mlx-community/DeepSeek-R1-Distill-Llama-8B-4bit` (\~4.5 GB)
-  - **GGUF build earlier live tests ran on Windows:** `bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF` (`Q4_K_S` \~4.7 GB), no shipped config names it now
+  - **GGUF build earlier live tests ran on Windows:** `bartowski/DeepSeek-R1-Distill-Llama-8B-GGUF` (`Q4_K_S` \~4.7 GB)
   - **Embedded Template:** Reasoning Llama-3 format
   - **Why it works out of the box:** Combines Llama-3 structure with reasoning tokens. Suitable for synthesizing edge-case unit tests (e.g., Hypothesis/PyTest) to falsify suspect code.
 
 - **Seed-Coder-8B-Reasoning**
-  - **MLX Repo:** `mlx-community/Seed-Coder-8B-Reasoning-6bit` (\~6.7 GB), no shipped config names it now
-  - **GGUF build:** `unsloth/Seed-Coder-8B-Reasoning-GGUF` (`Q4_K_S` \~4.8 GB), no shipped config names it now
+  - **MLX Repo:** `mlx-community/Seed-Coder-8B-Reasoning-6bit` (\~6.7 GB)
+  - **GGUF build:** `unsloth/Seed-Coder-8B-Reasoning-GGUF` (`Q4_K_S` \~4.8 GB)
   - **LM Studio id:** `seed-coder-8b-reasoning` for both, so check which build the id loads with `lms ls --json`
 
 ### Hugging Face Direct Download Reference
 
-The models that a config in `live-tests/configs/` runs, split by what runs where (see "Which build runs where"). The
+Where the models of the live tests come from, split by what runs where (see "Which build runs where"). The
 caller is the model that calls the `review` tool; the judge is the model that says which known defect a finding states.
 1 GB = 10^9 bytes.
 
 #### Apple Silicon only (MLX)
 
-Used by the `pipeline-mlx-NN` configs. Their Hugging Face repositories, quants and sizes were not recorded: run `lms ls --json` on the Mac and fill them in.
+Where a repository or size was not recorded, run `lms ls --json` on the Mac and fill it in.
 
-| Role | LM Studio id | Hugging Face repository | Download | Live tests that run it |
-| :-- | :-- | :-- | :-- | :-- |
-| **Understand** | `openai/gpt-oss-20b` | `openai/gpt-oss-20b` (MXFP4) | 12.10 GB | `pipeline-mlx-01`, `-02`, `-16`, `-17` |
-| **Reviewer** | `qwen/qwen3.8-27b` | `qwen/qwen3.8-27b` (4-bit) | 16.08 GB | the `pipeline-mlx-NN` configs |
-| **Verifier** | `qwen3-4b-instruct-2507-mlx` | not recorded | not recorded | `pipeline-mlx-03` to `-15` |
-| **Verifier** | `mellum2.1-12b-a2.5b-thinking` | not recorded | not recorded | `pipeline-mlx-02`, `-16`, `-17` |
-| **Verifier, caller** | `gemma-4-12b-coder-fable5-composer2.5` | not recorded | not recorded | the `pipeline-mlx-NN` configs |
-| **Classifier** | `granite-3.3-8b-instruct` | `mlx-community/granite-3.3-8b-instruct-4bit` (4-bit, as recorded for an earlier config; not re-checked) | \~4.6 GB | the `pipeline-mlx-NN` configs |
+| Role | LM Studio id | Hugging Face repository | Download |
+| :-- | :-- | :-- | :-- |
+| **Understand** | `openai/gpt-oss-20b` | `openai/gpt-oss-20b` (MXFP4) | 12.10 GB |
+| **Reviewer** | `qwen/qwen3.8-27b` | `qwen/qwen3.8-27b` (4-bit) | 16.08 GB |
+| **Verifier** | `qwen3-4b-instruct-2507-mlx` | not recorded | not recorded |
+| **Verifier** | `mistralai/devstral-small-2-2512` | `mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit` (4-bit) | not recorded |
+| **Verifier** | `mellum2.1-12b-a2.5b-thinking` | not recorded | not recorded |
+| **Verifier, caller** | `gemma-4-12b-coder-fable5-composer2.5` | not recorded | not recorded |
+| **Classifier** | `granite-3.3-8b-instruct` | `mlx-community/granite-3.3-8b-instruct-4bit` (4-bit, as recorded for an earlier config; not re-checked) | \~4.6 GB |
 
 #### Any platform (GGUF)
 
-Used by the `pipeline-gguf-*` configs. All Q4_K_M; sizes from `lms ls --json` on the Windows desktop on 2026-12-19. Where the repository is the LM Studio catalog id, that is what `lms ls` reports as `path`.
+All Q4_K_M; sizes from `lms ls --json` on the Windows desktop on 2026-12-19. Where the repository is the LM Studio catalog id, that is what `lms ls` reports as `path`.
 
-| Role | LM Studio id | Repository (`path`) | Download | Live tests that run it |
-| :-- | :-- | :-- | :-- | :-- |
-| **Reviewer** | `qwen3-coder-30b-a3b-instruct` | `lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF` | 18.63 GB | the `pipeline-gguf-*` configs |
-| **Reviewer** | `qwen/qwen3-4b-2507` | `qwen/qwen3-4b-2507` | 2.50 GB | the `pipeline-gguf-*` configs |
-| **Verifier** | `qwen2.5-7b-instruct` | `lmstudio-community/Qwen2.5-7B-Instruct-GGUF` | 4.68 GB | the `pipeline-gguf-*` configs |
-| **Verifier** | `qwen/qwen3.5-9b` | `qwen/qwen3.5-9b` | 6.55 GB | the `pipeline-gguf-*` configs |
-| **Classifier** | `granite-3.3-8b-instruct` | `lmstudio-community/granite-3.3-8b-instruct-GGUF` | 4.94 GB | the `pipeline-gguf-*` configs |
-| **Caller** | `google/gemma-4-e2b` | `google/gemma-4-e2b` | 4.41 GB | the `pipeline-gguf-*` configs |
-| **Judge** | `google/gemma-4-12b` | `google/gemma-4-12b` | 7.56 GB | every config |
+| Role | LM Studio id | Repository (`path`) | Download |
+| :-- | :-- | :-- | :-- |
+| **Reviewer** | `qwen3-coder-30b-a3b-instruct` | `lmstudio-community/Qwen3-Coder-30B-A3B-Instruct-GGUF` | 18.63 GB |
+| **Reviewer** | `qwen/qwen3-4b-2507` | `qwen/qwen3-4b-2507` | 2.50 GB |
+| **Verifier** | `qwen2.5-7b-instruct` | `lmstudio-community/Qwen2.5-7B-Instruct-GGUF` | 4.68 GB |
+| **Verifier** | `qwen/qwen3.5-9b` | `qwen/qwen3.5-9b` | 6.55 GB |
+| **Classifier** | `granite-3.3-8b-instruct` | `lmstudio-community/granite-3.3-8b-instruct-GGUF` | 4.94 GB |
+| **Caller** | `google/gemma-4-e2b` | `google/gemma-4-e2b` | 4.41 GB |
+| **Judge** | `google/gemma-4-12b` | `google/gemma-4-12b` | 7.56 GB |

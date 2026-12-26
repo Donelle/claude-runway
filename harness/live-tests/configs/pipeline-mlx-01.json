@@ -53,6 +53,7 @@
       ],
       "loadOnDemand": true,
       "contextLength": 132768,
+      "maxToolCalls": 15,
       "contextShare": 0.4,
       "tools": [
         "read_file",
@@ -64,17 +65,19 @@
       ]
     },
     {
-      "name": "verifier-1",
-      "model": "gemma-4-12b-coder-fable5-composer2.5",
-      "promptFile": "../prompts/verifier-base.md",
+      "name": "reasoning-2",
+      "model": "magistral-small-2509-mlx",
+      "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
+      "promptFile": "../prompts/reasoning-magistral.md",
       "active": true,
       "type": [
-        "verifier"
+        "reasoning"
       ],
       "loadOnDemand": true,
-      "contextLength": 16384,
-      "temperature": 0.2,
+      "contextLength": 128000,
       "contextShare": 0.4,
+      "maxToolCalls": 15,
+      "temperature": 0.7,
       "tools": [
         "read_file",
         "grep",
@@ -83,6 +86,27 @@
         "find_mentions",
         "history"
       ]
+    },
+    {
+      "name": "verifier-1",
+      "model": "mistralai/devstral-small-2-2512",
+      "promptFile": "../prompts/verifier-devstral.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 31072,
+      "temperature": 0.2,
+      "contextShare": 0.4,
+      "tools": [
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions"
+      ],
+      "maxToolCalls": 15
     },
     {
       "name": "verifier-2",
@@ -100,6 +124,7 @@
         "find_mentions",
         "history"
       ],
+      "maxToolCalls": 15,
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 31072,
