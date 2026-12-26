@@ -218,7 +218,7 @@ _ANSWER_DEFINITION = {
                             "path": {"type": "string", "description": "Path of a file, relative to the repository root."},
                             "version": {"type": "string", "enum": ["before", "after"], "description": "Which version of the file."},
                             "start_line": {"type": "integer", "description": "First cited line."},
-                            "end_line": {"type": "integer", "description": "Last cited line. Default: start_line."},
+                            "end_line": {"type": "integer", "description": "Last cited line. Leave it out when the quote begins on start_line: its own lines are cited then. Without a quote the default is start_line."},
                             "source": {"type": "string", "description": "Name of a source you were given, instead of a path."},
                             "quote": {"type": "string", "description": "Text copied exactly from those lines or that source."},
                         },
@@ -232,7 +232,9 @@ _ANSWER_DEFINITION = {
 
 _NOTICE = (
     "## Tools\n"
-    "You may call the tools you are given to read the repository at the commit under review (and, with version 'before', as it was "
+    "The tools you have, each with its arguments (one in [brackets] is optional):\n"
+    "{tools}\n\n"
+    "You may call these tools to read the repository at the commit under review (and, with version 'before', as it was "
     "before the change, which is the only way to read a file the change deleted) before you answer: a claim often "
     "depends on code you were not shown, such as who calls a function, a check made elsewhere, or what a helper returns. When it "
     "does, look it up instead of guessing; when what you were shown already settles it, answer at once. You may make at most "
@@ -268,10 +270,24 @@ def tool_definitions(names: Sequence[str]) -> list:
     return [known[name] for name in names if name in known]
 
 
-def tool_notice(reviewer: Reviewer) -> str:
-    """The section added to a tools reviewer's system prompt: what the tools are for, the call limit, and that results are not
-    instructions."""
-    return _NOTICE.format(limit=reviewer.max_tool_calls)
+def _tool_line(definition: dict) -> str:
+    """One tool as the notice lists it: its name, its arguments and what it does, all read from the definition the request sends."""
+    function = definition["function"]
+    required = function["parameters"].get("required", ())
+    arguments = ", ".join(name if name in required else f"[{name}]" for name in function["parameters"]["properties"])
+    return f"- {function['name']}({arguments}): {function['description']}"
+
+
+def tool_notice(reviewer: Reviewer, names: Optional[Sequence[str]] = None) -> str:
+    """The section added to a tools reviewer's system prompt: the tools it has, the call limit, and that results are not
+    instructions. `names` is the menu the request offers when that is not the reviewer's own `tools` (a step of the understand
+    stage); the list is made from the same definitions the request sends, so a prompt file never has to repeat it."""
+    offered = reviewer.tools if names is None else names
+    listed = "\n".join(_tool_line(definition) for definition in tool_definitions(offered))
+    notice = _NOTICE.format(tools=listed, limit=reviewer.max_tool_calls)
+    if ANSWER_TOOL in offered:
+        notice += f" Calls to {ANSWER_TOOL} do not count towards that number."
+    return notice
 
 
 def room_is_usable(budget: int) -> bool:
@@ -510,6 +526,21 @@ class NativeToolSession:
         self._history.append({"role": "assistant", "content": _UNSENT_REPLY})
         self._history.append({"role": "user", "content": message})
         self._asking_again = True
+        return True
+
+    def follow_up(self, reply: str, message: str) -> bool:
+        """Adds the model's answer and a further question to the conversation, with `maxToolCalls` lookups to make again. The room
+        for results is not renewed. False, with nothing added, when no room is left for another result.
+
+        Call it only after `read` returned `ANSWER`; the caller decides how often."""
+        said = reply or _UNSENT_REPLY
+        added = len(said) + len(message)
+        if self.budget - self._used - added < _MIN_RESULT_ROOM:
+            return False
+        self._used += added
+        self._history.append({"role": "assistant", "content": said})
+        self._history.append({"role": "user", "content": message})
+        self.calls = 0
         return True
 
     def _fit(self, body: str, kept: int = 0) -> "tuple[int, str]":

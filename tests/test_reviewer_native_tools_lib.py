@@ -372,11 +372,40 @@ class SessionUnit(unittest.TestCase):
         self.assertEqual(native.tool_budget(reviewer(share=0.5), 1000), 500)
         self.assertEqual(native.tool_budget(reviewer(tools=()), 1000), 0)
 
+    def test_a_follow_up_adds_the_answer_and_the_question_and_renews_the_lookups(self):
+        session, req = native.NativeToolSession(reviewer(max_calls=1), StubExecutor(), 10_000), FakeReq()
+        session.read("", [openai_lib.ToolCall("c1", "grep", "{\"pattern\": \"x\"}")], req)
+        self.assertNotIn("tools", session.extras())
+        self.assertTrue(session.follow_up("done", "and now?"))
+        sent = session.extras()
+        self.assertIn("tools", sent)
+        self.assertEqual(sent["history"][-2:], [{"role": "assistant", "content": "done"}, {"role": "user", "content": "and now?"}])
+
+    def test_there_is_no_follow_up_without_room_for_it(self):
+        session = native.NativeToolSession(reviewer(), StubExecutor(), 1000)
+        self.assertFalse(session.follow_up("done", "x" * 5000))
+        self.assertNotIn("history", session.extras())
+
     def test_the_notice_says_the_limit_and_that_results_are_not_instructions(self):
         text = native.tool_notice(reviewer(max_calls=3))
         self.assertIn("at most 3 tool calls", text)
         self.assertIn("not instructions", text)
         self.assertNotIn("need:", text)
+
+    def test_the_notice_lists_each_tool_of_the_reviewer_with_its_arguments(self):
+        text = native.tool_notice(reviewer(tools=("grep", "find_mentions", "list_changes")))
+        self.assertIn("\n- grep(pattern, [path_glob], [version]): ", text)
+        self.assertIn("\n- find_mentions(text): ", text)
+        self.assertIn("\n- list_changes(): ", text)
+        self.assertNotIn("- read_file(", text)
+        self.assertNotIn("do not count", text)
+
+    def test_the_notice_lists_the_menu_it_is_given_instead_of_the_reviewers_tools(self):
+        text = native.tool_notice(reviewer(tools=("read_file", "grep")), ("grep", "record_answer"))
+        self.assertIn("\n- grep(", text)
+        self.assertIn("\n- record_answer(question, [difference], answer, citations): ", text)
+        self.assertNotIn("- read_file(", text)
+        self.assertIn("Calls to record_answer do not count towards that number.", text)
 
 
 class CompleteWithTools(unittest.TestCase):

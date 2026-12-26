@@ -759,6 +759,36 @@ class Temperature(unittest.TestCase):
         self.assertIn("temperature: 0.7", describe_config(validate_reviewers(self._with(0.7))))
 
 
+class RequestTimeout(unittest.TestCase):
+    def _with(self, value, index=0):
+        data = _valid()
+        data["reviewers"][index]["timeoutSeconds"] = value
+        return data
+
+    def test_without_the_key_a_request_is_given_no_timeout_of_its_own(self):
+        for one in validate_reviewers(_valid()).reviewers:
+            self.assertIsNone(one.timeout_seconds)
+            self.assertEqual(one.request_options(), {})
+
+    def test_any_type_of_reviewer_may_set_it_and_there_is_no_maximum(self):
+        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+            for value in (0.5, 1, 700, 10**6):
+                with self.subTest(reviewer=index, value=value):
+                    one = validate_reviewers(self._with(value, index)).reviewers[index]
+                    self.assertEqual(one.timeout_seconds, value)
+                    self.assertEqual(one.request_options(), {"timeout": value})
+
+    def test_what_is_not_a_finite_number_above_0_is_refused_by_name(self):
+        for value in ("700", None, True, [], 0, -1, float("nan"), float("inf"), 10**400):
+            with self.subTest(value=repr(value)[:20]):
+                problems = _problems(self._with(value))
+                self.assertTrue(any("'timeoutSeconds' must be a number above 0" in p for p in problems), problems)
+
+    def test_describe_config_shows_it_only_when_set(self):
+        self.assertNotIn("request timeout", describe_config(validate_reviewers(_valid())))
+        self.assertIn("request timeout: 700s", describe_config(validate_reviewers(self._with(700))))
+
+
 class UnderstandReviewer(unittest.TestCase):
     """The `understand` role: a reviewer that answers what a change did, by reading and searching the repository."""
 

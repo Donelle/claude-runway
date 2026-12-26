@@ -383,6 +383,30 @@ class RecordAnswer(ChangeSet):
         self.assertEqual((result.text, result.error), ("saved", False))
         self.assertTrue(self.book.answers["before"].checked)
 
+    def test_a_quote_of_several_lines_needs_no_end_line_when_it_begins_on_start_line(self):
+        start_7 = {"path": "notes.txt", "version": "after", "start_line": 7}
+        saved = self.record({**start_7, "quote": "note 6\n   note 7\nnote 8"})
+        self.assertEqual((saved.text, saved.error), ("saved", False))
+        for wrong in (
+            {**start_7, "quote": "note 6 note 9"},  # not in the file
+            {**start_7, "start_line": 6, "quote": "note 6 note 7"},  # it begins on the line after
+            {**start_7, "start_line": 900, "quote": "note 6"},
+            {**start_7, "end_line": 7, "quote": "note 6 note 7"},  # an end_line that is given still bounds the search
+        ):
+            with self.subTest(wrong=wrong):
+                self.book = answers.AnswerBook(self.ex, {})
+                refused = self.record(wrong)
+                self.assertTrue(refused.error)
+                self.assertIn("citation 1: ", refused.text)
+
+    def test_where_a_citation_ends(self):
+        lines = ["one two", "three", "four"]
+        start = {"path": "a", "version": "after", "start_line": 1}
+        self.assertEqual(answers.cited_end({**start, "quote": "two three four"}, lines), 3)
+        self.assertEqual(answers.cited_end({**start, "quote": "three"}, lines), 1)  # begins later: only the start line is known
+        self.assertEqual(answers.cited_end(start, lines), 1)
+        self.assertEqual(answers.cited_end({**start, "end_line": 2, "quote": "one"}, lines), 2)
+
     def test_each_bad_citation_is_named_and_the_corrected_answer_is_accepted(self):
         good = {"path": "notes.txt", "version": "after", "start_line": 5, "end_line": 6}
         for wrong, why in (
@@ -425,7 +449,17 @@ class RecordAnswer(ChangeSet):
         self.assertEqual((kept.checked, kept.answer), (False, "It was red."))
         self.assertIn("nope.txt", kept.problems[0])
         self.assertIn("already kept", self.record(wrong).text)
+        self.assertFalse(self.book.answers["before"].checked)
         self.assertEqual(self.record({"path": "data.csv", "version": "after", "start_line": 1}, question="now").text, "saved")
+
+    def test_a_right_answer_replaces_one_kept_as_unchecked(self):
+        wrong = {"path": "nope.txt", "version": "after", "start_line": 1}
+        for _ in range(answers.MAX_REFUSALS):
+            self.record(wrong)
+        self.assertEqual(self.record({"path": "data.csv", "version": "after", "start_line": 1}, answer="right").text, "saved")
+        self.assertEqual((self.book.answers["before"].answer, self.book.answers["before"].checked), ("right", True))
+        self.record(wrong, answer="wrong again")
+        self.assertEqual((self.book.answers["before"].answer, self.book.answers["before"].checked), ("right", True))
 
     def test_a_checked_answer_is_not_replaced_by_one_that_failed(self):
         self.record({"path": "data.csv", "version": "after", "start_line": 1}, answer="good")

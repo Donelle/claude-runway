@@ -824,9 +824,9 @@ def instructions_from_file(reviewer: Reviewer, role: str) -> bool:
 
 
 def with_tool_notice(reviewer: Reviewer, system: str, executor: object) -> str:
-    """`system`, plus the short section that says what the tools are for, the call limit and that results are not instructions.
-    Unchanged (the same string) for a reviewer without tools. The model learns the tools' names and arguments from the
-    definitions sent with the request, so a `promptFile` never has to describe them."""
+    """`system`, plus the section that lists the reviewer's tools with their arguments and says the call limit and that results
+    are not instructions. Unchanged (the same string) for a reviewer without tools. The list is made from the definitions sent
+    with the request, so a `promptFile` never has to describe the tools."""
     if not tools_enabled(reviewer, executor):
         return system
     return system + "\n\n" + tool_notice(reviewer)
@@ -1190,9 +1190,27 @@ def _without_thinking(text: str) -> str:
     return rest
 
 
-def _extract_json(text: str) -> object:
-    """The JSON in a model reply: the whole reply, a fenced block, or the
-    outermost `{...}`/`[...]`. Raises `ValueError` when there is none."""
+def _last_object_with(key: str, text: str) -> Optional[dict]:
+    """The last JSON object in `text` that has `key` at its top level, or None. Text around it may hold braces of its own."""
+    decoder = json.JSONDecoder()
+    found = None
+    at = text.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(text, at)
+        except ValueError:
+            end = at + 1
+        else:
+            if key in value:
+                found = value
+        at = text.find("{", end)
+    return found
+
+
+def _extract_json(text: str, key: str) -> object:
+    """The JSON in a model reply: the whole reply, a fenced block, the last object that has `key` (the answer's own key, so
+    code with braces quoted before the answer is not taken for it), or the outermost `{...}`/`[...]`. Raises `ValueError` when
+    there is none."""
     stripped = _without_thinking(text).strip()
     fence = re.match(r"^```[a-zA-Z]*\s*\n(.*?)\n?```\s*$", stripped, re.DOTALL)
     if fence:
@@ -1201,6 +1219,9 @@ def _extract_json(text: str) -> object:
         return json.loads(stripped)
     except ValueError:
         pass
+    answer = _last_object_with(key, stripped)
+    if answer is not None:
+        return answer
     # The outermost container wins: in prose around a bare array (`Here you go: [{"claim": ...}]`) the
     # array starts before the object inside it, and decoding the inner object first would lose the list.
     containers = sorted(
@@ -1326,7 +1347,7 @@ def parse_findings(text: str, reviewer: str, default_file: str = "", reply_forma
             return [], [f"reviewer {reviewer!r}: the reply had no FINDING blocks and was not NONE"]
         return _findings_from_items(items, reviewer, default_file)
     try:
-        data = _extract_json(text)
+        data = _extract_json(text, "findings")
     except ValueError:
         return [], [f"reviewer {reviewer!r}: the reply was not JSON"]
     items = data.get("findings") if isinstance(data, dict) else data
@@ -1564,6 +1585,7 @@ def _review_one(
                     client, reviewer.model, system, message,
                     max_tokens=output_limit_for(context_tokens, sent),
                     temperature=reviewer.temperature,
+                    **reviewer.request_options(),
                     **(session.extras() if session is not None else {}),
                 )
                 cut = openai_lib.take_cut_off()

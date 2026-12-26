@@ -1,7 +1,7 @@
 ---
 name: code-reviewer
 description: Deep reviewer for /cr-gh-code-review. Reviews one branch's diff against its ticket, its plan and this repo's own review rules, verifies each finding, and returns a severity-bucketed report. Read-only. Started only by that skill; not for general tasks.
-model: claude-opus-5-5
+model: opus
 effort: high
 tools: Bash, Read, Glob, Grep
 ---

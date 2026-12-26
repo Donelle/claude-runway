@@ -126,7 +126,7 @@ _RUBRIC_KEYS = frozenset({"name", "level", "definition", "definitionFile", "scor
 _REVIEWER_KEYS = frozenset(
     {
         "name", "model", "prompt", "promptFile", "active", "type", "loadOnDemand", "contextLength",
-        "replyFormat", "translator", "tools", "contextShare", "maxToolCalls", "temperature",
+        "replyFormat", "translator", "tools", "contextShare", "maxToolCalls", "temperature", "timeoutSeconds",
     }
 )
 _TOP_LEVEL_KEYS = frozenset({"rubric", "reviewers"})
@@ -185,6 +185,12 @@ class Reviewer:
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     # The temperature every request of this reviewer is sent with.
     temperature: float = 0
+    # How long one request of this reviewer may take, in seconds. None leaves the client's own timeout (LM Studio's setting).
+    timeout_seconds: Optional[float] = None
+
+    def request_options(self) -> dict:
+        """What a request of this reviewer adds to the call: its timeout when it sets one, else nothing."""
+        return {} if self.timeout_seconds is None else {"timeout": self.timeout_seconds}
 
 
 @dataclass(frozen=True)
@@ -517,6 +523,23 @@ def validate_temperature(raw: dict, where: str, problems: list) -> Optional[floa
     return None
 
 
+def _validate_timeout(raw: dict, where: str, problems: list) -> "tuple[bool, Optional[float]]":
+    """`(whether it can be used, the reviewer's `timeoutSeconds`)`: a number above 0, or None when the key is absent. A problem is
+    recorded for anything else."""
+    if "timeoutSeconds" not in raw:
+        return True, None
+    value = raw["timeoutSeconds"]
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            number = math.inf
+        if math.isfinite(number) and number > 0:
+            return True, number
+    problems.append(f"{where}: 'timeoutSeconds' must be a number above 0 (got {value!r})")
+    return False, None
+
+
 def _validate_translator(raw: dict, base_dir: Path, where: str, problems: list) -> Optional[str]:
     """The resolved path of the reviewer's `translator` ("" when absent), or None with a problem recorded.
 
@@ -577,6 +600,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
         context_share = _validate_context_share(raw, where, problems)
         max_tool_calls = _validate_max_tool_calls(raw, where, problems)
         temperature = validate_temperature(raw, where, problems)
+        timeout_ok, timeout_seconds = _validate_timeout(raw, where, problems)
         context_length: Optional[int] = None
         context_ok = True
         if "contextLength" in raw:
@@ -599,6 +623,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
             and context_share is not None
             and max_tool_calls is not None
             and temperature is not None
+            and timeout_ok
             and context_ok
         ):
             entries.append(
@@ -617,6 +642,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
                     context_share=context_share,
                     max_tool_calls=max_tool_calls,
                     temperature=temperature,
+                    timeout_seconds=timeout_seconds,
                 )
             )
     return entries
@@ -972,6 +998,8 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
             )
         if r.temperature:
             extras += f"; temperature: {r.temperature:g}"
+        if r.timeout_seconds is not None:
+            extras += f"; request timeout: {r.timeout_seconds:g}s"
         lines.append(f"  - {r.name}: {state}, {'/'.join(r.roles)}, model {r.model} ({load}); prompt: {_prompt_source(r)}{extras}")
     return "\n".join(lines)
 

@@ -1693,6 +1693,11 @@ class LinesReplyFormat(unittest.TestCase):
         self.assertEqual(_parse_findings(reply(finding()), "q")[0], [])  # JSON read as lines: no blocks
         self.assertEqual(len(_parse_findings(reply(finding()), "q", "", "json")[0]), 1)
 
+    def test_json_findings_are_read_after_prose_that_quotes_code_with_braces(self):
+        text = f"The default is {{'ns': []}}, so nothing matches.\n```json\n{reply(finding())}\n```"
+        findings, problems = _parse_findings(text, "q", "", "json")
+        self.assertEqual((len(findings), problems), (1, []))
+
 
 class ReplyInstructionsInThePrompt(unittest.TestCase):
     def test_a_reviewer_with_no_format_set_is_asked_for_lines(self):
@@ -1776,7 +1781,7 @@ class OutputLimit(unittest.TestCase):
             self.assertEqual(options, {"max_tokens": output_limit_for(4096, len(system) + len(content)), "temperature": 0})
 
 
-class ReviewerTemperature(unittest.TestCase):
+class ReviewerRequestSettings(unittest.TestCase):
     def test_every_request_is_sent_with_the_reviewers_temperature(self):
         diff = file_diff("big.py", [[f"+line {h}-{i}" for i in range(20)] for h in range(8)])
         stub = StubComplete(lambda *a: reply())
@@ -1784,6 +1789,14 @@ class ReviewerTemperature(unittest.TestCase):
                              object(), diff, Path("/unused"), 1, chunk_chars=1000, complete=stub)
         self.assertGreater(len(stub.calls), 1)
         self.assertEqual({options["temperature"] for options in stub.options}, {0.7})
+
+    def test_every_request_is_sent_with_the_reviewers_timeout(self):
+        diff = file_diff("big.py", [[f"+line {h}-{i}" for i in range(20)] for h in range(8)])
+        stub = StubComplete(lambda *a: reply())
+        run_reasoning_review(cfg(replace(rv(), timeout_seconds=700)), ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",))),
+                             object(), diff, Path("/unused"), 1, chunk_chars=1000, complete=stub)
+        self.assertGreater(len(stub.calls), 1)
+        self.assertEqual({options["timeout"] for options in stub.options}, {700})
 
     def test_two_temperatures_are_two_recorded_setups_and_0_keeps_its_hash(self):
         plain = prompt_hash_of(rv())

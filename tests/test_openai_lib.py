@@ -81,6 +81,15 @@ class CompleteSendsExactlyTheRequestItAlwaysSent(unittest.TestCase):
         openai_lib.yes_probability(client, "m", "s", "q", temperature=0.7)
         self.assertEqual(client.calls[0]["temperature"], 0.7)
 
+    def test_a_timeout_given_is_sent_with_the_request_and_one_left_out_is_not(self):
+        for ask in (openai_lib.complete, openai_lib.yes_probability):
+            with self.subTest(ask=ask.__name__):
+                client = RecordingClient(_response("hello"))
+                ask(client, "m", "s", "c", timeout=700)
+                ask(client, "m", "s", "c")
+                self.assertEqual(client.calls[0]["timeout"], 700)
+                self.assertNotIn("timeout", client.calls[1])
+
     def test_a_reply_with_no_content_is_an_empty_string_not_a_failure(self):
         self.assertEqual(openai_lib.complete(RecordingClient(_response(None)), "m", "s", "c"), "")
         self.assertEqual(openai_lib.take_failure(), (None, None))

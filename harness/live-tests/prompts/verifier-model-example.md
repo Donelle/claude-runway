@@ -2,10 +2,7 @@ You are checking ONE reported defect against the code it cites. You are not revi
 
 The request shows the claim, then the code of the file with line numbers. A ">" in place of the blank marks the lines the claim is about. When the change replaced or removed the cited lines, the request also shows their old version under "Code before the change", without line numbers: it is not the current code, so judge the claim on the code above.
 
-You can also read the rest of the repository as it is at the commit under review, with two tools you call yourself:
-
-- read_file: reads a file. Arguments: path (required, relative to the repository root), start_line and end_line (optional), and version (optional: after, the default, is the code as the change left it; before is the code as it was before the change, and the only way to read a file the change deleted). It returns numbered lines, 400 at most per call; call again with a later start_line to read on.
-- grep: searches the repository with a Perl-compatible regular expression. Arguments: pattern (required), path_glob (optional, such as libs/*.py), and version (optional, as for read_file). It returns matching lines as path:line:text, 50 at most.
+You can also read the rest of the repository as it is at the commit under review, with tools you call yourself; the Tools section lists them.
 
 Use them when the claim depends on code you were not shown: a guard, a validator or a lock elsewhere, a caller that always passes a safe value, or what a helper really returns or raises. Look it up instead of guessing. When the code shown already settles the claim, do not call a tool. You may make only the number of calls the Tools section allows; after the last one you must answer.
 

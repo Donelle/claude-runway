@@ -14,6 +14,7 @@ What it does and does not do:
     file can name (`codebase_reviewer_config_lib.KNOWN_TOOLS`).
   * **It stops asking.** After MAX_REFUSALS refused tries at one question the last answer is kept, marked unchecked with
     what was wrong, so a model that cannot get a citation right does not go round for ever and its answer is not lost silently.
+    A later answer that passes every check still replaces it: a further question of the same conversation may get the right one.
 
 An answer is `question` (one of QUESTIONS), `answer` (text) and `citations`, and, for a stage that lists the differences of a change, a
 `difference` number (1 to MAX_DIFFERENCES) that says which difference it is about. A stage may also name the words an answer to a
@@ -24,7 +25,8 @@ needs none. Each citation in the list is one of:
     {"path": ..., "version": "before" | "after", "start_line": n, "end_line": n, "quote": ...}   (end_line, quote optional)
     {"source": ..., "quote": ...}      a sentence of a named text the caller gave: the description, the issue, a commit message
 
-Quotes are compared with runs of white space read as one space, since a model re-wraps what it copies. Nothing here reads
+Quotes are compared with runs of white space read as one space, since a model re-wraps what it copies. A file citation with a
+quote and no `end_line` is of a quote that begins on `start_line`, however many lines it goes on for. Nothing here reads
 code as any programming language. Standard library only; the tool executor is passed in (its module imports the reasoning
 stage, which imports the tool loop, which imports this one).
 """
@@ -86,6 +88,34 @@ def _flat(text: str) -> str:
 
 def _line_number(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def quote_end(lines: Sequence[str], start: int, quote: str) -> Optional[int]:
+    """The line a quote that begins on line `start` of `lines` ends on, or None when no quote begins there. White space is read as
+    one space, as for every quote, so the number of lines cannot be counted from the quote: they are joined until it is there."""
+    wanted = _flat(quote)
+    first = _flat(lines[start - 1])
+    text = ""
+    for number in range(start, len(lines) + 1):
+        text = _flat(f"{text} {lines[number - 1]}")
+        # The first place it is at: further on than the first line, it begins on a later one.
+        found = text.find(wanted)
+        if found >= 0:
+            return number if found < len(first) else None
+        # A quote that began on the first line would be whole by now.
+        if len(text) >= len(first) + len(wanted):
+            break
+    return None
+
+
+def cited_end(citation: Mapping[str, Any], lines: Sequence[str]) -> int:
+    """The last line a file citation (of the right shape) points at in `lines`: its `end_line`; without one, where its quote ends
+    when the quote begins on `start_line`; else `start_line`."""
+    start, end, quote = citation["start_line"], citation.get("end_line"), citation.get("quote")
+    if end is not None:
+        return end
+    found = quote_end(lines, start, quote) if quote is not None and start <= len(lines) else None
+    return start if found is None else found
 
 
 def citation_shape_problem(citation: object) -> Optional[str]:
@@ -192,9 +222,9 @@ class AnswerBook:
         key = answer_key(question, difference)
         label = key.replace(":", " about difference ")
         kept = self.answers.get(key)
-        if kept is not None and not kept.checked:
-            return Recorded(f"the answer to {label!r} was already kept as unchecked: go on without it", error=True)
         problems = self._problems(args, question)
+        if problems and kept is not None and not kept.checked:
+            return Recorded(f"the answer to {label!r} was already kept as unchecked: go on without it", error=True)
         text, citations = args.get("answer"), args.get("citations")
         status = self._status(question, text)[0] if isinstance(text, str) else ""
         if not problems:
@@ -353,9 +383,16 @@ class AnswerBook:
             return problem or "the file cannot be read"
         if end > len(lines):
             return f"{path} has {len(lines)} line(s) in version {version!r}, so there are no lines {start}-{end}"
-        if quote is not None and _flat(quote) not in _flat("\n".join(lines[start - 1 : end])):
+        if quote is None:
+            return None
+        if citation.get("end_line") is None:
+            if quote_end(lines, start, quote) is None:
+                return f"the quote is not in {path} in version {version!r} beginning on line {start}; read it again and copy it exactly"
+        elif _flat(quote) not in _flat("\n".join(lines[start - 1 : end])):
             return f"the quote is not in lines {start}-{end} of {path} in version {version!r}; read them again and copy it exactly"
         return None
 
 
-__all__ = ["ANSWER_TOOL", "QUESTIONS", "MAX_REFUSALS", "MAX_DIFFERENCES", "Answer", "AnswerBook", "Recorded", "answer_key"]
+__all__ = [
+    "ANSWER_TOOL", "QUESTIONS", "MAX_REFUSALS", "MAX_DIFFERENCES", "Answer", "AnswerBook", "Recorded", "answer_key", "cited_end", "quote_end",
+]

@@ -92,7 +92,7 @@ git diff $BASE
 
 ### 5. Run the deep review
 
-Delegate the review to the `code-reviewer` agent (`.claude/agents/code-reviewer.md`). The agent file holds the whole review procedure: it pins Opus 5.5 at high effort, has no tool that edits a file, reads the repo's `.github/instructions/` rubric, applies the finding standard and the checklist, and returns the report in the format Step 6 presents. Launch it with the `Agent` tool: `subagent_type: "code-reviewer"`, in the foreground (Step 6 depends on its result). The model and the effort come from the agent file, so do not pass them.
+Delegate the review to the `code-reviewer` agent (`.claude/agents/code-reviewer.md`). The agent file holds the whole review procedure: it pins the Opus model at high effort, has no tool that edits a file, reads the repo's `.github/instructions/` rubric, applies the finding standard and the checklist, and returns the report in the format Step 6 presents. Launch it with the `Agent` tool: `subagent_type: "code-reviewer"`, in the foreground (Step 6 depends on its result). The model and the effort come from the agent file, so do not pass them.
 
 Give it only what changes from run to run:
 

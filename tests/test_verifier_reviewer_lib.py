@@ -273,6 +273,20 @@ class ParseVerdict(unittest.TestCase):
             with self.subTest(text=text[:20]):
                 self.assertEqual(parse_verdict(text, "v")[0].verdict, CONFIRMED)
 
+    def test_code_with_braces_quoted_around_the_answer_is_not_taken_for_it(self):
+        body = verdict()
+        for text in (
+            f"The query is `{{'ns': {{'$in': []}}}}`, which matches nothing.\n```json\n{body}\n```",
+            f'It sends {{"ns": []}} and {{}}, so nothing matches.\n{body}',
+            f"It reads items[0] first.\n{body}\nThe default is `{{}}`.",
+        ):
+            with self.subTest(text=text[:30]):
+                self.assertEqual(parse_verdict(text, "v"), (Decision("v", CONFIRMED, "cmd='a; b'", "runs b as well", "traced it"), None))
+
+    def test_the_last_of_several_verdicts_counts(self):
+        text = f'{verdict()}\nOn a second look:\n{{"verdict": "rejected", "reasoning": "a guard stops it"}}'
+        self.assertEqual(parse_verdict(text, "v")[0], Decision("v", REJECTED, "", "", "a guard stops it"))
+
     def test_a_confirmation_without_a_failing_input_or_a_wrong_result_is_not_a_confirmation(self):
         for failing, wrong in (("", "wrong"), ("input", ""), ("", ""), (None, "x")):
             with self.subTest(failing=failing, wrong=wrong):
@@ -487,6 +501,12 @@ class OutputLimit(unittest.TestCase):
         verify_findings(cfg(replace(rv("v1", "model-a"), temperature=0.7)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),
                         object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
         self.assertEqual([options["temperature"] for options in stub.options], [0.7, 0.7])
+
+    def test_every_request_is_sent_with_the_verifiers_timeout(self):
+        stub = StubComplete(lambda *a: verdict())
+        verify_findings(cfg(replace(rv("v1", "model-a"), timeout_seconds=700)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),
+                        object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
+        self.assertEqual([options["timeout"] for options in stub.options], [700, 700])
 
     def test_a_verifier_that_never_stopped_thinking_gives_no_vote_and_the_problem_names_the_limit(self):
         result, client = self._verify(Reply.cut_off("", reasoning_tokens=7000))
