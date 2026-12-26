@@ -482,7 +482,16 @@ def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
     if UNDERSTAND in state.supplied and state.understanding is not None:
         state.notes.append("the understanding was read from a file, and the understand stage did not run")
     if REASON in state.supplied and state.context is not None and state.context.supplied:
-        state.notes.append("the context file was checked but not shown to any model: it is for the reasoning stage, which did not run")
+        # The verifiers are still sent the sentences a saved understanding quoted from the file, under the same conditions as
+        # `verify` builds their evidence: saying it was shown to no model would then be false.
+        understanding = state.understanding
+        quoted = (
+            VERIFY not in state.supplied and bool(state.config.active_reviewers(STAGE_VERIFIER))
+            and understanding is not None and not understanding.failed
+        )
+        shown = "not shown as a whole to any model" if quoted else "not shown to any model"
+        may_see = "; the verifiers may be shown sentences the understanding quotes from it" if quoted else ""
+        state.notes.append(f"the context file was checked but {shown}: it is for the reasoning stage, which did not run{may_see}")
     # The preflight exists to report a model that is not loaded before minutes of reasoning. A run that starts from supplied findings
     # has no reasoning to wait for, and the stage that does run checks its own resident models (`run_stages`) before any request.
     roles = () if REASON in state.supplied else tuple(getattr(policy, "preflight_roles", ()))

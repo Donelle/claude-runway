@@ -1111,6 +1111,23 @@ class AContextFile(ServerRunWithStubbedModels):
         self.assertNotIn("context file", self.review("verifier", {"findings_file": findings}))
         self.assertIn("Error: context_file", self.review("verifier", {"findings_file": findings, "context_file": self.context_file({"x": 1})}))
 
+    def test_with_a_saved_understanding_that_quotes_it_the_warning_says_the_verifiers_may_see_the_sentences(self):
+        sentence = "MARKER the command is run on purpose"
+        citation = {"source": "description", "quote": sentence}
+        answer = {"question": "before", "answer": "it printed one", "citations": [citation], "checked": True, "problems": [],
+                  "difference": None, "status": ""}
+        understanding = {"reviewer": "reader", "groups": [{"number": 1, "files": ["app.py"], "before": answer, "differences": []}]}
+        out = self.review("verifier", {
+            "findings_file": self.findings_file([REAL]),
+            "context_file": self.context_file({"description": sentence}),
+            "understanding_file": self.write_findings(understanding, "understanding.json"),
+        })
+        self.assertFalse(out.startswith("Error:"), out)
+        self.assertIn(sentence, "".join(s + c for s, c in self.shown))
+        self.assertIn("the context file was checked but not shown as a whole to any model", out)
+        self.assertIn("the verifiers may be shown sentences the understanding quotes from it", out)
+        self.assertNotIn("not shown to any model", out)
+
     def test_the_tool_describes_it_for_every_type(self):
         for review_type in ("reasoning", "verifier", "classifier"):
             self.assertIn("context_file (str, optional)", self.mod.review(review_type, {}))
