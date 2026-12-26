@@ -273,6 +273,20 @@ class ParseVerdict(unittest.TestCase):
             with self.subTest(text=text[:20]):
                 self.assertEqual(parse_verdict(text, "v")[0].verdict, CONFIRMED)
 
+    def test_code_with_braces_quoted_around_the_answer_is_not_taken_for_it(self):
+        body = verdict()
+        for text in (
+            f"The query is `{{'ns': {{'$in': []}}}}`, which matches nothing.\n```json\n{body}\n```",
+            f'It sends {{"ns": []}} and {{}}, so nothing matches.\n{body}',
+            f"It reads items[0] first.\n{body}\nThe default is `{{}}`.",
+        ):
+            with self.subTest(text=text[:30]):
+                self.assertEqual(parse_verdict(text, "v"), (Decision("v", CONFIRMED, "cmd='a; b'", "runs b as well", "traced it"), None))
+
+    def test_the_last_of_several_verdicts_counts(self):
+        text = f'{verdict()}\nOn a second look:\n{{"verdict": "rejected", "reasoning": "a guard stops it"}}'
+        self.assertEqual(parse_verdict(text, "v")[0], Decision("v", REJECTED, "", "", "a guard stops it"))
+
     def test_a_confirmation_without_a_failing_input_or_a_wrong_result_is_not_a_confirmation(self):
         for failing, wrong in (("", "wrong"), ("input", ""), ("", ""), (None, "x")):
             with self.subTest(failing=failing, wrong=wrong):

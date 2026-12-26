@@ -1693,6 +1693,11 @@ class LinesReplyFormat(unittest.TestCase):
         self.assertEqual(_parse_findings(reply(finding()), "q")[0], [])  # JSON read as lines: no blocks
         self.assertEqual(len(_parse_findings(reply(finding()), "q", "", "json")[0]), 1)
 
+    def test_json_findings_are_read_after_prose_that_quotes_code_with_braces(self):
+        text = f"The default is {{'ns': []}}, so nothing matches.\n```json\n{reply(finding())}\n```"
+        findings, problems = _parse_findings(text, "q", "", "json")
+        self.assertEqual((len(findings), problems), (1, []))
+
 
 class ReplyInstructionsInThePrompt(unittest.TestCase):
     def test_a_reviewer_with_no_format_set_is_asked_for_lines(self):

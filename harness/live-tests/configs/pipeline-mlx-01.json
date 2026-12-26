@@ -43,29 +43,6 @@
       "timeoutSeconds": 900
     },
     {
-      "name": "reviewer-general",
-      "model": "qwen/qwen3.5-9b",
-      "prompt": "You review a code change for mistakes it introduces. Look for any issues with variable usage, control flow, and edge cases.",
-      "promptFile": "../prompts/reasoning-qwen3.md",
-      "active": true,
-      "type": [
-        "reasoning"
-      ],
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
-      "contextShare": 0.6,
-      "loadOnDemand": true,
-      "contextLength": 32768,
-      "temperature": 0.2,
-      "timeoutSeconds": 900
-    },
-    {
       "temperature": 0.2,
       "name": "reasoning-thinking",
       "model": "qwen/qwen3.8-27b",

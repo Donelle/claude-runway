@@ -1190,9 +1190,27 @@ def _without_thinking(text: str) -> str:
     return rest
 
 
-def _extract_json(text: str) -> object:
-    """The JSON in a model reply: the whole reply, a fenced block, or the
-    outermost `{...}`/`[...]`. Raises `ValueError` when there is none."""
+def _last_object_with(key: str, text: str) -> Optional[dict]:
+    """The last JSON object in `text` that has `key` at its top level, or None. Text around it may hold braces of its own."""
+    decoder = json.JSONDecoder()
+    found = None
+    at = text.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(text, at)
+        except ValueError:
+            end = at + 1
+        else:
+            if key in value:
+                found = value
+        at = text.find("{", end)
+    return found
+
+
+def _extract_json(text: str, key: str) -> object:
+    """The JSON in a model reply: the whole reply, a fenced block, the last object that has `key` (the answer's own key, so
+    code with braces quoted before the answer is not taken for it), or the outermost `{...}`/`[...]`. Raises `ValueError` when
+    there is none."""
     stripped = _without_thinking(text).strip()
     fence = re.match(r"^```[a-zA-Z]*\s*\n(.*?)\n?```\s*$", stripped, re.DOTALL)
     if fence:
@@ -1201,6 +1219,9 @@ def _extract_json(text: str) -> object:
         return json.loads(stripped)
     except ValueError:
         pass
+    answer = _last_object_with(key, stripped)
+    if answer is not None:
+        return answer
     # The outermost container wins: in prose around a bare array (`Here you go: [{"claim": ...}]`) the
     # array starts before the object inside it, and decoding the inner object first would lose the list.
     containers = sorted(
@@ -1326,7 +1347,7 @@ def parse_findings(text: str, reviewer: str, default_file: str = "", reply_forma
             return [], [f"reviewer {reviewer!r}: the reply had no FINDING blocks and was not NONE"]
         return _findings_from_items(items, reviewer, default_file)
     try:
-        data = _extract_json(text)
+        data = _extract_json(text, "findings")
     except ValueError:
         return [], [f"reviewer {reviewer!r}: the reply was not JSON"]
     items = data.get("findings") if isinstance(data, dict) else data

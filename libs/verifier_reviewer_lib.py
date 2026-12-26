@@ -470,11 +470,12 @@ def unreadable_reply_excerpt(reply: str) -> tuple:
 def parse_verdict(text: str, reviewer: str) -> tuple:
     """`(decision, problem)` from one verifier reply: exactly one of them is None. Never raises.
 
-    Fences, prose and a leading `<think>` envelope around the JSON are tolerated. A `confirmed` with no
+    Fences, prose (also prose that quotes code with braces) and a leading `<think>` envelope around the JSON are tolerated; of
+    several verdicts the last one counts. A `confirmed` with no
     `failing_input` or no `wrong_result` does not meet the standard (a confirmation needs a concrete failing
     input and the wrong result), so it is a problem, not a confirmation."""
     try:
-        data = _extract_json(text)
+        data = _extract_json(text, "verdict")
     except ValueError:
         return None, f"reviewer {reviewer!r}: the reply was not JSON"
     if not isinstance(data, dict):
