@@ -158,6 +158,19 @@ _STEP_INSTRUCTIONS = {
     ),
 }
 
+# The question about reliance for a group of deleted files only, in place of the one above: none of them has a condition left, and a
+# model that is asked about values first answers that part, and says it found none, with the lines that still use the file in front of it.
+_DELETED_RELIED_ON = (
+    "Question: does anything still use the deleted file? Do these in order. 1: read the list of changes above: under 'Mentions of the "
+    "deleted and renamed files', the lines after AFTER are in the repository now and hold the name of a file that is gone. "
+    "2: for each of those lines, say what it does with the name: code that imports, includes, loads, opens, runs or calls the file "
+    "still uses it; a document, a comment or a message only names it. 3: a file can also be used by the name of something it held, or by "
+    "a shorter form of its path: search for those when the list shows no use. "
+    "For every numbered difference save one record_answer call: question 'relied_on', difference = its number, answer beginning with "
+    "exactly one of these words and then a sentence: DEPENDENTS (something still uses the file: say what, and cite each line that "
+    "uses it, with version 'after') or FOUND NONE (no line uses it: the tool records where you looked)."
+)
+
 # Ends the message of the question about reliance, after its instructions, as a question of its own: a model that is only told
 # inside those instructions to follow a value to where it is written stops at the first line that passes its name on.
 _VALUES_FIRST = (
@@ -474,11 +487,14 @@ class _Understander:
 
     # -- sizing and text common to the steps ---------------------------------
 
-    def _system(self, step: Optional[str]) -> str:
+    def _instructions(self, step: str, files: Sequence[str]) -> str:
+        return _DELETED_RELIED_ON if step == RELIED_ON and self._only_deleted(files) else _STEP_INSTRUCTIONS[step]
+
+    def _system(self, step: Optional[str], files: Sequence[str] = ()) -> str:
         if step is None:
             return "\n\n".join(part for part in (self._own, _OVERVIEW_INSTRUCTIONS) if part)
         notice = tool_notice(self.reviewer, self._menu(step))
-        return "\n\n".join(part for part in (self._own, _COMMON, _STEP_INSTRUCTIONS[step], notice) if part)
+        return "\n\n".join(part for part in (self._own, _COMMON, self._instructions(step, files), notice) if part)
 
     def _menu(self, step: str) -> tuple:
         return tuple(tool for tool in _MENUS[step] if tool in self.reviewer.tools) + (ANSWER_TOOL,)
@@ -529,7 +545,7 @@ class _Understander:
     def _only_deleted(self, files: Sequence[str]) -> bool:
         """Whether the change deleted every one of `files`, so none of them has a condition left whose values could be followed."""
         changes = self._changes()
-        return all(path in changes and changes[path].status == "deleted" for path in files)
+        return bool(files) and all(path in changes and changes[path].status == "deleted" for path in files)
 
     def _file_list(self, files: Sequence[str]) -> str:
         changes = self._changes()
@@ -682,13 +698,13 @@ class _Understander:
 
     def _ask(self, group: GroupResult, step: str, total: int, book: AnswerBook) -> Optional[str]:
         """Builds the message of `step`, has the conversation and returns its problem, if any."""
-        system = self._system(step)
+        system = self._system(step, group.files)
         menu = self._menu(step)
         room, reference = self._sizes(system, menu)
         # The question ends the message and is always sent whole. Every part of the head has a share of what it leaves (the author's
         # texts a quarter, `extra` a third, the file list and the earlier answers a sixth each), so a group of many files or many
         # differences cannot push the changed code, or the message, past its room.
-        tail = "\n" + _STEP_INSTRUCTIONS[step]
+        tail = "\n" + self._instructions(step, group.files)
         if step == RELIED_ON and not self._only_deleted(group.files):
             tail += "\n\n" + _VALUES_FIRST
         shared = room - len(tail)

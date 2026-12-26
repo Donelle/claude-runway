@@ -208,7 +208,7 @@ the `review` call as text in 18 of 18 sessions, and none of them made a tool cal
 | :--- | :--- | :--- | :--- | :--- |
 | `pipeline-mlx-01` | understand and all three | understand: `openai/gpt-oss-20b` (inline `prompt`); reasoning: `qwen/qwen3.8-27b` (`reasoning-thinking`, `reasoning-qwen3.md`); verifier: `gemma-4-12b-coder-fable5-composer2.5` (`verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reviewer but the classifier | `change-01` | Apple Silicon |
 | `pipeline-mlx-03` to `-15` | all three | reasoning: `qwen/qwen3.8-27b` (`reasoning`, `reasoning-qwen3.md`); verifier: `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5` (both `verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reasoning and verifier reviewer. [One change each](#a-single-change), no `-07` | one each | Apple Silicon |
-| `pipeline-mlx-02`, `-16`, `-17` | understand and all three | understand: `openai/gpt-oss-20b` (inline `prompt`); reasoning: `qwen/qwen3.8-27b` (`reasoning-qwen3.md`); verifier: `gemma-4-12b-coder-fable5-composer2.5` (`mistralai/devstral-small-2-2512` in `-17`) and `mellum2.1-12b-a2.5b-thinking` (both `verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reviewer but the classifier. [One change each](#a-single-change) | one each | Apple Silicon |
+| `pipeline-mlx-02`, `-16`, `-17` | understand and all three | understand: `openai/gpt-oss-20b` (inline `prompt`); reasoning: `qwen/qwen3.8-27b` (`reasoning-qwen3.md`); verifier: `gemma-4-12b-coder-fable5-composer2.5` (in `-17` `mistralai/devstral-small-2-2512`, with `verifier-devstral.md`) and `mellum2.1-12b-a2.5b-thinking` (`verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reviewer but the classifier. [One change each](#a-single-change) | one each | Apple Silicon |
 | `pipeline-gguf-01` to `-15` | all three | reasoning: `qwen3-coder-30b-a3b-instruct` (`reviewer-general`) and `qwen/qwen3-4b-2507` (`reviewer-reuse`); verifier: `qwen2.5-7b-instruct` and `qwen/qwen3.5-9b`; classifier: `granite-3.3-8b-instruct` (all Q4_K_M GGUF). [One change each](#a-single-change), no `-07` | one each | Windows desktop |
 
 `pipeline-mlx-01`, `-02`, `-16` and `-17` also run [the understand stage](#the-understand-stage), with `openai/gpt-oss-20b` as its reviewer.
@@ -238,7 +238,7 @@ findings for the same change, since those describe the change, not the model.
   refused for a clean change.
 - **Prompts.** The `pipeline-gguf-*` configs use `reasoning-qwen3.md` for their reasoning reviewers and `verifier-base.md`
   for their verifiers, whatever the change's language. In the `pipeline-mlx-NN` configs the one reasoning reviewer
-  uses `reasoning-qwen3.md` and every verifier `verifier-base.md`.
+  uses `reasoning-qwen3.md` and every verifier `verifier-base.md`, except Devstral in `pipeline-mlx-17` (`verifier-devstral.md`).
   `reasoning-qwen3-python.md` and `verifier-qwen3-python.md` are used by no shipped config now.
 - **Cost.** A run takes the models through the stages for its one review. On a machine where they do not all fit at once
   (`orchestrate.py run <config> --plan-only` says which), 16 single runs load each model 16 times where one run of all

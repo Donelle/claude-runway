@@ -110,7 +110,7 @@ class Model:
         self.seen.append(kwargs)
         if und._OVERVIEW_INSTRUCTIONS in system:
             return self.overview if self.overview is not None else "GROUP: policy.txt\nGROUP: notes.txt"
-        step = next((s for s in und.STEPS if und._STEP_INSTRUCTIONS[s] in system), None)
+        step = next((s for s in und.STEPS if und._STEP_INSTRUCTIONS[s] in system), und.RELIED_ON if und._DELETED_RELIED_ON in system else None)
         rounds = self.script.get(step, [])
         done = sum(1 for m in messages if m["role"] == "assistant" and m.get("tool_calls"))
         if done < len(rounds):
@@ -162,7 +162,8 @@ class ADeletedFile(Temp):
         self.assertIn("its old text is not shown here)", asked)
         self.assertNotIn(OLD_LINE, asked)
         self.assertIn("faq.txt:1:See policy for refunds.", asked)
-        for question in (und._VALUES_FIRST, und._TRACE_VALUES, "handed over under another name"):
+        self.assertIn(und._DELETED_RELIED_ON, asked)
+        for question in (und._STEP_INSTRUCTIONS[und.RELIED_ON], und._VALUES_FIRST, und._TRACE_VALUES, "handed over under another name"):
             self.assertNotIn(question, asked)
 
 

@@ -72,7 +72,7 @@
     {
       "name": "verifier-1",
       "model": "mistralai/devstral-small-2-2512",
-      "promptFile": "../prompts/verifier-base.md",
+      "promptFile": "../prompts/verifier-devstral.md",
       "active": true,
       "type": [
         "verifier"

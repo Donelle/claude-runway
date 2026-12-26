@@ -19,7 +19,8 @@ without asking: there is no known defect to state. "Unrelated" is not "wrong": t
 For each known defect, the result then says in how many reviews a finding that the pipeline kept stated it.
 
 THE RUBRIC. When the run had a classifier, its answer for each finding is set beside the judge's, so a person can see where the
-two disagree. The judge is not given the rubric's answer, nor what the verifiers made of the finding, so neither can lead it.
+two disagree on whether the finding is a defect: the rubric's entries are kinds of defect and the judge's are known defects, so their
+names are never compared. The judge is not given the rubric's answer, nor what the verifiers made of the finding, so neither can lead it.
 
 THE RULE THAT MATTERS MOST: a reply that cannot be read, or a request that failed, is "not judged", with the reason. It is never
 read as "none", which is a real answer. A defect is in the same way "not known", and not "missed", for a review that gave no
@@ -289,7 +290,7 @@ def _reading(row: Mapping, judgment: Mapping, change: Optional[changesets.Change
 
 def compare(rows: Sequence, judgments: Sequence, changes: Sequence) -> list:
     """Each row with its judgment, its `reading` (what the finding turned out to be), and how the rubric's answer stands beside
-    it: `verdict` is agree, differ, no rubric answer (the finding never reached the classifier, or it could not answer) or not
+    it: `verdict` is agree (both match the finding to something, or neither does), differ, no rubric answer (the finding never reached the classifier, or it could not answer) or not
     judged. `lost` is true for a finding that states a known defect and that the pipeline threw away."""
     by_id = {change.change_id: change for change in changes}
     compared: list = []
@@ -300,7 +301,7 @@ def compare(rows: Sequence, judgments: Sequence, changes: Sequence) -> list:
         elif row["rubric"] is None:
             verdict = NO_RUBRIC_ANSWER
         else:  # a finding on a clean change states no defect, so the rubric is right to match none
-            verdict = AGREE if row["rubric"]["entry"] == judgment.get("match") else DIFFER
+            verdict = AGREE if (row["rubric"]["entry"] is None) == (judgment.get("match") is None) else DIFFER
         compared.append({**row, "judge": judgment, "reading": reading, "verdict": verdict,
                          "lost": reading == FIXS_REASON and row["outcome"] in DROPPED})
     return compared
@@ -467,7 +468,8 @@ def render(result: Mapping) -> str:
                      lambda row: f"{row['outcome']}; {_cell(row['finding'].get('claim') or '', 300)}")
     if result["rubric"] is not None:
         lines += ["", "## Where the rubric and the judge stand",
-                  f"{rubric_counts_text(result['rubric'])}. A finding has no rubric answer when it was thrown away before the "
+                  f"{rubric_counts_text(result['rubric'])}. They agree when the rubric matches the finding to an entry and the judge to a "
+                  "known defect, or when neither matches it to anything; whether the entry is the right kind is not checked. A finding has no rubric answer when it was thrown away before the "
                   "classifier, or the classifier could not answer."]
         differing = [row for row in findings if row["verdict"] == DIFFER]
         first = [id(row) for row in differing[:READ_THESE]]
