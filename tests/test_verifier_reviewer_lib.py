@@ -36,6 +36,7 @@ from reasoning_reviewer_lib import (  # noqa: E402
     collect_findings,
     output_limit_for,
 )
+from reviewer_tools_lib import ToolExecutor  # noqa: E402
 from verifier_reviewer_lib import (  # noqa: E402
     DELETED_CODE_LABEL,
     OLD_CODE_LABEL,
@@ -573,6 +574,20 @@ class ADeletedFile(unittest.TestCase):
         self.assertNotRegex(message, r"(?m)^ *\d+ [ >] ")
         text = format_verified_review(VerifiedReview(ReasoningReview(reviewers_run=["r1"]), result))
         self.assertIn("- compat.py (deleted) [injection] [r1]", text)
+
+    def test_a_verified_review_given_no_reader_reads_the_old_text_at_the_executors_base(self):
+        found = json.dumps({"findings": [{"file": "compat.py", "line_start": 4, "line_end": 4, "class": "injection", "claim": "c",
+                                          "failing_input": "f", "quote": "def is_string(x):"}]})
+        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b"))
+        for base, kept, dropped in (("HEAD~1", [("compat.py", True)], 0), (None, [], 1)):
+            with self.subTest(base=base):
+                stub = StubComplete(lambda model, system, content: verdict("confirmed") if model == "model-b" else found)
+                result = run_verified_review(
+                    config, ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a", "model-b"))), object(),
+                    self.git("diff", "-M", "HEAD~1", "HEAD"), self.repo, "HEAD", 3, complete=stub,
+                    executor=ToolExecutor(self.repo, "HEAD", base)).verification
+                self.assertEqual([(f.file, f.deleted) for f in result.kept], kept)
+                self.assertEqual(len(result.ungrounded), dropped)
 
     def test_the_old_code_shown_is_the_part_around_the_quote_and_is_cut_to_its_room(self):
         text = "".join(f"line {n:03}\n" for n in range(200))

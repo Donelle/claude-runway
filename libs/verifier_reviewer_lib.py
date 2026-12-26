@@ -869,15 +869,15 @@ def run_verified_review(
     `executor` is the `reviewer_tools_lib.ToolExecutor` that reviewers and verifiers with `tools` run their tool calls through (pass
     `ToolExecutor(repo_root, head_ref, base)`; without one they run without tools and say so, and without a `base` its tools have no
     version `before` to read: that is the commit the change was cut from, which the orchestrated run pins and this entry point does not).
-    `read_file` defaults to `change_file_reader` at `head_ref`; with no base commit to read, a finding on a deleted file is dropped. The resident
-    verifier models are checked BEFORE the reasoning stage starts, so a verifier model that is not loaded
-    is reported at once and not after minutes of reasoning. Raises what `run_reasoning_review` raises."""
+    `read_file` defaults to `change_file_reader` at `head_ref`, which reads a deleted file's old text at the executor's `base`; with no
+    executor, or one without a `base`, a finding on a deleted file is dropped. The resident verifier
+    models are checked BEFORE the reasoning stage starts, so a verifier model that is not loaded is reported at once and not after minutes of reasoning. Raises what `run_reasoning_review` raises."""
     preflight_models(config, loader, (STAGE_VERIFIER,))
     reasoning = run_reasoning_review(
         config, loader, client, diff_text, repo_root, max_reviewers, chunk_chars=chunk_chars, lessons=lessons, complete=complete,
         recorder=recorder, executor=executor,
     )
-    reader = read_file or change_file_reader(repo_root, head_ref, diff_text)
+    reader = read_file or change_file_reader(repo_root, head_ref, diff_text, getattr(executor, "base", None))
     findings = [finding for group in reasoning.groups for finding in group.findings]
     index = old_code_index(diff_text)
     verification = verify_findings(
