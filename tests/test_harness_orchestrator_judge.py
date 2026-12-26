@@ -204,6 +204,22 @@ class WhatTheJudgeIsAsked(unittest.TestCase):
         self.assertFalse(hasattr(judging, "JUDGE_SYSTEM"))
 
 
+class ADefectOnADeletedFile(unittest.TestCase):
+    CHANGE = changesets.Change("change-01", "https://example.com/r", "MIT", "a" * 40, (
+        changesets.Defect("F1", "the module is still imported", "f" * 40, "Restore the module", (), ("libs/old.py",)),))
+    GONE = {"file": "libs/old.py", "line_start": 0, "line_end": 0, "class": "logic", "claim": "a claim", "deleted": True}
+
+    def test_the_judge_reads_which_file_the_fix_brought_back_and_no_line(self):
+        request = judging.build_request({"finding": self.GONE}, self.CHANGE)
+        self.assertIn("It brought back what the reviewed change had deleted: libs/old.py", request)
+        self.assertNotIn("It changed these lines", request)
+        self.assertIn("Where: libs/old.py (deleted)\n", request)
+
+    def test_a_finding_on_the_file_for_another_reason_is_at_the_defect_not_unrelated(self):
+        placed = judging.compare([{**row(), "finding": self.GONE}], [{"status": "judged", "match": None, "reason": "no"}], [self.CHANGE])
+        self.assertEqual(placed[0]["reading"], judging.DIFFERENT_REASON)
+
+
 class ReadingAReply(unittest.TestCase):
     IDS = ("F1", "F5", "F2")
 

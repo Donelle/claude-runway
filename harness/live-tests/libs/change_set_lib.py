@@ -4,7 +4,7 @@ Read by the Pi scorer (`harness/pi/score_run.py`), the Pi driver and the orchest
 
 The list is `harness/live-tests/change_set.json`. A CHANGE is one commit, reviewed against its parent. It either introduced
 defects, each with the commit that fixed it, that commit's message, what was wrong in one sentence and the lines the fix
-changed (numbered as they are in the reviewed commit), or it is CLEAN: no later fix traces back to it. Entries are chosen by
+changed (numbered as they are in the reviewed commit) or the files it brought back that the change had deleted, or it is CLEAN: no later fix traces back to it. Entries are chosen by
 reading the commits. **The list is never mounted in a container**: the Pi driver mounts only `libs/` and `mcpservers/` of this
 checkout, so a model that reads every file it can reach still cannot read it. Its claims do reach one kind of session: a full
 pipeline config's rubric copies them, and only a classifier session is given the rubric.
@@ -66,6 +66,7 @@ class Defect:
     fix: str  # the commit that fixed it
     message: str  # that commit's message, without its sign-off lines
     lines: tuple  # (file, first line, last line) of what the fix changed, as in the reviewed commit
+    deleted: tuple = ()  # files the change deleted and the fix brought back: they have no lines in the reviewed commit
 
 
 @dataclass(frozen=True)
@@ -123,10 +124,19 @@ def _line_ranges(where: str, data: object) -> tuple:
     return tuple(ranges)
 
 
+def _deleted_files(where: str, data: object) -> tuple:
+    if not isinstance(data, list) or not data or not all(isinstance(file, str) and file.strip() for file in data):
+        raise ChangeSetError(f"{where}: 'deleted' must be a non-empty list of the files the change deleted")
+    return tuple(data)
+
+
 def _defect(where: str, raw: object) -> Defect:
-    data = _only(where, raw, ("id", "claim", "fix", "message", "lines"))
+    """A defect says where its fix was: `lines`, `deleted`, or both."""
+    data = _only(where, raw, ("id", "claim", "fix", "message", "lines", "deleted"))
+    deleted = _deleted_files(where, data["deleted"]) if "deleted" in data else ()
+    lines = _line_ranges(where, data.get("lines")) if "lines" in data or not deleted else ()
     return Defect(_string(where, data, "id"), _string(where, data, "claim"), _commit(where, data, "fix"),
-                  _string(where, data, "message"), _line_ranges(where, data.get("lines")))
+                  _string(where, data, "message"), lines, deleted)
 
 
 def parse_change_set(data: object) -> tuple:
@@ -327,9 +337,12 @@ def _name_in(git: Callable, commit: str, later: str, file: str) -> str:
 
 
 def defects_at(change: Change, finding: dict) -> list:
-    """The ids of `change`'s defects whose fixed lines `finding` (`file`, `line_start`, `line_end`) touches. WHERE only: it
-    does not say the finding is about them."""
+    """The ids of `change`'s defects whose fixed lines `finding` (`file`, `line_start`, `line_end`) touches, or, for a finding
+    on a file the change deleted (`deleted`, no lines), those whose fix brought that file back. WHERE only: it does not say the
+    finding is about them."""
     file, start = finding.get("file"), finding.get("line_start") or 0
+    if finding.get("deleted"):
+        return [defect.id for defect in change.defects if file in defect.deleted]
     end = finding.get("line_end") or start
     return [defect.id for defect in change.defects
             if any(file == fixed and start <= last and first <= end for fixed, first, last in defect.lines)] if start > 0 else []
@@ -342,7 +355,8 @@ def defects_at(change: Change, finding: dict) -> list:
 
 def finding_text(finding) -> str:
     """One finding (anything with `file`, `line_start`, `line_end`, `cls` and `claim`) as one line, to list it."""
-    return f"{finding.file}:{finding.line_start}-{finding.line_end} [{finding.cls}] {finding.claim[:90]}"
+    where = " (deleted)" if getattr(finding, "deleted", False) else f":{finding.line_start}-{finding.line_end}"
+    return f"{finding.file}{where} [{finding.cls}] {finding.claim[:90]}"
 
 
 def clean_findings(findings: list, change: Change) -> list:

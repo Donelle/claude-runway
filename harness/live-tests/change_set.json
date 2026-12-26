@@ -248,6 +248,34 @@
       "commit": "4947cd01ae4ebcfb1ce97345d1e9232c331331da",
       "clean": true,
       "defects": []
+    },
+    {
+      "id": "change-16",
+      "repository": "https://github.com/mongodb-labs/mongo-connector",
+      "licence": "Apache-2.0",
+      "commit": "f67050ed84847be8ed97c070e4372bb24316b660",
+      "defects": [
+        {
+          "id": "F14",
+          "claim": "The compat module is deleted although doc managers packaged outside this repository still import it, so those doc managers fail to import.",
+          "fix": "de11c844f441e42a40fd400bfff75c899491cea9",
+          "message": "Restore mongo_connector.compat (though deprecated). Fixes #843.",
+          "deleted": [
+            "mongo_connector/compat.py"
+          ]
+        },
+        {
+          "id": "F15",
+          "claim": "The wrapper builds the mapped exception but no longer raises it, so a mapped error is silently swallowed and the wrapped function returns None.",
+          "fix": "2de5608ee61d5f3f79d3f08d8aa4569853790a92",
+          "message": "Fix regression in exception_wrapper (missed raise expression). Scary this error was only caught by one test.",
+          "lines": {
+            "mongo_connector/util.py": [
+              "44"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

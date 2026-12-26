@@ -193,8 +193,11 @@ def defects_known(change: changesets.Change) -> str:
     for defect in change.defects:
         where = ", ".join(f"{file}:{first}" + (f"-{last}" if last != first else "") for file, first, last in defect.lines)
         lines += [f"{defect.id}: {defect.claim}",
-                  f"  The commit that fixed it says: {reports.one_line(defect.message, _FIELD_CHARS)}",
-                  f"  It changed these lines: {reports.one_line(where, _FIELD_CHARS)}"]
+                  f"  The commit that fixed it says: {reports.one_line(defect.message, _FIELD_CHARS)}"]
+        if where:
+            lines.append(f"  It changed these lines: {reports.one_line(where, _FIELD_CHARS)}")
+        if defect.deleted:
+            lines.append(f"  It brought back what the reviewed change had deleted: {reports.one_line(', '.join(defect.deleted), _FIELD_CHARS)}")
     return "\n".join(lines)
 
 

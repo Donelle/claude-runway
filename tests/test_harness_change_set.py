@@ -331,6 +331,36 @@ class WhereAFindingIs(unittest.TestCase):
                 self.assertEqual(self.at(*where), wanted)
 
 
+class ADefectOnADeletedFile(unittest.TestCase):
+    def change(self, **where) -> s.Change:
+        defect = {"id": "F1", "claim": "still imported", "fix": F, "message": "Restore it", **where}
+        entry = {"id": "change-01", "repository": "https://example.com/r", "licence": "MIT", "commit": A, "defects": [defect]}
+        return s.parse_change_set({"changes": [entry]})[0]
+
+    def test_it_names_the_file_and_needs_no_lines(self):
+        defect = self.change(deleted=["src/old.py"]).defects[0]
+        self.assertEqual((defect.deleted, defect.lines), (("src/old.py",), ()))
+        both = self.change(deleted=["src/old.py"], lines={"src/a.py": ["3"]}).defects[0]
+        self.assertEqual((both.deleted, both.lines), (("src/old.py",), (("src/a.py", 3, 3),)))
+
+    def test_a_defect_that_says_neither_or_names_no_file_is_refused(self):
+        for where in ({}, {"deleted": []}, {"deleted": "src/old.py"}, {"deleted": [" "]}, {"deleted": [3]}, {"deleted": ["a"], "lines": {}}):
+            with self.subTest(where=where), self.assertRaises(s.ChangeSetError):
+                self.change(**where)
+
+    def test_a_finding_on_the_deleted_file_is_at_the_defect(self):
+        change = self.change(deleted=["src/old.py"], lines={"src/a.py": ["3"]})
+        gone = {"file": "src/old.py", "line_start": 0, "line_end": 0}
+        self.assertEqual(s.defects_at(change, {**gone, "deleted": True}), ["F1"])
+        self.assertEqual(s.defects_at(change, gone), [])  # no line and not marked: it says nothing about where it is
+        self.assertEqual(s.defects_at(change, {**gone, "file": "src/other.py", "deleted": True}), [])
+        self.assertEqual(s.defects_at(change, {"file": "src/a.py", "line_start": 3, "line_end": 3}), ["F1"])
+
+    def test_it_is_listed_with_no_line(self):
+        gone = collections.namedtuple("Gone", "file line_start line_end cls claim deleted")("src/old.py", 0, 0, "c", "a claim", True)
+        self.assertEqual(s.finding_text(gone), "src/old.py (deleted) [c] a claim")
+
+
 class CleanChanges(unittest.TestCase):
     def test_every_finding_on_a_clean_change_is_listed_whatever_it_says_or_names(self):
         listed = s.clean_findings([finding(), finding(file="src/x.py", start=1), finding(start=0)], s.Change("change-02", clean=True))

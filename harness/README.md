@@ -66,7 +66,7 @@ The harness reviews real commits of public repositories whose defects are known 
 
 **What a change is.** One commit, reviewed against its parent. It either introduced a defect, and then the list has, for each
 one, what was wrong in one sentence, the commit that fixed it, that commit's message and the lines it changed, numbered as in the
-reviewed commit. Or it is **clean**: it has no known defect, so any finding on it counts as a false alarm and is listed for a
+reviewed commit, or the file it brought back when the reviewed commit had deleted it. Or it is **clean**: it has no known defect, so any finding on it counts as a false alarm and is listed for a
 person to check. Clean does not mean proven correct.
 
 | Change | Repository | Commit | Known defects | File of the fix |
@@ -85,6 +85,7 @@ person to check. Clean does not mean proven correct.
 | `change-13` | mongodb-labs/mongo-connector | `b586127ac6ef` | F11, F12 | `mongo_connector/doc_managers/doc_manager_base.py` |
 | `change-14` | psf/requests | `5e94f38001fd` | F13 | `requests/sessions.py` |
 | `change-15` | psf/requests | `4947cd01ae4e` | none (clean) |  |
+| `change-16` | mongodb-labs/mongo-connector | `f67050ed8484` | F14, F15 | `mongo_connector/compat.py` (deleted by the change), `mongo_connector/util.py` |
 
 The licences are Apache-2.0 (mongo-connector, requests) and MIT (plog, freeze). No code of these repositories is kept in this one.
 
@@ -104,7 +105,8 @@ count that needs no judging is the findings on clean changes.
 in its parent, and the fix must be about it. Then:
 
 1. Clone the repository in full and run `change_set_lib.py lines <clone> <reviewed commit> <fix commit> [file ...]` (in
-   `live-tests/libs/`), which prints the `lines` of the entry. Name the code files to leave out tests and docs.
+   `live-tests/libs/`), which prints the `lines` of the entry. Name the code files to leave out tests and docs. When the fix brings back a file
+   the reviewed commit deleted there are no lines to print: list the file under `deleted`, instead of `lines` or beside it.
 2. Add the entry with the next `change-NN`, an unused `F` id, and the repository's licence. Do not use `change-07` or `F6`
    again: that entry was removed because its defect was already in the parent commit.
 3. Add `pipeline-gguf-NN` and `pipeline-mlx-NN`, `NN` being the change's number: copy the config of a change in the same language, set `testing.changes` to the new change, give it a rubric (its own entry, another change's entry and `change-applied-to-one-copy`) and a `testing.judge.findings` entry for it, and list it in [live-tests/README.md](live-tests/README.md#a-single-change).

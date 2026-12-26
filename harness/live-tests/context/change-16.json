@@ -1,0 +1,41 @@
+{
+  "description": "Drop support for Python 2.7.",
+  "changes": [
+    {
+      "file": "mongo_connector/compat.py",
+      "language": "Python"
+    },
+    {
+      "file": "mongo_connector/config.py",
+      "language": "Python"
+    },
+    {
+      "file": "mongo_connector/doc_managers/doc_manager_base.py",
+      "language": "Python"
+    },
+    {
+      "file": "mongo_connector/doc_managers/doc_manager_simulator.py",
+      "language": "Python"
+    },
+    {
+      "file": "mongo_connector/doc_managers/formatters.py",
+      "language": "Python"
+    },
+    {
+      "file": "mongo_connector/namespace_config.py",
+      "language": "Python"
+    },
+    {
+      "file": "mongo_connector/util.py",
+      "language": "Python"
+    },
+    {
+      "file": "setup.py",
+      "language": "Python"
+    },
+    {
+      "file": "tests/test_formatters.py",
+      "language": "Python"
+    }
+  ]
+}

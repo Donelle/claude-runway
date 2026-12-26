@@ -180,8 +180,8 @@ verifier and classifier); a config of one change is `pipeline-[format]-[NN].json
 removed, and the setup names above are for a config you add.
 
 Every config names its changes, its calling model and a judge. The calling model is `google/gemma-4-e2b` (Q4_K_M GGUF) in
-the 14 `pipeline-gguf-*` configs and `gemma-4-12b-coder-fable5-composer2.5` (with a `temperature` of 0.1) in
-the 14 `pipeline-mlx-NN` configs; both use `caller-gemma-4.md` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)).
+the 15 `pipeline-gguf-*` configs and `gemma-4-12b-coder-fable5-composer2.5` (with a `temperature` of 0.1) in
+the 15 `pipeline-mlx-NN` configs; both use `caller-gemma-4.md` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)).
 The `pipeline-gguf-*` configs load `qwen3-coder-30b-a3b-instruct` (18.63 GB) and are for the Windows desktop; the
 `pipeline-mlx-*` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5` and
 `granite-3.3-8b-instruct`, and are for the MacBook. `pipeline-mlx-01` has reviewers of its own (the table below).
@@ -220,8 +220,8 @@ suffix such as `@4bit` when only one build is there; with a second one, change t
 ## A single change
 
 Reviewing the whole change set takes minutes (an earlier full MLX pipeline run took about 8, and 17 with the Gemma caller;
-one run each, not re-timed), so checking one change means paying for all 14. The 14 `pipeline-gguf-*` configs (Windows
-desktop) and the 14 `pipeline-mlx-NN` configs (MacBook) review one change each, through reasoning, verifier and classifier, so a prompt,
+one run each, not re-timed), so checking one change means paying for all 15. The 15 `pipeline-gguf-*` configs (Windows
+desktop) and the 15 `pipeline-mlx-NN` configs (MacBook) review one change each, through reasoning, verifier and classifier, so a prompt,
 parser or grounding change can be tried against one known defect in a short run. The number in a name is the change's own
 (`pipeline-gguf-08` and `pipeline-mlx-08` review `change-08`), and there is no `change-07`, so no `-07`. The configs of one
 format share the reviewers, models, prompt files, tools, caller and judge (`google/gemma-4-12b`, with `judge-gemma-4.md`),
@@ -240,7 +240,7 @@ findings for the same change, since those describe the change, not the model.
   `pipeline-mlx-01` the one reasoning reviewer uses `reasoning-qwen3.md` and the one verifier `verifier-base.md`.
   `reasoning-qwen3-python.md` and `verifier-qwen3-python.md` are used by no shipped config now.
 - **Cost.** A run takes the models through the stages for its one review. On a machine where they do not all fit at once
-  (`orchestrate.py run <config> --plan-only` says which), 14 single runs load each model 14 times where one run of all
+  (`orchestrate.py run <config> --plan-only` says which), 15 single runs load each model 15 times where one run of all
   changes would load it about once. Use these for a quick check of one change. Not
   measured; read from `harness/orchestrator/plan_check.py`.
 
@@ -260,6 +260,7 @@ findings for the same change, since those describe the change, not the model.
 | `pipeline-gguf-13`, `pipeline-mlx-13` | `change-13` | mongo-connector | F11, F12 | `off-by-one-growing-a-sequence`, `length-taken-before-null-check`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
 | `pipeline-gguf-14`, `pipeline-mlx-14` | `change-14` | requests | F13 | `case-folded-on-one-side`, `setting-gated-on-unrelated-flag`, `change-applied-to-one-copy` |
 | `pipeline-gguf-15`, `pipeline-mlx-15` | `change-15` | requests | clean | `setting-gated-on-unrelated-flag`, `stale-state-from-earlier-use`, `change-applied-to-one-copy` |
+| `pipeline-gguf-16`, `pipeline-mlx-16` | `change-16` | mongo-connector | F14, F15 | `removed-code-still-used-elsewhere`, `exception-built-but-not-raised`, `empty-treated-as-missing`, `change-applied-to-one-copy` |
 
 ## The understand stage
 
@@ -340,7 +341,7 @@ defect**: a finding's lines say where a model looked, not what it claimed. The j
 zero, and a count from a stage that lost a reviewer is marked partial.
 
 [`change_set.json`](change_set.json) holds the changes: the repository and commit of each, its known defects (what was wrong,
-the commit that fixed it, its message and the lines it changed), and which changes are clean. [The change
+the commit that fixed it, its message and the lines it changed or the deleted file it brought back), and which changes are clean. [The change
 set](../README.md#the-change-set) lists them and says how to add one. The rubric of a pipeline config holds category entries, not
 the list: each `pipeline-gguf-*` and `pipeline-mlx-NN` config has the few that bear on its change. Only a classifier session is given the rubric; reasoning
 and verifier sessions get an empty one, since its entries describe the defects. The list is never mounted in a container: the Pi
