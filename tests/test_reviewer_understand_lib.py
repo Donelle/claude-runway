@@ -110,7 +110,7 @@ class Model:
         self.seen.append(kwargs)
         if und._OVERVIEW_INSTRUCTIONS in system:
             return self.overview if self.overview is not None else "GROUP: policy.txt\nGROUP: notes.txt"
-        step = next((s for s in und.STEPS if und._STEP_INSTRUCTIONS[s] in system), None)
+        step = next((s for s in und.STEPS if und._STEP_INSTRUCTIONS[s] in system), und.RELIED_ON if und._DELETED_RELIED_ON in system else None)
         rounds = self.script.get(step, [])
         done = sum(1 for m in messages if m["role"] == "assistant" and m.get("tool_calls"))
         if done < len(rounds):
@@ -138,6 +138,35 @@ class Temp(unittest.TestCase):
                                    context=repo.context, **kw)
 
 
+class ADeletedFile(Temp):
+    def test_it_is_answered_without_its_old_text_and_what_still_uses_it_is_asked(self):
+        root = self.dir / "repo"
+        build_repo_with(root, {"policy.txt": f"{OLD_LINE}\n", "faq.txt": "See policy for refunds.\n"})
+        git(root, "rm", "-q", "policy.txt")
+        git(root, "commit", "-q", "-m", "Remove the policy")
+        head, base = git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "HEAD~1")
+        gone = {"path": "policy.txt", "version": "before", "start_line": 1}
+        model = Model({
+            "before": [[("record_answer", {"question": "before", "answer": "The file was deleted.", "citations": [gone]})]],
+            "now": [[("record_answer", {"question": "now", "difference": 1, "answer": "before: the file existed now: it is deleted",
+                                        "citations": [gone]})]],
+            "relied_on": [[("record_answer", {"question": "relied_on", "difference": 1, "answer": "DEPENDENTS the faq names it",
+                                              "citations": [cite("faq.txt", "after", 1, "See policy for refunds.")]})]],
+        }, overview="GROUP: policy.txt")
+        review = und.understand_step(config(reviewer()), loader(), model.client, git(root, "diff", base, head), 1,
+                                     executor=ToolExecutor(root, head, base))
+        group = review.groups[0]
+        self.assertTrue(group.before.checked)
+        self.assertEqual([(d.now.checked, d.relied_on.status) for d in group.differences], [(True, "DEPENDENTS")])
+        asked = "\n".join(m["content"] or "" for call in model.seen for m in call["messages"] if m["role"] == "user")
+        self.assertIn("its old text is not shown here)", asked)
+        self.assertNotIn(OLD_LINE, asked)
+        self.assertIn("faq.txt:1:See policy for refunds.", asked)
+        self.assertIn(und._DELETED_RELIED_ON, asked)
+        for question in (und._STEP_INSTRUCTIONS[und.RELIED_ON], und._VALUES_FIRST, und._TRACE_VALUES, "handed over under another name"):
+            self.assertNotIn(question, asked)
+
+
 class ParseGroups(unittest.TestCase):
     FILES = ["a.txt", "b.txt", "c.txt"]
 
@@ -162,7 +191,7 @@ class ParseGroups(unittest.TestCase):
         self.assertTrue(notes)
 
     def test_thinking_and_markdown_around_a_line_are_tolerated(self):
-        reply = "<think>GROUP: c.txt</think>\n- **Group 1:** `a.txt`, `b.txt`\n* GROUP 2: c.txt"
+        reply = "<think>GROUP: c.txt</think>[THINK]GROUP: b.txt\n[/THINK]\n- **Group 1:** `a.txt`, `b.txt`\n* GROUP 2: c.txt"
         self.assertEqual(und.parse_groups(reply, self.FILES)[0], [("a.txt", "b.txt"), ("c.txt",)])
 
     def test_more_groups_than_the_limit_are_joined_to_the_last_allowed(self):
@@ -708,7 +737,7 @@ class AskingAgain(Temp):
     def test_that_question_is_repeated_with_only_the_new_lines_while_searches_find_some(self):
         script = [[("grep", {"pattern": "30 days"})], *good_script("x")["relied_on"], "saved", [("grep", {"pattern": "one|30 days"})]]
         repo, model = self.written(relied_on=script)
-        self.run_stage(repo, model.client)
+        self.run_stage(repo, model.client, replace(reviewer(), context_length=16384))  # room for all three questions
         first, second, trace = self.follow_ups(model)
         self.assertIn(FAQ_LINE, first)
         self.assertNotIn("notes.txt", first)

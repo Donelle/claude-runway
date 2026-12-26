@@ -378,6 +378,15 @@ class Chunking(unittest.TestCase):
             ['File: gone.py\n(deleted file, 2 line(s); its old text is not shown here; with the tools, read it with read_file or grep and version "before")\n'],
         )
 
+    def test_a_section_says_whether_the_change_deleted_the_file(self):
+        head = "diff --git a/a.py b/a.py\n"
+        for text, deleted in ((head + "deleted file mode 100644\n--- a/a.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n", True),
+                              (head + "deleted file mode 100644\nindex 1..0\n", True),  # an empty file has no hunk
+                              (head + "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x\n+deleted file mode 100644\n", False),
+                              ("diff --git a/a.py b/b.py\nsimilarity index 100%\nrename from a.py\nrename to b.py\n", False)):
+            with self.subTest(text=text):
+                self.assertEqual(split_diff(text)[0].deleted, deleted)
+
     def test_the_note_of_a_deleted_file_does_not_tell_a_reviewer_without_tools_to_use_them(self):
         deleted = "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
         (chunk,) = chunk_file_diff(split_diff(deleted)[0], 10_000)
@@ -1391,6 +1400,15 @@ class RunReasoningReview(ReviewCase):
         result, _, _ = self._run_one_chunk(cfg(rv("one", "model-a", translator=str(script))), lambda *a: "anything")
         self.assertEqual(self._counts(result), {"one": (1, 1, 0)})
 
+    def test_text_before_none_is_a_warning_and_not_a_problem(self):
+        for text, warned in (("The last row is lost when the list is empty.\nNone.", True), ("NONE", False), ("```\nNONE\n```", False),
+                             ("<think>hm</think>NONE", False), (block() + "\nNONE", False)):
+            with self.subTest(text=text):
+                result, _, _ = self._run_one_chunk(cfg(rv("one", "model-a", reply_format="lines")), lambda *a, text=text: text)
+                self.assertEqual(result.errors, [])
+                self.assertEqual([w for w in result.warnings if "text before NONE" in w and "'one'" in w], result.warnings if warned else [])
+                self.assertEqual(bool(result.warnings), warned)
+
 
 def many_blocks(count, width=400) -> str:
     return file_diff("a.py", [["+" + "z" * width] for _ in range(count)])
@@ -1555,6 +1573,18 @@ class ReasoningModelReplies(unittest.TestCase):
         reply = 'Here you go: {"findings": [{"claim": "uses <think>x</think> tags", "line_start": 1}]}'
         self.assertEqual([x.claim for x in parse_findings(reply, "q")[0]], ["uses <think>x</think> tags"])
 
+    def test_mistrals_tags_are_thinking_too_and_a_drafted_finding_in_them_is_not_one(self):
+        draft = "[THINK]Let me write it.\n" + block(claim="a draft") + "\nOr better:\nEND[/THINK]"
+        self.assertEqual([f.claim for f in lines_of(draft + block(claim="the answer"))[0]], ["the answer"])
+        self.assertEqual(lines_of(draft + "NONE"), ([], []))
+        self.assertEqual(len(parse_findings(f"[THINK]a {{[/THINK]\n<think>b }}</think>\n{self.ANSWER}", "r1")[0]), 1)
+        # Cut off while thinking: no answer, and the draft is not taken for one.
+        findings, problems = lines_of("[THINK]" + block(claim="a draft") + "\nbut wait")
+        self.assertEqual((findings, len(problems)), ([], 1))
+        # Code that holds the tag is kept.
+        kept = lines_of(block(claim="treats [THINK]x[/THINK] as text"))[0]
+        self.assertEqual([f.claim for f in kept], ["treats [THINK]x[/THINK] as text"])
+
     def test_a_reply_without_thinking_is_unchanged(self):
         self.assertEqual(len(parse_findings(self.ANSWER, "q")[0]), 1)
 
@@ -1633,6 +1663,21 @@ class LinesReplyFormat(unittest.TestCase):
         for text in ("NONE", "none", "  None.\n", "```\nNONE\n```"):
             with self.subTest(text=text):
                 self.assertEqual(lines_of(text), ([], []))
+
+    def test_an_explanation_that_ends_with_none_on_its_own_line_is_no_findings(self):
+        for text in ("The change only removes comments.\n\nNONE", "It is a fix, not a defect.\n**NONE**\n", "<think>hm</think>Fine.\nNone."):
+            with self.subTest(text=text):
+                self.assertEqual(lines_of(text), ([], []))
+
+    def test_none_anywhere_but_alone_on_the_last_line_is_one_problem(self):
+        for text in ("NONE\nBut the loop may never end.", "The answer is NONE", "NONE of the callers check it.", "<think>\nNONE", ""):
+            with self.subTest(text=text):
+                found, problems = lines_of(text)
+                self.assertEqual((found, len(problems)), ([], 1))
+
+    def test_a_finding_before_a_last_line_none_is_kept(self):
+        found, problems = lines_of(block(claim="real") + "\nNONE")
+        self.assertEqual(([f.claim for f in found], problems), (["real"], []))
 
     def test_prose_with_no_block_is_one_problem(self):
         found, problems = lines_of("I could not find anything wrong.")

@@ -253,8 +253,8 @@ class SessionUnit(unittest.TestCase):
         session.read("", [call("grep", pattern="b")], req)
         extras = session.extras()
         self.assertNotIn("tools", extras)
-        self.assertEqual(extras["history"][-1]["role"], "user")
-        self.assertIn("Answer now", extras["history"][-1]["content"])
+        self.assertEqual(extras["history"][-1]["role"], "tool")  # not a user message: some chat templates refuse one here
+        self.assertTrue(extras["history"][-1]["content"].endswith("\nYou have used all 2 of your tool calls. Answer now."))
         final = FakeReq()
         self.assertEqual(session.read("the answer", None, final), native.ANSWER)
         self.assertTrue(session.limit_hit)
@@ -564,7 +564,7 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
     """The `tools` parameter is part of what the model is sent, so a request is sized with it: the system prompt, the code and
     the definitions together stay inside the context, not just the prompt and the code."""
 
-    CONTEXT = 4096
+    CONTEXT = 5120  # small, but with room left for a big tool result beside the prompt and the definitions
 
     def usable_chars(self):
         return (self.CONTEXT - self.CONTEXT // REPLY_RESERVE_DIVISOR) * CHARS_PER_TOKEN_GUESS

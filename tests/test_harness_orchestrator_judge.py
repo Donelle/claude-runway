@@ -204,6 +204,22 @@ class WhatTheJudgeIsAsked(unittest.TestCase):
         self.assertFalse(hasattr(judging, "JUDGE_SYSTEM"))
 
 
+class ADefectOnADeletedFile(unittest.TestCase):
+    CHANGE = changesets.Change("change-01", "https://example.com/r", "MIT", "a" * 40, (
+        changesets.Defect("F1", "the module is still imported", "f" * 40, "Restore the module", (), ("libs/old.py",)),))
+    GONE = {"file": "libs/old.py", "line_start": 0, "line_end": 0, "class": "logic", "claim": "a claim", "deleted": True}
+
+    def test_the_judge_reads_which_file_the_fix_brought_back_and_no_line(self):
+        request = judging.build_request({"finding": self.GONE}, self.CHANGE)
+        self.assertIn("It brought back what the reviewed change had deleted: libs/old.py", request)
+        self.assertNotIn("It changed these lines", request)
+        self.assertIn("Where: libs/old.py (deleted)\n", request)
+
+    def test_a_finding_on_the_file_for_another_reason_is_at_the_defect_not_unrelated(self):
+        placed = judging.compare([{**row(), "finding": self.GONE}], [{"status": "judged", "match": None, "reason": "no"}], [self.CHANGE])
+        self.assertEqual(placed[0]["reading"], judging.DIFFERENT_REASON)
+
+
 class ReadingAReply(unittest.TestCase):
     IDS = ("F1", "F5", "F2")
 
@@ -213,6 +229,8 @@ class ReadingAReply(unittest.TestCase):
 
     def test_case_spacing_a_full_stop_blank_lines_and_a_thinking_block_are_forgiven_but_nothing_else(self):
         text = "<think>MATCH: F2 maybe\nREASON: no</think>\n  match: `f1`.\nreason:   it is the swap  "
+        self.assertEqual(judging.parse_reply(text, self.IDS), ("F1", "it is the swap"))
+        text = text.replace("<think>", "[THINK]").replace("</think>", "[/THINK]")
         self.assertEqual(judging.parse_reply(text, self.IDS), ("F1", "it is the swap"))
 
     def test_a_reply_that_is_not_exactly_one_match_and_one_reason_is_refused_with_why(self):
@@ -319,13 +337,13 @@ class WhatAFindingIs(unittest.TestCase):
 
 
 class SetBesideTheRubric(unittest.TestCase):
-    def test_they_agree_when_both_name_one_defect_or_both_find_none(self):
-        got = compare([row(rubric=rubric("F1")), row(judging.UNCLASSIFIED, NO_ENTRY)], "F1", None)
+    def test_they_agree_when_both_match_it_to_something_or_neither_does(self):
+        got = compare([row(rubric=rubric("a-kind-of-defect")), row(judging.UNCLASSIFIED, NO_ENTRY)], "F1", None)
         self.assertEqual([r["verdict"] for r in got], [judging.AGREE, judging.AGREE])
 
-    def test_they_differ_when_the_defects_differ_or_one_finds_none(self):
-        got = compare([row(rubric=rubric("F2")), row(rubric=rubric("F1")), row(judging.UNCLASSIFIED, NO_ENTRY)], "F1", None, "F1")
-        self.assertEqual([r["verdict"] for r in got], [judging.DIFFER] * 3)
+    def test_they_differ_when_only_one_matches_it_to_something(self):
+        got = compare([row(rubric=rubric("a-kind-of-defect")), row(judging.UNCLASSIFIED, NO_ENTRY)], None, "F1")
+        self.assertEqual([r["verdict"] for r in got], [judging.DIFFER] * 2)
 
     def test_on_a_clean_change_the_rubric_is_right_to_match_nothing(self):
         rows = [row(judging.UNCLASSIFIED, NO_ENTRY, "change-05"), row(rubric=rubric("F1"), change="change-05")]
@@ -477,7 +495,7 @@ class TheWholeResult(unittest.TestCase):
         return a_report(
             review("change-01/run-1", "change-01", result(
                 classification=[classified("the swap", "F1", "high", start=10), unclassified("a security worry", start=11),
-                                classified("both create it", "F2", "high", start=40)])),
+                                unclassified("both create it", start=40)])),
             review("change-03/run-1", "change-03", result(
                 verification=[{"finding": finding("never marked", file="libs/b.py"), "status": "rejected"}],
                 ungrounded=[{"finding": finding("save does not handle an exception", file="libs/b.py", start=108, end=479),
@@ -518,7 +536,7 @@ class TheWholeResult(unittest.TestCase):
                       "1 false alarm(s) on clean changes (0 of them thrown away by the pipeline), 0 not judged", "1 of 3 found (F1)", "| F2 | change-01 | 1 | 0 | 0 | 1 | 0 |",
                       "## Thrown away by the pipeline, though they give the fix's reason", "rejected by verification; judge F5",
                       "## A different reason on a line the fix changed", "a security worry (judge: none fits.)",
-                      "## On clean changes", "unclassified; a comment is wrong", "## Where they differ", "**read this** rubric F2 [high] 0.71; judge F1",
+                      "## On clean changes", "unclassified; a comment is wrong", "## Where they differ", "**read this** rubric matched no entry; judge F1",
                       "libs/b.py:108-479", "none (dropped as ungrounded)"):
             self.assertIn(words, text)
 
@@ -532,7 +550,7 @@ class TheWholeResult(unittest.TestCase):
         self.assertNotIn("## Where", text)
 
     def test_only_the_first_few_differences_are_marked_to_read(self):
-        many = [classified(f"claim {n}", "F2", "high") for n in range(judging.READ_THESE + 2)]
+        many = [unclassified(f"claim {n}") for n in range(judging.READ_THESE + 2)]
         ask = replying(*["MATCH: F1\nREASON: r"] * len(many))
         text = judging.render(judging.build(a_report(review("change-01/run-1", "change-01", result(classification=many))),
                                             CHANGES, "m", ask, SYSTEM, "p.md"))

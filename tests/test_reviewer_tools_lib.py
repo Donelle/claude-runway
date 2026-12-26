@@ -151,10 +151,22 @@ class OnlyTheHeadsTrackedFilesAreVisible(RepoCase):
         self.assertFalse(result.error)
         self.assertIn("app/pricing.py:1:def total_price(items):", result.text)
 
+    def test_a_bare_star_as_path_glob_searches_every_folder(self):
+        everywhere = self.ex.run("grep", {"pattern": "total_price"})
+        self.assertIn("app/", everywhere.text)
+        self.assertEqual(self.ex.run("grep", {"pattern": "total_price", "path_glob": "*"}), everywhere)
+
     def test_grep_honours_a_path_glob(self):
         result = self.ex.run("grep", {"pattern": "total_price", "path_glob": "app/*.py"})
         self.assertIn("app/pricing.py", result.text)
         self.assertNotIn("tests/test_pricing.py", result.text)
+
+    def test_a_path_glob_that_matches_no_file_is_not_reported_as_absent_text(self):
+        wrong = self.ex.run("grep", {"pattern": "total_price", "path_glob": "nowhere/*.py"})
+        self.assertFalse(wrong.error)
+        self.assertIn("no file with text matches path_glob 'nowhere/*.py'", wrong.text)
+        self.assertNotIn("no matches", wrong.text)
+        self.assertEqual(self.ex.run("grep", {"pattern": "zzz_not_anywhere", "path_glob": "app/*.py"}).text, "no matches")
 
     def test_grep_never_sees_an_untracked_file(self):
         self.assertEqual(self.ex.run("grep", {"pattern": "scratch_only"}).text, "no matches")

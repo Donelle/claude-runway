@@ -236,6 +236,10 @@ class WhatTheClassifierIsShown(unittest.TestCase):
                 load_definition(entry)
             self.assertIn("'injection'", str(caught.exception))
 
+    def test_a_finding_with_no_line_shows_none_and_one_on_a_deleted_file_says_so(self):
+        self.assertIn("File: a.py\n", build_classifier_message(fnd(start=0, end=0), RUBRIC[1]))
+        self.assertIn("File: a.py (deleted)\n", build_classifier_message(replace(fnd(start=0, end=0), deleted=True), RUBRIC[1]))
+
     def test_the_message_carries_the_finding_then_the_entry_it_is_checked_against(self):
         message = build_classifier_message(fnd(start=4, end=6), RUBRIC[1])
         for part in ("File: a.py:4-6", "(not a rubric entry): injection", "Claim: runs the input in a shell",

@@ -76,9 +76,9 @@ import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMiss
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
 import plan_check  # noqa: E402  # pyright: ignore[reportMissingImports]
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
-from reasoning_reviewer_lib import output_limit_for, split_diff  # noqa: E402
+from reasoning_reviewer_lib import output_limit_for  # noqa: E402
 from runway_defaults import LMSTUDIO_URL  # noqa: E402
-from verifier_reviewer_lib import git_file_reader  # noqa: E402
+from verifier_reviewer_lib import change_file_reader  # noqa: E402
 from runway_defaults import STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
 
 EXIT_OK, EXIT_NOT_CLEAN, EXIT_CANNOT_RUN, EXIT_STOPPED = 0, 1, 2, 3
@@ -407,8 +407,7 @@ def readers(setup: Setup, test: configs.LiveTest) -> Optional[Callable]:
             raise CannotRun(f"git diff of {change} could not run ({type(exc).__name__}: {exc})") from exc
         if done.returncode != 0:
             raise CannotRun(f"git diff of {change} failed: {done.stderr.decode('utf-8', 'replace').strip()}")
-        paths = [section.path for section in split_diff(done.stdout.decode("utf-8", "replace"))]
-        made[change] = git_file_reader(repo, head, paths)
+        made[change] = change_file_reader(repo, head, done.stdout.decode("utf-8", "replace"), base)
     return lambda review: made[review.key.split("/")[0]]
 
 

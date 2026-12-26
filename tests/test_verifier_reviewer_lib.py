@@ -36,7 +36,9 @@ from reasoning_reviewer_lib import (  # noqa: E402
     collect_findings,
     output_limit_for,
 )
+from reviewer_tools_lib import ToolExecutor  # noqa: E402
 from verifier_reviewer_lib import (  # noqa: E402
+    DELETED_CODE_LABEL,
     OLD_CODE_LABEL,
     CONFIRMED,
     DISPUTED,
@@ -47,6 +49,8 @@ from verifier_reviewer_lib import (  # noqa: E402
     VerifiedReview,
     build_verifier_message,
     build_verifier_prompt,
+    caching_reader,
+    change_file_reader,
     code_window,
     combine,
     fit_old_code,
@@ -55,6 +59,7 @@ from verifier_reviewer_lib import (  # noqa: E402
     git_file_reader,
     ground_findings,
     locate_quote,
+    old_code_window,
     parse_verdict,
     run_verified_review,
     verify_findings,
@@ -269,7 +274,7 @@ class ParseVerdict(unittest.TestCase):
 
     def test_fences_prose_think_envelopes_and_case_are_tolerated(self):
         body = verdict("Confirmed")
-        for text in (f"```json\n{body}\n```", f"Here you go: {body} done", f"<think>maybe {{x}}</think>\n{body}"):
+        for text in (f"```json\n{body}\n```", f"Here you go: {body} done", f"<think>maybe {{x}}</think>\n{body}", f"[THINK]maybe {{x}}[/THINK]{body}"):
             with self.subTest(text=text[:20]):
                 self.assertEqual(parse_verdict(text, "v")[0].verdict, CONFIRMED)
 
@@ -342,6 +347,9 @@ class CodeShown(unittest.TestCase):
                      "cmd='x; rm -rf /'", "subprocess.run(cmd, shell=True)", "    4 > code"):
             self.assertIn(part, message)
         self.assertIn("(none)", build_verifier_message(fnd(failing=""), ""))
+
+    def test_a_finding_with_no_line_names_the_file_alone(self):
+        self.assertIn("File: a.py\n", build_verifier_message(fnd(start=0, end=0), "code"))
 
     def test_evidence_from_the_understand_stage_comes_last_under_its_label_and_is_absent_when_empty(self):
         from verifier_reviewer_lib import EVIDENCE_LABEL
@@ -474,6 +482,119 @@ class GitFileReader(unittest.TestCase):
                                                git_file_reader(self.repo, "HEAD", ["big.py"]))
         self.assertEqual((len(grounded), ungrounded), (1, []))
         self.assertEqual(grounded[0].line_start, lines + 1)
+
+
+class ADeletedFile(unittest.TestCase):
+    """A finding may name a file the change deleted, to say what its removal lost: its quote is checked against the old text."""
+
+    OLD = "import sys\n\n\ndef is_string(x):\n    return isinstance(x, str)\n"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.repo = Path(self._tmp.name)
+        self.git("init", "-q", "-b", "main")
+        self.write("compat.py", self.OLD)
+        self.write("app.py", "from compat import is_string\nlimit = 10\n")
+        self.write("before.py", "one = 1\ntwo = 2\nthree = 3\nfour = 4\n")
+        self.commit()
+        self.git("rm", "-q", "compat.py")
+        self.git("mv", "before.py", "after.py")
+        self.write("app.py", "limit = 20\n")
+        self.commit()
+
+    def git(self, *args) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-C", str(self.repo), *args],
+            check=True, capture_output=True, text=True).stdout
+
+    def write(self, name, text):
+        (self.repo / name).write_text(text, encoding="utf-8", newline="\n")
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+
+    def read(self, base: "str | None" = "HEAD~1"):
+        return change_file_reader(self.repo, "HEAD", self.git("diff", "-M", "HEAD~1", "HEAD"), base)
+
+    def test_a_quote_in_the_old_text_is_kept_marked_and_without_lines_whatever_lines_the_model_gave(self):
+        for start, end in ((0, 0), (4, 5), (900, 900)):
+            with self.subTest(start=start):
+                (kept,), ungrounded = ground_findings([fnd("def is_string(x):", "compat.py", start, end)], self.read())
+                self.assertEqual((kept.deleted, kept.line_start, kept.line_end, ungrounded), (True, 0, 0, []))
+
+    def test_each_claim_merged_into_it_is_checked_against_the_old_text(self):
+        other = (Alternate("c2", "f", ("r2",), 1, 1, "import sys"), Alternate("c3", "f", ("r3",), 1, 1, "import os"))
+        kept, dropped = ground_findings([fnd("def is_string(x):", "./compat.py", alternates=other)], self.read())
+        self.assertEqual([(k.file, k.deleted, k.claim) for k in kept][1], ("compat.py", True, "c2"))
+        self.assertEqual([d.finding.claim for d in dropped], ["c3"])
+
+    def test_a_quote_that_is_not_in_the_old_text_is_dropped_saying_where_it_was_looked_for(self):
+        kept, (dropped,) = ground_findings([fnd("def is_bytes(x):", "compat.py")], self.read())
+        self.assertEqual((kept, dropped.reason), ([], "its quote is not in the old text of compat.py, which the change deleted"))
+
+    def test_old_code_of_a_modified_or_renamed_file_is_still_dropped(self):
+        kept, dropped = ground_findings([fnd("limit = 10", "app.py"), fnd("three = 3", "before.py")], self.read())
+        self.assertEqual(kept, [])
+        self.assertEqual([d.reason for d in dropped], ["its quote is not in app.py", "'before.py' is not a file in this change"])
+
+    def test_a_finding_on_a_file_that_is_there_is_not_marked_even_when_it_came_marked(self):
+        (kept,), _ = ground_findings([replace(fnd("limit = 20", "app.py", 0, 0), deleted=True)], self.read())
+        self.assertEqual((kept.deleted, kept.line_start), (False, 1))
+
+    def test_when_the_old_text_cannot_be_read_it_is_dropped_saying_so_and_not_as_a_file_outside_the_change(self):
+        gone = git_file_reader(self.repo, "HEAD", ["compat.py"], base_ref="no-such-commit", deleted_paths=["compat.py"])
+        for read, why in ((self.read(None), "the commit before the change was not given"),
+                          (gone, "git could not read it at the commit before the change")):
+            with self.subTest(why=why):
+                kept, (dropped,) = ground_findings([fnd("def is_string(x):", "compat.py")], caching_reader(read))
+                self.assertEqual((kept, dropped.reason), ([], f"the change deleted compat.py, and its old text could not be read ({why})"))
+
+    def test_a_path_deleted_and_made_again_is_read_as_it_is_now(self):
+        read = git_file_reader(self.repo, "HEAD", ["app.py"], base_ref="HEAD~1", deleted_paths=["app.py"])
+        (kept,), dropped = ground_findings([fnd("limit = 20", "app.py")], read)
+        self.assertEqual((kept.deleted, dropped), (False, []))
+
+    def test_only_a_deleted_file_of_the_change_is_read_from_the_old_commit(self):
+        self.assertIsNone(self.read()("nowhere.py"))
+        self.assertIsNone(git_file_reader(self.repo, "HEAD", ["compat.py"], base_ref="HEAD~1")("compat.py"))
+        with self.assertRaises(ReviewError):
+            git_file_reader(self.repo, "HEAD", ["compat.py"], base_ref="--output=x")
+
+    def test_the_verifier_is_shown_the_old_code_as_deleted_with_no_number_and_no_mark(self):
+        stub = StubComplete(lambda *a: verdict())
+        result = verify_findings(cfg(rv("v1")), ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",))), object(),
+                                 [fnd("def is_string(x):", "compat.py", 4, 4)], self.read(), 1, complete=stub)
+        ((_, _, message),) = stub.calls
+        self.assertIn("File: compat.py (deleted)\n", message)
+        self.assertIn(DELETED_CODE_LABEL + "\n      | import sys\n", message)
+        self.assertIn("      | def is_string(x):\n", message)
+        self.assertNotIn("\nCode:\n", message)
+        self.assertNotRegex(message, r"(?m)^ *\d+ [ >] ")
+        text = format_verified_review(VerifiedReview(ReasoningReview(reviewers_run=["r1"]), result))
+        self.assertIn("- compat.py (deleted) [injection] [r1]", text)
+
+    def test_a_verified_review_given_no_reader_reads_the_old_text_at_the_executors_base(self):
+        found = json.dumps({"findings": [{"file": "compat.py", "line_start": 4, "line_end": 4, "class": "injection", "claim": "c",
+                                          "failing_input": "f", "quote": "def is_string(x):"}]})
+        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b"))
+        for base, kept, dropped in (("HEAD~1", [("compat.py", True)], 0), (None, [], 1)):
+            with self.subTest(base=base):
+                stub = StubComplete(lambda model, system, content: verdict("confirmed") if model == "model-b" else found)
+                result = run_verified_review(
+                    config, ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a", "model-b"))), object(),
+                    self.git("diff", "-M", "HEAD~1", "HEAD"), self.repo, "HEAD", 3, complete=stub,
+                    executor=ToolExecutor(self.repo, "HEAD", base)).verification
+                self.assertEqual([(f.file, f.deleted) for f in result.kept], kept)
+                self.assertEqual(len(result.ungrounded), dropped)
+
+    def test_the_old_code_shown_is_the_part_around_the_quote_and_is_cut_to_its_room(self):
+        text = "".join(f"line {n:03}\n" for n in range(200))
+        window = old_code_window("line 100", text, 10_000)
+        self.assertEqual((window.count("\n") + 1, "line 085" in window, "line 116" in window), (31, True, False))
+        self.assertEqual(old_code_window("line 100", text, 20), "      | line 100")
+        self.assertIn("[cut:", old_code_window("line 100", text, 5))
 
 
 class OutputLimit(unittest.TestCase):

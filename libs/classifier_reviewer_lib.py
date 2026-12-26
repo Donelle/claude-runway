@@ -46,6 +46,7 @@ from reasoning_reviewer_lib import (
     ReviewError,
     chunk_chars_for,
     describe_finding,
+    finding_place,
     finish_request,
     incomplete_review_line,
     prompt_hash_of,
@@ -194,9 +195,8 @@ def build_classifier_prompt(reviewer: Reviewer) -> str:
 
 
 def build_finding_text(finding: Finding) -> str:
-    where = f"{finding.file}:{finding.line_start}" + (f"-{finding.line_end}" if finding.line_end != finding.line_start else "")
     lines = [
-        f"File: {where}",
+        f"File: {finding_place(finding)}",
         f"The reporter's own label for it (not a rubric entry): {finding.cls}",
         f"Claim: {finding.claim}",
         f"Failing input the reporter gave: {finding.failing_input or '(none)'}",
@@ -507,13 +507,6 @@ def run_classified_review(
 # ---------------------------------------------------------------------------
 
 
-def _where(finding: Finding) -> str:
-    where = finding.file or "(unknown file)"
-    if finding.line_start:
-        where += f":{finding.line_start}" + (f"-{finding.line_end}" if finding.line_end != finding.line_start else "")
-    return where
-
-
 def _ordered(items: Sequence[Classified]) -> list:
     return sorted(items, key=lambda c: (c.finding.cls, c.finding.file, c.finding.line_start, c.finding.claim))
 
@@ -521,7 +514,7 @@ def _ordered(items: Sequence[Classified]) -> list:
 def _finding_line(item: Classified) -> str:
     f = item.finding
     tag = f" (verifier: {item.verification})" if item.verification else ""
-    return f"- {_where(f)} [{f.cls}] [{', '.join(f.reviewers)}] {f.claim}{tag}"
+    return f"- {finding_place(f)} [{f.cls}] [{', '.join(f.reviewers)}] {f.claim}{tag}"
 
 
 def _evidence(item: Classified, verified: Sequence) -> list:
@@ -598,12 +591,12 @@ def format_classified_review(result: ClassifiedReview) -> str:
         lines.append("")
         lines.append(f"## Dropped: rejected by the verifiers ({len(verification.rejected)})")
         for v in sorted(verification.rejected, key=lambda x: (x.finding.cls, x.finding.file, x.finding.line_start, x.finding.claim)):
-            lines.append(f"- {_where(v.finding)} [{v.finding.cls}] {v.finding.claim}")
+            lines.append(f"- {finding_place(v.finding)} [{v.finding.cls}] {v.finding.claim}")
     if verification.ungrounded:
         lines.append("")
         lines.append(f"## Dropped: ungrounded ({len(verification.ungrounded)})")
         for u in sorted(verification.ungrounded, key=lambda x: (x.finding.cls, x.finding.file, x.finding.line_start, x.finding.claim)):
-            lines.append(f"- {_where(u.finding)} [{u.finding.cls}] {u.finding.claim}")
+            lines.append(f"- {finding_place(u.finding)} [{u.finding.cls}] {u.finding.claim}")
             lines.append(f"    ungrounded: {u.reason}")
     if problems:
         lines.append("")

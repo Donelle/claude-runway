@@ -439,6 +439,20 @@ class TextTests(unittest.TestCase):
         self.assertEqual(reports.score_text(reports._raised([finding()], CLEAN, False)), "1 finding(s); clean false positives 1")
 
 
+class DeletedFileTests(unittest.TestCase):
+    GONE = {"file": "old.py", "line_start": 0, "line_end": 0, "class": "c", "claim": "x", "failing_input": "i", "quote": "q",
+            "reviewers": ["r1"], "deleted": True, "alternates": [{"line_start": 0, "line_end": 0, "claim": "y", "failing_input": "",
+                                                                  "quote": "q", "reviewers": ["r2"]}]}
+
+    def test_a_finding_on_a_deleted_file_is_shown_with_no_line(self):
+        self.assertEqual(reports.where(self.GONE), "old.py (deleted)")
+        self.assertEqual(reports.where({"file": "a.py", "line_start": 0}), "a.py")
+
+    def test_each_of_its_claims_says_the_file_was_deleted_and_no_other_finding_gains_a_key(self):
+        self.assertEqual([(unit["claim"], unit["deleted"]) for unit in reports.claims_of(self.GONE)], [("x", True), ("y", True)])
+        self.assertNotIn("deleted", reports.claims_of({"file": "a.py", "line_start": 1, "line_end": 1, "claim": "x"})[0])
+
+
 class EveryFindingIsListedTests(unittest.TestCase):
     """The report is what a person, or a judge, reads to see what was found: nothing is left out of it, and nothing in it
     says a finding found a known defect."""

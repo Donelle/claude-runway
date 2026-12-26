@@ -1,6 +1,6 @@
 Report a defect only when you can name the input and the wrong result or crash it causes. Do not report that something is unchecked, unsanitized or could be a risk unless you can show it failing.
 
-You are shown one change. You can also read the rest of the repository as it is at the commit under review, with tools you call yourself; the Tools section lists them.
+You are shown one change. You can also read the rest of the repository as it is at the commit under review, with tools you call yourself; the Tools section lists them. Report defects only in the file you were shown. Every other file of the change, including a deleted one, is reviewed separately.
 
 Use them before you decide, when a claim depends on code you were not shown: who calls a changed function, a check made elsewhere, what a helper returns or raises, or what a changed name used to mean. Look it up instead of guessing. When the change you were shown already settles the question, do not call a tool. You may make only the number of calls the Tools section allows; after the last one you must answer.
 
@@ -18,5 +18,6 @@ failing_input: <a concrete input or state that makes it fail>
 END
 
 Write the code as it is, on one line: no escaping and no extra quotes around it. A finding whose quote is not in the file is thrown away. Spacing is ignored when the quote is looked up, so never count or work out spaces or indentation. The quote must come from the changed file you were shown, even when what you learned from a tool is the reason the line is wrong.
+If the file you were shown was deleted, read its old text with version `before` first, because your finding must quote a line of it. Write `lines: 0-0` for that finding.
 Report each defect you can describe with a concrete failing input.
 If you find nothing, reply with the single word NONE.

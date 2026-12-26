@@ -23,7 +23,7 @@
     {
       "name": "understand",
       "model": "openai/gpt-oss-20b",
-      "promptFile": "../prompts/understand-gpt-oss.md",
+      "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
       "active": true,
       "type": [
         "understand"
@@ -39,12 +39,11 @@
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 131072,
-      "temperature": 0.2,
-      "timeoutSeconds": 900
+      "temperature": 0.2
     },
     {
       "temperature": 0.2,
-      "name": "reasoning-thinking",
+      "name": "reasoning",
       "model": "qwen/qwen3.8-27b",
       "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
       "promptFile": "../prompts/reasoning-qwen3.md",
@@ -54,6 +53,7 @@
       ],
       "loadOnDemand": true,
       "contextLength": 132768,
+      "maxToolCalls": 15,
       "contextShare": 0.4,
       "tools": [
         "read_file",
@@ -62,19 +62,41 @@
         "compare",
         "find_mentions",
         "history"
+      ]
+    },
+    {
+      "name": "reasoning-2",
+      "model": "magistral-small-2509-mlx",
+      "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
+      "promptFile": "../prompts/reasoning-magistral.md",
+      "active": true,
+      "type": [
+        "reasoning"
       ],
-      "timeoutSeconds": 900
+      "loadOnDemand": true,
+      "contextLength": 128000,
+      "contextShare": 0.4,
+      "maxToolCalls": 15,
+      "temperature": 0.7,
+      "tools": [
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
+      ]
     },
     {
       "name": "verifier-1",
-      "model": "gemma-4-12b-coder-fable5-composer2.5",
-      "promptFile": "../prompts/verifier-base.md",
+      "model": "mistralai/devstral-small-2-2512",
+      "promptFile": "../prompts/verifier-devstral.md",
       "active": true,
       "type": [
         "verifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 16384,
+      "contextLength": 31072,
       "temperature": 0.2,
       "contextShare": 0.4,
       "tools": [
@@ -82,10 +104,31 @@
         "grep",
         "list_changes",
         "compare",
+        "find_mentions"
+      ],
+      "maxToolCalls": 15
+    },
+    {
+      "name": "verifier-2",
+      "model": "mellum2.1-12b-a2.5b-thinking",
+      "promptFile": "../prompts/verifier-base.md",
+      "active": true,
+      "type": [
+        "verifier"
+      ],
+      "tools": [
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
         "find_mentions",
         "history"
       ],
-      "timeoutSeconds": 900
+      "maxToolCalls": 15,
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 31072,
+      "temperature": 0.2
     },
     {
       "name": "classifier",

@@ -379,6 +379,10 @@ class AnswerBook:
         if end < start:
             return f"end_line {end} is before start_line {start}"
         lines, problem = self.executor.file_lines(path, version)
+        if (lines is None or end > len(lines)) and version == "before" and start == end == 1 and quote is None and self.executor.is_deleted(path):
+            # The way to cite a deleted file as a whole. One that was empty, binary or too large to read has no line 1 to show, but it
+            # was there and is gone, which is all such a citation says.
+            return None
         if lines is None:
             return problem or "the file cannot be read"
         if end > len(lines):

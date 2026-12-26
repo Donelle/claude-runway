@@ -62,7 +62,6 @@ from reasoning_reviewer_lib import (
     old_code_for,
     old_code_index,
     run_reasoning_review,
-    split_diff,
 )
 import verifier_reviewer_lib
 from reviewer_db_lib import NULL_RECORDER
@@ -238,12 +237,11 @@ def reason(state: RunState, action: Action) -> None:
 
 
 def ground(state: RunState, action: Action) -> None:
-    """Drops every finding whose quoted code is not in the file as it is at the pinned head. Needs no model."""
+    """Drops every finding whose quoted code is not in the file as it is at the pinned head or, for a file the change deleted, as it
+    was at the pinned base. Needs no model."""
     # Looked up on the module at call time (not imported by name), the same way `run_verified_review` reaches it, so a
     # test that replaces `verifier_reviewer_lib.git_file_reader` reaches both paths.
-    reader = state.read_file or verifier_reviewer_lib.git_file_reader(
-        state.repo_root, state.head, [section.path for section in split_diff(state.diff)]
-    )
+    reader = state.read_file or verifier_reviewer_lib.change_file_reader(state.repo_root, state.head, state.diff, state.base)
     state.read = caching_reader(reader)
     state.grounded, state.ungrounded = ground_step(state.findings, state.read, state.recorder)
 

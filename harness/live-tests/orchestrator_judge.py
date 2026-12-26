@@ -19,7 +19,8 @@ without asking: there is no known defect to state. "Unrelated" is not "wrong": t
 For each known defect, the result then says in how many reviews a finding that the pipeline kept stated it.
 
 THE RUBRIC. When the run had a classifier, its answer for each finding is set beside the judge's, so a person can see where the
-two disagree. The judge is not given the rubric's answer, nor what the verifiers made of the finding, so neither can lead it.
+two disagree on whether the finding is a defect: the rubric's entries are kinds of defect and the judge's are known defects, so their
+names are never compared. The judge is not given the rubric's answer, nor what the verifiers made of the finding, so neither can lead it.
 
 THE RULE THAT MATTERS MOST: a reply that cannot be read, or a request that failed, is "not judged", with the reason. It is never
 read as "none", which is a real answer. A defect is in the same way "not known", and not "missed", for a review that gave no
@@ -193,8 +194,11 @@ def defects_known(change: changesets.Change) -> str:
     for defect in change.defects:
         where = ", ".join(f"{file}:{first}" + (f"-{last}" if last != first else "") for file, first, last in defect.lines)
         lines += [f"{defect.id}: {defect.claim}",
-                  f"  The commit that fixed it says: {reports.one_line(defect.message, _FIELD_CHARS)}",
-                  f"  It changed these lines: {reports.one_line(where, _FIELD_CHARS)}"]
+                  f"  The commit that fixed it says: {reports.one_line(defect.message, _FIELD_CHARS)}"]
+        if where:
+            lines.append(f"  It changed these lines: {reports.one_line(where, _FIELD_CHARS)}")
+        if defect.deleted:
+            lines.append(f"  It brought back what the reviewed change had deleted: {reports.one_line(', '.join(defect.deleted), _FIELD_CHARS)}")
     return "\n".join(lines)
 
 
@@ -213,7 +217,7 @@ def build_request(row: Mapping, change: changesets.Change) -> str:
             "Which known defect, if any, does this finding state?")
 
 
-_THINKING = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_THINKING = re.compile(r"<think>.*?</think>|\[THINK\].*?\[/THINK\]", re.DOTALL | re.IGNORECASE)
 _MATCH = re.compile(r"^[ \t]*MATCH:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 _REASON = re.compile(r"^[ \t]*REASON:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE | re.MULTILINE)
 
@@ -221,7 +225,7 @@ _REASON = re.compile(r"^[ \t]*REASON:[ \t]*(\S.*?)[ \t]*$", re.IGNORECASE | re.M
 def parse_reply(text: str, ids: Sequence[str]) -> tuple:
     """`(match, reason)` of a reply: `match` is one of `ids` (the known defects of the finding's change) or None for "none". Raises
     `ValueError` saying what is wrong with a reply that is not exactly one `MATCH:` line (one of `ids`, or none) and one
-    `REASON:` line, with no other text (a `<think>` block aside). Never guesses."""
+    `REASON:` line, with no other text (a `<think>` or `[THINK]` block aside). Never guesses."""
     text = _THINKING.sub("", text)
     matches, reasons = _MATCH.findall(text), _REASON.findall(text)
     if len(matches) != 1:
@@ -286,7 +290,7 @@ def _reading(row: Mapping, judgment: Mapping, change: Optional[changesets.Change
 
 def compare(rows: Sequence, judgments: Sequence, changes: Sequence) -> list:
     """Each row with its judgment, its `reading` (what the finding turned out to be), and how the rubric's answer stands beside
-    it: `verdict` is agree, differ, no rubric answer (the finding never reached the classifier, or it could not answer) or not
+    it: `verdict` is agree (both match the finding to something, or neither does), differ, no rubric answer (the finding never reached the classifier, or it could not answer) or not
     judged. `lost` is true for a finding that states a known defect and that the pipeline threw away."""
     by_id = {change.change_id: change for change in changes}
     compared: list = []
@@ -297,7 +301,7 @@ def compare(rows: Sequence, judgments: Sequence, changes: Sequence) -> list:
         elif row["rubric"] is None:
             verdict = NO_RUBRIC_ANSWER
         else:  # a finding on a clean change states no defect, so the rubric is right to match none
-            verdict = AGREE if row["rubric"]["entry"] == judgment.get("match") else DIFFER
+            verdict = AGREE if (row["rubric"]["entry"] is None) == (judgment.get("match") is None) else DIFFER
         compared.append({**row, "judge": judgment, "reading": reading, "verdict": verdict,
                          "lost": reading == FIXS_REASON and row["outcome"] in DROPPED})
     return compared
@@ -464,7 +468,8 @@ def render(result: Mapping) -> str:
                      lambda row: f"{row['outcome']}; {_cell(row['finding'].get('claim') or '', 300)}")
     if result["rubric"] is not None:
         lines += ["", "## Where the rubric and the judge stand",
-                  f"{rubric_counts_text(result['rubric'])}. A finding has no rubric answer when it was thrown away before the "
+                  f"{rubric_counts_text(result['rubric'])}. They agree when the rubric matches the finding to an entry and the judge to a "
+                  "known defect, or when neither matches it to anything; whether the entry is the right kind is not checked. A finding has no rubric answer when it was thrown away before the "
                   "classifier, or the classifier could not answer."]
         differing = [row for row in findings if row["verdict"] == DIFFER]
         first = [id(row) for row in differing[:READ_THESE]]

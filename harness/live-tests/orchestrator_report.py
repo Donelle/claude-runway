@@ -617,6 +617,8 @@ def claims_of(finding: Mapping) -> list:
     """One finding for each claim, the way grounding takes them: the merged finding's own claim, then each alternate, which
     shares the merged finding's file and class. A merged finding can hold several claims, and each is a finding."""
     own = {key: finding.get(key) for key in _UNIT_FIELDS}
+    if finding.get("deleted"):  # written only for a finding on a file the change deleted
+        own["deleted"] = True
     return [own, *({**own, **{key: alternate.get(key) for key in _ALTERNATE_FIELDS}}
                    for alternate in finding.get("alternates") or ())]
 
@@ -630,6 +632,8 @@ def identity(unit: Mapping) -> tuple:
 def where(finding: Mapping) -> str:
     start, end = finding.get("line_start") or 0, finding.get("line_end") or 0
     lines = "" if start <= 0 else f":{start}" + (f"-{end}" if end > start else "")
+    if finding.get("deleted"):
+        lines = " (deleted)"
     return one_line(f"{finding.get('file') or '(no file)'}{lines}")
 
 
