@@ -58,7 +58,7 @@ STANDING_STATUSES = (CONFIRMED, DISPUTED, UNCHECKED)
 MAX_PROBLEMS_SHOWN = 20
 KEY_CHARS = 40
 
-_FINDING_KEYS = ("file", "line_start", "line_end", "class", "claim", "failing_input", "quote", "reviewers", "alternates", "verification")
+_FINDING_KEYS = ("file", "line_start", "line_end", "class", "claim", "failing_input", "quote", "reviewers", "alternates", "verification", "deleted")
 _ALTERNATE_KEYS = ("line_start", "line_end", "claim", "failing_input", "quote", "reviewers")
 _STAGES = (STAGE_VERIFIER, STAGE_CLASSIFIER)
 
@@ -80,7 +80,8 @@ def _alternate_to_dict(alternate: Alternate) -> dict:
 
 
 def finding_to_dict(finding: Finding) -> dict:
-    """A finding as a JSON-able dict, the shape both files use. `alternates` is there only when the finding has some."""
+    """A finding as a JSON-able dict, the shape both files use. `alternates` is there only when the finding has some, and `deleted`
+    only when it is on a file the change deleted."""
     data: dict = {
         "file": finding.file,
         "line_start": finding.line_start,
@@ -91,6 +92,8 @@ def finding_to_dict(finding: Finding) -> dict:
         "quote": finding.quote,
         "reviewers": list(finding.reviewers),
     }
+    if finding.deleted:
+        data["deleted"] = True
     if finding.alternates:
         data["alternates"] = [_alternate_to_dict(a) for a in finding.alternates]
     return data
@@ -189,6 +192,9 @@ def _finding(data: object, where: str, problems: list, *, alternates_ok: bool) -
     failing = _text(data, "failing_input", where, problems, blank_ok=True)
     quote = _text(data, "quote", where, problems, blank_ok=True)
     reviewers = _reviewers(data, where, problems)
+    deleted = data.get("deleted", False)
+    if not isinstance(deleted, bool):
+        problems.append(f"{where}: 'deleted' must be true or false (got {type_name(deleted)})")
     alternates: list = []
     if "alternates" in data:
         raw = data["alternates"]
@@ -206,7 +212,7 @@ def _finding(data: object, where: str, problems: list, *, alternates_ok: bool) -
         return None
     return Finding(
         file=file, line_start=lines[0], line_end=lines[1], cls=cls, claim=claim, failing_input=failing, reviewers=reviewers,
-        alternates=tuple(alternates), quote=quote,
+        alternates=tuple(alternates), quote=quote, deleted=deleted,
     )
 
 

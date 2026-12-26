@@ -24,7 +24,8 @@ What this module does, in the order a verified review uses it:
   4. `run_verified_review` runs the reasoning stage first and hands its findings to `verify_findings`.
 
 The cited code is the file as it stands at the head of the reviewed range (`git_file_reader`), and only
-for files in the change, so a finding cannot make the server read an arbitrary path.
+for files in the change, so a finding cannot make the server read an arbitrary path. A file the change
+deleted is not there any more, so a finding on one (what its removal lost) is checked against its old text.
 
 Standard library only, apart from the sibling libs. The model client and the completion call are passed
 in, so tests run with a stub and no LM Studio.
@@ -52,6 +53,7 @@ from reasoning_reviewer_lib import (
     context_tokens_for,
     cut_off_text,
     describe_finding,
+    finding_place,
     finish_request,
     incomplete_review_line,
     instructions_from_file,
@@ -185,6 +187,7 @@ def flatten(finding: Finding) -> list:
                 failing_input=alt.failing_input,
                 reviewers=alt.reviewers,
                 quote=alt.quote,
+                deleted=finding.deleted,
             )
         )
     return units
@@ -256,6 +259,11 @@ def _clean_path(path: str) -> str:
     return _strip_dot_slash(path.strip().replace("\\", "/"))
 
 
+class DeletedFileText(str):
+    """The old text of a file the change deleted, as a `read_file` returns it: text like any other, and the mark that says it is not
+    the current code, so whoever reads a file through that one function can tell the two apart."""
+
+
 def ground_findings(findings: Sequence[Finding], read_file: Callable[[str], Optional[str]]) -> tuple:
     """`(grounded, ungrounded)`. Each finding is first split into one per claim (`flatten`).
 
@@ -263,7 +271,10 @@ def ground_findings(findings: Sequence[Finding], read_file: Callable[[str], Opti
     it is kept with its line numbers corrected to the occurrence nearest the claim (a quote found
     elsewhere in the file is still grounded, only the lines move). It is ungrounded, with a reason,
     when it has no quote, the quote is too short to place, the file cannot be read (not in the change,
-    not a file) or the quote is not in it."""
+    not a file) or the quote is not in it.
+
+    For a file the change deleted, `read_file` returns its old text (a `DeletedFileText`) and the quote is looked for there.
+    The finding is kept marked `deleted`, with no lines, whatever lines the model gave: they are not lines of the new code."""
     grounded: list = []
     ungrounded: list = []
     for original in findings:
@@ -285,36 +296,43 @@ def ground_findings(findings: Sequence[Finding], read_file: Callable[[str], Opti
                 ungrounded.append(Ungrounded(finding, f"{finding.file or '(no file)'!r} is not a file in this change"))
                 continue
             span = locate_quote(finding.quote, text, finding.line_start, finding.line_end)
+            deleted = isinstance(text, DeletedFileText)
             if span is None:
-                ungrounded.append(Ungrounded(finding, f"its quote is not in {finding.file}"))
+                place = f"the old text of {finding.file}, which the change deleted" if deleted else finding.file
+                ungrounded.append(Ungrounded(finding, f"its quote is not in {place}"))
                 continue
-            grounded.append(replace(finding, file=name, line_start=span[0], line_end=span[1]))
+            first, last = (0, 0) if deleted else span
+            grounded.append(replace(finding, file=name, line_start=first, line_end=last, deleted=deleted))
     return grounded, ungrounded
 
 
-def git_file_reader(repo_root: "str | Path", head_ref: str, allowed_paths: Sequence[str]) -> Callable[[str], Optional[str]]:
+def git_file_reader(
+    repo_root: "str | Path", head_ref: str, allowed_paths: Sequence[str], *, base_ref: Optional[str] = None, deleted_paths: Sequence[str] = (),
+) -> Callable[[str], Optional[str]]:
     """A `read_file(path)` for `ground_findings` and the verifiers: the text of `path` as it is at
     `head_ref`, or None.
+
+    A path in `deleted_paths` (the files the change deleted) that is not at `head_ref` is read at `base_ref`, the commit the
+    change was cut from, and comes back as a `DeletedFileText`. Without a `base_ref` it is None, like any missing file.
 
     Only the paths in `allowed_paths` (the files of the change) are read, so a finding cannot name its way
     to another file, and the text is the exact version that was reviewed. None also for a file that does
     not exist at `head_ref`, a timeout or no git. The whole file is read, however large, so a quote near
     the end of a big file is found. A `head_ref` that starts with `-` is refused rather than handed to
     git as an option."""
-    if head_ref.startswith("-") or any(c.isspace() or c == "\0" for c in head_ref):
-        raise ReviewError(f"head_ref {head_ref!r} is not a usable git ref")
+    for name, ref in (("head_ref", head_ref), ("base_ref", base_ref)):
+        if ref is not None and (ref.startswith("-") or any(c.isspace() or c == "\0" for c in ref)):
+            raise ReviewError(f"{name} {ref!r} is not a usable git ref")
     # Exact names only: `x\b.py` and `x/b.py` are two files on POSIX, so a name is never read as another
     # spelling here (`ground_findings` is what tries the model's Windows-style spelling as a second guess).
     allowed = {_strip_dot_slash(p) for p in allowed_paths}
+    deleted = {_strip_dot_slash(p) for p in deleted_paths}
     root = Path(repo_root)
 
-    def read(path: str) -> Optional[str]:
-        path = _strip_dot_slash(path)
-        if path not in allowed:
-            return None
+    def show(ref: str, path: str) -> Optional[str]:
         try:
             done = subprocess.run(
-                ["git", "-C", str(root), "show", f"{head_ref}:{path}"],
+                ["git", "-C", str(root), "show", f"{ref}:{path}"],
                 capture_output=True,
                 timeout=GIT_TIMEOUT_SECONDS,
                 check=False,
@@ -325,7 +343,23 @@ def git_file_reader(repo_root: "str | Path", head_ref: str, allowed_paths: Seque
             return None
         return done.stdout.decode("utf-8", errors="replace")
 
+    def read(path: str) -> Optional[str]:
+        path = _strip_dot_slash(path)
+        text = show(head_ref, path) if path in allowed else None
+        if text is None and base_ref is not None and path in deleted:
+            old = show(base_ref, path)
+            return None if old is None else DeletedFileText(old)
+        return text
+
     return read
+
+
+def change_file_reader(repo_root: "str | Path", head_ref: str, diff_text: str, base_ref: Optional[str] = None) -> Callable[[str], Optional[str]]:
+    """`git_file_reader` for the files of `diff_text`, the change from `base_ref` to `head_ref`."""
+    sections = split_diff(diff_text)
+    return git_file_reader(
+        repo_root, head_ref, [s.path for s in sections], base_ref=base_ref, deleted_paths=[s.path for s in sections if s.deleted],
+    )
 
 
 def caching_reader(read_file: Callable[[str], Optional[str]]) -> Callable[[str], Optional[str]]:
@@ -398,20 +432,37 @@ def code_window(text: str, line_start: int, line_end: int, budget: int) -> str:
     return rendered[: max(budget, 1)] + "\n[cut: the cited code is longer than this verifier's context]"
 
 
+def old_code_window(quote: str, text: str, budget: int) -> str:
+    """The part of a deleted file's old `text` around `quote`, as BEFORE code is always shown: no line numbers and no mark, so it
+    cannot be taken for current code. Sized like `code_window`: the context shrinks first, then the quoted lines are cut."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    first, last = locate_quote(quote, text, 0, 0) or (1, 1)
+    rendered = ""
+    for radius in range(CODE_RADIUS_LINES, -1, -1):
+        rendered = "\n".join(f"{'':>5} | {line}" for line in lines[max(0, first - 1 - radius):last + radius])
+        if len(rendered) <= budget:
+            return rendered
+    return rendered[: max(budget, 1)] + "\n[cut: the quoted code is longer than this verifier's context]"
+
+
 def build_verifier_message(finding: Finding, code: str, old_code: str = "", evidence: str = "") -> str:
     """The message one finding is verified on. `old_code`, when the change replaced or removed lines the finding cites, is
     their old version, under its own label: it shows what the change replaced and is never the current code. `evidence`, when the
     understand stage ran, is the lines its answers cited or its searches found and the sentences they quoted, for this file's group (`reviewer_understand_lib.evidence_for`), under its
-    own label: evidence only, never an answer or a verdict, so the verifier reaches its own."""
-    where = f"{finding.file}:{finding.line_start}" + (f"-{finding.line_end}" if finding.line_end != finding.line_start else "")
+    own label: evidence only, never an answer or a verdict, so the verifier reaches its own.
+
+    For a finding on a file the change deleted, `code` is the file's old text and its label says so and what there is to judge. It is
+    said here and not in the prompt because a verifier with a `promptFile` of its own never gets the built-in instructions."""
     parts = [
-        f"File: {where}",
+        f"File: {finding_place(finding)}",
         f"Kind of defect: {finding.cls}",
         f"Claim: {finding.claim}",
         f"Failing input the reporter gave: {finding.failing_input or '(none)'}",
         f"The code the claim accuses: {finding.quote}",
         "",
-        "Code:",
+        DELETED_CODE_LABEL if finding.deleted else "Code:",
         code,
     ]
     if old_code:
@@ -433,6 +484,14 @@ EVIDENCE_LABEL = (
 OLD_CODE_LABEL = (
     "Code before the change (the old version of the blocks this finding cites; no line numbers; it is NOT the current code, "
     "judge the claim on the code above):"
+)
+
+
+# Over the old text of a deleted file in a verifier's message, in place of "Code:".
+DELETED_CODE_LABEL = (
+    "Old code of the file (the change DELETED this file, so none of this exists any more; no line numbers). The claim is about what is "
+    "lost or broken because the file is gone. Confirm it only when something still needs what this code did and nothing took its place; "
+    "a mistake inside the old code is not a defect of this change:"
 )
 
 
@@ -583,7 +642,8 @@ def _verify_one(
         # What the understand stage cited for this file's group takes at most a quarter of the room, after the old code.
         shown = fit_old_code(evidence(finding), budget // 4, "the evidence from the understand stage") if evidence is not None else ""
         message_head = build_verifier_message(finding, "", old, shown)
-        code = code_window(text, finding.line_start, finding.line_end, max(budget - len(message_head), 1))
+        room = max(budget - len(message_head), 1)
+        code = old_code_window(finding.quote, text, room) if finding.deleted else code_window(text, finding.line_start, finding.line_end, room)
         base = build_verifier_message(finding, code, old, shown)
         session = NativeToolSession(reviewer, executor, reference) if use_tools else None
         asking = True
@@ -797,7 +857,7 @@ def run_verified_review(
     `executor` is the `reviewer_tools_lib.ToolExecutor` that reviewers and verifiers with `tools` run their tool calls through (pass
     `ToolExecutor(repo_root, head_ref, base)`; without one they run without tools and say so, and without a `base` its tools have no
     version `before` to read: that is the commit the change was cut from, which the orchestrated run pins and this entry point does not).
-    `read_file` defaults to `git_file_reader` at `head_ref` for the files in the diff. The resident
+    `read_file` defaults to `change_file_reader` at `head_ref`; with no base commit to read, a finding on a deleted file is dropped. The resident
     verifier models are checked BEFORE the reasoning stage starts, so a verifier model that is not loaded
     is reported at once and not after minutes of reasoning. Raises what `run_reasoning_review` raises."""
     preflight_models(config, loader, (STAGE_VERIFIER,))
@@ -805,7 +865,7 @@ def run_verified_review(
         config, loader, client, diff_text, repo_root, max_reviewers, chunk_chars=chunk_chars, lessons=lessons, complete=complete,
         recorder=recorder, executor=executor,
     )
-    reader = read_file or git_file_reader(repo_root, head_ref, [section.path for section in split_diff(diff_text)])
+    reader = read_file or change_file_reader(repo_root, head_ref, diff_text)
     findings = [finding for group in reasoning.groups for finding in group.findings]
     index = old_code_index(diff_text)
     verification = verify_findings(
@@ -820,19 +880,12 @@ def run_verified_review(
 # ---------------------------------------------------------------------------
 
 
-def _where(finding: Finding) -> str:
-    where = finding.file or "(unknown file)"
-    if finding.line_start:
-        where += f":{finding.line_start}" + (f"-{finding.line_end}" if finding.line_end != finding.line_start else "")
-    return where
-
-
 def _ordered(items: Sequence[Verified]) -> list:
     return sorted(items, key=lambda v: (v.finding.cls, v.finding.file, v.finding.line_start, v.finding.claim))
 
 
 def _finding_line(f: Finding) -> str:
-    return f"- {_where(f)} [{f.cls}] [{', '.join(f.reviewers)}] {f.claim}"
+    return f"- {finding_place(f)} [{f.cls}] [{', '.join(f.reviewers)}] {f.claim}"
 
 
 def evidence_lines(v: Verified) -> list:

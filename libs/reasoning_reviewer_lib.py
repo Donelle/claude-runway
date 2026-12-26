@@ -104,6 +104,17 @@ class DiffSection:
     path: str
     text: str
 
+    @property
+    def header(self) -> list:
+        """The section's lines above its first hunk."""
+        lines = self.text.split("\n")
+        return lines[: next((i for i, line in enumerate(lines) if _HUNK_LINE.match(line)), len(lines))]
+
+    @property
+    def deleted(self) -> bool:
+        """Whether the change deleted the file (a rename does not delete its old path: git shows it as one renamed file)."""
+        return any(line.startswith("deleted file mode") or line.strip() == "+++ /dev/null" for line in self.header)
+
 
 @dataclass(frozen=True)
 class Alternate:
@@ -136,6 +147,9 @@ class Finding:
     # stage checks that it occurs in the cited file before any model reads the finding; "" means the
     # reviewer gave none, which that check treats as ungrounded.
     quote: str = ""
+    # The file is one the change deleted, and `quote` is in its old text. Set by the grounding step, never by a reviewer. Such a
+    # finding has no lines (0): the new code has none to give it. A line of 0 alone only says that the reviewer gave none.
+    deleted: bool = False
 
 
 @dataclass(frozen=True)
@@ -565,8 +579,7 @@ def _render_section(section: DiffSection) -> tuple:
     if lines and lines[-1] == "":
         lines.pop()
     title = f"File: {section.path}"
-    header = lines[: next((i for i, line in enumerate(lines) if _HUNK_LINE.match(line)), len(lines))]
-    deleted = any(line.startswith("deleted file mode") or line.strip() == "+++ /dev/null" for line in header)
+    header, deleted = section.header, section.deleted
     old_path = _removed_from(header)
     # A binary file (deleted, renamed with changes, or new) has no text to read and no text for a tool to return: it is
     # reported in the review's warning as not sent, whatever else happened to it.
@@ -1083,7 +1096,8 @@ AFTER, a "+" after the number marks a line this change added or modified, and an
 only removes lines says so. A part of a block cut across requests says "part i of n"; a ">" in place of the "+" or the "|"
 continues a line that was too long for one request. "..." means lines were skipped. A line under "File:" such as "renamed from"
 or "deleted file" says what happened to the file: a deleted file's old text is not shown, and if you have tools you can read it
-(and any old file) with version "before". Report defects that this change introduces or exposes."""
+(and any old file) with version "before". One exception to the rule on BEFORE code: to report what breaks because a file was
+deleted, name that file, give line 0 and quote its old text. Report defects that this change introduces or exposes."""
 
 # What the metadata at the top of a request means. Always in the prompt, with or without a context file and also beside a reviewer's own
 # `promptFile`, because the commit messages are always shown. The second half matters as much as the first: an author's text can state
@@ -1484,12 +1498,20 @@ def finish_request(req: Any, reply: Optional[str]) -> None:
         pass
 
 
-def describe_finding(finding: Finding) -> list:
-    """A finding as lines for the session log: where it is, its class and claim, the failing input and the quoted code."""
+def finding_place(finding: Finding) -> str:
+    """Where a finding is, as every message and result writes it: `file:12`, `file:12-14`, `file (deleted)` for a file the change
+    deleted, or the file alone when the finding has no line."""
     where = finding.file or "(unknown file)"
+    if finding.deleted:
+        return f"{where} (deleted)"
     if finding.line_start:
         where += f":{finding.line_start}" + (f"-{finding.line_end}" if finding.line_end != finding.line_start else "")
-    lines = [f"{where} [{finding.cls}] {finding.claim}"]
+    return where
+
+
+def describe_finding(finding: Finding) -> list:
+    """A finding as lines for the session log: where it is, its class and claim, the failing input and the quoted code."""
+    lines = [f"{finding_place(finding)} [{finding.cls}] {finding.claim}"]
     if finding.failing_input:
         lines.append(f"  failing input: {finding.failing_input}")
     if finding.quote:
@@ -1802,10 +1824,7 @@ def format_review(review: ReasoningReview, *, followed_by: Sequence[str] = ()) -
         lines.append("")
         lines.append(f"## {group.cls} ({len(group.findings)})")
         for f in group.findings:
-            where = f.file or "(unknown file)"
-            if f.line_start:
-                where += f":{f.line_start}" + (f"-{f.line_end}" if f.line_end != f.line_start else "")
-            lines.append(f"- {where} [{', '.join(f.reviewers)}] {f.claim}")
+            lines.append(f"- {finding_place(f)} [{', '.join(f.reviewers)}] {f.claim}")
             if f.failing_input:
                 lines.append(f"    failing input: {f.failing_input}")
             for alt in f.alternates:
@@ -1849,6 +1868,7 @@ __all__ = [
     "OUTPUT_FORMAT_LINES",
     "parse_findings",
     "describe_finding",
+    "finding_place",
     "collect_findings",
     "run_reasoning_review",
     "format_review",

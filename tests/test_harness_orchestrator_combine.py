@@ -29,6 +29,7 @@ from pi_driver import RunResult  # noqa: E402
 from reasoning_reviewer_lib import Alternate, Finding, ReasoningReview, ReplyCount, ReviewerResult  # noqa: E402
 from reviewer_scheduler_lib import ReviewerOutcome  # noqa: E402
 from verifier_reviewer_lib import (  # noqa: E402
+    DeletedFileText,
     CONFIRMED,
     DISPUTED,
     MAX_VERIFIED_FINDINGS,
@@ -413,6 +414,11 @@ class GroundingWithNoVerifier(unittest.TestCase):
         self.assertEqual([(v.finding.claim, v.finding.line_start, v.status, v.note) for v in verified],
                          [("there", 2, UNCHECKED, "no verifier is active")])
         self.assertEqual([item.finding.claim for item in ungrounded], ["not there", "no quote"])
+
+    def test_a_finding_on_a_deleted_file_reaches_the_classifiers_marked(self):
+        verified, _ = combine.ground_unverified([finding("lost", "b = 2", line=2)], lambda path: DeletedFileText("a = 1\nb = 2\n"))
+        findings, _ = combine.classification_inputs(verified)
+        self.assertEqual([(f.deleted, f.line_start) for f in findings], [(True, 0)])
 
 
 class WhetherAStageIsComplete(unittest.TestCase):

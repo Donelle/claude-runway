@@ -20,6 +20,7 @@ import stat
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -73,6 +74,16 @@ class FindingAsADict(unittest.TestCase):
                            reviewers=("r1", "r2"))
         again = files.finding_from_dict(json.loads(json.dumps(files.finding_to_dict(original))))
         self.assertEqual(again, original)
+
+    def test_a_finding_on_a_deleted_file_reads_back_as_one_and_no_other_finding_says_so(self):
+        gone = replace(finding(start=0, end=0), deleted=True)
+        written = files.finding_to_dict(gone)
+        self.assertIs(written["deleted"], True)
+        self.assertEqual(files.finding_from_dict(json.loads(json.dumps(written))), gone)
+        self.assertFalse(files.finding_from_dict(entry()).deleted)
+        with self.assertRaises(ValueError) as caught:
+            files.finding_from_dict(entry(deleted="yes"))
+        self.assertIn("'deleted' must be true or false", str(caught.exception))
 
     def test_the_dict_has_every_field_a_stage_needs_and_alternates_only_when_there_are_some(self):
         plain = files.finding_to_dict(finding())

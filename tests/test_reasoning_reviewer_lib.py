@@ -378,6 +378,15 @@ class Chunking(unittest.TestCase):
             ['File: gone.py\n(deleted file, 2 line(s); its old text is not shown here; with the tools, read it with read_file or grep and version "before")\n'],
         )
 
+    def test_a_section_says_whether_the_change_deleted_the_file(self):
+        head = "diff --git a/a.py b/a.py\n"
+        for text, deleted in ((head + "deleted file mode 100644\n--- a/a.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n", True),
+                              (head + "deleted file mode 100644\nindex 1..0\n", True),  # an empty file has no hunk
+                              (head + "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x\n+deleted file mode 100644\n", False),
+                              ("diff --git a/a.py b/b.py\nsimilarity index 100%\nrename from a.py\nrename to b.py\n", False)):
+            with self.subTest(text=text):
+                self.assertEqual(split_diff(text)[0].deleted, deleted)
+
     def test_the_note_of_a_deleted_file_does_not_tell_a_reviewer_without_tools_to_use_them(self):
         deleted = "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
         (chunk,) = chunk_file_diff(split_diff(deleted)[0], 10_000)

@@ -20,6 +20,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -38,6 +39,7 @@ from reasoning_reviewer_lib import Finding, ReviewError, format_review, run_reas
 from reviewer_db_lib import NullRecorder  # noqa: E402
 from reviewer_answers_lib import Answer  # noqa: E402
 from reviewer_files_lib import FindingsInput  # noqa: E402
+from reviewer_repo_fixture import build_repo_with, git  # noqa: E402
 from reviewer_understand_lib import DifferenceEntry, GroupResult, UnderstandingReview  # noqa: E402
 from test_reviewer_recording import FakeClient, IsolatedEnv  # noqa: E402
 from verifier_reviewer_lib import format_verified_review, run_verified_review  # noqa: E402
@@ -271,6 +273,32 @@ class TheVerifierIsShownWhatTheChangeReplaced(unittest.TestCase):
         self.assertNotIn("Code before the change", second)
         # A diff that only adds lines has no old code for anyone.
         self.assertFalse(any("Code before the change" in m for m in self.verifier_messages(DIFF)))
+
+
+class AFindingOnADeletedFile(unittest.TestCase):
+    """The run reads a deleted file at its own pinned base, and the finding goes through every stage with no line."""
+
+    def test_it_is_grounded_verified_classified_and_written_to_the_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = build_repo_with(Path(tmp) / "r", {"old.py": "def helper():\n    return 1\n", "a.py": "x = 1\n"})
+            repo = Path(tmp) / "r"
+            git(repo, "rm", "-q", "old.py")
+            git(repo, "commit", "-q", "-m", "drop it")
+            lost = {**finding("callers of helper break", "def helper():", line=0), "file": "old.py"}
+            made_up = {**finding("made up", "def other():", line=0), "file": "old.py"}
+
+            def answer(client, model, system, text, **options):
+                return VERDICT if "checking ONE reported defect" in system else json.dumps({"findings": [lost, made_up]})
+
+            state = state_for(diff=git(repo, "diff", base, "HEAD") + "\n", complete=answer, repo_root=repo, head=git(repo, "rev-parse", "HEAD"),
+                              base=base, read_file=None)
+            text = orch.run_orchestrated(state, orch.RulesPolicy("classifier"))
+        self.assertIn("old.py (deleted)", text)
+        self.assertNotIn("old.py:0", text)
+        assert state.classification is not None
+        self.assertEqual([(c.finding.claim, c.finding.deleted, c.status) for c in state.classification.classified],
+                         [("callers of helper break", True, "classified")])
+        self.assertEqual([u.reason for u in state.ungrounded], ["its quote is not in the old text of old.py, which the change deleted"])
 
 
 class ModelsAreCheckedBeforeAnyStep(unittest.TestCase):
