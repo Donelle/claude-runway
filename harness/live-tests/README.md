@@ -186,9 +186,9 @@ The `pipeline-gguf-*` configs load `qwen3-coder-30b-a3b-instruct` (18.63 GB) and
 `pipeline-mlx-*` configs use `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5` and
 `granite-3.3-8b-instruct`, and are for the MacBook. `pipeline-mlx-01` has reviewers of its own (the table below).
 
-Every reviewer in these configs is loaded with a `contextLength` of 16384, except `reviewer-general` of each `pipeline-mlx-NN`
+Every reviewer in these configs is loaded with a `contextLength` of 16384, except `reviewer-general` of `pipeline-mlx-02` to `-15`
 (131072). They all review a change with `tools: read_file, grep`; the classifier has none. `pipeline-mlx-01` differs: 131072
-for its understand reviewer, 32768 for `reviewer-general`, 132768 for `reasoning-thinking`, and all six lookup tools for every
+for its understand reviewer, 132768 for `reasoning-thinking`, and all six lookup tools for every
 reviewer but the classifier. Its `timeoutSeconds` of 900 lets one request run longer than a whole session may by default (600
 seconds), so run it with a `--timeout` above 900.
 
@@ -205,7 +205,7 @@ the `review` call as text in 18 of 18 sessions, and none of them made a tool cal
 
 | Config | Stages | Reviewer models | Changes | Runs on |
 | :--- | :--- | :--- | :--- | :--- |
-| `pipeline-mlx-01` | understand and all three | understand: `openai/gpt-oss-20b` (`understand-gpt-oss.md`); reasoning: `qwen/qwen3.5-9b` (`reviewer-general`) and `qwen/qwen3.8-27b` (`reasoning-thinking`), both `reasoning-qwen3.md`; verifier: `gemma-4-12b-coder-fable5-composer2.5` (`verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reviewer but the classifier | `change-01` | Apple Silicon |
+| `pipeline-mlx-01` | understand and all three | understand: `openai/gpt-oss-20b` (`understand-gpt-oss.md`); reasoning: `qwen/qwen3.8-27b` (`reasoning-thinking`, `reasoning-qwen3.md`); verifier: `gemma-4-12b-coder-fable5-composer2.5` (`verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reviewer but the classifier | `change-01` | Apple Silicon |
 | `pipeline-mlx-02` to `-15` | all three | reasoning: `meta-llama-3.1-8b-instruct` (`reviewer-general`, `reasoning-meta-llama.md`) and `qwen3-4b-instruct-2507-mlx` (`reasoning-thinking`, `reasoning-qwen3.md`); verifier: `qwen3-4b-instruct-2507-mlx` and `gemma-4-12b-coder-fable5-composer2.5` (both `verifier-base.md`); classifier: `granite-3.3-8b-instruct`. A `temperature` of 0.2 on every reasoning and verifier reviewer. [One change each](#a-single-change), no `-07` | one each | Apple Silicon |
 | `pipeline-gguf-01` to `-15` | all three | reasoning: `qwen3-coder-30b-a3b-instruct` (`reviewer-general`) and `qwen/qwen3-4b-2507` (`reviewer-reuse`); verifier: `qwen2.5-7b-instruct` and `qwen/qwen3.5-9b`; classifier: `granite-3.3-8b-instruct` (all Q4_K_M GGUF). [One change each](#a-single-change), no `-07` | one each | Windows desktop |
 
@@ -237,7 +237,7 @@ findings for the same change, since those describe the change, not the model.
 - **Prompts.** The `pipeline-gguf-*` configs use `reasoning-qwen3.md` for their reasoning reviewers and `verifier-base.md`
   for their verifiers, whatever the change's language. In the `pipeline-mlx-NN` configs `reviewer-general` uses
   `reasoning-meta-llama.md`, `reasoning-thinking` uses `reasoning-qwen3.md` and both verifiers use `verifier-base.md`; in
-  `pipeline-mlx-01` both reasoning reviewers use `reasoning-qwen3.md`, and its one verifier `verifier-base.md`.
+  `pipeline-mlx-01` the one reasoning reviewer uses `reasoning-qwen3.md` and the one verifier `verifier-base.md`.
   `reasoning-qwen3-python.md` and `verifier-qwen3-python.md` are used by no shipped config now.
 - **Cost.** A run takes the models through the stages for its one review. On a machine where they do not all fit at once
   (`orchestrate.py run <config> --plan-only` says which), 14 single runs load each model 14 times where one run of all

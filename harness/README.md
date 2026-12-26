@@ -128,7 +128,7 @@ A model ships in more than one file format, and the format decides which machine
 
 | Format | Runs on | Builds the live tests run |
 | :-- | :-- | :-- |
-| **MLX** | Apple Silicon (M-series Macs) only | Understand: `openai/gpt-oss-20b`. Reviewer: `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx`, `qwen/qwen3.5-9b`, `qwen/qwen3.8-27b`. Classifier: `granite-3.3-8b-instruct`. Verifier: `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5`. Quants not recorded |
+| **MLX** | Apple Silicon (M-series Macs) only | Understand: `openai/gpt-oss-20b`. Reviewer: `meta-llama-3.1-8b-instruct`, `qwen3-4b-instruct-2507-mlx`, `qwen/qwen3.8-27b`. Classifier: `granite-3.3-8b-instruct`. Verifier: `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5`. Quants not recorded |
 | **GGUF** | Any platform LM Studio runs on (Windows, Linux, macOS), Apple Silicon included | Reviewer: Qwen3-Coder-30B-A3B-Instruct Q4_K_M, Qwen3-4B-2507 Q4_K_M. Classifier: Granite-3.3-8B Q4_K_M. Verifier: Qwen2.5-7B-Instruct Q4_K_M, Qwen3.5-9B Q4_K_M |
 
 - **On a machine without Apple Silicon only the GGUF builds run.** A result on an MLX build does not carry over to a GGUF build of the same model.
@@ -210,7 +210,6 @@ Used by the `pipeline-mlx-NN` configs. Their Hugging Face repositories, quants a
 | :-- | :-- | :-- | :-- | :-- |
 | **Understand** | `openai/gpt-oss-20b` | `openai/gpt-oss-20b` (MXFP4) | 12.10 GB | `pipeline-mlx-01` |
 | **Reviewer** | `qwen/qwen3.8-27b` | `qwen/qwen3.8-27b` (4-bit) | 16.08 GB | `pipeline-mlx-01` |
-| **Reviewer** | `qwen/qwen3.5-9b` | `qwen/qwen3.5-9b` (4-bit) | 5.98 GB | `pipeline-mlx-01` |
 | **Reviewer** | `meta-llama-3.1-8b-instruct` | not recorded | not recorded | the `pipeline-mlx-NN` configs but `-01` |
 | **Reviewer, verifier** | `qwen3-4b-instruct-2507-mlx` | not recorded | not recorded | the `pipeline-mlx-NN` configs but `-01` |
 | **Verifier, caller** | `gemma-4-12b-coder-fable5-composer2.5` | not recorded | not recorded | the `pipeline-mlx-NN` configs |
