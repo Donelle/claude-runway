@@ -161,6 +161,13 @@ class OnlyTheHeadsTrackedFilesAreVisible(RepoCase):
         self.assertIn("app/pricing.py", result.text)
         self.assertNotIn("tests/test_pricing.py", result.text)
 
+    def test_a_path_glob_that_matches_no_file_is_not_reported_as_absent_text(self):
+        wrong = self.ex.run("grep", {"pattern": "total_price", "path_glob": "nowhere/*.py"})
+        self.assertFalse(wrong.error)
+        self.assertIn("no file with text matches path_glob 'nowhere/*.py'", wrong.text)
+        self.assertNotIn("no matches", wrong.text)
+        self.assertEqual(self.ex.run("grep", {"pattern": "zzz_not_anywhere", "path_glob": "app/*.py"}).text, "no matches")
+
     def test_grep_never_sees_an_untracked_file(self):
         self.assertEqual(self.ex.run("grep", {"pattern": "scratch_only"}).text, "no matches")
         self.assertEqual(self.ex.run("grep", {"pattern": "hunter2"}).text, "no matches")

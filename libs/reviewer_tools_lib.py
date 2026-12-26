@@ -552,6 +552,9 @@ class ToolExecutor:
         if done is None:
             return _error("grep timed out or git is not available")
         if done.returncode == 1:
+            if paths and self._no_file_under(commit, paths):
+                return ToolResult(stamp + f"nothing was searched: no file with text matches path_glob {glob!r}, so this does not show that the "
+                                  "text is absent. A path starts at the repository root; leave path_glob out to search every folder")
             return ToolResult(stamp + "no matches")
         if done.returncode != 0:
             reason = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
@@ -566,6 +569,12 @@ class ToolExecutor:
             counted = f"at least {len(lines)}" if done.over else str(len(lines))
             text += f"\n[cut: {counted} matching line(s), showing the first {text.count(chr(10)) + 1}]"
         return ToolResult(stamp + text, truncated=truncated)
+
+    def _no_file_under(self, commit: str, paths: list) -> bool:
+        """Whether `paths` select no file with text at `commit`: a model that gets a folder wrong would read "no matches" as "the text is
+        not in the repository". False when git could not say."""
+        done = self._git_limited(["grep", "-q", "-I", "-e", "", commit, "--", *paths], MAX_GREP_OUTPUT_BYTES)
+        return done is not None and done.returncode == 1
 
     # -- the change set --------------------------------------------------------------------------------------------------
 
