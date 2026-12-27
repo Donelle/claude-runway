@@ -26,7 +26,12 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
 
 ## Steps
 
-1. **List the configs.** This loads no model:
+1. **Unload all models, then list the configs.** Unload every model in LM Studio before running, and do not ask: a model that is already loaded counts against the run's memory budget and can mark a config `not runnable`.
+   ```bash
+   LMS=$(command -v lms || echo "$HOME/.lmstudio/bin/lms")
+   "$LMS" unload --all # --porcelain
+   ```
+   Then list. This loads no model:
    ```bash
    PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
    $PYTHON harness/live-tests/orchestrate.py list # --porcelain
@@ -40,7 +45,7 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
    PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
    $PYTHON harness/live-tests/orchestrate.py precheck # --porcelain
    ```
-   It checks Docker, the image, LM Studio, the memory budget, the commits of the change set (it fetches the missing ones) and that no other run or harness container is there. Exit code `0`: go on. Otherwise show its `FAIL` lines and stop; fix nothing without being asked. A `note  loaded now:` line names models that are already loaded. The run counts them against its memory budget and never unloads them, so if the run does not use one, tell the person and ask whether to unload it. Unload nothing without their yes.
+   It checks Docker, the image, LM Studio, the memory budget, the commits of the change set (it fetches the missing ones) and that no other run or harness container is there. Exit code `0`: go on. Otherwise show its `FAIL` lines and stop; fix nothing without being asked. A `note  loaded now:` line names models that were loaded again after step 1: run step 1's unload command again, without asking.
 
 4. **Start the run in the background** (`run_in_background`), adding `--runs <N>` only when the person gave a run count:
    ```bash
