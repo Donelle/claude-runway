@@ -43,7 +43,11 @@
       "contextLength": 16384,
       "tools": [
         "read_file",
-        "grep"
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
       ],
       "contextShare": 0.6
     },
@@ -59,7 +63,11 @@
       "contextLength": 16384,
       "tools": [
         "read_file",
-        "grep"
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
       ],
       "contextShare": 0.6
     },
@@ -76,7 +84,11 @@
       "contextShare": 0.1,
       "tools": [
         "read_file",
-        "grep"
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
       ]
     },
     {
@@ -92,7 +104,11 @@
       "contextShare": 0.4,
       "tools": [
         "read_file",
-        "grep"
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
       ]
     },
     {
