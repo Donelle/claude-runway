@@ -5,7 +5,7 @@ stages to run (left out: every stage an active reviewer has), and `testing`:
 
     "testing": {"changes": ["change-02"], "runs": 1, "maxRunning": 1, "sessionTimeoutSeconds": 900,
                 "caller": {"model": "<model id>", "contextLength": 16384, "promptFile": "../prompts/<file>.md",
-                           "temperature": 0.2},
+                           "temperature": 0.2, "topK": 20, "topP": 0.95},
                 "judge": {"model": "<model id>", "contextLength": 8192, "promptFile": "../prompts/<file>.md",
                           "temperature": 0}}
 
@@ -36,6 +36,10 @@ never reaches a session. It works with or without a reasoning stage.
 `caller.temperature` and `judge.temperature`, both optional, are held to the reviewers' rule (a number of 0 or more, no
 maximum). With none the judge is asked at 0, and Pi sends the calling model no temperature, so it runs at what LM Studio
 has for it.
+
+`caller` and `judge` also take `topK`, `topP`, `repeatPenalty` and `presencePenalty`, held to the reviewers' rules
+(`codebase_reviewer_config_lib.validate_sampling`). One that is set is sent with that model's requests; one that is not is
+not sent.
 
 THE UNDERSTAND STAGE is run like the others when `stages` selects it (or is left out and a reviewer has that type). It needs
 the reasoning stage. `load(..., understand=False)` leaves it and its model out and changes nothing else, so that one config can
@@ -80,8 +84,8 @@ import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[r
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_pipeline as pipeline  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
-from codebase_reviewer_config_lib import (ROLES, UNDERSTAND_ROLE, ConfigError, read_settings,  # noqa: E402
-                                          validate_reviewers, validate_temperature)
+from codebase_reviewer_config_lib import (ROLES, SAMPLING_SETTINGS, UNDERSTAND_ROLE, ConfigError, read_settings,  # noqa: E402
+                                          validate_reviewers, validate_sampling, validate_temperature)
 from reasoning_reviewer_lib import ReviewError  # noqa: E402
 from reviewer_files_lib import read_findings_file  # noqa: E402
 from verifier_reviewer_lib import flatten  # noqa: E402
@@ -92,8 +96,10 @@ BASELINES_SUFFIX = ".baselines.json"
 REVIEWER_KEYS = ("reviewers", "rubric")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge", "sessionTimeoutSeconds")
-CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature")
-JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature", "findings")
+SAMPLING_KEYS = tuple(key for key, _name in SAMPLING_SETTINGS)
+CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature", *SAMPLING_KEYS)
+JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature", *SAMPLING_KEYS,
+              "findings")
 FINDINGS_ENTRY_KEYS = ("key", "defects")
 # What `testing.judge.findings` says for every change and every known defect.
 ALL = "all"
@@ -122,6 +128,7 @@ class CallerSettings:
     prompt_file: str = ""  # as written; both empty for the driver's own prompt
     prompt: str = ""  # its text
     temperature: Optional[float] = None  # None: not set, so none is sent
+    sampling: Mapping = field(default_factory=dict)  # the sampling settings set, by request argument name
 
 
 @dataclass(frozen=True)
@@ -138,6 +145,7 @@ class JudgeSettings:
     # `testing.judge.findings`: None when not given, `ALL`, or `((change, (defect ids...)), ...)` in the order written, with
     # an entry that left `defects` off already holding every known defect of its change.
     findings: Union[None, str, tuple] = None
+    sampling: Mapping = field(default_factory=dict)  # the sampling settings set, by request argument name
 
 
 @dataclass(frozen=True)
@@ -175,6 +183,10 @@ class LiveTest:
     session_timeout: Optional[int] = None
     # `{reviewer name: timeoutSeconds}` for the active reviewers of a stage in `stages` that set one.
     request_timeouts: Mapping = field(default_factory=dict)
+    # `testing.caller`'s sampling settings, and `{(stage, reviewer name): settings}` for every active reviewer, both by request
+    # argument name and read when the config was loaded, as the temperatures are.
+    caller_sampling: Mapping = field(default_factory=dict)
+    samplings: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -325,8 +337,8 @@ def _findings(value: object, change_set: Sequence, changes: Sequence, problems: 
 
 def _judge(data: object, folder: Path, problems: list, change_set: Sequence, changes: Sequence) -> JudgeSettings:
     """`testing.judge` of a config's content, empty when there is none. `model`, `contextLength` and `promptFile` are
-    required and `maxReplyTokens`, `timeoutSeconds`, `temperature` and `findings` are optional (0 or None when absent); a
-    problem is added for each key that is missing or wrong. `changes` are the changes `findings` may name."""
+    required and `maxReplyTokens`, `timeoutSeconds`, `temperature`, the sampling settings and `findings` are optional (0, none
+    or None when absent); a problem is added for each key that is missing or wrong. `changes` are the changes `findings` may name."""
     testing = data.get("testing") if isinstance(data, dict) else None
     if not isinstance(testing, dict) or "judge" not in testing:
         return JudgeSettings()
@@ -360,9 +372,10 @@ def _judge(data: object, folder: Path, problems: list, change_set: Sequence, cha
         problems.append("testing.judge.promptFile is required: the judge's prompt is a file, not wording kept in code")
         written, text = "", ""
     temperature = validate_temperature(node, "testing.judge", problems)
+    sampling = validate_sampling(node, "testing.judge", problems)
     findings = _findings(node["findings"], change_set, changes, problems) if "findings" in node else None
     return JudgeSettings(model.strip(), numbers["contextLength"], numbers["maxReplyTokens"], written, text,
-                         numbers["timeoutSeconds"], temperature or 0, findings)
+                         numbers["timeoutSeconds"], temperature or 0, findings, sampling or {})
 
 
 def judge_settings(path: Path, change_list: Optional[Path] = None) -> tuple:
@@ -401,8 +414,8 @@ def _testing(data: dict, known_changes: tuple, problems: list) -> tuple:
 
 
 def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
-    """`testing.caller` of a config's content. `model` is required and `contextLength`, `promptFile` and `temperature`
-    are optional; a problem is added for each key that is missing or wrong."""
+    """`testing.caller` of a config's content. `model` is required and `contextLength`, `promptFile`, `temperature` and
+    the sampling settings are optional; a problem is added for each key that is missing or wrong."""
     testing = data.get("testing")
     if not isinstance(testing, dict) or "caller" not in testing:
         problems.append("no testing.caller.model: the config must name the model Pi calls the review tool with")
@@ -426,7 +439,8 @@ def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
     written, text = _prompt_file(node, folder, problems, "promptFile", pi_driver.CALLER_PROMPT_PLACEHOLDERS,
                                  prefix="testing.caller")
     temperature = validate_temperature(node, "testing.caller", problems) if "temperature" in node else None
-    return CallerSettings(model.strip(), context, written, text, temperature)
+    sampling = validate_sampling(node, "testing.caller", problems)
+    return CallerSettings(model.strip(), context, written, text, temperature, sampling or {})
 
 
 def _prompt_file(section: object, folder: Path, problems: list, key: str, placeholders: tuple = (),
@@ -592,6 +606,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     doc: Optional[dict] = None
     stages: tuple = written or ()
     temperatures: dict = {}
+    samplings: dict = {}
     request_timeouts: dict = {}
     try:
         doc = pi_driver.reviewers_from_config(path, _first_active_role(data))
@@ -601,6 +616,8 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     else:
         temperatures = {(role, reviewer.name): reviewer.temperature
                         for role in ROLES for reviewer in config.active_reviewers(role)}
+        samplings = {(role, reviewer.name): reviewer.sampling()
+                     for role in ROLES for reviewer in config.active_reviewers(role)}
         active = tuple(role for role in ROLES if config.active_reviewers(role))
         stages = written or active
         for role in stages:
@@ -644,7 +661,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
         raise NotRunnable(problems)
     return LiveTest(path.stem, path, stages, doc, changes, runs, caller.model, max_running, supplied, must_drop,
                     caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures, contexts,
-                    session_timeout, request_timeouts)
+                    session_timeout, request_timeouts, caller_sampling=caller.sampling, samplings=samplings)
 
 
 def remembering(estimator: Callable) -> Callable:

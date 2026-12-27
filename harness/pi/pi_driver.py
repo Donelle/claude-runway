@@ -57,7 +57,7 @@ import urllib.request
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Optional, Union
+from typing import Callable, Mapping, Optional, Union
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PI_DIR = Path(__file__).resolve().parent
@@ -689,13 +689,15 @@ def models_in(reviewers: dict, review_type: Optional[str] = None) -> list:
                               if r.get("active", True) and (review_type is None or review_type in r["type"])))
 
 
-def models_file(model: str, context_length: int, lmstudio_url: str, temperature: Optional[float] = None) -> dict:
+def models_file(model: str, context_length: int, lmstudio_url: str, temperature: Optional[float] = None,
+                sampling: Optional[Mapping] = None) -> dict:
     """Pi's models.json: LM Studio as an OpenAI-compatible endpoint. The key is a placeholder; LM Studio ignores it.
-    `temperature`, when given, goes in `samplingParams`, which Pi merges into every request body of such an endpoint;
-    with none, no temperature is sent."""
+    `temperature` and `sampling` (by request argument name), when given, go in `samplingParams`, which Pi merges into every
+    request body of such an endpoint; what is not given is not sent."""
     entry: dict = {"id": model, "contextWindow": context_length}
-    if temperature is not None:
-        entry["samplingParams"] = {"temperature": temperature}
+    params = {**({} if temperature is None else {"temperature": temperature}), **(sampling or {})}
+    if params:
+        entry["samplingParams"] = params
     return {
         "providers": {
             PROVIDER: {
@@ -1242,6 +1244,7 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
                     review_type: str = STAGE_REASONING,
                     findings_file: Optional[Path] = None, review_id: str = "",
                   caller_temperature: Optional[float] = None, context_file: Optional[Path] = None,
+                    caller_sampling: Optional[Mapping] = None,
                     understanding_file: Optional[Path] = None) -> Mounts:
     """Fills `scratch` with everything the container mounts and returns the Mounts. Raises SessionError (ChangeRepoError for
     the repository). The one mount that is not in `scratch` or this checkout's code is the harness database folder, which is
@@ -1260,7 +1263,8 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
         raise SessionError(f"the session's reviewers have no active {review_type} reviewer")
     (config / "reviewers.json").write_text(json.dumps(in_container, indent=2), encoding="utf-8")
     (agent / "models.json").write_text(
-        json.dumps(models_file(model, context_length, lmstudio_url, caller_temperature), indent=2), encoding="utf-8")
+        json.dumps(models_file(model, context_length, lmstudio_url, caller_temperature, caller_sampling), indent=2),
+        encoding="utf-8")
     (agent / "mcp.json").write_text(
         json.dumps(mcp_file(lmstudio_url, mcp_timeout, lmstudio_timeout, review_id), indent=2), encoding="utf-8")
     findings = None
@@ -1360,6 +1364,7 @@ class SessionSpec:
     review_id: str = ""  # groups the run records of one review; stored by the review tool itself
     context_length: int = DEFAULT_CONTEXT_LENGTH  # Pi's own model entry; the reviewers carry theirs
     caller_temperature: Optional[float] = None  # Pi's own model entry too; None sends no temperature
+    caller_sampling: Optional[Mapping] = None  # Pi's own model entry too, by request argument name; what is not set is not sent
     prompt: Optional[str] = None  # None is `default_prompt` for the type and the files given; the call check applies to any prompt
     max_turns: int = DEFAULT_MAX_TURNS
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
@@ -1426,7 +1431,7 @@ def prepared_session(spec: SessionSpec):
             spec.timeout if spec.mcp_timeout is None else spec.mcp_timeout,
             request_timeout,
             review_type=spec.review_type, findings_file=spec.findings_file, review_id=spec.review_id,
-            caller_temperature=spec.caller_temperature, context_file=spec.context_file,
+            caller_temperature=spec.caller_temperature, context_file=spec.context_file, caller_sampling=spec.caller_sampling,
             understanding_file=spec.understanding_file)
         problems = unsafe_mounts(mounts, Path.home(), REPO_ROOT)
         if problems:

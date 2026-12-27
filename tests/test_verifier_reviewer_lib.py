@@ -623,6 +623,13 @@ class OutputLimit(unittest.TestCase):
                         object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
         self.assertEqual([options["temperature"] for options in stub.options], [0.7, 0.7])
 
+    def test_every_request_is_sent_with_the_verifiers_sampling_settings(self):
+        settings = {"top_k": 20, "top_p": 0.95, "repeat_penalty": 1.1, "presence_penalty": 0.0}
+        stub = StubComplete(lambda *a: verdict())
+        verify_findings(cfg(replace(rv("v1", "model-a"), **settings)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),
+                        object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
+        self.assertEqual([{name: options[name] for name in settings} for options in stub.options], [settings, settings])
+
     def test_every_request_is_sent_with_the_verifiers_timeout(self):
         stub = StubComplete(lambda *a: verdict())
         verify_findings(cfg(replace(rv("v1", "model-a"), timeout_seconds=700)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),

@@ -41,7 +41,7 @@ from typing import Any, Callable, Iterable, Optional, Sequence
 
 import openai_lib
 from credential_redaction_lib import display_safe
-from codebase_reviewer_config_lib import DEFAULT_REPLY_FORMAT, Reviewer, ReviewersConfig, load_prompt
+from codebase_reviewer_config_lib import DEFAULT_REPLY_FORMAT, Reviewer, ReviewersConfig, load_prompt, sampling_keys
 from lmstudio_model_loader_lib import ModelLoader
 from reply_translator_lib import TranslatorError, translate
 from reviewer_db_lib import NULL_RECORDER, hash_text
@@ -1545,8 +1545,8 @@ def prompt_hash_of(reviewer: Reviewer, tools: bool = False) -> Optional[str]:
 
     A request made with tool calls (`tools`) hashes the reviewer's tools, its `maxToolCalls` and its `contextShare` in as well, so
     the same model with and without tools, or with two different limits, is two setups and their timings are never mixed.
-    A temperature above 0 is hashed in too, for the same reason. Without tools and at temperature 0 the hash is what it
-    always was."""
+    A temperature above 0 is hashed in too, for the same reason, and so is each sampling setting that is set
+    (`SAMPLING_SETTINGS`). Without tools, at temperature 0 and with none of them the hash is what it always was."""
     try:
         text = load_prompt(reviewer)
         if tools:
@@ -1558,6 +1558,8 @@ def prompt_hash_of(reviewer: Reviewer, tools: bool = False) -> Optional[str]:
             )
         if reviewer.temperature:
             text += f"\ntemperature: {reviewer.temperature!r}"
+        for key, value in sampling_keys(reviewer.sampling()).items():
+            text += f"\n{key}: {value!r}"
         return hash_text(text)
     except Exception:
         return None

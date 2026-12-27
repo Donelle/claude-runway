@@ -369,8 +369,8 @@ class NotRunnableTests(Base):
         for node in ("gemma", None, ["gemma"]):
             with self.subTest(node=node):
                 self.assert_one_problem(a_config({"caller": node}), "testing.caller must be an object")
-        self.assert_one_problem(a_config({"caller": {"model": "gemma", "topP": 1}}), "testing.caller",
-                                "unknown key", "topP")
+        self.assert_one_problem(a_config({"caller": {"model": "gemma", "minP": 1}}), "testing.caller",
+                                "unknown key", "minP")
 
     def test_a_temperature_that_is_not_a_number_of_0_or_more_is_refused_naming_its_key(self):
         self.write("x\n", "j.md")
@@ -388,6 +388,25 @@ class NotRunnableTests(Base):
                 test = self.load(a_config({"caller": {"model": "gemma", "temperature": value},
                                            "judge": judge_node(temperature=value)}), "warm.json")
                 self.assertEqual((test.caller_temperature, test.judge.temperature), (value, value))
+
+    def test_the_caller_and_judge_take_the_reviewers_sampling_settings(self):
+        self.write("x\n", "j.md")
+        written = {"topK": 20, "topP": 0.95, "repeatPenalty": 1.1, "presencePenalty": 0}
+        test = self.load(a_config({"caller": {"model": "gemma", **written}, "judge": judge_node(**written)}), "tuned.json")
+        read = {"top_k": 20, "top_p": 0.95, "repeat_penalty": 1.1, "presence_penalty": 0}
+        self.assertEqual((test.caller_sampling, test.judge.sampling), (read, read))
+        test = self.load(a_config({"caller": {"model": "gemma"}, "judge": judge_node()}), "plain.json")
+        self.assertEqual((test.caller_sampling, test.judge.sampling), ({}, {}))
+        self.assertTrue(test.samplings)
+        self.assertEqual([dict(value) for value in test.samplings.values()], [{}] * len(test.samplings))
+
+    def test_an_invalid_caller_or_judge_sampling_setting_is_refused_naming_the_block_and_the_key(self):
+        self.write("x\n", "j.md")
+        for key, bad in (("topK", 0), ("topP", 2), ("repeatPenalty", 0), ("presencePenalty", "1")):
+            with self.subTest(key=key):
+                self.assert_one_problem(a_config({"caller": {"model": "gemma", key: bad}}), "testing.caller", repr(key))
+                self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": judge_node(**{key: bad})}),
+                                        "testing.judge", repr(key))
 
     def test_with_no_temperature_the_caller_has_none_and_the_judge_has_0(self):
         self.write("x\n", "j.md")

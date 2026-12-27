@@ -247,6 +247,15 @@ class TheStage(Temp):
                 self.assertIn(und._OVERVIEW_INSTRUCTIONS, model.seen[0]["messages"][0]["content"])
                 self.assertEqual({kwargs.get("timeout") for kwargs in model.seen}, sent)
 
+    def test_every_request_the_overview_included_is_sent_with_the_reviewers_sampling_settings(self):
+        repo = self.repo(two_files=True)
+        model = Model(good_script(repo.short))
+        self.run_stage(repo, model.client, replace(reviewer(), top_k=20, top_p=0.95, repeat_penalty=1.1, presence_penalty=0.0))
+        self.assertGreater(len(model.seen), 1)
+        for request in model.seen:
+            self.assertEqual((request["top_p"], request["presence_penalty"], request["extra_body"]),
+                             (0.95, 0.0, {"top_k": 20, "repeat_penalty": 1.1}))
+
     def test_only_the_reliance_message_ends_with_the_question_about_values(self):
         repo = self.repo()
         model = Model(good_script(repo.short))

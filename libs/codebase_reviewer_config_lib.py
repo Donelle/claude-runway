@@ -70,6 +70,9 @@ chunk or finding may make; after that the model is told to answer. `contextShare
 
 `temperature` (optional, a number of 0 or more, default 0) is sent with every request the reviewer makes, whatever its
 `type`. It has no maximum here: what a model accepts is between it and its server.
+
+`topK` (a whole number of 1 or more), `topP` (above 0, at most 1), `repeatPenalty` (above 0) and `presencePenalty` (any
+finite number) are optional too, sent in the same way when set and not sent when left out (`SAMPLING_SETTINGS`).
 """
 
 import errno
@@ -131,7 +134,13 @@ _REVIEWER_KEYS = frozenset(
     {
         "name", "model", "prompt", "promptFile", "active", "type", "loadOnDemand", "contextLength",
         "replyFormat", "translator", "tools", "contextShare", "maxToolCalls", "temperature", "timeoutSeconds",
+        "topK", "topP", "repeatPenalty", "presencePenalty",
     }
+)
+# The optional sampling settings of a request, besides the temperature: the key a file spells each with, and the name it has
+# everywhere else (the `Reviewer` field and the request argument). A reviewer and the harness's calling model and judge take them.
+SAMPLING_SETTINGS = (
+    ("topK", "top_k"), ("topP", "top_p"), ("repeatPenalty", "repeat_penalty"), ("presencePenalty", "presence_penalty"),
 )
 _TOP_LEVEL_KEYS = frozenset({"rubric", "reviewers"})
 
@@ -192,10 +201,20 @@ class Reviewer:
     # How long one request of this reviewer may take, in seconds. None leaves the client's own timeout (the server's
     # `ReviewerSettings.request_timeout`).
     timeout_seconds: Optional[float] = None
+    # The other sampling settings (SAMPLING_SETTINGS). None is not sent, so LM Studio's own value for the model applies.
+    top_k: Optional[int] = None
+    top_p: Optional[float] = None
+    repeat_penalty: Optional[float] = None
+    presence_penalty: Optional[float] = None
+
+    def sampling(self) -> dict:
+        """The sampling settings this reviewer sets, by request argument name, in SAMPLING_SETTINGS order."""
+        return {name: getattr(self, name) for _key, name in SAMPLING_SETTINGS if getattr(self, name) is not None}
 
     def request_options(self) -> dict:
-        """What a request of this reviewer adds to the call: its timeout when it sets one, else nothing."""
-        return {} if self.timeout_seconds is None else {"timeout": self.timeout_seconds}
+        """What a request of this reviewer adds to the call: its timeout and its sampling settings, each only when set."""
+        timed = {} if self.timeout_seconds is None else {"timeout": self.timeout_seconds}
+        return {**timed, **self.sampling()}
 
 
 @dataclass(frozen=True)
@@ -547,15 +566,58 @@ def validate_temperature(raw: dict, where: str, problems: list) -> Optional[floa
     if "temperature" not in raw:
         return 0
     value = raw["temperature"]
-    if not isinstance(value, bool) and isinstance(value, (int, float)):
-        try:
-            number = float(value)
-        except OverflowError:
-            number = math.inf
-        if math.isfinite(number) and number >= 0:
-            return number
+    number = _finite_number(value)
+    if number is not None and number >= 0:
+        return number
     problems.append(f"{where}: 'temperature' must be a number of 0 or more (got {value!r})")
     return None
+
+
+def _finite_number(value: object) -> Optional[float]:
+    """`value` as a float if it is a number a server can be sent, else None: not a bool, `NaN`, infinity or a whole number too
+    big for a float."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def validate_sampling(raw: dict, where: str, problems: list) -> Optional[dict]:
+    """`raw`'s sampling settings by request argument name (only the ones it sets), or None with every problem recorded. A
+    reviewer entry is held to it, and so are the harness's caller and judge settings."""
+    checks = {
+        "topK": (lambda value: _int_in_range(value, 1), "a whole number of 1 or more"),
+        "topP": (_probability, "a number above 0 and at most 1"),
+        "repeatPenalty": (lambda value: number if (number := _finite_number(value)) is not None and number > 0 else None,
+                          "a number above 0"),
+        "presencePenalty": (_finite_number, "a number"),
+    }
+    found: dict = {}
+    ok = True
+    for key, name in SAMPLING_SETTINGS:
+        if key not in raw:
+            continue
+        check, rule = checks[key]
+        value = check(raw[key])
+        if value is None:
+            problems.append(f"{where}: {key!r} must be {rule} (got {raw[key]!r})")
+            ok = False
+        else:
+            found[name] = value
+    return found if ok else None
+
+
+def sampling_keys(values: Mapping) -> dict:
+    """Sampling settings by request argument name, as a file spells them (`{"topK": 20}`), for a report."""
+    return {key: values[name] for key, name in SAMPLING_SETTINGS if name in values}
+
+
+def sampling_texts(settings: Mapping) -> list:
+    """`["topK: 20", "topP: 0.95"]` for settings spelled as a file spells them (`sampling_keys`)."""
+    return [f"{key}: {value:g}" if isinstance(value, float) else f"{key}: {value}" for key, value in settings.items()]
 
 
 def _validate_timeout(raw: dict, where: str, problems: list) -> "tuple[bool, Optional[float]]":
@@ -636,6 +698,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
         max_tool_calls = _validate_max_tool_calls(raw, where, problems)
         temperature = validate_temperature(raw, where, problems)
         timeout_ok, timeout_seconds = _validate_timeout(raw, where, problems)
+        sampling = validate_sampling(raw, where, problems)
         context_length: Optional[int] = None
         context_ok = True
         if "contextLength" in raw:
@@ -659,6 +722,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
             and max_tool_calls is not None
             and temperature is not None
             and timeout_ok
+            and sampling is not None
             and context_ok
         ):
             entries.append(
@@ -678,6 +742,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
                     max_tool_calls=max_tool_calls,
                     temperature=temperature,
                     timeout_seconds=timeout_seconds,
+                    **sampling,
                 )
             )
     return entries
@@ -910,8 +975,8 @@ def advisories(config: ReviewersConfig) -> list:
     is set by the reviewers' prompts, which the user owns. So nothing here changes what runs; it only
     says what the current setup implies:
     - a single reasoning reviewer has to cover every kind of defect by itself;
-    - two reviewers on the same model with the same prompt, both at temperature 0 (and so giving the same
-      answers), only repeat each other;
+    - two reviewers on the same model with the same prompt and penalties, both at temperature 0 (and so giving the
+      same answers), only repeat each other (`topK` and `topP` change nothing at temperature 0; the penalties do);
     - a reviewer with a `promptFile` is not given the built-in reply instructions (the file replaces them), so
       its replies are only readable when the file describes the format `replyFormat` selects."""
     reasoning = config.active_reviewers(STAGE_REASONING)
@@ -940,8 +1005,8 @@ def advisories(config: ReviewersConfig) -> list:
             # A promptFile that vanished or became unreadable after validation is reported where it is
             # used (load_prompt wraps the failure in ConfigError); a note about prompts must not raise.
             continue
-        by_key.setdefault((reviewer.model, text), []).append(reviewer.name)
-    for (model, _text), names in by_key.items():
+        by_key.setdefault((reviewer.model, text, reviewer.repeat_penalty, reviewer.presence_penalty), []).append(reviewer.name)
+    for (model, *_setup), names in by_key.items():
         if len(names) > 1:
             notes.append(
                 f"Reviewers {', '.join(repr(n) for n in names)} use the same model ({model!r}) and the same prompt, so they "
@@ -1034,6 +1099,7 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
             )
         if r.temperature:
             extras += f"; temperature: {r.temperature:g}"
+        extras += "".join(f"; {text}" for text in sampling_texts(sampling_keys(r.sampling())))
         if r.timeout_seconds is not None:
             extras += f"; request timeout: {r.timeout_seconds:g}s"
         lines.append(f"  - {r.name}: {state}, {'/'.join(r.roles)}, model {r.model} ({load}); prompt: {_prompt_source(r)}{extras}")
@@ -1041,6 +1107,10 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
 
 
 __all__ = [
+    "SAMPLING_SETTINGS",
+    "validate_sampling",
+    "sampling_keys",
+    "sampling_texts",
     "LEVELS",
     "ROLES",
     "UNDERSTAND_ROLE",
