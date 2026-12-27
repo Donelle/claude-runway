@@ -152,8 +152,9 @@ class RunState:
     base: Optional[str] = None
     chunk_chars: Optional[int] = None
     lessons: Sequence[str] = ()
-    # What is known about the change besides its diff (its commit messages, and the caller's context file). Only the reasoning
-    # stage shows it to a model.
+    # What is known about the change besides its diff (its commit messages, and the caller's context file). The reasoning stage
+    # shows it to a model, the understand stage its description, issue and commit messages, and the verifiers only the sentences
+    # an understanding quotes from those texts.
     context: Optional[ChangeContext] = None
     probability_client: Optional[object] = None
     recorder: Any = NULL_RECORDER

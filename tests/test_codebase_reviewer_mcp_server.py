@@ -1111,22 +1111,42 @@ class AContextFile(ServerRunWithStubbedModels):
         self.assertNotIn("context file", self.review("verifier", {"findings_file": findings}))
         self.assertIn("Error: context_file", self.review("verifier", {"findings_file": findings, "context_file": self.context_file({"x": 1})}))
 
-    def test_with_a_saved_understanding_that_quotes_it_the_warning_says_the_verifiers_may_see_the_sentences(self):
-        sentence = "MARKER the command is run on purpose"
-        citation = {"source": "description", "quote": sentence}
+    QUOTED = "MARKER the command is run on purpose"
+
+    def review_with_an_understanding_that_quotes_it(self, *, failed=False, **kw) -> str:
+        """A `verifier` review from a findings file, handed an understanding whose one group quotes the context file."""
+        citation = {"source": "description", "quote": self.QUOTED}
         answer = {"question": "before", "answer": "it printed one", "citations": [citation], "checked": True, "problems": [],
                   "difference": None, "status": ""}
-        understanding = {"reviewer": "reader", "groups": [{"number": 1, "files": ["app.py"], "before": answer, "differences": []}]}
+        group = {"number": 1, "files": ["app.py"], "failed": failed, "before": answer, "differences": []}
         out = self.review("verifier", {
             "findings_file": self.findings_file([REAL]),
-            "context_file": self.context_file({"description": sentence}),
-            "understanding_file": self.write_findings(understanding, "understanding.json"),
-        })
+            "context_file": self.context_file({"description": self.QUOTED}),
+            "understanding_file": self.write_findings({"reviewer": "reader", "groups": [group]}, "understanding.json"),
+        }, **kw)
         self.assertFalse(out.startswith("Error:"), out)
-        self.assertIn(sentence, "".join(s + c for s, c in self.shown))
+        return out
+
+    def assert_reported_as_not_shown(self, out: str) -> None:
+        self.assertIn("the context file was checked but not shown to any model", out)
+        self.assertNotIn("may be shown sentences", out)
+        self.assertNotIn(self.QUOTED, "".join(s + c for s, c in self.shown))
+
+    def test_with_a_saved_understanding_that_quotes_it_the_warning_says_the_verifiers_may_see_the_sentences(self):
+        out = self.review_with_an_understanding_that_quotes_it()
+        self.assertIn(self.QUOTED, "".join(s + c for s, c in self.shown))
         self.assertIn("the context file was checked but not shown as a whole to any model", out)
         self.assertIn("the verifiers may be shown sentences the understanding quotes from it", out)
         self.assertNotIn("not shown to any model", out)
+
+    def test_with_no_active_verifier_a_quoting_understanding_shows_it_to_no_model(self):
+        data = json.loads(Path(self.finder).read_text(encoding="utf-8"))
+        next(r for r in data["reviewers"] if r["name"] == "checker")["active"] = False
+        no_verifier = self.write_findings(data, "no-verifier.json")
+        self.assert_reported_as_not_shown(self.review_with_an_understanding_that_quotes_it(reviewers=no_verifier))
+
+    def test_an_understanding_whose_every_group_failed_shows_it_to_no_model(self):
+        self.assert_reported_as_not_shown(self.review_with_an_understanding_that_quotes_it(failed=True))
 
     def test_the_tool_describes_it_for_every_type(self):
         for review_type in ("reasoning", "verifier", "classifier"):
