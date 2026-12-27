@@ -352,6 +352,28 @@ class CompleteRunTests(Base):
         self.assertIsNone(self.report()["run"]["caller_temperature"])
         self.assertIn("Calling model: gemma (temperature default).", self.markdown())
 
+    def test_a_configs_sampling_settings_reach_each_session_and_the_report_names_them(self):
+        path = self.config("tuned", {"caller": {"model": "gemma", "topK": 20, "topP": 0.95}})
+        data = json.loads(path.read_text(encoding="utf-8"))
+        tuned = data["reviewers"][0]
+        tuned["repeatPenalty"] = 1.1
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.run_config("tuned"), 0, self.text())
+        self.assertEqual([dict(spec.caller_sampling) for spec in self.sessions.specs],
+                         [{"top_k": 20, "top_p": 0.95}] * len(self.sessions.specs))
+        report = self.report()
+        self.assertEqual(report["run"]["caller_sampling"], {"topK": 20, "topP": 0.95})
+        self.assertEqual({row["reviewer"]: row["sampling"] for row in report["reviewers"]},
+                         {entry["name"]: {"repeatPenalty": 1.1} if entry["name"] == tuned["name"] else {}
+                          for entry in data["reviewers"]})
+        self.assertIn("Calling model: gemma (temperature default, topK: 20, topP: 0.95).", self.markdown())
+        self.assertIn(f"Sampling settings:\n- {tuned['type'][0]} {tuned['name']}: repeatPenalty: 1.1", self.markdown())
+
+    def test_with_no_sampling_settings_the_report_says_nothing_of_them(self):
+        self.assertEqual(self.run_config(), 0, self.text())
+        self.assertEqual(self.report()["run"]["caller_sampling"], {})
+        self.assertNotIn("Sampling settings", self.markdown())
+
     def test_the_report_names_the_temperature_of_each_reviewer(self):
         path = self.config("mixed")
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -983,11 +1005,13 @@ class JudgeCommandTests(Base):
         self.asked: list = []
         self.limits: list = []  # `(context length, max reply tokens or 0)` each asker was made with
         self.temperatures: list = []  # the temperature each asker was made with
+        self.samplings: list = []  # the sampling settings each asker was made with
         self.replies: dict = {}  # a claim's words -> the reply; anything else is "none"
 
-    def asker(self, url, model, timeout, context_length, max_reply_tokens, temperature):
+    def asker(self, url, model, timeout, context_length, max_reply_tokens, temperature, sampling):
         self.limits.append((context_length, max_reply_tokens))
         self.temperatures.append(temperature)
+        self.samplings.append(dict(sampling))
 
         def ask(system, content):
             self.asked.append((model, timeout, content))
@@ -1090,7 +1114,7 @@ class JudgeCommandTests(Base):
     def test_the_model_is_given_the_prompt_file_as_its_system_text_and_the_result_names_the_file(self):
         systems: list = []
 
-        def asker(url, model, timeout, context_length, max_reply_tokens, temperature):
+        def asker(url, model, timeout, context_length, max_reply_tokens, temperature, sampling):
             return lambda system, content: systems.append(system) or "MATCH: none\nREASON: x"
         folder = self.full_run(prompt="Reply with MATCH and REASON.\n")
         self.assertEqual(self.run_command("judge", str(folder), judge_asker=asker), 0, self.text())
@@ -1128,6 +1152,23 @@ class JudgeCommandTests(Base):
             orchestrate.make_judge_ask("http://x", "judge", 5, 8192)("s", "c")
             orchestrate.make_judge_ask("http://x", "judge", 5, 8192, temperature=0.5)("s", "c")
         self.assertEqual([call.kwargs["temperature"] for call in done.call_args_list], [0, 0.5])
+
+    def test_the_judge_is_asked_with_its_configs_sampling_settings_and_the_result_names_them(self):
+        folder = self.full_run(topK=20, repeatPenalty=1.1)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.samplings, [{"top_k": 20, "repeat_penalty": 1.1}])
+        self.assertEqual(self.judged(folder)["sampling"], {"topK": 20, "repeatPenalty": 1.1})
+        self.assertIn("at temperature 0, topK: 20, repeatPenalty: 1.1 with the prompt",
+                      (folder / "judge.md").read_text(encoding="utf-8"))
+
+    def test_the_judges_request_carries_its_sampling_settings(self):
+        import openai_lib
+        done = mock.Mock(return_value="MATCH: none\nREASON: x")
+        with mock.patch.object(openai_lib, "complete", done), mock.patch.object(openai_lib, "take_cut_off", return_value=None):
+            orchestrate.make_judge_ask("http://x", "judge", 5, 8192, sampling={"top_k": 20})("s", "c")
+            orchestrate.make_judge_ask("http://x", "judge", 5, 8192)("s", "c")
+        self.assertEqual(done.call_args_list[0].kwargs["top_k"], 20)
+        self.assertNotIn("top_k", done.call_args_list[1].kwargs)
 
     def test_each_configs_own_numbers_are_used(self):
         folder = self.full_run(contextLength=3000, maxReplyTokens=REPLY_TOKENS)
@@ -1307,7 +1348,7 @@ class JudgeCommandTests(Base):
     def test_ctrl_c_during_the_step_stops_it_and_unloads_the_model(self):
         folder = self.full_run()
 
-        def interrupted(url, model, timeout, context_length, max_reply_tokens, temperature):
+        def interrupted(url, model, timeout, context_length, max_reply_tokens, temperature, sampling):
             def ask(system, content):
                 raise KeyboardInterrupt
             return ask
@@ -1322,7 +1363,7 @@ class JudgeCommandTests(Base):
         seen: list = []
         asked: list = []
 
-        def stopping(url, model, timeout, context_length, max_reply_tokens, temperature):
+        def stopping(url, model, timeout, context_length, max_reply_tokens, temperature, sampling):
             def ask(system, content):
                 asked.append(content)
                 seen.append(lock.active())
@@ -1420,7 +1461,7 @@ class UnderstandStageCommandTests(Base):
         specs: list = []
         context = self.root / "context.json"
         test = SimpleNamespace(caller="gemma", contexts={"change-02": context}, caller_prompt="{type} {params}",
-                               caller_temperature=None)
+                               caller_temperature=None, caller_sampling={})
         demand = SimpleNamespace(needs={"gemma": SimpleNamespace(context=8192)})
         run = orchestrate.session_runner(self.setup(session=lambda spec, **_how: specs.append(spec)), test, demand, 60)
         saved = self.root / "understanding.json"

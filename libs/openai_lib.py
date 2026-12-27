@@ -292,6 +292,14 @@ def _cut_off_from(response, max_tokens: int, usage: Optional[dict]) -> Optional[
         return None
 
 
+def _sampling_args(top_k, top_p, repeat_penalty, presence_penalty) -> dict:
+    """The request arguments for the sampling settings that are set; with none, nothing is added to the request. The SDK has
+    `top_p` and `presence_penalty` of its own; `top_k` and `repeat_penalty` are LM Studio's, so they go in `extra_body`."""
+    args = {name: value for name, value in (("top_p", top_p), ("presence_penalty", presence_penalty)) if value is not None}
+    extra = {name: value for name, value in (("top_k", top_k), ("repeat_penalty", repeat_penalty)) if value is not None}
+    return {**args, "extra_body": extra} if extra else args
+
+
 def complete(
     oai_client,
     model: str,
@@ -303,6 +311,10 @@ def complete(
     tools: Optional[Sequence[dict]] = None,
     history: Optional[Sequence[dict]] = None,
     timeout: Optional[float] = None,
+    top_k: Optional[int] = None,
+    top_p: Optional[float] = None,
+    repeat_penalty: Optional[float] = None,
+    presence_penalty: Optional[float] = None,
 ) -> Optional[str]:
     """Returns the completion text, or None if the request failed for any reason
     (connection error, model not found, timeout, HTTP 400, etc.) -- callers must
@@ -321,7 +333,8 @@ def complete(
     model's thinking in it); left out, no limit is sent. A reply it stopped is
     reported by take_cut_off().
 
-    `temperature` is sent as given; 0, the default, makes the model repeat itself.
+    `temperature` is sent as given; 0, the default, makes the model repeat itself. `top_k`, `top_p`, `repeat_penalty`
+    and `presence_penalty` are sent when given and left out of the request when not (`_sampling_args`).
 
     `tools` (OpenAI function definitions) lets the model call them natively; without it no `tools` parameter is sent at all,
     so a caller that never passes it makes the request it always made. The calls a reply made are reported by
@@ -347,6 +360,7 @@ def complete(
                 *(history or ()),
             ],
             temperature=temperature,
+            **_sampling_args(top_k, top_p, repeat_penalty, presence_penalty),
             **limit,
             **offered,
             **timed,
@@ -385,6 +399,8 @@ _TOP_LOGPROBS = 10
 
 def yes_probability(
     oai_client, model: str, system: str, content: str, temperature: float = 0, *, timeout: Optional[float] = None,
+    top_k: Optional[int] = None, top_p: Optional[float] = None, repeat_penalty: Optional[float] = None,
+    presence_penalty: Optional[float] = None,
 ) -> Optional[float]:
     """Asks one yes/no question and returns the model's probability of "yes", from 0 to 1, or None if there is none.
 
@@ -406,6 +422,7 @@ def yes_probability(
                 {"role": "user", "content": content},
             ],
             temperature=temperature,
+            **_sampling_args(top_k, top_p, repeat_penalty, presence_penalty),
             # At least 3: LM Studio returns no token probabilities for a one-token reply.
             max_tokens=3,
             logprobs=True,

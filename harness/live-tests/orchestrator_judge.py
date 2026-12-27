@@ -46,6 +46,7 @@ for _directory in (REPO_ROOT / "libs", HERE, HERE / "libs"):
 
 import change_set_lib as changesets  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
+from codebase_reviewer_config_lib import sampling_keys, sampling_texts  # noqa: E402
 from verifier_reviewer_lib import REJECTED  # noqa: E402
 from runway_defaults import STAGE_REASONING, STAGE_CLASSIFIER  # noqa: E402
 
@@ -388,8 +389,9 @@ def own_model_problem(model: str, report: Mapping) -> Optional[str]:
 
 
 def build(report: Mapping, changes: Sequence, model: str, ask: Callable[[str, str], str], system: str, prompt_file: str,
-          stop: Callable[[], bool] = lambda: False, temperature: float = 0, expected: object = None) -> dict:
-    """The judge's result for a run's report: its model, the `temperature` it was asked at, its prompt (the file, and a hash of the text so that results from
+          stop: Callable[[], bool] = lambda: False, temperature: float = 0, expected: object = None,
+          sampling: Optional[Mapping] = None) -> dict:
+    """The judge's result for a run's report: its model, the `temperature` and `sampling` settings it was asked with, its prompt (the file, and a hash of the text so that results from
     different wordings can be told apart), the counts, the known defects and every finding. `rubric` is None for a run with no
     classifier stage: there is no answer to compare. `expected` is `testing.judge.findings`: None (none given: every change and known
     defect is covered, and none is called expected), `"all"` (the same, but every known defect is an expected one), or the
@@ -397,7 +399,7 @@ def build(report: Mapping, changes: Sequence, model: str, ask: Callable[[str, st
     rows = rows_for(report, expected)
     compared = compare(rows, judge(rows, changes, ask, system, stop), changes)
     listed = expected_defects(expected)
-    return {"model": model, "temperature": temperature, "prompt": {"file": prompt_file, "sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()},
+    return {"model": model, "temperature": temperature, "sampling": sampling_keys(sampling or {}), "prompt": {"file": prompt_file, "sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()},
             "run": report["run"]["folder"], "config": report["run"]["config"], "counts": counts(compared),
             "expected": expected if expected is None or expected == "all" else listed,
             "defects": defects_found(report, compared, changes, expected),
@@ -446,7 +448,8 @@ def _listed(title: str, rows: Sequence, more: Callable[[Mapping], str]) -> list:
 def render(result: Mapping) -> str:
     found, findings = result["counts"], result["findings"]
     lines = [f"# Judge of {_cell(result['config'])}", "",
-             f"Run `{_cell(result['run'])}`, judged by `{_cell(result['model'])}` at temperature {result['temperature']:g} "
+             f"Run `{_cell(result['run'])}`, judged by `{_cell(result['model'])}` at temperature {result['temperature']:g}"
+             f"{''.join(f', {text}' for text in sampling_texts(result['sampling']))} "
              "with the prompt "
              f"`{_cell(result['prompt']['file'])}` (sha256 {result['prompt']['sha256'][:12]}). The judge is a model too, and nothing "
              "checks it: read a sample of the findings yourself. It was given each finding and the known defects of its change, "

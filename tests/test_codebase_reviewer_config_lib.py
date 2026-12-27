@@ -773,6 +773,69 @@ class Temperature(unittest.TestCase):
         self.assertIn("temperature: 0.7", describe_config(validate_reviewers(self._with(0.7))))
 
 
+class SamplingSettings(unittest.TestCase):
+    ALL = {"topK": 20, "topP": 0.95, "repeatPenalty": 1.1, "presencePenalty": 0}
+
+    def _with(self, index=0, **settings):
+        data = _valid()
+        data["reviewers"][index].update(settings)
+        return data
+
+    def test_with_none_set_a_request_adds_nothing(self):
+        for reviewer in validate_reviewers(_valid()).reviewers:
+            self.assertEqual((reviewer.sampling(), reviewer.request_options()), ({}, {}))
+
+    def test_any_type_of_reviewer_may_set_them_and_a_request_carries_each(self):
+        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+            with self.subTest(reviewer=index):
+                reviewer = validate_reviewers(self._with(index, **self.ALL, timeoutSeconds=30)).reviewers[index]
+                self.assertEqual(reviewer.request_options(),
+                                 {"timeout": 30, "top_k": 20, "top_p": 0.95, "repeat_penalty": 1.1, "presence_penalty": 0})
+
+    def test_only_the_ones_set_are_carried(self):
+        reviewer = validate_reviewers(self._with(topP=1, presencePenalty=-1.5)).reviewers[0]
+        self.assertEqual(reviewer.request_options(), {"top_p": 1.0, "presence_penalty": -1.5})
+
+    def test_there_is_no_maximum_beyond_what_each_value_means(self):
+        reviewer = validate_reviewers(self._with(topK=10**6, repeatPenalty=50, presencePenalty=100)).reviewers[0]
+        self.assertEqual((reviewer.top_k, reviewer.repeat_penalty, reviewer.presence_penalty), (10**6, 50, 100))
+
+    def test_an_invalid_value_is_refused_naming_the_reviewer_and_the_key(self):
+        common = ("1", None, True, [], float("nan"), float("inf"))
+        bad = {"topK": (*common, 0, -1, 1.5, 20.0), "topP": (*common, 0, -0.1, 1.01),
+               "repeatPenalty": (*common, 0, -1, 10**400), "presencePenalty": (*common, 10**400)}
+        name = _valid()["reviewers"][0]["name"]
+        for key, values in bad.items():
+            for value in values:
+                with self.subTest(key=key, value=repr(value)[:20]):
+                    problems = _problems(self._with(**{key: value}))
+                    self.assertTrue(any(f"({name!r}): {key!r} must be" in p for p in problems), problems)
+
+    def test_every_bad_setting_is_reported_at_once(self):
+        problems = _problems(self._with(topK=0, topP=2))
+        self.assertEqual([key for key in ("'topK'", "'topP'") if any(key in p for p in problems)], ["'topK'", "'topP'"])
+
+    def test_describe_config_shows_only_the_ones_set(self):
+        self.assertNotIn("topK", describe_config(validate_reviewers(_valid())))
+        text = describe_config(validate_reviewers(self._with(topK=20, repeatPenalty=1.1)))
+        self.assertIn("; topK: 20; repeatPenalty: 1.1", text)
+        self.assertNotIn("topP", text)
+
+    def test_reviewers_with_different_penalties_do_not_only_repeat_each_other(self):
+        def notes(**second):
+            data = _valid()
+            one = {**data["reviewers"][0], "type": ["reasoning"]}
+            data["reviewers"] = [one, {**one, "name": "again", **second}]
+            return [n for n in advisories(validate_reviewers(data)) if "same prompt" in n]
+
+        for key in ("repeatPenalty", "presencePenalty"):
+            with self.subTest(key=key):
+                self.assertEqual(notes(**{key: 1.2}), [])
+        for key, value in (("topK", 20), ("topP", 0.5)):  # no effect at temperature 0
+            with self.subTest(key=key):
+                self.assertEqual(len(notes(**{key: value})), 1)
+
+
 class RequestTimeout(unittest.TestCase):
     def _with(self, value, index=0):
         data = _valid()

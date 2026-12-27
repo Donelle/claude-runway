@@ -905,6 +905,24 @@ class ReviewersFileTests(unittest.TestCase):
         self.assertEqual(written["providers"][d.PROVIDER]["models"][0]["samplingParams"], {"temperature": 0.4})
 
 
+class CallerSamplingTests(unittest.TestCase):
+    SAMPLING = {"top_k": 20, "top_p": 0.95, "repeat_penalty": 1.1, "presence_penalty": 0.0}
+
+    def test_the_settings_go_in_the_model_entry_beside_the_temperature_or_alone(self):
+        for temperature, expected in ((0.4, {"temperature": 0.4, **self.SAMPLING}), (None, self.SAMPLING)):
+            with self.subTest(temperature=temperature):
+                data = d.models_file("a/b", 8192, "http://x/v1", temperature, self.SAMPLING)
+                self.assertEqual(data["providers"][d.PROVIDER]["models"][0]["samplingParams"], expected)
+        self.assertNotIn("samplingParams", d.models_file("a/b", 8192, "http://x/v1", None, {})["providers"][d.PROVIDER]["models"][0])
+
+    def test_a_sessions_settings_are_in_the_models_file_it_mounts(self):
+        spec = d.SessionSpec(model="m", reviewers=d.reviewers_file("m", 8192, False), lmstudio_url="http://x/v1",
+                             cache=cache(), caller_sampling={"top_k": 20})
+        with d.prepared_session(spec) as prepared:
+            written = json.loads((prepared.mounts.agent / "models.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["providers"][d.PROVIDER]["models"][0]["samplingParams"], {"top_k": 20})
+
+
 class ConfigTests(unittest.TestCase):
     def write(self, data) -> Path:
         directory = tempfile.TemporaryDirectory()

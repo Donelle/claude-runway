@@ -92,7 +92,8 @@
         "grep",
         "list_changes",
         "compare",
-        "find_mentions"
+        "find_mentions",
+        "history"
       ]
     },
     {

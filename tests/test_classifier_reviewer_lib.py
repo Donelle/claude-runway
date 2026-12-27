@@ -275,6 +275,11 @@ class ClassifyFindings(unittest.TestCase):
         _, stub, _ = self._run(cfg(rv("c1")), probs(), [fnd()])
         self.assertEqual(stub.options, [{"temperature": 0}] * len(RUBRIC))
 
+    def test_every_request_is_sent_with_the_classifiers_sampling_settings(self):
+        settings = {"top_k": 20, "top_p": 0.95, "repeat_penalty": 1.1, "presence_penalty": 0.0}
+        _, stub, _ = self._run(cfg(replace(rv("c1"), **settings)), probs(), [fnd()])
+        self.assertEqual(stub.options, [{"temperature": 0, **settings}] * len(RUBRIC))
+
     def test_every_request_is_sent_with_the_classifiers_timeout(self):
         _, stub, _ = self._run(cfg(replace(rv("c1"), timeout_seconds=700)), probs(), [fnd()])
         self.assertEqual([options["timeout"] for options in stub.options], [700] * len(RUBRIC))

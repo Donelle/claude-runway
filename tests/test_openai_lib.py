@@ -90,6 +90,23 @@ class CompleteSendsExactlyTheRequestItAlwaysSent(unittest.TestCase):
                 self.assertEqual(client.calls[0]["timeout"], 700)
                 self.assertNotIn("timeout", client.calls[1])
 
+    def test_each_sampling_setting_is_sent_where_the_server_reads_it_and_none_is_added_when_left_out(self):
+        for ask in (openai_lib.complete, openai_lib.yes_probability):
+            with self.subTest(ask=ask.__name__):
+                client = RecordingClient(_response("hello"))
+                ask(client, "m", "s", "c", top_k=20, top_p=0.95, repeat_penalty=1.1, presence_penalty=0.0)
+                ask(client, "m", "s", "c", top_k=20)
+                ask(client, "m", "s", "c", top_p=0.5)
+                ask(client, "m", "s", "c")
+                everything, only_k, only_p, plain = client.calls
+                self.assertEqual((everything["top_p"], everything["presence_penalty"], everything["extra_body"]),
+                                 (0.95, 0.0, {"top_k": 20, "repeat_penalty": 1.1}))
+                self.assertEqual(only_k["extra_body"], {"top_k": 20})
+                self.assertFalse({"top_p", "presence_penalty"} & set(only_k))
+                self.assertEqual(only_p["top_p"], 0.5)
+                self.assertNotIn("extra_body", only_p)
+                self.assertFalse({"top_p", "presence_penalty", "extra_body"} & set(plain))
+
     def test_a_reply_with_no_content_is_an_empty_string_not_a_failure(self):
         self.assertEqual(openai_lib.complete(RecordingClient(_response(None)), "m", "s", "c"), "")
         self.assertEqual(openai_lib.take_failure(), (None, None))

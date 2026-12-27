@@ -1850,6 +1850,25 @@ class ReviewerRequestSettings(unittest.TestCase):
         self.assertEqual(len({plain, warm, warmer}), 3)
 
 
+class ReviewerSamplingSettings(unittest.TestCase):
+    ALL = {"top_k": 20, "top_p": 0.95, "repeat_penalty": 1.1, "presence_penalty": 0.0}
+
+    def test_every_request_is_sent_with_each_setting_the_reviewer_has(self):
+        diff = file_diff("big.py", [[f"+line {h}-{i}" for i in range(20)] for h in range(8)])
+        stub = StubComplete(lambda *a: reply())
+        run_reasoning_review(cfg(replace(rv(), **self.ALL)), ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",))),
+                             object(), diff, Path("/unused"), 1, chunk_chars=1000, complete=stub)
+        self.assertGreater(len(stub.calls), 1)
+        for options in stub.options:
+            self.assertEqual({name: options[name] for name in self.ALL}, self.ALL)
+
+    def test_each_setting_is_another_recorded_setup_and_none_keeps_the_hash(self):
+        plain = prompt_hash_of(rv())
+        self.assertEqual(prompt_hash_of(replace(rv(), top_k=None, presence_penalty=None)), plain)
+        hashes = {prompt_hash_of(replace(rv(), **{name: value})) for name, value in self.ALL.items()}
+        self.assertEqual(len(hashes | {plain}), len(self.ALL) + 1)
+
+
 class ACutOffReply(unittest.TestCase):
     """A reply the output limit stopped is reported as that, never as a wrong format, and the review is incomplete."""
 

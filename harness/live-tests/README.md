@@ -72,9 +72,18 @@ an example with one reviewer of each kind and one rubric entry:
       "contextLength": 16384,
       "tools": [
         "read_file",
-        "grep"
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
       ],
-      "contextShare": 0.6
+      "contextShare": 0.6,
+      "temperature": 0.2,
+      "topK": 20,
+      "topP": 0.95,
+      "repeatPenalty": 1.0,
+      "presencePenalty": 0.0
     },
     {
       "name": "verifier-1",
@@ -88,7 +97,11 @@ an example with one reviewer of each kind and one rubric entry:
       "contextLength": 16384,
       "tools": [
         "read_file",
-        "grep"
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
       ],
       "contextShare": 0.1
     },
@@ -112,13 +125,17 @@ an example with one reviewer of each kind and one rubric entry:
     "sessionTimeoutSeconds": 900,
     "caller": {
       "model": "google/gemma-4-e2b",
-      "promptFile": "../prompts/caller-gemma-4.md"
+      "promptFile": "../prompts/caller-gemma-4.md",
+      "temperature": 0.2,
+      "topK": 20
     },
     "judge": {
       "model": "google/gemma-4-12b",
       "contextLength": 16384,
       "timeoutSeconds": 90,
       "promptFile": "../prompts/judge-gemma-4.md",
+      "temperature": 0.2,
+      "topP": 0.95,
       "findings": [
         {
           "key": "change-02"
@@ -134,21 +151,25 @@ an example with one reviewer of each kind and one rubric entry:
   [the codebase reviewer's reviewers file](../../docs/codebase-reviewer.md). The main ones: `name`,
   `model`, `prompt` and/or `promptFile`, `active`, `type`, `loadOnDemand`, `contextLength`, `tools` (`read_file`, `grep`
   and the other lookup tools; they need a model that reports `tool_use`), `contextShare` (the share of the reviewer's context kept for what its tool
-  calls return, 0.25 if left out), `temperature` and `timeoutSeconds` (the limit of one model request). A `promptFile` is relative to the config's folder, and the Pi driver refuses one it will not copy into a
+  calls return, 0.25 if left out), `temperature`, `topK`, `topP`, `repeatPenalty`, `presencePenalty` and `timeoutSeconds` (the limit of one model request). A `promptFile` is relative to the config's folder, and the Pi driver refuses one it will not copy into a
   container; a `translator` and a `definitionFile` are refused.
 - **`rubric`** holds the entries a classifier checks a finding against: `name`, `level`, `score` (the average probability a
   finding needs to match) and `definition`. **Only a classifier session is given it**; a reasoning or verifier session gets an
   empty one, because its entries describe the defects. A classifier with an empty rubric is refused.
+- **Sampling settings.** `temperature`, `topK`, `topP`, `repeatPenalty` and `presencePenalty` can be set on a reviewer,
+  on `testing.caller` and on `testing.judge`. The values above only show where they go. What each accepts, and what has no
+  effect (`topK` and `topP` at temperature 0; `presencePenalty` on the MLX models tried), is in
+  [the reviewers file](../../docs/codebase-reviewer.md).
 - **`testing`** is for the orchestrator and never reaches a session:
 
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
-| `caller` | The model Pi calls the review tool with, an object: `model` (required), `contextLength` (what it is loaded with and what Pi is told its window is; a reviewer on the same model that asks for more wins) and `promptFile` (a `.md` file, relative to the config's folder, with what the calling model is told: [Caller model prompt files](prompts/README.md#caller-model-prompt-files)) and `temperature` (a number of 0 or more, no maximum, written into Pi's model entry as `samplingParams.temperature`); any other key is refused | required; `contextLength` 16384, `promptFile` the driver's own prompt, `temperature` none sent, so LM Studio's own setting applies and the report says "default" |
+| `caller` | The model Pi calls the review tool with, an object: `model` (required), `contextLength` (what it is loaded with and what Pi is told its window is; a reviewer on the same model that asks for more wins) and `promptFile` (a `.md` file, relative to the config's folder, with what the calling model is told: [Caller model prompt files](prompts/README.md#caller-model-prompt-files)) and `temperature` (a number of 0 or more, no maximum, written into Pi's model entry as `samplingParams.temperature`), and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules, written into `samplingParams` as `top_k`, `top_p`, `repeat_penalty` and `presence_penalty`; one left out is not sent); any other key is refused | required; `contextLength` 16384, `promptFile` the driver's own prompt, `temperature` none sent, so LM Studio's own setting applies and the report says "default" |
 | `changes` | The changes of [the change set](../README.md#the-change-set) to review | every change in `change_set.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it. A model asked at temperature 0 gives the same answers each time, so repeats show variance only for a model asked above 0 (a reasoning or verifier reviewer's `temperature`; a classifier's does not change its answer) or a calling model not set to 0 | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
 | `sessionTimeoutSeconds` | How long one session may take, a whole number of 1 or more; it replaces `--timeout` ([Time limits](#time-limits)) | `--timeout`, else the reviewer's request timeout |
-| `judge` | How `orchestrate.py judge` judges a finished run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0), which `judge.json` and `judge.md` name; and `findings`, the defects the run is expected to find: `"all"` (every change it reviews, every known defect), or a list of `{"key": "change-13"}` entries, which expect every known defect of the change, or `{"key": "change-02", "defects": ["F2"]}` for only those; a change not listed has no expectation and its findings are not judged. It is refused when it is another string, a `key` is not in `testing.changes`, is named twice or is a clean change, a defect is not the change's or is named twice, or an entry has other keys. It never reaches a session. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
+| `judge` | How `orchestrate.py judge` judges a finished run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0) and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules; one left out is not sent), which `judge.json` and `judge.md` name; and `findings`, the defects the run is expected to find: `"all"` (every change it reviews, every known defect), or a list of `{"key": "change-13"}` entries, which expect every known defect of the change, or `{"key": "change-02", "defects": ["F2"]}` for only those; a change not listed has no expectation and its findings are not judged. It is refused when it is another string, a `key` is not in `testing.changes`, is named twice or is a clean change, a defect is not the change's or is named twice, or an entry has other keys. It never reaches a session. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
 
 The memory budget belongs to the machine, so it is not a config setting (see [../orchestrator/README.md](../orchestrator/README.md)). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
@@ -310,6 +331,10 @@ classifier ran, the rubric entry, level and average probability it got. It count
 verification, and the ones on clean changes, which have no known defect. **Nothing in it says a finding found a known
 defect**: a finding's lines say where a model looked, not what it claimed. The judge says that. What was not counted is "not counted", never
 zero, and a count from a stage that lost a reviewer is marked partial.
+
+It also says how each model was asked. The first line gives the calling model's temperature ("default" when the config sets
+none) and the sampling settings it sets; the Reviewers table gives each reviewer's temperature, with a line under it for
+each reviewer that sets other sampling settings. `judge.json` and `judge.md` name the judge's.
 
 [`change_set.json`](change_set.json) holds the changes: the repository and commit of each, its known defects (what was wrong,
 the commit that fixed it, its message and the lines it changed or the deleted file it brought back), and which changes are clean. [The change
