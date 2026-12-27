@@ -57,7 +57,7 @@ import urllib.request
 import uuid
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Optional, Union
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PI_DIR = Path(__file__).resolve().parent
@@ -70,7 +70,8 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "l
         sys.path.insert(0, str(_directory))
 
 import change_set_lib as changesets  # noqa: E402
-from codebase_reviewer_config_lib import ROLES, ConfigError, read_settings, validate_reviewers  # noqa: E402
+from codebase_reviewer_config_lib import (DEFAULT_REQUEST_TIMEOUT_SECONDS, REQUEST_TIMEOUT_ENV_VAR, ROLES, ConfigError,  # noqa: E402
+                                          read_request_timeout, read_settings, validate_reviewers)
 from runway_defaults import MCP_SERVERS_KEY, STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
 
 DEFAULT_IMAGE = "claude-runway-pi:dev"
@@ -84,7 +85,6 @@ LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 # turn (seen in the spike on what Pi is), so there are three: turns, tool calls and wall-clock time.
 DEFAULT_MAX_TURNS = 10
 DEFAULT_MAX_TOOL_CALLS = 30
-DEFAULT_TIMEOUT_SECONDS = 600
 
 # The change to review when `--change` is not given: two lines replaced in one file, with a defect that can be judged from the
 # diff alone, so a run measures whether the CALLER can drive the review tool, with a result small enough to read by eye. A
@@ -721,17 +721,18 @@ def pi_arguments(model: str, prompt: str) -> list:
     ]
 
 
-def mcp_file(lmstudio_url: str, mcp_timeout: Optional[int] = None, lmstudio_timeout: Optional[int] = None,
+def mcp_file(lmstudio_url: str, mcp_timeout: Optional[float] = None, lmstudio_timeout: Union[float, str, None] = None,
              review_id: str = "") -> dict:
     """Pi's mcp.json, registering the reviewer MCP server: the file `pi mcp add` would write, in the same shape.
 
     The driver writes it into the agent scratch folder instead of running `pi mcp add` in the container, so the LM Studio
     URL, which can carry a user name and password, is never on a command line (host `ps`, `docker inspect`, --dry-run).
 
-    Two different limits, each left out when None so its own default holds (60 seconds for both): `mcp_timeout` is Pi's
-    `timeout` for one request to this server, which a whole `review` call must fit in while the server sends no progress;
-    `lmstudio_timeout` is the reviewer's limit for one completion request to LM Studio. A session passes both (its own time
-    limit, unless told otherwise), so Pi does not give up and call again while a review is still running.
+    Two different limits, each left out when None so its own default holds: `mcp_timeout` is Pi's `timeout` for one request
+    to this server, which a whole `review` call must fit in while the server sends no progress (Pi's default is 60 seconds);
+    `lmstudio_timeout` is the reviewer's limit for one completion request to LM Studio (the reviewer's default is
+    `DEFAULT_REQUEST_TIMEOUT_SECONDS`). A session passes its own time limit as the first, so Pi does not give up and call
+    again while a review is still running, and as the second only what the host has set for the reviewer.
 
     The results folder and the review ID are the review tool's own settings: the model that calls it never sees or copies
     either."""
@@ -746,7 +747,7 @@ def mcp_file(lmstudio_url: str, mcp_timeout: Optional[int] = None, lmstudio_time
     if review_id:
         env["REVIEW_ID"] = review_id
     if lmstudio_timeout is not None:
-        env["CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS"] = str(lmstudio_timeout)
+        env[REQUEST_TIMEOUT_ENV_VAR] = str(lmstudio_timeout)
     server = {
         "command": C_VENV_PYTHON,
         "args": [f"{C_REVIEWER}/mcpservers/codebase_reviewer_mcp_server.py"],
@@ -1237,7 +1238,8 @@ def copy_understanding_file(source: Path, folder: Path) -> None:
 
 
 def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model: str, reviewers: dict, context_length: int, lmstudio_url: str,
-                    mcp_timeout: Optional[int] = None, lmstudio_timeout: Optional[int] = None, *, review_type: str = STAGE_REASONING,
+                    mcp_timeout: Optional[float] = None, lmstudio_timeout: Union[float, str, None] = None, *,
+                    review_type: str = STAGE_REASONING,
                     findings_file: Optional[Path] = None, review_id: str = "",
                   caller_temperature: Optional[float] = None, context_file: Optional[Path] = None,
                     understanding_file: Optional[Path] = None) -> Mounts:
@@ -1361,9 +1363,10 @@ class SessionSpec:
     prompt: Optional[str] = None  # None is `default_prompt` for the type and the files given; the call check applies to any prompt
     max_turns: int = DEFAULT_MAX_TURNS
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
-    timeout: int = DEFAULT_TIMEOUT_SECONDS
+    # The whole session's limit in seconds. Not given, it is the reviewer's request timeout as the host has it.
+    timeout: float = field(default_factory=lambda: read_request_timeout(os.environ))
     mcp_timeout: Optional[int] = None  # None is `timeout`
-    lmstudio_timeout: Optional[int] = None  # None is `timeout`
+    lmstudio_timeout: Optional[int] = None  # None passes the host's `REQUEST_TIMEOUT_ENV_VAR` on, when it is set
     keep_events: bool = False  # put Pi's events in the result (`RunResult.events`)
     image: str = DEFAULT_IMAGE
     docker: str = "docker"
@@ -1391,12 +1394,14 @@ def _check_spec(spec: SessionSpec) -> None:
     if spec.review_type not in FROM_THE_DIFF and spec.findings_file is None:
         raise SessionError(f"a {spec.review_type} session needs a findings file: without one the review tool runs the earlier "
                            "stages too, and a session runs one reviewer")
-    if min(spec.max_turns, spec.max_tool_calls, spec.timeout) < 1:
-        raise SessionError("max_turns, max_tool_calls and timeout must each be 1 or more")
+    if min(spec.max_turns, spec.max_tool_calls) < 1 or spec.timeout <= 0:
+        raise SessionError("max_turns and max_tool_calls must each be 1 or more, and timeout above 0")
     if any(value is not None and value < 1 for value in (spec.mcp_timeout, spec.lmstudio_timeout)):
         raise SessionError("mcp_timeout and lmstudio_timeout must each be 1 or more")
     try:
         read_settings({"REVIEW_ID": spec.review_id})  # the server's own rule for a review ID
+        if spec.lmstudio_timeout is None:
+            read_request_timeout(os.environ)  # found here, and not by the review tool after a container has started
     except ConfigError as exc:
         raise SessionError(str(exc)) from exc
 
@@ -1413,10 +1418,13 @@ def prepared_session(spec: SessionSpec):
     cache = Path(spec.cache).expanduser().resolve() if spec.cache else CHANGE_CACHE
     scratch = Path(tempfile.mkdtemp(prefix="claude-runway-pi-"))
     try:
+        # As written on the host, so the review tool reads it in the container as it would outside.
+        request_timeout = (spec.lmstudio_timeout if spec.lmstudio_timeout is not None
+                           else os.environ.get(REQUEST_TIMEOUT_ENV_VAR, "").strip() or None)
         mounts = prepare_scratch(
             scratch, cache, change, spec.model, spec.reviewers, spec.context_length, spec.lmstudio_url,
             spec.timeout if spec.mcp_timeout is None else spec.mcp_timeout,
-            spec.timeout if spec.lmstudio_timeout is None else spec.lmstudio_timeout,
+            request_timeout,
             review_type=spec.review_type, findings_file=spec.findings_file, review_id=spec.review_id,
             caller_temperature=spec.caller_temperature, context_file=spec.context_file,
             understanding_file=spec.understanding_file)
@@ -1533,11 +1541,12 @@ def build_parser() -> argparse.ArgumentParser:
                    f"(default: the host URL with localhost swapped for {CONTAINER_HOST_ALIAS}, port and path kept)")
     p.add_argument("--max-turns", type=int, default=DEFAULT_MAX_TURNS)
     p.add_argument("--max-tool-calls", type=int, default=DEFAULT_MAX_TOOL_CALLS)
-    p.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS, help="wall-clock seconds for the whole run")
+    p.add_argument("--timeout", type=int, help="wall-clock seconds for the whole run "
+                   f"(default: {REQUEST_TIMEOUT_ENV_VAR}, else {DEFAULT_REQUEST_TIMEOUT_SECONDS})")
     p.add_argument("--mcp-timeout", type=int, help="seconds Pi waits for one request to the reviewer server, so for a whole "
                    "`review` call (default: --timeout, so Pi does not give up and call again while a review is running)")
     p.add_argument("--lmstudio-timeout", type=int, help="seconds the reviewer waits for one completion request to LM Studio "
-                   "(default: --timeout)")
+                   f"(default: {REQUEST_TIMEOUT_ENV_VAR}, else {DEFAULT_REQUEST_TIMEOUT_SECONDS})")
     p.add_argument("--image", default=DEFAULT_IMAGE)
     p.add_argument("--build", action="store_true", help="build the image from harness/pi/Dockerfile first")
     p.add_argument("--docker", default="docker", help="the docker executable")
@@ -1553,9 +1562,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list] = None) -> int:
     args = build_parser().parse_args(argv)
-    if min(args.max_turns, args.max_tool_calls, args.timeout) < 1:
+    if min(args.max_turns, args.max_tool_calls) < 1 or (args.timeout is not None and args.timeout < 1):
         print("error: --max-turns, --max-tool-calls and --timeout must each be 1 or more", file=sys.stderr)
         return 2
+    if args.timeout is None:
+        try:
+            args.timeout = read_request_timeout(os.environ)
+        except ConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
     if any(value is not None and value < 1 for value in (args.mcp_timeout, args.lmstudio_timeout)):
         print("error: --mcp-timeout and --lmstudio-timeout must each be 1 or more", file=sys.stderr)
         return 2

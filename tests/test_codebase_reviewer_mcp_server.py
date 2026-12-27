@@ -111,7 +111,16 @@ class Client(unittest.TestCase):
         self.assertEqual(client.max_retries, 0)  # no retries, like every other server's client
         # LM Studio's native API, not the OpenAI-compatible /v1: only the native one returns each response's timing.
         self.assertEqual(str(client.base_url).rstrip("/"), "http://lm:9999/api/v0")
-        self.assertLess(client.timeout, 600)
+
+    def test_a_request_is_limited_by_the_reviewers_own_setting_and_not_the_one_the_other_servers_read(self):
+        mod = _load_server()
+        own, other = "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS", "CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS"
+        for given, expected in (({}, 600), ({other: "7"}, 600), ({own: "42.5"}, 42.5), ({own: "42", other: "7"}, 42)):
+            with self.subTest(given), mock.patch.dict(os.environ, given):
+                for name in {own, other} - set(given):
+                    os.environ.pop(name, None)
+                self.assertEqual(mod.new_client().timeout, expected)
+                self.assertEqual(mod.new_probability_client().timeout, expected)
 
     def test_the_base_url_comes_from_the_environment_per_call(self):
         mod = _load_server()

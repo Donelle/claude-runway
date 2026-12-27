@@ -461,6 +461,20 @@ class Settings(unittest.TestCase):
         self.assertEqual(settings.qdrant_url, "http://q:6333")
         self.assertEqual(settings.qdrant_api_key, "k")
 
+    def test_the_request_timeout_is_600_unless_set(self):
+        name = "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"
+        for env, expected in (({}, 600), ({name: "  "}, 600), ({name: " 900 "}, 900), ({name: "0.5"}, 0.5),
+                              ({"CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS": "7"}, 600)):
+            with self.subTest(env=env):
+                self.assertEqual(read_settings(env).request_timeout, expected)
+
+    def test_a_request_timeout_that_is_not_a_number_above_0_is_an_error_that_names_it(self):
+        name = "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"
+        for bad in ("soon", "0", "-1", "inf", "nan"):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError) as caught:
+                read_settings({name: bad})
+            self.assertIn(name, str(caught.exception))
+
     def test_a_bad_value_is_an_error_not_a_silent_default(self):
         for bad in ("three", "0", "-2", "1.5"):
             with self.subTest(value=bad):
@@ -787,6 +801,10 @@ class RequestTimeout(unittest.TestCase):
     def test_describe_config_shows_it_only_when_set(self):
         self.assertNotIn("request timeout", describe_config(validate_reviewers(_valid())))
         self.assertIn("request timeout: 700s", describe_config(validate_reviewers(self._with(700))))
+
+    def test_describe_config_shows_the_settings_request_timeout(self):
+        settings = read_settings({"CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS": "450"})
+        self.assertIn("request timeout 450s", describe_config(validate_reviewers(_valid()), settings))
 
 
 class UnderstandReviewer(unittest.TestCase):

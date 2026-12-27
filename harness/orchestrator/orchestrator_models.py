@@ -51,6 +51,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "libs") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "libs"))
 
+from codebase_reviewer_config_lib import read_request_timeout  # noqa: E402
 from credential_redaction_lib import display_safe  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
 
@@ -196,11 +197,13 @@ def check_ends_turn(base_url: str, model: str, max_tokens: int, http: memory.Htt
 
 
 def _ask_yes_probability(base_url: str, model: str, system: str, content: str) -> tuple:
-    """`(probability or None, (failure kind, detail))`, asked the way the classifier stage asks."""
+    """`(probability or None, (failure kind, detail))`, asked the way the classifier stage asks, and limited as a reviewer's
+    request is."""
     import openai_lib  # imported here: only a run with a classifier needs the `openai` package
     from lmstudio_client import build_client
 
-    value = openai_lib.yes_probability(build_client(base_url), model, system, content)
+    client = build_client(base_url, timeout=read_request_timeout(os.environ))
+    value = openai_lib.yes_probability(client, model, system, content)
     return value, openai_lib.take_failure()
 
 

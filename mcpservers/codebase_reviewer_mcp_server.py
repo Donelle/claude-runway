@@ -41,6 +41,9 @@ Configuration (the server's `env` block in .mcp.json):
   CLAUDE_RUNWAY_LMSTUDIO_URL
                       LM Studio's OpenAI-compatible URL, inherited from the shell
                       like the other servers (init does not write it here).
+  CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS
+                      How long one request of a reviewer with no timeoutSeconds
+                      may take (default 600).
   CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB
                       This server's own database of review runs (default
                       ~/.claude/claude-runway/codebase-reviewer.db); its per-run
@@ -79,7 +82,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from mcp.server.mcpserver import MCPServer
 
-from codebase_reviewer_config_lib import ConfigError, advisories, describe_config, load_reviewers_file, read_settings
+from codebase_reviewer_config_lib import (ConfigError, advisories, describe_config, load_reviewers_file, read_request_timeout,
+                                          read_settings)
 from lmstudio_client import DEFAULT_BASE_URL, LMStudioClient, build_client
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError, reviewer_api_url
 from reasoning_reviewer_lib import ReviewError, split_diff
@@ -104,15 +108,16 @@ def lmstudio_base_url() -> str:
 
 def new_client() -> LMStudioClient:
     """A bounded LM Studio client (finite timeout, no retries), the same construction the other servers use,
-    built on LM Studio's native `/api/v0` so each response carries its timing (see `reviewer_api_url`)."""
-    return build_client(reviewer_api_url(lmstudio_base_url()))
+    built on LM Studio's native `/api/v0` so each response carries its timing (see `reviewer_api_url`). Its limit for one
+    request is the reviewer's own setting, not the one the other servers read."""
+    return build_client(reviewer_api_url(lmstudio_base_url()), timeout=read_request_timeout(os.environ))
 
 
 def new_probability_client() -> LMStudioClient:
     """The client the classifier's requests go through, built on LM Studio's OpenAI-compatible `/v1`: the native `/api/v0`
     that `new_client` uses returns no token probabilities, which a classifier needs. The cost is that those requests carry
     no timing statistics."""
-    return build_client(lmstudio_base_url())
+    return build_client(lmstudio_base_url(), timeout=read_request_timeout(os.environ))
 
 
 @mcp.tool()

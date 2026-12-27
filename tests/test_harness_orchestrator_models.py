@@ -13,6 +13,7 @@ Stdlib-only (unittest, no pytest).
 import http.client
 import io
 import json
+import os
 import random
 import sys
 import tempfile
@@ -1063,6 +1064,14 @@ class TheModelChecks(unittest.TestCase):
             raise ImportError("no openai")
 
         self.assertIn("could not ask", m.check_yes_no(URL, "a", broken) or "")
+
+    def test_the_classifier_question_is_limited_by_the_reviewers_request_timeout(self):
+        name = "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"
+        with mock.patch.dict(os.environ, {name: "450", "CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS": "7"}), \
+                mock.patch("lmstudio_client.build_client") as build, \
+                mock.patch("openai_lib.yes_probability", return_value=0.9):
+            self.assertIsNone(m.check_yes_no(URL, "a"))
+        build.assert_called_once_with(URL, timeout=450)
 
     def test_which_checks_each_role_gets(self):
         asked: list = []

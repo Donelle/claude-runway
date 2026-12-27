@@ -26,7 +26,7 @@ On Windows use `.venv\Scripts\python.exe`.
 | :--- | :--- |
 | `list` | Every config in `configs/`: runnable (with its stages, changes, runs and calling model), or every reason it is not. With LM Studio not answering, it says the models were not checked. Loads nothing |
 | `precheck` | Takes the machine's lock, then checks that no harness container is left, Docker, the image, LM Studio, the memory budget and the commits of the change set. Creates the database when it is missing, without opening one that is there. Fetches the commits that are missing from their public repositories into `logs/changes/`. Names models a killed run may have left. Removes and unloads nothing |
-| `run` | The precheck (fetching only the changes the config reviews), then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`. `--timeout` is one session's limit in seconds (default 600). `--no-understand` leaves [the understand stage](#the-understand-stage) out. **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
+| `run` | The precheck (fetching only the changes the config reviews), then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`. `--timeout` is one session's limit in seconds ([Time limits](#time-limits)). `--no-understand` leaves [the understand stage](#the-understand-stage) out. **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
 | `stop` | Run it from another terminal. Asks the active run to stop, waits for it, and says what it unloaded, what may be left and whether any harness container remains. While a run is still in its precheck there is nothing to ask yet: run it again. **It asks only the run it finds first.** If it then sees another one holding the lock, it says so, leaves it running and does not check containers, which may be that run's: run `stop` again to stop it |
 | `judge` | After a run has ended (with or without a reasoning stage; one with none starts from fixed findings): loads the judge model, has it say for every finding the run's report lists whether it states a known defect of its change, and writes `judge.json` and `judge.md` beside the report: what each finding is, which defects were found (with `testing.judge.findings`, which were expected and whether each was) and, when the run had a classifier, the rubric's answer beside the judge's. How it runs is the config's `testing.judge` (`--judge-model` replaces its model); one of the run's reviewers' models is refused unless `--allow-same-model` (the calling model is not). It unloads what it loaded and does not change the run's report. A judge result already in the folder is replaced (a line says which model's), and the last line, however it ends, starts `judge ended` (an argument the parser refuses stops it before that). Ctrl+C, or `stop` (which asks it between two findings), stops it with exit code 3: nothing is written and the model is unloaded. See [the judge](../README.md#the-judge-what-each-finding-states) |
 
@@ -109,6 +109,7 @@ an example with one reviewer of each kind and one rubric entry:
       "change-02"
     ],
     "runs": 1,
+    "sessionTimeoutSeconds": 900,
     "caller": {
       "model": "google/gemma-4-e2b",
       "promptFile": "../prompts/caller-gemma-4.md"
@@ -146,6 +147,7 @@ an example with one reviewer of each kind and one rubric entry:
 | `changes` | The changes of [the change set](../README.md#the-change-set) to review | every change in `change_set.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it. A model asked at temperature 0 gives the same answers each time, so repeats show variance only for a model asked above 0 (a reasoning or verifier reviewer's `temperature`; a classifier's does not change its answer) or a calling model not set to 0 | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
+| `sessionTimeoutSeconds` | How long one session may take, a whole number of 1 or more; it replaces `--timeout` ([Time limits](#time-limits)) | `--timeout`, else the reviewer's request timeout |
 | `judge` | How `orchestrate.py judge` judges a finished run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0), which `judge.json` and `judge.md` name; and `findings`, the defects the run is expected to find: `"all"` (every change it reviews, every known defect), or a list of `{"key": "change-13"}` entries, which expect every known defect of the change, or `{"key": "change-02", "defects": ["F2"]}` for only those; a change not listed has no expectation and its findings are not judged. It is refused when it is another string, a `key` is not in `testing.changes`, is named twice or is a clean change, a defect is not the change's or is named twice, or an entry has other keys. It never reaches a session. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
 
 The memory budget belongs to the machine, so it is not a config setting (see [../orchestrator/README.md](../orchestrator/README.md)). Neither
@@ -160,6 +162,19 @@ context. It loads nothing.
 **To try other models**, copy a config, change the model ids to ones `lms ls` shows, and run it. A model's id is what LM
 Studio lists, and it can change when a second build of the same model is installed, so name the build in the config's file
 name.
+
+## Time limits
+
+| Limit | Covers | Set by, first one that is there | Default |
+| :--- | :--- | :--- | :--- |
+| Session | one Pi session: every request of one reviewer on one change | `testing.sessionTimeoutSeconds`, `--timeout`, `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS` | 600 seconds |
+| Request | one request to a reviewer's model | the reviewer's `timeoutSeconds`, `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS` | 600 seconds |
+
+A session holds several requests, so one very long request can use up the whole session when both limits are the same
+figure. A reviewer's `timeoutSeconds` does not lengthen a session: `run` prints the session limit and where it came from
+(also with `--plan-only`), and warns about each reviewer whose `timeoutSeconds` is not shorter than it. The report states
+the limit too. The variable is read from the shell that starts the run; `CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS` plays
+no part in a session. The judge's limit is its own (`testing.judge.timeoutSeconds`).
 
 ## The configs that ship
 
@@ -179,8 +194,8 @@ verifier and classifier); a config of one change is `pipeline-[format]-[NN].json
 `[format]` is `gguf` or `mlx`. The setup names above are for a config you add: every config that ships reviews one change
 ([A single change](#a-single-change)). A config can also run [the understand stage](#the-understand-stage), which no name says.
 
-A session may take 600 seconds unless `--timeout` says otherwise, and the reasoning session of a `pipeline-mlx-NN` config can need
-more: run those with `--timeout 900`.
+A reasoning session of a `pipeline-mlx-NN` config can need more than the default session limit: give those more with
+`testing.sessionTimeoutSeconds`, or with `--timeout` for a config that does not set it.
 
 A config with no reasoning stage would review the five changes that have fixed findings to start from: `change-02`,
 `change-03`, `change-04`, `change-05` and `change-13` ([A verifier or classifier alone](#a-verifier-or-classifier-alone)).
