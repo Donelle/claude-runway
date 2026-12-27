@@ -593,7 +593,7 @@ def validate_sampling(raw: dict, where: str, problems: list) -> Optional[dict]:
         "topP": (_probability, "a number above 0 and at most 1"),
         "repeatPenalty": (lambda value: number if (number := _finite_number(value)) is not None and number > 0 else None,
                           "a number above 0"),
-        "presencePenalty": (_finite_number, "a number"),
+        "presencePenalty": (_finite_number, "a finite number"),
     }
     found: dict = {}
     ok = True
@@ -976,7 +976,7 @@ def advisories(config: ReviewersConfig) -> list:
     says what the current setup implies:
     - a single reasoning reviewer has to cover every kind of defect by itself;
     - two reviewers on the same model with the same prompt and penalties, both at temperature 0 (and so giving the
-      same answers), only repeat each other (`topK` and `topP` change nothing at temperature 0; the penalties do);
+      same answers), only repeat each other (`topK` and `topP` change nothing at temperature 0; the penalties can, depending on the engine and model);
     - a reviewer with a `promptFile` is not given the built-in reply instructions (the file replaces them), so
       its replies are only readable when the file describes the format `replyFormat` selects."""
     reasoning = config.active_reviewers(STAGE_REASONING)
