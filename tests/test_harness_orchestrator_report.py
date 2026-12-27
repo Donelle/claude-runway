@@ -628,6 +628,16 @@ class UnderstandingTextTests(unittest.TestCase):
         self.assertIn("  - before: no answer saved", lines)
         self.assertIn("  - difference 2, now: [STATED] it prints y now (unchecked)", lines)
 
+    def test_merged_answers_name_their_reviewers_and_a_disputed_difference_says_so(self):
+        now = {"answer": "one", "checked": True, "reviewer": "a", "also": [{"answer": "two", "checked": True, "reviewer": "b"}]}
+        only = {"answer": "three", "checked": True, "reviewer": "a", "also": []}
+        section = {"groups": [{"number": 1, "files": ["a.txt"], "failed": False, "before": None, "differences": [
+            {"number": 1, "now": now, "intended": None, "relied_on": None, "given_by": ["a", "b"], "disputed": False},
+            {"number": 2, "now": only, "intended": None, "relied_on": None, "given_by": ["a"], "disputed": True}]}]}
+        lines = reports.understanding_lines(section)
+        self.assertIn("  - difference 1, now: one (by a) / two (by b)", lines)
+        self.assertIn("  - difference 2 (only a gave it), now: three (by a)", lines)
+
     def test_a_review_the_stage_gave_nothing_shows_nothing(self):
         self.assertEqual(reports.understanding_lines(None), [])
 

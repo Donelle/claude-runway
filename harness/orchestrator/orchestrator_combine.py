@@ -31,6 +31,8 @@ from reviewer_files_lib import (  # noqa: E402
     classifier_answers,
     finding_from_dict,
     reasoning_findings,
+    understanding_from_data,
+    understanding_section,
     verifier_decisions,
 )
 from verifier_reviewer_lib import (  # noqa: E402
@@ -47,6 +49,8 @@ from verifier_reviewer_lib import (  # noqa: E402
 )
 
 from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
+from reviewer_understand_lib import UnderstandingReview  # noqa: E402
+from reviewer_understand_merge_lib import merge_understandings, named_problem  # noqa: E402
 
 # What became of one session.
 USABLE = "usable"
@@ -165,15 +169,17 @@ def _why_not_passed(result: Any, status: int) -> str:
 
 def _judge_understanding(reviewer: str, section: dict) -> SessionVerdict:
     """The understand stage's rules. It failed when it understood nothing: no group, or every group failed, which is the
-    review tool's own rule. A missing or unchecked answer is a result, not a failure."""
+    review tool's own rule. A missing or unchecked answer is a result, not a failure. One that failed keeps its section, since
+    the merge of two reviewers is told of it (`combine_understanding`)."""
     if not all(isinstance(line, str) for key in ("problems", "warnings") for line in section[key]):
         raise TypeError("problems or warnings hold something other than text")
     groups = section["groups"]
     if not all(isinstance(group, dict) and isinstance(group["differences"], list) for group in groups):
         raise TypeError("a group is not as the review tool saves it")
+    understanding_from_data(section, reviewer)  # read here, so a section that cannot be merged fails this reviewer alone
     if not any(group["failed"] is not True for group in groups):
         said = [*section["problems"], *(line for group in groups for line in group["problems"])]
-        return SessionVerdict(reviewer, FAILED, "it understood nothing" + (f": {str(said[0])[:300]}" if said else ""))
+        return SessionVerdict(reviewer, FAILED, "it understood nothing" + (f": {str(said[0])[:300]}" if said else ""), section=section)
     return SessionVerdict(reviewer, USABLE, section=section)
 
 
@@ -287,7 +293,7 @@ def _capped_section(section: dict) -> dict:
 
 def stage_notes(verdicts: Sequence[SessionVerdict]) -> tuple:
     """`(problems, warnings)` of a stage: why each failed reviewer failed and what each usable one reported, in the
-    reviewers' order. A warning several reviewers report is listed once."""
+    reviewers' order. A warning several reviewers report is listed once; with two understand reviewers each line names its own."""
     problems: list = []
     warnings: list = []
     for verdict in verdicts:
@@ -299,6 +305,8 @@ def stage_notes(verdicts: Sequence[SessionVerdict]) -> tuple:
                 # The understand stage's problems are what it could not answer: said, and no reason to call the review incomplete.
                 found = [*section["warnings"], *section["problems"],
                          *(str(line) for group in section["groups"] for line in group.get("problems", ()))]
+                if len(verdicts) > 1:
+                    found = [named_problem(verdict.reviewer, line) for line in found]
             else:
                 problems.extend(section["errors"])
                 found = section["warnings"]
@@ -310,6 +318,20 @@ def _section_of(verdict: SessionVerdict) -> dict:
     if verdict.section is None:
         raise ValueError(f"reviewer {verdict.reviewer!r} has no usable result to combine")
     return verdict.section
+
+
+def combine_understanding(verdicts: Sequence[SessionVerdict]) -> dict:
+    """What the understand stage passes on, from every reviewer's verdict in the reviewers file's order, at least one of them usable:
+    with one reviewer its own section, as it saved it; with two, their merge. A reviewer that failed is part of the merge, as it is in
+    the review tool: with its section when it saved one, else as a review with no groups and its problem."""
+    if len(verdicts) == 1:
+        return _section_of(verdicts[0])
+    reviews = [
+        UnderstandingReview(reviewer=verdict.reviewer, problems=[verdict.reason]) if verdict.section is None
+        else understanding_from_data(verdict.section, verdict.reviewer)
+        for verdict in verdicts
+    ]
+    return understanding_section(merge_understandings(reviews))
 
 
 def combine_reasoning(usable: Sequence[SessionVerdict]) -> list:

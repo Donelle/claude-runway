@@ -131,7 +131,7 @@ A model ships in more than one file format, and the format decides which machine
 
 | Format | Runs on | Builds the live tests run |
 | :-- | :-- | :-- |
-| **MLX** | Apple Silicon (M-series Macs) only | Understand: `openai/gpt-oss-20b`. Reviewer: `qwen/qwen3.8-27b`. Classifier: `granite-3.3-8b-instruct`. Verifier: `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5`, `mellum2.1-12b-a2.5b-thinking`, `mistralai/devstral-small-2-2512` (4-bit). Other quants not recorded |
+| **MLX** | Apple Silicon (M-series Macs) only | Understand: `openai/gpt-oss-20b` and `google/gemma-4-e4b`. Reviewer: `qwen/qwen3.8-27b`. Classifier: `granite-3.3-8b-instruct`. Verifier: `qwen3-4b-instruct-2507-mlx`, `gemma-4-12b-coder-fable5-composer2.5`, `mellum2.1-12b-a2.5b-thinking`, `mistralai/devstral-small-2-2512` (4-bit). Other quants not recorded |
 | **GGUF** | Any platform LM Studio runs on (Windows, Linux, macOS), Apple Silicon included | Reviewer: Qwen3-Coder-30B-A3B-Instruct Q4_K_M, Qwen3-4B-2507 Q4_K_M. Classifier: Granite-3.3-8B Q4_K_M. Verifier: Qwen2.5-7B-Instruct Q4_K_M, Qwen3.5-9B Q4_K_M |
 
 - **On a machine without Apple Silicon only the GGUF builds run.** A result on an MLX build does not carry over to a GGUF build of the same model.
@@ -211,6 +211,7 @@ Where a repository or size was not recorded, run `lms ls --json` on the Mac and 
 | Role | LM Studio id | Hugging Face repository | Download |
 | :-- | :-- | :-- | :-- |
 | **Understand** | `openai/gpt-oss-20b` | `openai/gpt-oss-20b` (MXFP4) | 12.10 GB |
+| **Understand** | `google/gemma-4-e4b` | not recorded | 6.86 GB |
 | **Reviewer** | `qwen/qwen3.8-27b` | `qwen/qwen3.8-27b` (4-bit) | 16.08 GB |
 | **Verifier** | `qwen3-4b-instruct-2507-mlx` | not recorded | not recorded |
 | **Verifier** | `mistralai/devstral-small-2-2512` | `mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit` (4-bit) | not recorded |

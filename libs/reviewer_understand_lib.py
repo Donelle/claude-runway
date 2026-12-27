@@ -28,6 +28,8 @@ still fails is kept and marked UNCHECKED, never dropped and never passed on as c
   * **Programming-language agnostic.** Paths, line numbers, exact text and git only; nothing here reads code as any language.
   * **A failure does not stop the review.** A group whose conversation failed is listed as failed; the groups that worked are used.
     A model that is not loaded still ends the run, as it does for every stage.
+  * **A second reviewer is optional.** With two, each runs all of the above on its own and `reviewer_understand_merge_lib` merges
+    what they understood: every answer names who gave it, and what they do not share is marked, not dropped.
   * **The record.** Each request is recorded like another stage's (role `understand`, subject `group <n>/<step>`), the saved answers go
     to the database's `understanding_items` table, and the full prompts, replies and lookups go to the run's debug file
     (`RunRecorder.debug`).
@@ -45,7 +47,7 @@ Standard library only, apart from the sibling libs. The model clients and the to
 import json
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 import openai_lib
 from codebase_reviewer_config_lib import UNDERSTAND_ROLE, Reviewer, ReviewersConfig, load_prompt
@@ -82,6 +84,9 @@ from reviewer_scheduler_lib import run_stages
 from reviewer_tools_lib import clip_line
 
 MAX_GROUPS = 8
+# The most differences one group of a merged result can hold: the kept group's own, and every one of another reviewer's groups
+# placed in it.
+MAX_MERGED_DIFFERENCES = MAX_DIFFERENCES * (MAX_GROUPS + 1)
 
 BEFORE, NOW, INTENDED, RELIED_ON = "before", "now", "intended", "relied_on"
 STEPS = (BEFORE, NOW, INTENDED, RELIED_ON)
@@ -246,6 +251,9 @@ class DifferenceEntry:
     now: Optional[Answer] = None
     intended: Optional[Answer] = None
     relied_on: Optional[Answer] = None
+    # Set only in a merged result: the reviewers that gave this difference, and whether another that understood its files did not.
+    given_by: tuple = ()
+    disputed: bool = False
 
 
 @dataclass
@@ -266,12 +274,14 @@ class GroupResult:
 
 @dataclass
 class UnderstandingReview:
-    """The whole stage: the groups, the problems that did not stop it and the notes. `reviewer` is who answered."""
+    """The whole stage: the groups, the problems that did not stop it and the notes. `reviewer` is who answered; `reviewers` names
+    each of them when the results of more than one were merged, and is empty otherwise."""
 
     reviewer: str = ""
     groups: list = field(default_factory=list)
     problems: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    reviewers: tuple = ()
 
     @property
     def failed_groups(self) -> list:
@@ -288,16 +298,13 @@ class UnderstandingReview:
 
     def answers(self) -> list:
         """Every saved answer with its group: `[(group, answer)]`, in the order of the questions."""
-        out = []
-        for group in self.groups:
-            if group.before is not None:
-                out.append((group, group.before))
-            for entry in group.differences:
-                for step in _NUMBERED:
-                    answer = getattr(entry, step)
-                    if answer is not None:
-                        out.append((group, answer))
-        return out
+        return [(group, answer) for group in self.groups for answer in _group_answers(group)]
+
+
+def _group_answers(group: GroupResult) -> list:
+    """Every answer a group holds, in the order of the questions, the ones shown beside another included."""
+    held = [group.before] + [getattr(entry, step) for entry in group.differences for step in _NUMBERED]
+    return [each for answer in held if answer is not None for each in (answer, *answer.also)]
 
 
 def source_texts(context: Optional[ChangeContext]) -> dict:
@@ -317,7 +324,7 @@ def source_texts(context: Optional[ChangeContext]) -> dict:
 def new_book(executor: Any, sources: Mapping[str, str], step: Optional[str] = None, differences: Optional[Sequence[int]] = None) -> AnswerBook:
     """The `AnswerBook` for one step's conversation (or, with no `step`, one that can check an answer of any step)."""
     if step is None:
-        return AnswerBook(executor, sources, numbered=_NUMBERED, differences=None, statuses=STATUSES)
+        return AnswerBook(executor, sources, numbered=_NUMBERED, differences=differences, statuses=STATUSES)
     return AnswerBook(
         executor, sources, numbered=(step,) if step in _NUMBERED else (), differences=differences if step != NOW else None,
         statuses={step: STATUSES[step]} if step in STATUSES else None, questions=(step,),
@@ -403,11 +410,25 @@ def _cut(text: str, limit: int) -> str:
     return (cut[:newline] if newline > 0 else cut) + _CUT_NOTE
 
 
-def _answer_line(answer: Optional[Answer], what: str, limit: int = 600) -> str:
+def _answer_line(answer: Optional[Answer], what: str, limit: int = 600, note: Optional[Callable[[Answer], str]] = None) -> str:
+    """`what` and the answer. In a merged result the line holds each answer shown, with its reviewer; `note` adds to each."""
     if answer is None:
         return f"{what}: (no answer was saved)"
-    mark = "" if answer.checked else " [UNCHECKED: a citation could not be found]"
-    return f"{what}: {_one_line(answer.answer, limit)}{mark}"
+    parts = []
+    for each in (answer, *answer.also):
+        mark = "" if each.checked else " [UNCHECKED: a citation could not be found]"
+        who = f" (reviewer {each.reviewer!r})" if each.reviewer else ""
+        parts.append(f"{_one_line(each.answer, limit)}{mark}{who}{note(each) if note else ''}")
+    if _disagree(answer):
+        what = f"{what} (the reviewers disagree)"
+    return f"{what}: {' / '.join(parts)}"
+
+
+def _disagree(answer: Answer) -> bool:
+    """Whether the answers shown begin with different status words. A checked answer's rival that failed its check is not shown, and is
+    no disagreement; with an answer that begins with none of the words, nothing can be told."""
+    words = {each.status for each in (answer, *answer.also)}
+    return "" not in words and len(words) > 1
 
 
 _CITATION_NUMBER = re.compile(r"^citation (\d+):")
@@ -825,9 +846,10 @@ def understand_step(
     complete: Optional[CompleteFn] = None,
     recorder: Any = NULL_RECORDER,
 ) -> UnderstandingReview:
-    """Runs the active understand reviewer over `diff` and returns what it understood. Raises `ReviewError` when no understand reviewer
-    is active, there is no tool executor or the diff is empty. A reviewer that fails comes back as a review with no groups and its
-    problem, so the review can go on without it; a model that is not loaded raises the scheduler's `ModelNotLoadedError` first."""
+    """Runs every active understand reviewer over `diff` and returns what they understood, merged when there is more than one
+    (`reviewer_understand_merge_lib`). Raises `ReviewError` when no understand reviewer is active, there is no tool executor or the
+    diff is empty. A reviewer that fails comes back as a review with no groups and its problem, so the review can go on without it; a
+    model that is not loaded raises the scheduler's `ModelNotLoadedError` first."""
     if not config.active_reviewers(UNDERSTAND_ROLE):
         raise ReviewError("no active understand reviewer is configured; nothing to run")
     if executor is None:
@@ -841,12 +863,22 @@ def understand_step(
         return _understand_one(reviewer, diff, context, executor, client, complete_fn, recorder, context_tokens_for(reviewer, loader))
 
     report = run_stages(config, loader, run_reviewer, max_reviewers, roles=(UNDERSTAND_ROLE,), recorder=recorder)
-    outcome = report.outcomes[0]
-    if outcome.error is not None:
-        review = UnderstandingReview(reviewer=outcome.reviewer.name, problems=[f"reviewer {outcome.reviewer.name!r}: {outcome.error}"])
+    outcomes = {outcome.reviewer.name: outcome for outcome in report.outcomes}
+    reviews = []
+    # In the reviewers file's order, not the order they ran in: which reviewer's grouping a merge keeps must not depend on loading.
+    for reviewer in config.active_reviewers(UNDERSTAND_ROLE):
+        outcome = outcomes[reviewer.name]
+        if outcome.error is not None:
+            reviews.append(UnderstandingReview(reviewer=reviewer.name, problems=[f"reviewer {reviewer.name!r}: {outcome.error}"]))
+        else:
+            assert isinstance(outcome.value, UnderstandingReview)
+            reviews.append(outcome.value)
+    if len(reviews) == 1:
+        review = reviews[0]
     else:
-        review = outcome.value
-        assert isinstance(review, UnderstandingReview)
+        from reviewer_understand_merge_lib import merge_understandings  # here: it builds on this module's classes
+
+        review = merge_understandings(reviews)
     review.warnings.extend(w for w in report.warnings if w not in review.warnings)
     return review
 
@@ -866,19 +898,28 @@ def stage_header(review: UnderstandingReview) -> Optional[str]:
     return None
 
 
-def _looked(group: GroupResult, step: str) -> str:
-    done = group.lookups.get(step) or {}
+def _looked(done: Mapping[str, int]) -> str:
     return "lookups made: " + (", ".join(f"{tool} x{n}" for tool, n in sorted(done.items())) if done else "none")
 
 
+def _only(entry: DifferenceEntry) -> str:
+    """The mark of a difference another reviewer looked at and did not give."""
+    return f"only reviewer {', '.join(map(repr, entry.given_by))} gave this difference" if entry.disputed else ""
+
+
 def _entry_text(group: GroupResult, entry: DifferenceEntry) -> list:
-    lines = [_answer_line(entry.now, f"Difference {entry.number}")]
+    only = _only(entry)
+    lines = [_answer_line(entry.now, f"Difference {entry.number} [{only}]" if only else f"Difference {entry.number}")]
     lines.append("    " + _answer_line(entry.intended, "Intended"))
-    relied = _answer_line(entry.relied_on, "Relied on")
-    if entry.relied_on is not None and entry.relied_on.status == "FOUND NONE":
+
+    def where_it_looked(answer: Answer) -> str:
+        if answer.status != "FOUND NONE":
+            return ""
         # Written by the tool, not the model: what was really run, and that a search that finds nothing is not proof.
-        relied += f" ({_looked(group, RELIED_ON)}; found none is not proof that nothing relies on it)"
-    lines.append("    " + relied)
+        done = group.lookups.get(RELIED_ON) if answer.looked is None else answer.looked
+        return f" ({_looked(done or {})}; found none is not proof that nothing relies on it)"
+
+    lines.append("    " + _answer_line(entry.relied_on, "Relied on", note=where_it_looked))
     return lines
 
 
@@ -892,9 +933,13 @@ def group_text(group: GroupResult) -> str:
 
 def format_differences(review: UnderstandingReview) -> str:
     """The "Differences" section of a result: what the understand stage found, with every unchecked answer marked."""
+    if review.reviewers:
+        who, whose = f"reviewers {', '.join(map(repr, review.reviewers))}", "models'"
+    else:
+        who, whose = f"reviewer {review.reviewer or '?'!r}", "a model's"
     lines = [
-        f"Differences (understand stage, reviewer {review.reviewer or '?'!r}): {review.difference_count} difference(s) in "
-        f"{len([g for g in review.groups if not g.failed])} group(s). These are a model's answers; a citation was checked only for "
+        f"Differences (understand stage, {who}): {review.difference_count} difference(s) in "
+        f"{len([g for g in review.groups if not g.failed])} group(s). These are {whose} answers; a citation was checked only for "
         "existing, not for meaning."
     ]
     for group in review.groups:
@@ -919,8 +964,7 @@ def understand_only_text(review: UnderstandingReview) -> str:
 
 def _group_citations(group: GroupResult) -> list:
     """Every citation of the right shape that the group's answers hold, in the order of the questions."""
-    answers = [group.before] + [getattr(entry, step) for entry in group.differences for step in _NUMBERED]
-    return [c for answer in answers if answer is not None for c in answer.citations if citation_shape_problem(c) is None]
+    return [c for answer in _group_answers(group) for c in answer.citations if citation_shape_problem(c) is None]
 
 
 def _cited(citations: Sequence[dict], executor: Any, sources: Mapping[str, str], path: str) -> list:
@@ -975,6 +1019,11 @@ def _with_found(cited: list, found: Sequence[tuple], executor: Any, own: Sequenc
     return [*outside, *cited, *([f"  {_FOUND_HEADER}", *inside] if inside else [])]
 
 
+def _unique_words(answer: Answer) -> list:
+    """The status words of the answers shown, each once, in their order."""
+    return list(dict.fromkeys(each.status.lower() for each in (answer, *answer.also)))
+
+
 def reason_context(review: Optional[UnderstandingReview], executor: Any) -> "tuple[str, dict]":
     """`(overview, {path: text})` for the reasoning stage: one line for each difference, and for each file the full entries of the groups
     it is in with the lines they cite, read through `executor`. All of it is claims to check. ("", {}) when nothing was understood, so
@@ -987,11 +1036,16 @@ def reason_context(review: Optional[UnderstandingReview], executor: Any) -> "tup
         if group.failed:
             continue
         for entry in group.differences:
-            marks = []
-            if entry.intended is not None:
-                marks.append(f"intended: {entry.intended.status.lower() or 'unknown'}{'' if entry.intended.checked else ', unchecked'}")
-            if entry.relied_on is not None:
-                marks.append(f"relied on: {entry.relied_on.status.lower() or 'unknown'}{'' if entry.relied_on.checked else ', unchecked'}")
+            marks = [_only(entry)] if entry.disputed else []
+            for label, answer in (("intended", entry.intended), ("relied on", entry.relied_on)):
+                if answer is None:
+                    continue
+                unchecked = "" if answer.checked else ", unchecked"
+                if _disagree(answer):
+                    words = " / ".join(_unique_words(answer))
+                    marks.append(f"{label}: the reviewers disagree, {words}{unchecked}")
+                else:
+                    marks.append(f"{label}: {answer.status.lower() or 'unknown'}{unchecked}")
             claim = "(no answer was saved)" if entry.now is None else _one_line(entry.now.answer, 160)
             overview.append(f"[{group.number}.{entry.number}] {claim} ({'; '.join(marks)})")
         if group.before is not None or group.differences:
@@ -1021,25 +1075,28 @@ def evidence_for(review: Optional[UnderstandingReview], executor: Any, sources: 
 def recheck(review: UnderstandingReview, executor: Any, sources: Mapping[str, str]) -> UnderstandingReview:
     """`review` with every answer's citations checked again against `executor` and `sources`, as a run that was handed a saved
     understanding must do before it uses one. An answer that no longer passes is marked unchecked; the status word is read again."""
-    book = new_book(executor, sources)
+    # A merged group holds the differences of every reviewer, so its numbers go further than one conversation's.
+    book = new_book(executor, sources, differences=range(1, MAX_MERGED_DIFFERENCES + 1) if review.reviewers else None)
 
     def again(answer: Optional[Answer]) -> Optional[Answer]:
         if answer is None:
             return None
         problems = book.check(answer.question, answer.answer, list(answer.citations), answer.difference)
-        return replace(answer, checked=not problems, problems=tuple(problems), status=book.status_of(answer.question, answer.answer))
+        return replace(
+            answer, checked=not problems, problems=tuple(problems), status=book.status_of(answer.question, answer.answer),
+            also=tuple(again(other) for other in answer.also),
+        )
 
     groups = []
     for group in review.groups:
-        entries = [
-            DifferenceEntry(e.number, again(e.now), again(e.intended), again(e.relied_on)) for e in group.differences
-        ]
+        entries = [replace(e, now=again(e.now), intended=again(e.intended), relied_on=again(e.relied_on)) for e in group.differences]
         groups.append(replace(group, before=again(group.before), differences=entries))
     return replace(review, groups=groups)
 
 
 __all__ = [
     "MAX_GROUPS",
+    "MAX_MERGED_DIFFERENCES",
     "STEPS",
     "STATUSES",
     "DifferenceEntry",

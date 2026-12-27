@@ -814,9 +814,18 @@ class UnderstandReviewer(unittest.TestCase):
         problems = _problems(self.config(self.understander(type=["understand", "reasoning"])))
         self.assertTrue(any("cannot be combined" in p and "'reader'" in p for p in problems), problems)
 
-    def test_more_than_one_active_understand_reviewer_is_refused(self):
-        problems = _problems(self.config(self.understander(), self.understander(name="second", model="model-v")))
-        self.assertTrue(any("at most one may be active" in p and "'second'" in p for p in problems), problems)
+    def test_two_active_understand_reviewers_are_accepted_in_file_order(self):
+        config = validate_reviewers(self.config(self.understander(), self.understander(name="second", model="model-v")))
+        self.assertEqual([r.name for r in config.active_reviewers("understand")], ["reader", "second"])
+
+    def test_three_active_understand_reviewers_are_refused_with_the_count(self):
+        problems = _problems(self.config(
+            self.understander(), self.understander(name="second", model="model-v"), self.understander(name="third", model="model-w")))
+        self.assertTrue(any("3 understand reviewers are active" in p and "at most two" in p and "'third'" in p for p in problems), problems)
+
+    def test_each_of_two_needs_the_lookup_tools(self):
+        problems = _problems(self.config(self.understander(), self.understander(name="second", model="model-v", tools=["grep"])))
+        self.assertTrue(any("'second'" in p and "needs 'tools'" in p for p in problems), problems)
 
     def test_an_inactive_second_one_is_fine(self):
         config = validate_reviewers(self.config(self.understander(), self.understander(name="second", active=False)))

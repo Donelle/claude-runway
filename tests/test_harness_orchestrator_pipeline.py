@@ -32,6 +32,7 @@ import orchestrator_pipeline as pipeline  # noqa: E402
 import reviewer_files_lib as files  # noqa: E402
 import reviewer_orchestrator_lib as review_tool  # noqa: E402
 import reviewer_understand_lib as understanding_lib  # noqa: E402
+from reviewer_understand_merge_lib import merge_understandings  # noqa: E402
 from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
@@ -1153,13 +1154,13 @@ UNDERSTAND = ("u1", "understand", {"tools": ["read_file", "grep"]})
 WITH_UNDERSTAND = doc(UNDERSTAND, ("r1", "reasoning"), ("v1", "verifier"), ("c1", "classifier"))
 
 
-def understood(*, group_failed=False, problems=()):
+def understood(*, group_failed=False, problems=(), name="u1", text="it prints y"):
     """An understanding as the review tool saves it: one group with one difference."""
-    answer = understanding_lib.Answer("now", "it prints y", ({"path": "a.py", "version": "after", "start_line": 1, "end_line": 1},), True, (), 1, "")
+    answer = understanding_lib.Answer("now", text, ({"path": "a.py", "version": "after", "start_line": 1, "end_line": 1},), True, (), 1, "")
     group = understanding_lib.GroupResult(number=1, files=("a.py",), failed=group_failed)
     group.differences.append(understanding_lib.DifferenceEntry(1, answer, None, None))
     group.problems = list(problems)
-    return files.understanding_section(understanding_lib.UnderstandingReview(reviewer="u1", groups=[group]))
+    return files.understanding_section(understanding_lib.UnderstandingReview(reviewer=name, groups=[group]))
 
 
 class TheUnderstandStage(Base):
@@ -1204,6 +1205,72 @@ class TheUnderstandStage(Base):
         self.assertEqual(review.stage("reasoning").outcome, combine.COMBINED)
         self.assertIsNone(review.understanding)
         self.assertEqual(outcome.status, "incomplete")
+
+    def test_two_reviewers_are_merged_in_the_reviewers_files_order(self):
+        both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"), ("v1", "verifier"),
+                   ("c1", "classifier"))
+        outcome = self.run_it(both, world=ONE_FINDING,
+                              before=self.understanding_by_reviewer(u1=understood(), u2=understood(name="u2", text="y is printed")))
+        self.assertEqual(self.sessions.stages_run(), ["understand", "understand", "reasoning", "verifier", "classifier"])
+        saved = files.read_understanding_file(str(self.findings_dir / "change-6" / "run-1" / "understanding.json"))
+        self.assertEqual(saved.reviewers, ("u1", "u2"))
+        entry = saved.groups[0].differences[0]
+        self.assertEqual(entry.given_by, ("u1", "u2"))
+        self.assertEqual([a.answer for a in (entry.now, *entry.now.also)], ["it prints y", "y is printed"])
+        self.assertEqual(outcome.status, "complete")
+
+    def test_one_of_two_failing_leaves_the_others_answers_and_the_review_incomplete(self):
+        both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"), ("v1", "verifier"),
+                   ("c1", "classifier"))
+        outcome = self.run_it(both, world=ONE_FINDING, before=self.understanding_by_reviewer(
+            u1=understood(group_failed=True), u2=understood(name="u2")))
+        review = outcome.reviews[0]
+        self.assertEqual(review.stage("understand").outcome, combine.COMBINED)
+        self.assertEqual(review.understanding["reviewers"], ["u1", "u2"])
+        self.assertEqual(outcome.status, "incomplete")
+
+    def test_the_merge_is_the_review_tools_for_the_same_answers(self):
+        """The tool merges the reviews it holds in memory; the pipeline judges and reads what the sessions saved first."""
+        def part(number, path, **kw):
+            said = understanding_lib.Answer("now", f"about {path}", ({"path": path, "version": "after", "start_line": 1},), difference=1)
+            return understanding_lib.GroupResult(number, (path,), differences=[understanding_lib.DifferenceEntry(1, said)], **kw)
+
+        def by(name, *groups, problems=()):
+            return understanding_lib.UnderstandingReview(reviewer=name, groups=list(groups), problems=list(problems))
+
+        blank = understanding_lib.Answer("before", "", (), False, ("'answer' must be a non-empty text",))
+        whole = understanding_lib.GroupResult(1, ("a.py", "b.py"), failed=True, problems=["group 1 before: down"])
+        good = by("u2", part(1, "a.py"), part(2, "b.py"))
+        cases = {
+            "both usable": by("u1", part(1, "a.py"), part(2, "b.py")),
+            "every group failed": by("u1", whole, problems=whole.problems),
+            "no groups": by("u1", problems=["reviewer 'u1': the overview request failed"]),
+            "an answer with no text": by("u1", part(1, "a.py", before=blank), part(2, "b.py")),
+        }
+        both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"))
+        for number, (name, first) in enumerate(cases.items()):
+            with self.subTest(name):
+                sections = {review.reviewer: files.understanding_section(review) for review in (first, good)}
+                outcome = self.run_it(both, reviews=(f"case-{number}/run-1",), world=ONE_FINDING,
+                                      before=self.understanding_by_reviewer(**sections))
+                self.assertEqual(outcome.reviews[0].understanding, files.understanding_section(merge_understandings([first, good])))
+
+    def test_with_two_reviewers_each_warning_names_its_own(self):
+        both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"))
+        line = "group 1: no answer was saved"
+        outcome = self.run_it(both, world=ONE_FINDING, before=self.understanding_by_reviewer(
+            u1=understood(problems=(line,)), u2=understood(name="u2", problems=(line,))))
+        self.assertEqual(outcome.reviews[0].stage("understand").warnings,
+                         tuple(f"reviewer '{name}' (its own numbering): {line}" for name in ("u1", "u2")))
+
+    def understanding_by_reviewer(self, **sections):
+        """A `before` hook that answers each understand session with its reviewer's section."""
+        def before(request, stop):
+            if request.stage != "understand":
+                return None
+            results = {"type": "understand", "review_id": request.review.review_id, "understanding": sections[request.reviewer]}
+            return RunResult(review_type="understand", stopped_by="completed", review_calls=1, results=[results])
+        return before
 
     def test_it_is_given_no_rubric(self):
         self.run_it(WITH_UNDERSTAND, world=ONE_FINDING, before=self.understanding(understood()))
