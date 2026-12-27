@@ -716,6 +716,23 @@ class TwoReviewers(Temp):
         self.assertEqual(set(difference), {"number", "now", "intended", "relied_on"})
         self.assertEqual(set(difference["now"]), {"question", "difference", "status", "answer", "citations", "checked", "problems"})
 
+    def test_a_quote_that_runs_over_lines_is_saved_with_the_line_it_ends_on(self):
+        repo = self.repo()
+        start = {"path": "policy.txt", "version": "after", "start_line": 1}
+        # Written on one line, though it covers two of the file: the check reads line breaks as spaces.
+        both, first = {**start, "quote": f"{NEW_LINE} Shipping is free."}, {**start, "quote": NEW_LINE}
+        for label, quoted, expected in (("two lines", both, 2), ("one line", first, None)):
+            with self.subTest(label):
+                book = und.new_book(repo.executor, {}, "before")
+                self.assertEqual(book.record({"question": "before", "answer": "x", "citations": [quoted]}).text, "saved")
+                self.assertEqual(book.answers["before"].citations[0].get("end_line"), expected)
+                self.assertNotIn("end_line", quoted)  # the model's own call is left as it sent it
+
+        book = und.new_book(repo.executor, {}, "before")
+        book.record({"question": "before", "answer": "", "citations": [both]})
+        book.keep_unchecked()
+        self.assertEqual(book.answers["before"].citations[0].get("end_line"), 2)
+
     def test_a_kept_answer_with_no_text_is_read_back(self):
         repo = self.repo()
         script = {**good_script(repo.short), "before": [[("record_answer", {"question": "before", "citations": []})]]}

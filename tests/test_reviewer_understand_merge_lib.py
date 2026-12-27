@@ -73,11 +73,6 @@ class TheSameDifference(unittest.TestCase):
             [difference(1, "theirs", cite("a.txt", 10, 20))])
         self.assertEqual([e.given_by for e in entries], [("a",), ("a", "b")])
 
-    def test_a_quote_over_several_lines_reaches_as_far_as_it_holds_breaks(self):
-        entries = self.merged(
-            [difference(1, "x", cite("a.txt", 5, quote="one\ntwo\nthree"))], [difference(1, "y", cite("a.txt", 7))])
-        self.assertEqual([e.given_by for e in entries], [("a", "b")])
-
     def test_a_deleted_file_cited_by_both_is_one_difference(self):
         entries = self.merged(
             [difference(1, "gone", cite("a.txt", 1, version="before"))], [difference(1, "removed", cite("a.txt", 1, version="before"))])

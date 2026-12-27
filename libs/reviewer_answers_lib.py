@@ -237,7 +237,8 @@ class AnswerBook:
         status = self._status(question, text)[0] if isinstance(text, str) else ""
         if not problems:
             assert isinstance(text, str)
-            self.answers[key] = Answer(question, text, tuple(citations) if isinstance(citations, list) else (), difference=difference, status=status)
+            saved = self._ended(citations) if isinstance(citations, list) else ()
+            self.answers[key] = Answer(question, text, saved, difference=difference, status=status)
             self._last_refused.pop(key, None)
             return Recorded("saved")
         wrong = "\n".join(f"- {p}" for p in problems)
@@ -258,9 +259,27 @@ class AnswerBook:
         text, citations = args.get("answer"), args.get("citations")
         kept = tuple(c for c in citations[:MAX_CITATIONS] if citation_shape_problem(c) is None) if isinstance(citations, list) else ()
         return Answer(
-            question, text[:MAX_ANSWER_CHARS] if isinstance(text, str) else "", kept, False, problems, difference, status,
+            question, text[:MAX_ANSWER_CHARS] if isinstance(text, str) else "", self._ended(kept), False, problems, difference, status,
             refused_for=_refused_for(args, problems), found=self._found(kept),
         )
+
+    def _ended(self, citations: Sequence[dict]) -> tuple:
+        """`citations` as they are saved: a file citation whose quote runs on past `start_line` gets the `end_line` it was found to end
+        on, so that its lines can be compared without reading the file. One whose quote cannot be looked up is left as it was; this
+        is also called when a conversation ends, so it never raises."""
+        saved = []
+        for citation in citations:
+            if "source" not in citation and citation.get("quote") is not None and citation.get("end_line") is None:
+                start = citation["start_line"]
+                try:
+                    lines, _ = self.executor.file_lines(citation["path"], citation["version"])
+                    end = quote_end(lines, start, citation["quote"]) if lines and start <= len(lines) else None
+                except Exception:
+                    end = None
+                if end is not None and end > start:
+                    citation = {**citation, "end_line": end}
+            saved.append(citation)
+        return tuple(saved)
 
     def _found(self, citations: Sequence[dict]) -> Optional[int]:
         """How many of `citations` are really there, or None when that could not be looked up. It is only counted for the record, and a

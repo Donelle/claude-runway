@@ -44,8 +44,8 @@ class _Difference:
 
 
 def _cited_lines(answers: Sequence[Answer]) -> dict:
-    """`{(path, version): [(start, end)]}` of the file citations of `answers`. A quote with no `end_line` ends as many lines on as it
-    holds line breaks: the file is not read here."""
+    """`{(path, version): [(start, end)]}` of the file citations of `answers`. A citation with no `end_line` is of its first line only:
+    `AnswerBook` writes the `end_line` of a quote that runs further when it saves the answer."""
     lines: dict = {}
     for answer in answers:
         for citation in answer.citations:
@@ -54,7 +54,7 @@ def _cited_lines(answers: Sequence[Answer]) -> dict:
                 continue
             end = citation.get("end_line")
             if not isinstance(end, int):
-                end = start + str(citation.get("quote") or "").strip().count("\n")
+                end = start
             lines.setdefault((path, version), []).append((start, max(start, end)))
     for key, ranges in lines.items():
         # Joined, so that a line two citations hold is counted once.
