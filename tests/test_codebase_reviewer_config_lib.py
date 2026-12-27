@@ -802,6 +802,10 @@ class RequestTimeout(unittest.TestCase):
         self.assertNotIn("request timeout", describe_config(validate_reviewers(_valid())))
         self.assertIn("request timeout: 700s", describe_config(validate_reviewers(self._with(700))))
 
+    def test_describe_config_shows_the_settings_request_timeout(self):
+        settings = read_settings({"CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS": "450"})
+        self.assertIn("request timeout 450s", describe_config(validate_reviewers(_valid()), settings))
+
 
 class UnderstandReviewer(unittest.TestCase):
     """The `understand` role: a reviewer that answers what a change did, by reading and searching the repository."""
