@@ -621,6 +621,111 @@ class SavedAndLoaded(Temp):
             files.read_understanding_file(str(path))
 
 
+class ByModel:
+    """Two scripted models behind one client: a request goes to the one its model name picks."""
+
+    def __init__(self, **models):
+        self.models = {name.replace("_", "-"): model for name, model in models.items()}
+        self.client = FakeOpenAIClient(lambda kwargs: self.models[kwargs["model"]](kwargs))
+
+
+class TwoReviewers(Temp):
+    """Two active understand reviewers: both run the whole stage, and their answers are merged."""
+
+    def run_two(self, repo, first, second, **kw):
+        both = config(reviewer("a"), replace(reviewer("b"), model="model-b"))
+        models = ByModel(model_a=first, model_b=second)
+        return und.understand_step(both, ModelLoader(BASE_URL, http=FakeLmStudio(loaded=["model-a", "model-b"])), models.client,
+                                   repo.diff, 1, executor=repo.executor, context=repo.context, **kw)
+
+    def scripts(self, repo, relied="FOUND NONE nothing does"):
+        return Model(good_script(repo.short)), Model(good_script(repo.short, relied=relied))
+
+    def test_both_run_and_each_answer_names_its_reviewer(self):
+        repo = self.repo()
+        first, second = self.scripts(repo)
+        review = self.run_two(repo, first, second)
+        self.assertEqual((len(first.seen) > 0, len(second.seen) > 0), (True, True))
+        self.assertEqual(review.reviewers, ("a", "b"))
+        entry = review.groups[0].differences[0]
+        self.assertEqual((entry.given_by, entry.disputed), (("a", "b"), False))
+        self.assertEqual([entry.now.reviewer, *(o.reviewer for o in entry.now.also)], ["a", "b"])
+        self.assertEqual((entry.intended.agreed, entry.relied_on.agreed), (True, False))
+
+    def test_the_text_marks_a_disagreement_and_gives_both_answers(self):
+        repo = self.repo()
+        text = und.understand_only_text(self.run_two(repo, *self.scripts(repo)))
+        self.assertIn("reviewers 'a', 'b'", text)
+        self.assertIn("Relied on (the reviewers disagree): DEPENDENTS", text)
+        self.assertIn("(reviewer 'a') / FOUND NONE nothing does (reviewer 'b') (lookups made: list_changes x1;", text)
+
+    def test_the_reasoner_is_told_of_the_disagreement_and_the_verifier_gets_evidence_only(self):
+        repo = self.repo()
+        review = self.run_two(repo, *self.scripts(repo))
+        overview, per_file = und.reason_context(review, repo.executor)
+        self.assertIn("relied on: the reviewers disagree, dependents / found none", overview)
+        self.assertIn("(reviewer 'b')", per_file["policy.txt"])
+        evidence = und.evidence_for(review, repo.executor, und.source_texts(repo.context), "policy.txt", 4000)
+        self.assertIn(FAQ_LINE, evidence)
+        self.assertNotIn("DEPENDENTS", evidence)
+        self.assertNotIn("reviewer", evidence)
+
+    def test_a_reviewer_that_fails_leaves_the_others_answers_and_its_problem(self):
+        repo = self.repo()
+
+        def boom(kwargs):
+            raise RuntimeError("down")
+
+        review = self.run_two(repo, boom, Model(good_script(repo.short)))
+        self.assertFalse(review.failed)
+        self.assertIsNone(und.stage_header(review))
+        self.assertEqual(review.groups[0].differences[0].given_by, ("b",))
+        self.assertFalse(review.groups[0].differences[0].disputed)
+        self.assertTrue(any(p.startswith("reviewer 'a': group 1 before:") for p in review.problems), review.problems)
+
+    def test_both_failing_is_a_failed_stage(self):
+        repo = self.repo()
+
+        def boom(kwargs):
+            raise RuntimeError("down")
+
+        review = self.run_two(repo, boom, boom)
+        self.assertTrue(review.failed)
+
+    def test_the_merged_section_round_trips_and_is_checked_again(self):
+        repo = self.repo()
+        review = self.run_two(repo, *self.scripts(repo))
+        path = self.dir / "understanding.json"
+        path.write_text(json.dumps(files.understanding_section(review)), encoding="utf-8")
+        loaded = files.read_understanding_file(str(path))
+        self.assertEqual(files.understanding_section(loaded), files.understanding_section(review))
+        checked = und.recheck(loaded, repo.executor, und.source_texts(repo.context))
+        self.assertEqual(files.understanding_section(checked), files.understanding_section(review))
+        # The answer shown beside another is checked again too.
+        section = files.understanding_section(review)
+        section["groups"][0]["differences"][0]["now"]["also"][0]["citations"][0]["quote"] = "Refunds take 99 days."
+        path.write_text(json.dumps(section), encoding="utf-8")
+        rechecked = und.recheck(files.read_understanding_file(str(path)), repo.executor, und.source_texts(repo.context))
+        self.assertFalse(rechecked.groups[0].differences[0].now.also[0].checked)
+
+    def test_one_reviewers_section_has_none_of_the_merged_keys(self):
+        repo = self.repo()
+        section = files.understanding_section(self.run_stage(repo, Model(good_script(repo.short)).client))
+        self.assertNotIn("reviewers", section)
+        difference = section["groups"][0]["differences"][0]
+        self.assertEqual(set(difference), {"number", "now", "intended", "relied_on"})
+        self.assertEqual(set(difference["now"]), {"question", "difference", "status", "answer", "citations", "checked", "problems"})
+
+    def test_an_answer_shown_beside_another_holds_none_of_its_own(self):
+        answer = {"question": "before", "answer": "x", "citations": [], "checked": True}
+        nested = {**answer, "also": [{**answer, "also": [answer]}]}
+        path = self.dir / "nested.json"
+        path.write_text(json.dumps({"reviewers": ["a", "b"], "groups": [{"number": 1, "files": ["a.txt"], "before": nested}]}),
+                        encoding="utf-8")
+        with self.assertRaisesRegex(ReviewError, "an answer in one holds none"):
+            files.read_understanding_file(str(path))
+
+
 class Writer:
     """A scripted model whose replies for a step are given in order, text and calls alike: each item of `script[step]` is a text,
     a `Reply`, or a round of tool calls. The turn is the number of assistant messages already in the conversation."""
@@ -890,6 +995,29 @@ class Recording(OwnDatabases):
         db.NULL_RECORDER.debug("kind", "text", request="r", reviewer="x", where="w")
 
 
+class RecordingTwo(OwnDatabases):
+    """Two reviewers in one run, here on the same model."""
+
+    def run_two_recorded(self):
+        repo = self.repo()
+        both = config(reviewer("a"), reviewer("b"))
+        with db.RunRecorder(source="test", review_type="understand") as rec:
+            und.understand_step(both, loader(), Model(good_script(repo.short)).client, repo.diff, 1, executor=repo.executor,
+                                context=repo.context, recorder=rec)
+
+    def test_each_row_names_its_reviewer(self):
+        self.run_two_recorded()
+        rows = self.rows("SELECT reviewer, question FROM understanding_items")
+        self.assertEqual(sorted((r["reviewer"], r["question"]) for r in rows),
+                         sorted((name, question) for name in ("a", "b") for question in und.STEPS))
+
+    def test_each_reviewers_questions_are_counted_though_they_share_a_model(self):
+        self.run_two_recorded()
+        counted = metrics_lib.MetricsStore().detail("codebase-reviewer", limit=1)[0]["metadata"]["understanding"]["model-a"]
+        self.assertEqual((counted["before_asked"], counted["before_answered"], counted["differences"]), (2, 2, 2))
+        self.assertEqual(counted["groups_with_no_difference"], 0)
+
+
 class TheMetrics(OwnDatabases):
     """What the review event says about the understand stage, per model: is the model suitable for it, did it answer the stage's
     questions, and are the answers backed by the files."""
@@ -1029,6 +1157,7 @@ class TheMetrics(OwnDatabases):
             conn.execute("ALTER TABLE tool_calls DROP COLUMN refusal")
             conn.execute("ALTER TABLE requests DROP COLUMN asked_again")
             conn.execute("ALTER TABLE understanding_items DROP COLUMN refused_for")
+            conn.execute("ALTER TABLE understanding_items DROP COLUMN reviewer")
             conn.execute("PRAGMA user_version=12")
             conn.commit()
         finally:
@@ -1037,6 +1166,7 @@ class TheMetrics(OwnDatabases):
         self.assertEqual(len(self.rows("SELECT DISTINCT run_id FROM tool_calls")), 2)
         self.assertEqual({r["refusal"] for r in self.rows("SELECT refusal FROM tool_calls")}, {None})
         self.assertEqual({r["refused_for"] for r in self.rows("SELECT refused_for FROM understanding_items")}, {None, ""})
+        self.assertEqual({r["reviewer"] for r in self.rows("SELECT reviewer FROM understanding_items")}, {None, "u"})
 
     def test_what_an_answer_was_refused_for_is_saved_with_it(self):
         """Whether a question was answered in the required form is worked out from this, so the row has to hold it."""

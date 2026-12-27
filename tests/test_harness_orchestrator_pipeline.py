@@ -1153,13 +1153,13 @@ UNDERSTAND = ("u1", "understand", {"tools": ["read_file", "grep"]})
 WITH_UNDERSTAND = doc(UNDERSTAND, ("r1", "reasoning"), ("v1", "verifier"), ("c1", "classifier"))
 
 
-def understood(*, group_failed=False, problems=()):
+def understood(*, group_failed=False, problems=(), name="u1", text="it prints y"):
     """An understanding as the review tool saves it: one group with one difference."""
-    answer = understanding_lib.Answer("now", "it prints y", ({"path": "a.py", "version": "after", "start_line": 1, "end_line": 1},), True, (), 1, "")
+    answer = understanding_lib.Answer("now", text, ({"path": "a.py", "version": "after", "start_line": 1, "end_line": 1},), True, (), 1, "")
     group = understanding_lib.GroupResult(number=1, files=("a.py",), failed=group_failed)
     group.differences.append(understanding_lib.DifferenceEntry(1, answer, None, None))
     group.problems = list(problems)
-    return files.understanding_section(understanding_lib.UnderstandingReview(reviewer="u1", groups=[group]))
+    return files.understanding_section(understanding_lib.UnderstandingReview(reviewer=name, groups=[group]))
 
 
 class TheUnderstandStage(Base):
@@ -1204,6 +1204,38 @@ class TheUnderstandStage(Base):
         self.assertEqual(review.stage("reasoning").outcome, combine.COMBINED)
         self.assertIsNone(review.understanding)
         self.assertEqual(outcome.status, "incomplete")
+
+    def test_two_reviewers_are_merged_in_the_reviewers_files_order(self):
+        both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"), ("v1", "verifier"),
+                   ("c1", "classifier"))
+        outcome = self.run_it(both, world=ONE_FINDING,
+                              before=self.understanding_by_reviewer(u1=understood(), u2=understood(name="u2", text="y is printed")))
+        self.assertEqual(self.sessions.stages_run(), ["understand", "understand", "reasoning", "verifier", "classifier"])
+        saved = files.read_understanding_file(str(self.findings_dir / "change-6" / "run-1" / "understanding.json"))
+        self.assertEqual(saved.reviewers, ("u1", "u2"))
+        entry = saved.groups[0].differences[0]
+        self.assertEqual(entry.given_by, ("u1", "u2"))
+        self.assertEqual([a.answer for a in (entry.now, *entry.now.also)], ["it prints y", "y is printed"])
+        self.assertEqual(outcome.status, "complete")
+
+    def test_one_of_two_failing_leaves_the_others_answers_and_the_review_incomplete(self):
+        both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"), ("v1", "verifier"),
+                   ("c1", "classifier"))
+        outcome = self.run_it(both, world=ONE_FINDING, before=self.understanding_by_reviewer(
+            u1=understood(group_failed=True), u2=understood(name="u2")))
+        review = outcome.reviews[0]
+        self.assertEqual(review.stage("understand").outcome, combine.COMBINED)
+        self.assertEqual(review.understanding["reviewers"], ["u2"])
+        self.assertEqual(outcome.status, "incomplete")
+
+    def understanding_by_reviewer(self, **sections):
+        """A `before` hook that answers each understand session with its reviewer's section."""
+        def before(request, stop):
+            if request.stage != "understand":
+                return None
+            results = {"type": "understand", "review_id": request.review.review_id, "understanding": sections[request.reviewer]}
+            return RunResult(review_type="understand", stopped_by="completed", review_calls=1, results=[results])
+        return before
 
     def test_it_is_given_no_rubric(self):
         self.run_it(WITH_UNDERSTAND, world=ONE_FINDING, before=self.understanding(understood()))

@@ -24,7 +24,7 @@ of the result, how much of it reached the model (`shown_chars`), how long the to
 (`need_round`) and whether it was the request that had to answer because the tool calls or the room for their results were used up (`need_limit_hit`). The two columns keep their first names, which a
 rename would have to migrate. Never what the model wrote as the
 arguments, never what came back, and never a tool name the model made up (an off-menu name is stored as `(not on the menu)`).
-Per answer the understand stage saved (`record_answer`), in `understanding_items`: the request, the group of files, the question, the
+Per answer the understand stage saved (`record_answer`), in `understanding_items`: the request, the reviewer, the group of files, the question, the
 difference it is about, the status word it began with, whether every citation was found (`checked`), the answer text, the citations, how many were
 given and found, what was wrong with them, and how many times each lookup tool was run. This is the one table that holds text a model wrote, and
 only what it passed to `record_answer`: never the prompt, the model's raw reply or what a lookup returned. Those go to the DEBUG FILE
@@ -93,7 +93,8 @@ from runway_defaults import STAGE_UNDERSTAND, STAGE_CLASSIFIER
 # values, and a new file is made without it. Dropping a column from the schema needs no new version. A server still running the
 # code that wrote the column cannot record into a file without it (a new one, or one migrated from below version 10) until it
 # is restarted; its reviews still work, since recording fails open.
-SCHEMA_VERSION = 14
+# 15: `understanding_items.reviewer`, since two understand reviewers can answer in one run.
+SCHEMA_VERSION = 15
 
 # A locked database costs a run at most this long, once, when it closes.
 BUSY_TIMEOUT_SECONDS = 2.0
@@ -306,7 +307,8 @@ CREATE TABLE IF NOT EXISTS understanding_items (
     citations_verified INTEGER NOT NULL DEFAULT 0,
     problems TEXT,
     lookups TEXT,
-    refused_for TEXT
+    refused_for TEXT,
+    reviewer TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_understanding_items_run ON understanding_items (run_id);
 CREATE INDEX IF NOT EXISTS idx_requests_run ON requests (run_id);
@@ -338,6 +340,7 @@ _ADDED_COLUMNS = (
     ("tool_calls", "refusal", "TEXT"),
     ("requests", "asked_again", "INTEGER"),
     ("understanding_items", "refused_for", "TEXT"),
+    ("understanding_items", "reviewer", "TEXT"),
 )
 
 
@@ -1144,13 +1147,15 @@ class RunRecorder:
         for model, requests in models.items():
             # A conversation's requests are labelled `<group>/<step>`.
             steps = [(*str(r.get("subject_id") or "/").partition("/")[::2], r) for r in requests]
-            items = [item for r in requests for item in r.get("understanding_items") or []]
+            # Two reviewers on one model are each asked about the same group numbers, so a group is counted for each of them.
+            steps = [((r.get("reviewer"), group), step, r) for group, step, r in steps]
+            items = [{**item, "group": (r.get("reviewer"), str(item["group"]))} for r in requests for item in r.get("understanding_items") or []]
             calls = [(group, step, call) for group, step, r in steps for call in r.get("tool_calls") or []]
             answer_calls = [call for _, _, call in calls if call["tool"] == ANSWER_TOOL]
             of = {question: [i for i in items if i["question"] == question] for question in ("before", "now", "intended", "relied_on")}
             in_form = {question: sum(1 for i in found if "form" not in (i.get("refused_for") or "")) for question, found in of.items()}
             none_found = [i for i in of["relied_on"] if i.get("status") == "found none"]
-            none_groups = {str(i["group"]) for i in none_found}
+            none_groups = {i["group"] for i in none_found}
             metrics[model] = {
                 "answer_calls": len(answer_calls),
                 "answer_calls_accepted": sum(1 for c in answer_calls if not c["error"]),
@@ -1164,7 +1169,7 @@ class RunRecorder:
                 # A group listed none only when its whole conversation was answered: one that failed partway was not understood.
                 "groups_with_no_difference": len({group for group, step, _ in steps if step == "now"}
                                                  - {group for group, step, r in steps if step == "now" and r.get("outcome") != ANSWERED}
-                                                 - {str(i["group"]) for i in of["now"]}),
+                                                 - {i["group"] for i in of["now"]}),
                 "intended_answered": in_form["intended"],
                 "relied_on_answered": in_form["relied_on"],
                 "citations_given": sum(int(i.get("citations_given") or 0) for i in items),
@@ -1236,11 +1241,12 @@ class RunRecorder:
                 )
                 conn.executemany(
                     "INSERT INTO understanding_items (run_id, request_id, group_no, question, difference, status, checked, answer, "
-                    "citations, citations_given, citations_verified, problems, lookups, refused_for) VALUES (" + ", ".join("?" * 14) + ")",
+                    "citations, citations_given, citations_verified, problems, lookups, refused_for, reviewer) VALUES (" + ", ".join("?" * 15) + ")",
                     [(self.run_id, req["id"], item["group"], item["question"], item.get("difference"), item.get("status") or "",
                       1 if item.get("checked") else 0, item.get("answer") or "", json.dumps(item.get("citations") or [], default=str),
                       int(item.get("citations_given") or 0), int(item.get("citations_verified") or 0),
-                      json.dumps(item.get("problems") or [], default=str), json.dumps(item.get("lookups") or {}, sort_keys=True), item.get("refused_for") or "")
+                      json.dumps(item.get("problems") or [], default=str), json.dumps(item.get("lookups") or {}, sort_keys=True), item.get("refused_for") or "",
+                      req.get("reviewer"))
                      for req in self._requests for item in req.get("understanding_items") or []],
                 )
                 conn.executemany(

@@ -221,8 +221,8 @@ the change, not the model.
 ## The understand stage
 
 A config whose `stages` hold `understand` (or that leaves `stages` out and has an understand reviewer) first has one
-model work out what the change does: what the code did before, what it does now, whether that was intended and what else
-relies on the old behaviour. It runs in a session of its own, and the reasoning and verifier sessions are given what it
+model, or two whose answers are merged, work out what the change does: what the code did before, what it does now, whether that was intended and what else
+relies on the old behaviour. Each runs in a session of its own, and the reasoning and verifier sessions are given what was
 saved (`understanding.json` in the review's findings folder). It needs the reasoning stage. A review goes on without it
 when it gives nothing, and the run is then incomplete; an answer it could not give is a warning.
 

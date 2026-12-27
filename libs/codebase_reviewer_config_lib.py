@@ -649,10 +649,10 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
 
 
 def _check_understand(entries: list, problems: list) -> None:
-    """What the `understand` stage needs of its reviewer, found before any model is asked. The stage works by looking things up, so
-    its reviewer has to have the tools to read and search; it has one active reviewer, since one list of differences is handed on and
-    nothing here says which of two lists is right; and a reviewer that is also another type would be asked for answers its prompt was
-    not written for."""
+    """What the `understand` stage needs of its reviewers, found before any model is asked. The stage works by looking things up, so
+    each reviewer has to have the tools to read and search; at most two are active, one to cover the other and give a second
+    opinion, since the merge of their answers is defined for that; and a reviewer that is also another type would be asked for
+    answers its prompt was not written for."""
     for reviewer in entries:
         if UNDERSTAND_ROLE in reviewer.roles and len(reviewer.roles) > 1:
             problems.append(
@@ -667,9 +667,9 @@ def _check_understand(entries: list, problems: list) -> None:
                     f"(missing: {', '.join(repr(t) for t in missing)}): the stage answers by reading and searching the repository"
                 )
     active = [r for r in entries if r.active and UNDERSTAND_ROLE in r.roles]
-    if len(active) > 1:
+    if len(active) > 2:
         names = ", ".join(repr(r.name) for r in active)
-        problems.append(f"reviewers {names} are all active understand reviewers; at most one may be active")
+        problems.append(f"reviewers {names}: {len(active)} understand reviewers are active; at most two may be")
 
 
 def _check_cross_references(entries: list, rubric: list, problems: list) -> None:

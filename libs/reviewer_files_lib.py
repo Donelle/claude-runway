@@ -41,7 +41,7 @@ from classifier_reviewer_lib import Classification, ClassificationReview, Rating
 from codebase_reviewer_config_lib import ConfigError, stat_if_present
 from reasoning_reviewer_lib import Alternate, Finding, FindingGroup, ReasoningReview, ReplyCount, ReviewError
 from reviewer_answers_lib import MAX_ANSWER_CHARS, MAX_CITATIONS, MAX_DIFFERENCES, QUESTIONS, Answer, citation_shape_problem
-from reviewer_understand_lib import DifferenceEntry, GroupResult, UnderstandingReview
+from reviewer_understand_lib import MAX_MERGED_DIFFERENCES, DifferenceEntry, GroupResult, UnderstandingReview
 from runway_defaults import STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER
 from verifier_reviewer_lib import CONFIRMED, DISPUTED, REJECTED, UNCHECKED, Decision, VerificationReview
 
@@ -493,8 +493,8 @@ def classifier_answers(entry: dict) -> dict:
 
 def answer_to_dict(answer: Answer) -> dict:
     """One saved answer of the understand stage. `checked` is whether every citation was found when it was saved; `problems` says which
-    were not."""
-    return {
+    were not. An answer of a merged result also names its reviewer, whether the others agreed and the answers shown beside it."""
+    saved = {
         "question": answer.question,
         "difference": answer.difference,
         "status": answer.status,
@@ -503,12 +503,18 @@ def answer_to_dict(answer: Answer) -> dict:
         "checked": answer.checked,
         "problems": list(answer.problems),
     }
+    if answer.reviewer:
+        saved.update(reviewer=answer.reviewer, agreed=answer.agreed, also=[answer_to_dict(other) for other in answer.also])
+        if answer.looked is not None:
+            saved["looked"] = dict(answer.looked)
+    return saved
 
 
 def understanding_section(review: UnderstandingReview) -> dict:
     """The understand stage's results, also the whole content of an understanding file: the groups of files, for each its `before`
     answer and its differences (each with the answers to the questions asked about it), what went wrong, the lookups each step really
-    made and the lines the searches about reliance found. Handing it to another stage (`understanding_file`) skips the stage; the citations are checked again when it is read."""
+    made and the lines the searches about reliance found. Handing it to another stage (`understanding_file`) skips the stage; the citations are checked again when it is read.
+    A merged result also holds `reviewers`, and for each difference who gave it and whether it is disputed."""
     groups = []
     for group in review.groups:
         groups.append({
@@ -521,6 +527,7 @@ def understanding_section(review: UnderstandingReview) -> dict:
                     "number": entry.number,
                     **{step: answer_to_dict(getattr(entry, step)) if getattr(entry, step) is not None else None
                        for step in ("now", "intended", "relied_on")},
+                    **({"given_by": list(entry.given_by), "disputed": entry.disputed} if entry.given_by else {}),
                 }
                 for entry in group.differences
             ],
@@ -528,13 +535,16 @@ def understanding_section(review: UnderstandingReview) -> dict:
             "lookups": {step: dict(counts) for step, counts in group.lookups.items()},
             "found": [{"path": path, "line": line} for path, line in group.found],
         })
-    return {"reviewer": review.reviewer, "groups": groups, "problems": list(review.problems), "warnings": list(review.warnings)}
+    section = {"reviewer": review.reviewer, "groups": groups, "problems": list(review.problems), "warnings": list(review.warnings)}
+    if review.reviewers:
+        section["reviewers"] = list(review.reviewers)
+    return section
 
 
-_UNDERSTANDING_KEYS = ("reviewer", "groups", "problems", "warnings")
+_UNDERSTANDING_KEYS = ("reviewer", "reviewers", "groups", "problems", "warnings")
 _GROUP_KEYS = ("number", "files", "failed", "before", "differences", "problems", "lookups", "found")
-_DIFFERENCE_KEYS = ("number", "now", "intended", "relied_on")
-_ANSWER_KEYS = ("question", "difference", "status", "answer", "citations", "checked", "problems")
+_DIFFERENCE_KEYS = ("number", "now", "intended", "relied_on", "given_by", "disputed")
+_ANSWER_KEYS = ("question", "difference", "status", "answer", "citations", "checked", "problems", "reviewer", "agreed", "also", "looked")
 MAX_GROUPS_IN_FILE = 8
 MAX_STRINGS = 200
 # A group's files: the whole change is one group when the overview reply names no groups, so a save can hold as many as a change has.
@@ -548,8 +558,12 @@ def _strings(value: object, where: str, problems: list, limit: int = MAX_STRINGS
     return list(value)
 
 
-def _answer(data: object, where: str, problems: list, expected: str, number: Optional[int] = None) -> Optional[Answer]:
-    """One saved answer. `number` is the difference it must be about: that of the entry holding it, or None for `before`."""
+def _answer(
+    data: object, where: str, problems: list, expected: str, number: Optional[int] = None, most: int = MAX_DIFFERENCES,
+    beside: bool = False,
+) -> Optional[Answer]:
+    """One saved answer. `number` is the difference it must be about: that of the entry holding it, or None for `before`; `most` is
+    the highest number a difference may have; `beside` says it is one shown beside another, which holds none of its own."""
     if data is None:
         return None
     if not isinstance(data, dict):
@@ -571,8 +585,8 @@ def _answer(data: object, where: str, problems: list, expected: str, number: Opt
         if wrong:
             problems.append(f"{where}.citations[{index}]: {wrong}")
     difference = data.get("difference")
-    if difference is not None and (isinstance(difference, bool) or not isinstance(difference, int) or not 1 <= difference <= MAX_DIFFERENCES):
-        problems.append(f"{where}: 'difference' must be null or a whole number from 1 to {MAX_DIFFERENCES}")
+    if difference is not None and (isinstance(difference, bool) or not isinstance(difference, int) or not 1 <= difference <= most):
+        problems.append(f"{where}: 'difference' must be null or a whole number from 1 to {most}")
         difference = None
     elif difference != number:
         # Every label shown comes from the entry and every saved answer from its own number, so the two must be the same.
@@ -587,12 +601,32 @@ def _answer(data: object, where: str, problems: list, expected: str, number: Opt
         problems.append(f"{where}: 'status' must be a string")
         status = ""
     notes = _strings(data.get("problems", []), f"{where}.problems", problems)
+    reviewer = data.get("reviewer", "")
+    if not isinstance(reviewer, str):
+        problems.append(f"{where}: 'reviewer' must be a string")
+        reviewer = ""
+    agreed = data.get("agreed")
+    if agreed is not None and not isinstance(agreed, bool):
+        problems.append(f"{where}: 'agreed' must be true, false or null")
+        agreed = None
+    looked = data.get("looked")
+    if looked is not None and not (isinstance(looked, dict) and all(_is_count(n, 10**6) for n in looked.values())):
+        problems.append(f"{where}: 'looked' must be an object of {{tool: how many times}}")
+        looked = None
+    also = data.get("also", [])
+    if not isinstance(also, list) or len(also) > (0 if beside else MAX_GROUPS_IN_FILE + 1):
+        problems.append(f"{where}: 'also' must be a list of answers, and an answer in one holds none")
+        also = []
+    others = [_answer(item, f"{where}.also[{index}]", problems, expected, number, most, beside=True) for index, item in enumerate(also)]
     if text is None or problems:
         return None
-    return Answer(expected, text, tuple(citations), checked, tuple(notes), difference, status)
+    return Answer(
+        expected, text, tuple(citations), checked, tuple(notes), difference, status, reviewer=reviewer, agreed=agreed,
+        also=tuple(other for other in others if other is not None), looked=looked,
+    )
 
 
-def _group(data: object, where: str, problems: list) -> Optional[GroupResult]:
+def _group(data: object, where: str, problems: list, most: int = MAX_DIFFERENCES) -> Optional[GroupResult]:
     if not isinstance(data, dict):
         problems.append(f"{where}: must be an object (got {type_name(data)})")
         return None
@@ -607,10 +641,10 @@ def _group(data: object, where: str, problems: list) -> Optional[GroupResult]:
         problems.append(f"{where}: 'failed' must be true or false")
         failed = False
     group = GroupResult(number=number, files=tuple(files), failed=failed)
-    group.before = _answer(data.get("before"), f"{where}.before", problems, "before")
+    group.before = _answer(data.get("before"), f"{where}.before", problems, "before", most=most)
     entries = data.get("differences", [])
-    if not isinstance(entries, list) or len(entries) > MAX_DIFFERENCES:
-        problems.append(f"{where}: 'differences' must be a list of at most {MAX_DIFFERENCES}")
+    if not isinstance(entries, list) or len(entries) > most:
+        problems.append(f"{where}: 'differences' must be a list of at most {most}")
         entries = []
     numbers: set = set()
     for index, item in enumerate(entries):
@@ -620,13 +654,19 @@ def _group(data: object, where: str, problems: list) -> Optional[GroupResult]:
             continue
         unknown_keys(item, _DIFFERENCE_KEYS, place, problems)
         n = item.get("number")
-        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= MAX_DIFFERENCES:
-            problems.append(f"{place}: 'number' must be a whole number from 1 to {MAX_DIFFERENCES}")
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= most:
+            problems.append(f"{place}: 'number' must be a whole number from 1 to {most}")
             continue
         if n in numbers:
             problems.append(f"{place}: 'number' is used by an earlier difference of this group")
         numbers.add(n)
-        group.differences.append(DifferenceEntry(n, *(_answer(item.get(step), f"{place}.{step}", problems, step, n) for step in ("now", "intended", "relied_on"))))
+        given_by = _strings(item.get("given_by", []), f"{place}.given_by", problems)
+        disputed = item.get("disputed", False)
+        if not isinstance(disputed, bool):
+            problems.append(f"{place}: 'disputed' must be true or false")
+            disputed = False
+        answers = [_answer(item.get(step), f"{place}.{step}", problems, step, n, most) for step in ("now", "intended", "relied_on")]
+        group.differences.append(DifferenceEntry(n, *answers, given_by=tuple(given_by), disputed=disputed))
     group.problems = _strings(data.get("problems", []), f"{where}.problems", problems)
     lookups = data.get("lookups", {})
     if not isinstance(lookups, dict) or not all(isinstance(v, dict) and all(_is_count(n, 10**6) for n in v.values()) for v in lookups.values()):
@@ -649,8 +689,12 @@ def read_understanding_file(path: str) -> UnderstandingReview:
     problem is reported at once. The answers are returned as written: the caller checks their citations again against its own
     repository (`reviewer_understand_lib.recheck`) before using them."""
     resolved = Path(os.path.expanduser(path))
-    shown = str(resolved)
-    data = read_json_file("understanding_file", resolved)
+    return understanding_from_data(read_json_file("understanding_file", resolved), str(resolved))
+
+
+def understanding_from_data(data: object, shown: str) -> UnderstandingReview:
+    """The understanding a parsed `understanding` section holds, checked as `read_understanding_file` checks one; `shown` names where
+    it came from in an error."""
     if not isinstance(data, dict):
         raise ReviewError(f"understanding_file {shown!r} must hold a JSON object with a 'groups' list (got {type_name(data)})")
     problems: list = []
@@ -659,14 +703,17 @@ def read_understanding_file(path: str) -> UnderstandingReview:
     if not isinstance(reviewer, str):
         problems.append("'reviewer' must be a string")
         reviewer = ""
+    reviewers = _strings(data.get("reviewers", []), "reviewers", problems)
+    # A merged group holds the differences of every reviewer.
+    most = MAX_MERGED_DIFFERENCES if reviewers else MAX_DIFFERENCES
     items = data.get("groups")
-    review = UnderstandingReview(reviewer=reviewer)
+    review = UnderstandingReview(reviewer=reviewer, reviewers=tuple(reviewers))
     if not isinstance(items, list) or len(items) > MAX_GROUPS_IN_FILE:
         problems.append(f"'groups' must be a list of at most {MAX_GROUPS_IN_FILE}")
         items = []
     group_numbers: set = set()
     for index, item in enumerate(items):
-        group = _group(item, f"groups[{index}]", problems)
+        group = _group(item, f"groups[{index}]", problems, most)
         if group is not None:
             # A difference is named `group.difference` wherever it is shown, so two groups must not share a number. 0 is already a problem.
             if group.number and group.number in group_numbers:
@@ -748,6 +795,7 @@ __all__ = [
     "answer_to_dict",
     "understanding_section",
     "read_understanding_file",
+    "understanding_from_data",
     "reasoning_findings",
     "verifier_decisions",
     "classifier_answers",

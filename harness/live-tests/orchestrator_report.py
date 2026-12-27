@@ -669,12 +669,16 @@ def _count_line(result: dict, fixed: bool) -> str:
 
 
 def _answer_text(answer: object) -> str:
-    """One saved answer of the understand stage in a line. It came out of a container, so any shape is taken."""
+    """One saved answer of the understand stage in a line, with the answers shown beside it and who gave each when two reviewers'
+    were merged. It came out of a container, so any shape is taken."""
     if not isinstance(answer, Mapping):
         return "no answer saved"
     status = f"[{one_line(answer.get('status'), 40)}] " if answer.get("status") else ""
     unchecked = "" if answer.get("checked") is True else " (unchecked)"
-    return f"{status}{one_line(answer.get('answer'), 600)}{unchecked}"
+    who = f" (by {one_line(answer.get('reviewer'), 100)})" if answer.get("reviewer") else ""
+    also = answer.get("also")
+    others = "".join(f" / {_answer_text(other)}" for other in also) if isinstance(also, list) else ""
+    return f"{status}{one_line(answer.get('answer'), 600)}{unchecked}{who}{others}"
 
 
 def understanding_lines(section: Optional[Mapping]) -> list:
@@ -688,7 +692,9 @@ def understanding_lines(section: Optional[Mapping]) -> list:
         lines.append(f"  - before: {_answer_text(group.get('before'))}")
         for entry in group.get("differences", ()):
             number = one_line(entry.get("number"), 10)
-            lines.append(f"  - difference {number}, now: {_answer_text(entry.get('now'))}")
+            given = ", ".join(map(str, entry.get("given_by") or ()))
+            only = f" (only {one_line(given, 100)} gave it)" if entry.get("disputed") else ""
+            lines.append(f"  - difference {number}{only}, now: {_answer_text(entry.get('now'))}")
             lines.append(f"    - intended: {_answer_text(entry.get('intended'))}")
             lines.append(f"    - relied on: {_answer_text(entry.get('relied_on'))}")
     return lines

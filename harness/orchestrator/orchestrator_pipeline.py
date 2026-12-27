@@ -220,6 +220,7 @@ class _Pipeline:
         except ConfigError as exc:
             raise ValueError(str(exc)) from exc
         self.rubric = config.rubric
+        self.file_order = [reviewer.name for reviewer in config.reviewers]
         self.entries = self._entries(reviewers_doc, config, demand)
         self.states = [_ReviewState(review, self.entries[0]) for review in self.reviews]
         if supplied is not None:
@@ -529,8 +530,10 @@ class _Pipeline:
         """Saves what was understood and moves the review on. With nothing usable it goes on all the same, as the review tool
         does: the later stages run without it, and the failed stage leaves the review incomplete."""
         done = result(combining.COMBINED if usable else combining.NO_USABLE_REVIEWER)
-        if usable:  # the config rules allow one understand reviewer
-            state.understanding = usable[0].section
+        if usable:
+            # In the reviewers file's order, as the review tool merges them: the sessions are in the order their models are used.
+            ordered = sorted(usable, key=lambda verdict: self.file_order.index(verdict.reviewer))
+            state.understanding = combining.combine_understanding(ordered, several=len(self.entries[state.index]) > 1)
             path = self.folder / state.review.key / "understanding.json"
             if not self._write(path, state.understanding):
                 state.results[state.index] = done

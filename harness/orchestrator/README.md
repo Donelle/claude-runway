@@ -28,8 +28,9 @@ those. A review's stages run in order (understanding, reasoning, verification an
 are independent.
 
 **The understand stage** passes on a file of its own: the session's `understanding` section is saved as
-`understanding.json`, and the reasoning and verifier sessions get its path. It needs the reasoning stage. When it gives
-nothing usable the review goes on without it, as the review tool does.
+`understanding.json`, and the reasoning and verifier sessions get its path. It needs the reasoning stage. With two
+understand reviewers, the usable sessions' sections are merged as the review tool merges them, in the order of the
+reviewers file. When it gives nothing usable the review goes on without it, as the review tool does.
 
 **A run with no reasoning stage starts from findings the caller supplies** (`supplied`, asked once for each review before
 anything runs): findings for a verifier, or findings with what verification made of each for a classifier. The pipeline
@@ -84,7 +85,7 @@ No session is retried.
 | :-- | :-- | :-- |
 | Every reviewer usable, no problems | run | complete |
 | A reviewer failed, or its model could not be had, and others are usable | run on the usable results | incomplete |
-| The understand reviewer failed | run, without its answers | incomplete |
+| The only understand reviewer failed, or both did | run, without its answers | incomplete |
 | A usable reviewer reported a problem (an unread reply, say) | run | incomplete |
 | No usable reviewer, or the verifiers' lists of grounded findings differ | skipped | incomplete |
 | Nothing to pass on: no findings, all ungrounded, or all rejected | skipped as "nothing to check" | unchanged |

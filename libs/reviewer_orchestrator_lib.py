@@ -13,7 +13,7 @@ What is here:
   * `RunState`: one per `review` call, in memory only (nothing carries across calls). Holds the inputs (config,
     loader, clients, the PINNED head commit, the diff, the recorder) and what each step produced.
   * The steps `understand`, `reason`, `ground`, `verify`, `classify` and `finish`: each `(state, action) -> None`. `understand`
-    (`reviewer_understand_lib`) comes first in every review type and is skipped when no understand reviewer is active, so a
+    (`reviewer_understand_lib`, one reviewer or two) comes first in every review type and is skipped when no understand reviewer is active, so a
     configuration without one runs as it always did.
   * `Policy.next_action(state) -> Action`, and `RulesPolicy(review_type)`.
   * `run_orchestrated(state, policy)`: asks the policy for an action, checks it, runs it, repeats; returns the
@@ -198,7 +198,7 @@ def _executor(state: RunState, role: str) -> object:
 
 
 def understand(state: RunState, action: Action) -> None:
-    """The active understand reviewer answers what the change did (`understand_step`). A reviewer that fails does not stop the review:
+    """The active understand reviewers answer what the change did (`understand_step`). A reviewer that fails does not stop the review:
     the stage comes back marked failed, and the result says so on its first line."""
     state.understanding = understand_step(
         state.config, state.loader, state.client, state.diff, state.max_reviewers,

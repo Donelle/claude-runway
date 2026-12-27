@@ -67,6 +67,14 @@ class Answer:
     # the stage's metrics read them, so they are not part of what makes two answers equal (a results file does not hold them).
     refused_for: str = field(default="", compare=False)
     found: Optional[int] = field(default=None, compare=False)
+    # Set only when the answers of several understand reviewers were merged (`reviewer_understand_merge_lib`); one reviewer's answers
+    # leave all four empty. `reviewer` is who gave this answer; `agreed` whether another reviewer's status word for the same question
+    # was the same (None when only one answered, or the question has no status word); `also` the other answers shown beside this one,
+    # each with its own `reviewer`; `looked` the lookups the reviewer who gave a "relied on" answer made for it.
+    reviewer: str = ""
+    agreed: Optional[bool] = None
+    also: tuple = ()
+    looked: Optional[dict] = None
 
 
 @dataclass(frozen=True)

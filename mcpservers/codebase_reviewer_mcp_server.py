@@ -7,8 +7,8 @@ already been checked.
 What exists today: configuration, the reviewers file, model loading and staged
 scheduling, a database of what every review cost, and three tools. `list_reviewers` validates the configuration and shows
 what would run. `review(type, params)` runs a review; the types are
-"understand" (one reviewer answers what the change did, before any defect is looked for; every other type
-runs it first when its reviewer is active, and `understanding_file` hands it a saved result),
+"understand" (one or two reviewers answer what the change did, before any defect is looked for; every other type
+runs it first when a reviewer for it is active, and `understanding_file` hands it a saved result),
 "reasoning" (the reasoning reviewers over a git diff), "verifier" (the same, then
 a check that each finding's quoted code is really in the file, then the verifier
 reviewers confirming or rejecting what is left) and "classifier" (the same again,
@@ -459,11 +459,12 @@ UNDERSTANDING_FILE = Param(
 REVIEW_TYPES = {
     STAGE_UNDERSTAND: ReviewType(
         summary=(
-            "Runs the active understand reviewer over the diff base_ref...head_ref and returns what it understood, nothing else: for "
+            "Runs the active understand reviewers over the diff base_ref...head_ref and returns what they understood, nothing else: for "
             "each group of files that belong together, what the code did before, each difference the change makes, whether the author's "
             "own texts say it was meant, and whether anything still relies on the old behaviour. Every answer cites the lines or "
             "sentences it rests on, and one whose citation could not be found is marked unchecked. Needs an understand reviewer "
-            "(with the read_file and grep tools) in the reviewers file; the other types run this stage first when there is one. "
+            "(with the read_file and grep tools) in the reviewers file; the other types run this stage first when there is one. A second "
+            "one is optional: both run, and their answers are merged, each naming its reviewer, with what they do not share marked. "
             "chunk_chars has no effect on it: each of its requests is sized from the reviewer's contextLength and contextShare."
         ),
         params=DIFF_PARAMS,
@@ -557,7 +558,8 @@ def review(type: str, params: Optional[dict] = None) -> str:
     the diff and the files never enter your context, only the findings do.
 
     type: the kind of review. Known types:
-      "understand": the one active understand reviewer reads the repository with
+      "understand": each active understand reviewer (one, or two whose answers
+        are then merged, with disagreements marked) reads the repository with
         tools and answers four questions about the change: what the code did
         before, what it does now (a numbered list of differences), whether each
         difference was intended (only the description, issue and commit messages

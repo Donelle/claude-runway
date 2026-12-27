@@ -311,7 +311,7 @@ This is measured in testing, by the harness in `harness/` (see `harness/README.m
 
 ### Is the `understand` stage giving the review useful information?
 
-The `understand` stage runs before any reviewer looks for defects: one model works out what the code did before, what it does now, whether that was intended and what still relies on the old behaviour. In everyday use there are no known defects to compare with, so every review that runs the stage saves metrics about the answers themselves. No model scores them and there are no pass marks; read them per model.
+The `understand` stage runs before any reviewer looks for defects: one model, or two whose answers are merged, works out what the code did before, what it does now, whether that was intended and what still relies on the old behaviour. In everyday use there are no known defects to compare with, so every review that runs the stage saves metrics about the answers themselves. No model scores them and there are no pass marks; read them per model.
 
 | Question | What is saved |
 | :--- | :--- |

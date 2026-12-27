@@ -31,6 +31,8 @@ from reviewer_files_lib import (  # noqa: E402
     classifier_answers,
     finding_from_dict,
     reasoning_findings,
+    understanding_from_data,
+    understanding_section,
     verifier_decisions,
 )
 from verifier_reviewer_lib import (  # noqa: E402
@@ -47,6 +49,7 @@ from verifier_reviewer_lib import (  # noqa: E402
 )
 
 from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
+from reviewer_understand_merge_lib import merge_understandings  # noqa: E402
 
 # What became of one session.
 USABLE = "usable"
@@ -174,6 +177,7 @@ def _judge_understanding(reviewer: str, section: dict) -> SessionVerdict:
     if not any(group["failed"] is not True for group in groups):
         said = [*section["problems"], *(line for group in groups for line in group["problems"])]
         return SessionVerdict(reviewer, FAILED, "it understood nothing" + (f": {str(said[0])[:300]}" if said else ""))
+    understanding_from_data(section, reviewer)  # read here, so a section that cannot be merged fails this reviewer alone
     return SessionVerdict(reviewer, USABLE, section=section)
 
 
@@ -310,6 +314,15 @@ def _section_of(verdict: SessionVerdict) -> dict:
     if verdict.section is None:
         raise ValueError(f"reviewer {verdict.reviewer!r} has no usable result to combine")
     return verdict.section
+
+
+def combine_understanding(usable: Sequence[SessionVerdict], several: bool) -> dict:
+    """What the understand stage passes on: with one reviewer its own section, as it saved it; with `several` configured, the
+    usable ones merged as the review tool merges them. `usable` is in the reviewers file's order."""
+    if not several:
+        return _section_of(usable[0])
+    reviews = [understanding_from_data(_section_of(verdict), verdict.reviewer) for verdict in usable]
+    return understanding_section(merge_understandings(reviews))
 
 
 def combine_reasoning(usable: Sequence[SessionVerdict]) -> list:

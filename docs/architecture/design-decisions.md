@@ -80,6 +80,12 @@ In the codebase reviewer a policy picks the next step and a loop refuses a step 
 
 Source: [How a review runs](../codebase-reviewer.md#how-a-review-runs-steps-a-policy-and-the-loop), [reviewer_orchestrator_lib.py](../../libs/reviewer_orchestrator_lib.py).
 
+## Two understand reviewers both run, and their answers are merged without a model
+
+A second understand reviewer could have run only when the first failed. It always runs instead, because a weak model's wrong answer looks like any other answer: a fallback would cover a failure and challenge nothing. The merge asks no model which differences are the same, it compares the lines their answers cite, so it reads no language and costs nothing. It marks what the two do not share and drops no checked answer. No measure of which answers are wrong existed when this was chosen, so the rule does not prefer either reviewer.
+
+Source: [Two reviewers](../codebase-reviewer.md#two-reviewers), [reviewer_understand_merge_lib.py](../../libs/reviewer_understand_merge_lib.py).
+
 ## The understand stage's answers are stored in the database, its prompts and replies are not pruned
 
 Every other stage keeps model-written text out of the codebase-reviewer's database. The understand stage's saved answers (their text and citations) are the exception, in the `understanding_items` table, because a person and the later stages compare them. Its full prompts, raw replies and tool results go to a debug file for each run that no pruning touches, since they are the way to find out why a model answered as it did.

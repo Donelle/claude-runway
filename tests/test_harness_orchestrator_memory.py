@@ -348,6 +348,13 @@ class TheDemand(unittest.TestCase):
         self.assertEqual([stage.role for stage in demand.stages], ["reasoning"])
         self.assertNotIn("deepseek", demand.needs)
 
+    def test_two_understand_reviewers_on_two_models_are_both_counted_in_file_order(self):
+        tools = {"tools": ["read_file", "grep"]}
+        demand = m.demand_from_config(config([("u1", "llama", "understand", tools), ("u2", "deepseek", "understand", tools),
+                                              ("r1", "gemma", "reasoning")]), CALLER)
+        self.assertEqual(demand.stages[0].reviewers, (("u1", "llama"), ("u2", "deepseek")))
+        self.assertEqual((demand.needs["llama"].roles, demand.needs["deepseek"].roles), (("understand",), ("understand",)))
+
     def test_no_active_reviewer_or_no_caller_is_an_error(self):
         with self.assertRaisesRegex(ValueError, "no reviewer is active"):
             m.demand_from_config(config(EXAMPLE_REVIEWERS), CALLER, ())
