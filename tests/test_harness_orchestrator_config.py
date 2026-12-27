@@ -203,6 +203,29 @@ class UnderstandStageTests(Base):
         data["reviewers"][-1]["prompt"] = f"Remember: {self.CLAIM}"
         self.assertIn("reviewer 'reads-first': prompt holds the claim", self.refused(data))
 
+class SessionTimeoutTests(Base):
+    def config(self, testing=None, stages=("reasoning", "verifier")):
+        data = fake.reviewers_data([("general", "gemma", "reasoning"), ("verifier", "llama", "verifier")])
+        data["stages"] = list(stages)
+        data["testing"] = {"caller": {"model": "gemma"}, "changes": ["change-02"], **(testing or {})}
+        return data
+
+    def test_it_is_read_and_none_when_the_config_has_none(self):
+        self.assertIsNone(self.load(self.config()).session_timeout)
+        self.assertEqual(self.load(self.config({"sessionTimeoutSeconds": 900})).session_timeout, 900)
+
+    def test_a_value_that_is_not_a_whole_number_from_1_is_refused_with_the_key_named(self):
+        for bad in (0, -1, 1.5, "600", True, None):
+            with self.subTest(bad=bad), self.assertRaises(configs.NotRunnable) as caught:
+                self.load(self.config({"sessionTimeoutSeconds": bad}))
+            self.assertIn("testing.sessionTimeoutSeconds", " ".join(caught.exception.problems))
+
+    def test_the_request_timeouts_are_those_of_the_reviewers_the_run_uses(self):
+        data = self.config()
+        data["reviewers"][0]["timeoutSeconds"] = 90
+        self.assertEqual(self.load(data).request_timeouts, {"general": 90})
+
+
 class CallerContextTests(Base):
     def test_without_one_the_calling_model_gets_the_default(self):
         test = self.load(a_config())

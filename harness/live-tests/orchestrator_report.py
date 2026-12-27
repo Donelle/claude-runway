@@ -529,7 +529,7 @@ def _model_data(inventory: memory.Inventory, stage_names: Sequence[str], plan, f
 
 
 def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, preview: tuple, change_set: Sequence,
-          reviews: Sequence, started: float, ended: float) -> dict:
+          reviews: Sequence, started: float, ended: float, session_limit: float, session_limit_source: str) -> dict:
     """The report of `run` (an `orchestrator_control.ReviewRun`). `preview` is `orchestrator_models.preview`'s answer,
     `change_set` the change list's changes, and `reviews` the reviews the run was to make. A run that gave no outcome (it was refused at
     the model checks, or ended in an error) is reported from what was saved, and nothing of it is scored."""
@@ -571,6 +571,7 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
             "exit_code": exit_code, "started": started, "ended": ended, "seconds": round(ended - started, 1),
             "stages": list(test.stages), "changes": list(test.changes), "runs": test.runs, "caller": test.caller,
             "max_running": test.max_running,
+            "session_timeout_seconds": session_limit, "session_timeout_source": session_limit_source,
             # None when the config sets none: no temperature is sent, and the harness does not know LM Studio's own.
             "caller_temperature": test.caller_temperature,
             # None for the driver's own prompt. The hash tells two wordings of one file apart.
@@ -759,7 +760,8 @@ def render(report: dict) -> str:
              f"**{run['status']}** (exit {run['exit_code']}) in {run['seconds']:g} s. Stages: {', '.join(run['stages'])}. "
              f"Calling model: {one_line(run['caller'])} (temperature {_temperature_text(run['caller_temperature'])})."
              f"{_prompt_text(run['caller_prompt'])} {counts['reviews']} review(s): "
-             f"{', '.join(run['changes'])}, {run['runs']} run(s) each.", "",
+             f"{', '.join(run['changes'])}, {run['runs']} run(s) each. Session limit: {run['session_timeout_seconds']:g} s "
+             f"(from {one_line(run['session_timeout_source'])}).", "",
              # Said before any problem: an error is listed under a reviewer whichever of the two models caused it.
              f"Every session runs on the calling model ({one_line(run['caller'])}), which calls the review tool. The tool "
              "then asks the reviewer's own model. So a tool call that was refused is the calling model's, even where the "

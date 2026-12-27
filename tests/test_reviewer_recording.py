@@ -234,7 +234,7 @@ class NativeApiUrl(unittest.TestCase):
             mod, "build_client", return_value="client"
         ) as build:
             self.assertEqual(mod.new_client(), "client")
-        build.assert_called_once_with("http://box:1234/api/v0")
+        build.assert_called_once_with("http://box:1234/api/v0", timeout=mock.ANY)
 
 
 class LoaderObserver(unittest.TestCase):

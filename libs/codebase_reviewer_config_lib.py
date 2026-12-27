@@ -108,6 +108,10 @@ DEFAULT_REPLY_FORMAT = "lines"
 
 DEFAULT_MAX_REVIEWERS = 3
 DEFAULT_MAX_REVIEW_ROUNDS = 3
+# The reviewer's own limit for one request to LM Studio, for a reviewer with no `timeoutSeconds`, and the harness's limit for
+# one session. Its default is far above the other LM Studio users' 60 seconds: a review's request can run for minutes.
+REQUEST_TIMEOUT_ENV_VAR = "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"
+DEFAULT_REQUEST_TIMEOUT_SECONDS = 600
 # The longest `REVIEW_ID` accepted: it is written into every run record and log line of the review.
 MAX_REVIEW_ID_CHARS = 200
 
@@ -185,7 +189,8 @@ class Reviewer:
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     # The temperature every request of this reviewer is sent with.
     temperature: float = 0
-    # How long one request of this reviewer may take, in seconds. None leaves the client's own timeout (LM Studio's setting).
+    # How long one request of this reviewer may take, in seconds. None leaves the client's own timeout (the server's
+    # `ReviewerSettings.request_timeout`).
     timeout_seconds: Optional[float] = None
 
     def request_options(self) -> dict:
@@ -219,11 +224,39 @@ class ReviewerSettings:
     review_id: str = ""
     # The folder a review's structured results file is written to; "" (the default) writes none.
     results_dir: str = ""
+    # How long one request may take for a reviewer with no `timeoutSeconds`, in seconds.
+    request_timeout: float = DEFAULT_REQUEST_TIMEOUT_SECONDS
 
 
 # ---------------------------------------------------------------------------
 # Environment settings
 # ---------------------------------------------------------------------------
+
+
+def _parse_request_timeout(env: Mapping[str, str], problems: list) -> float:
+    """`REQUEST_TIMEOUT_ENV_VAR` in `env`: a number above 0, and `DEFAULT_REQUEST_TIMEOUT_SECONDS` when it is unset or blank.
+    A whole number comes back as an int, so that it is written and printed as one. A problem is recorded for anything else."""
+    raw = env.get(REQUEST_TIMEOUT_ENV_VAR, "")
+    if not raw.strip():
+        return DEFAULT_REQUEST_TIMEOUT_SECONDS
+    try:
+        value = float(raw.strip())
+    except ValueError:
+        value = math.nan
+    if not (math.isfinite(value) and value > 0):
+        problems.append(f"{REQUEST_TIMEOUT_ENV_VAR} must be a number above 0 (got {raw!r})")
+        return DEFAULT_REQUEST_TIMEOUT_SECONDS
+    return int(value) if value.is_integer() else value
+
+
+def read_request_timeout(env: Mapping[str, str]) -> float:
+    """The reviewer's limit for one request, from `env`. The one reading of the variable, so that the server and the
+    harness refuse the same values. Raises ConfigError."""
+    problems: list = []
+    value = _parse_request_timeout(env, problems)
+    if problems:
+        raise ConfigError("Invalid codebase-reviewer settings: " + "; ".join(problems), problems)
+    return value
 
 
 def _parse_positive_int(raw: str, name: str, problems: list) -> Optional[int]:
@@ -274,6 +307,7 @@ def read_settings(env: Mapping[str, str]) -> ReviewerSettings:
     if len(review_id) > MAX_REVIEW_ID_CHARS or not review_id.isprintable():
         problems.append(f"REVIEW_ID must be printable text of at most {MAX_REVIEW_ID_CHARS} characters")
         review_id = ""
+    request_timeout = _parse_request_timeout(env, problems)
     if problems:
         raise ConfigError("Invalid codebase-reviewer settings: " + "; ".join(problems), problems)
     return ReviewerSettings(
@@ -284,6 +318,7 @@ def read_settings(env: Mapping[str, str]) -> ReviewerSettings:
         qdrant_api_key=env.get("QDRANT_API_KEY", ""),
         review_id=review_id,
         results_dir=env.get("REVIEW_OUTPUT_DIR", "").strip(),
+        request_timeout=request_timeout,
     )
 
 
@@ -974,7 +1009,8 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
     lines = []
     if settings is not None:
         lines.append(
-            f"Settings: MAX_REVIEWERS={settings.max_reviewers}, MAX_REVIEW_ROUNDS={settings.max_review_rounds}"
+            f"Settings: MAX_REVIEWERS={settings.max_reviewers}, MAX_REVIEW_ROUNDS={settings.max_review_rounds}, "
+            f"request timeout {settings.request_timeout:g}s"
         )
     if config.path:
         lines.append(f"Reviewers file: {config.path}")
@@ -1021,6 +1057,9 @@ __all__ = [
     "ReviewersConfig",
     "ReviewerSettings",
     "read_settings",
+    "read_request_timeout",
+    "REQUEST_TIMEOUT_ENV_VAR",
+    "DEFAULT_REQUEST_TIMEOUT_SECONDS",
     "validate_reviewers",
     "load_reviewers_file",
     "load_prompt",

@@ -19,7 +19,9 @@
             killed run may have left. It removes and unloads nothing.
   run       the precheck again, then the test, with a line for each event and a report in the run's folder under
             `logs/`. `--runs` replaces the config's `testing.runs`. `--plan-only` only shows the model load plan: it needs
-            LM Studio and nothing else, and creates nothing. `--timeout` is the limit of one session, in seconds. Ctrl+C
+            LM Studio and nothing else, and creates nothing. `--timeout` is the limit of one session, in seconds; without it
+            the config's `testing.sessionTimeoutSeconds`, else `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS` (600 when
+            unset). The limit is printed first, with a warning for each reviewer whose `timeoutSeconds` is not shorter. Ctrl+C
             stops the run. `--no-understand` leaves the understand stage and its model out of a config that has it (the verifier
             then gets no context file either), so the two runs can be compared. HOWEVER IT ENDS, its last line starts `run ended`, which is what a watcher of the output waits for
             (an argument the parser refuses stops it before that).
@@ -69,6 +71,8 @@ import change_set_lib as changesets  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
 import orchestrator_judge as judging  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
+from codebase_reviewer_config_lib import (DEFAULT_REQUEST_TIMEOUT_SECONDS, REQUEST_TIMEOUT_ENV_VAR, ConfigError,  # noqa: E402
+                                          read_request_timeout)
 # These five are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
 import orchestrator_control as control  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -359,7 +363,30 @@ def plan_only(setup: Setup, test: configs.LiveTest, memory_gb: Optional[float]) 
     return EXIT_OK
 
 
-def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, timeout: int) -> Callable:
+def session_limit(setup: Setup, test: configs.LiveTest, given: Optional[int]) -> tuple:
+    """`(seconds one session may take, where that came from)`: `--timeout`, else the config's, else the reviewer's request
+    timeout on this machine. That variable is read whichever wins, since each session's requests use it."""
+    try:
+        requests = read_request_timeout(setup.env)
+    except ConfigError as exc:
+        raise CannotRun(str(exc)) from exc
+    if given is not None:
+        return given, "--timeout"
+    if test.session_timeout is not None:
+        return test.session_timeout, "the config's testing.sessionTimeoutSeconds"
+    return requests, REQUEST_TIMEOUT_ENV_VAR if setup.env.get(REQUEST_TIMEOUT_ENV_VAR, "").strip() else "the default"
+
+
+def say_session_limit(setup: Setup, test: configs.LiveTest, limit: float, source: str) -> None:
+    """The session limit, and a warning for each reviewer whose own request limit can never be reached under it."""
+    setup.out(f"session limit: {limit:g} s (from {source})")
+    for name, seconds in test.request_timeouts.items():
+        if seconds >= limit:
+            setup.out(f"WARNING: reviewer {name!r} has timeoutSeconds {seconds:g}, which is not shorter than the session limit "
+                      f"of {limit:g} s: the session will end before one of its requests can run that long")
+
+
+def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, timeout: float) -> Callable:
     """The pipeline's `run_session`: one request as one Pi session on the change its review is of."""
     url = pi_driver.container_url(setup.lmstudio_url)
 
@@ -467,9 +494,11 @@ def _report(setup: Setup, test: configs.LiveTest, result, folder: Path, **about)
     return code
 
 
-def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Optional[float], timeout: int,
+def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Optional[float], timeout: Optional[int],
                 runs: Optional[int] = None, understand: bool = True) -> int:
     test = _load_test(setup, wanted, runs, understand)
+    limit, source = session_limit(setup, test, timeout)
+    say_session_limit(setup, test, limit, source)
     if only_plan:
         return plan_only(setup, test, memory_gb)
     with control.MachineLock(setup.lock_path) as lock:
@@ -480,7 +509,7 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
         estimator = setup.estimator()
         inventory, preview = _survey(setup, test, checked.listed, checked.budget, estimator)
         reader_for = readers(setup, test)
-        run_session = session_runner(setup, test, inventory.demand, timeout)
+        run_session = session_runner(setup, test, inventory.demand, limit)
         change_set = changesets.load_change_set(setup.change_list)
         folder = control.make_run_folder(setup.logs_dir, test.name)
         reviews = test.reviews(folder.name)
@@ -503,7 +532,7 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
         # Still holding the lock, so `stop` returns only once the report is there; and a late Ctrl+C must not lose it.
         with control.caught_signals([]):
             return _report(setup, test, result, folder, inventory=inventory, preview=preview, change_set=change_set,
-                           reviews=reviews, started=started, ended=time.time())
+                           reviews=reviews, started=started, ended=time.time(), session_limit=limit, session_limit_source=source)
 
 
 # ---------------------------------------------------------------------------
@@ -665,8 +694,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-understand", action="store_true",
                      help="leave the understand stage and its model out, to compare a run with and without it")
     run.add_argument("--memory-gb", type=float, help=budget_help)
-    run.add_argument("--timeout", type=_from_one, default=pi_driver.DEFAULT_TIMEOUT_SECONDS,
-                     help=f"seconds one session may take (default {pi_driver.DEFAULT_TIMEOUT_SECONDS})")
+    run.add_argument("--timeout", type=_from_one,
+                     help="seconds one session may take (default: the config's testing.sessionTimeoutSeconds, else "
+                          f"{REQUEST_TIMEOUT_ENV_VAR}, else {DEFAULT_REQUEST_TIMEOUT_SECONDS})")
     commands.add_parser("stop", help="stop the active run and wait for it")
     judge = commands.add_parser("judge", help="have a judge model read the findings of a finished run with a reasoning stage")
     judge.add_argument("run", help="the run's folder, or its name under logs/")

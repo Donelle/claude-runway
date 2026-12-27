@@ -722,7 +722,7 @@ class DockerCommandTests(unittest.TestCase):
         self.assertNotIn("CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS", server["env"])
         server = d.mcp_file("http://h:1234/v1", lmstudio_timeout=120)["mcpServers"][d.MCP_SERVER_NAME]
         self.assertNotIn("timeout", server)
-        self.assertEqual(server["env"]["CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS"], "120")
+        self.assertEqual(server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"], "120")
 
     def test_display_url_hides_a_user_name_and_password_and_nothing_else(self):
         self.assertEqual(d.display_url("http://alice:s3cret@host.docker.internal:1234/v1"), "http://***@host.docker.internal:1234/v1")
@@ -1126,7 +1126,7 @@ class MainTests(unittest.TestCase):
             code = d.main(["--dry-run", "--model", "m", "--cache", str(cache()), "--mcp-timeout", "300", "--lmstudio-timeout", "120"])
         self.assertEqual(code, 0)
         server = written["mcpServers"][d.MCP_SERVER_NAME]
-        self.assertEqual((server["timeout"], server["env"]["CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS"]), (300, "120"))
+        self.assertEqual((server["timeout"], server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"]), (300, "120"))
 
 
 class UnsafeLogTests(unittest.TestCase):
@@ -1855,12 +1855,33 @@ class SessionTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(path)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM runs").fetchone(), (0,))
 
-    def test_both_request_limits_are_the_sessions_limit_unless_given(self):
+    def test_pi_waits_the_sessions_limit_and_the_reviewer_is_given_only_what_the_host_set_for_it(self):
+        name = "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"
+        other = "CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS"
         container = self.container_for()
-        d.run_session(self.spec(timeout=900), spawn=container)
-        self.assertEqual((container.server["timeout"], container.server["env"]["CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS"]), (900, "900"))
-        d.run_session(self.spec(timeout=900, mcp_timeout=100, lmstudio_timeout=50), spawn=container)
-        self.assertEqual((container.server["timeout"], container.server["env"]["CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS"]), (100, "50"))
+        for host, options, expected in (({}, {}, None), ({name: "  "}, {}, None), ({other: "90"}, {}, None),
+                                        ({name: "450"}, {}, "450"), ({name: "450"}, {"lmstudio_timeout": 50}, "50")):
+            with self.subTest(host=host, options=options), mock.patch.dict(os.environ, host):
+                for unset in {name, other} - set(host):
+                    os.environ.pop(unset, None)
+                d.run_session(self.spec(timeout=900, **options), spawn=container)
+                self.assertEqual((container.server["timeout"], container.server["env"].get(name)), (900, expected))
+                self.assertNotIn(other, container.server["env"])
+        d.run_session(self.spec(timeout=900, mcp_timeout=100), spawn=container)
+        self.assertEqual(container.server["timeout"], 100)
+
+    def test_a_session_given_no_limit_takes_the_reviewers_request_timeout(self):
+        name = "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"
+        for host, expected in (({}, 600), ({name: "450"}, 450)):
+            with self.subTest(host), mock.patch.dict(os.environ, host):
+                if not host:
+                    os.environ.pop(name, None)
+                self.assertEqual(d.SessionSpec(model="m", reviewers={}, lmstudio_url="u").timeout, expected)
+
+    def test_a_request_timeout_the_reviewer_would_refuse_starts_no_container(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS": "soon"}), \
+                self.assertRaisesRegex(d.SessionError, "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"):
+            d.run_session(self.spec(timeout=900), spawn=self.container_for())
 
     def test_pi_runs_under_timeout_with_a_margin_after_the_sessions_own_limit(self):
         container = self.container_for()

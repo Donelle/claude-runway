@@ -704,6 +704,61 @@ class TheLastLineOfARunTests(Base):
                 self.assertFalse(any(line.startswith("run ended ") for line in self.said), self.text())
 
 
+class SessionLimitTests(Base):
+    ENV = "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"
+
+    def limits(self, *argv, testing=None, env=None):
+        """The session limit every session of a run was given, and what the report says it was."""
+        self.config("three", testing)
+        self.assertEqual(self.run_config("three", *argv, env=env or {}), 0, self.text())
+        run = self.report()["run"]
+        given = {spec.timeout for spec in self.sessions.specs}
+        self.assertEqual(given, {run["session_timeout_seconds"]}, self.text())
+        self.assertIn(f"session limit: {run['session_timeout_seconds']:g} s (from {run['session_timeout_source']})", self.said)
+        self.assertIn(f"Session limit: {run['session_timeout_seconds']:g} s (from {run['session_timeout_source']}).",
+                      self.markdown())
+        return run["session_timeout_seconds"], run["session_timeout_source"]
+
+    def test_with_nothing_set_it_is_600(self):
+        self.assertEqual(self.limits(), (600, "the default"))
+
+    def test_the_reviewers_request_timeout_is_used_when_neither_the_command_nor_the_config_names_one(self):
+        self.assertEqual(self.limits(env={self.ENV: "450"}), (450, self.ENV))
+
+    def test_the_configs_limit_wins_over_the_variable(self):
+        self.assertEqual(self.limits(testing={"sessionTimeoutSeconds": 900}, env={self.ENV: "450"}),
+                         (900, "the config's testing.sessionTimeoutSeconds"))
+
+    def test_the_command_lines_limit_wins_even_when_it_is_the_default_figure(self):
+        self.assertEqual(self.limits("--timeout", "600", testing={"sessionTimeoutSeconds": 900}, env={self.ENV: "450"}),
+                         (600, "--timeout"))
+
+    def test_a_variable_that_is_no_number_refuses_the_run(self):
+        self.assertEqual(self.run_config("three", "--timeout", "900", env={self.ENV: "soon"}), 2, self.text())
+        self.assertIn(self.ENV, self.text())
+        self.assertEqual((self.sessions.specs, self.lm.requested), ([], []))
+
+    def test_a_reviewer_whose_request_limit_the_session_cannot_reach_is_warned_about_before_anything_loads(self):
+        data = fake.reviewers_data(REVIEWERS + [("off", "gemma", "reasoning")])
+        by_name = {entry["name"]: entry for entry in data["reviewers"]}
+        by_name["general"]["timeoutSeconds"] = 300  # equal
+        by_name["second"]["timeoutSeconds"] = 299  # shorter
+        by_name["classifier"]["timeoutSeconds"] = 301  # longer, but its stage is not run
+        by_name["off"].update(timeoutSeconds=999, active=False)
+        data["stages"] = ["reasoning", "verifier"]
+        data["testing"] = {"caller": {"model": "gemma"}, "changes": ["change-02"], "sessionTimeoutSeconds": 300}
+        (self.root / "configs" / "warned.json").write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.run_command("run", "warned", "--plan-only", "--memory-gb", "64"), 0, self.text())
+        warned = [line for line in self.said if line.startswith("WARNING: reviewer")]
+        self.assertEqual(len(warned), 1, self.text())
+        for word in ("'general'", "timeoutSeconds 300", "limit of 300 s"):
+            self.assertIn(word, warned[0])
+        self.assertEqual(self.lm.requested, [])
+        self.said.clear()
+        self.assertEqual(self.run_config("warned"), 0, self.text())  # a warning: the run goes on
+        self.assertLess(self.said.index(warned[0]), self.said.index("precheck:"))
+
+
 class RunsOverrideTests(Base):
     def test_runs_from_the_command_line_replace_the_configs(self):
         self.assertEqual(self.run_config("three", "--runs", "2"), 0, self.text())

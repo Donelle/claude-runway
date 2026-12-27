@@ -3,7 +3,7 @@
 A config is a reviewers file (`reviewers`, `rubric`) with the keys the server would refuse: `stages`, which of the review's
 stages to run (left out: every stage an active reviewer has), and `testing`:
 
-    "testing": {"changes": ["change-02"], "runs": 1, "maxRunning": 1,
+    "testing": {"changes": ["change-02"], "runs": 1, "maxRunning": 1, "sessionTimeoutSeconds": 900,
                 "caller": {"model": "<model id>", "contextLength": 16384, "promptFile": "../prompts/<file>.md",
                            "temperature": 0.2},
                 "judge": {"model": "<model id>", "contextLength": 8192, "promptFile": "../prompts/<file>.md",
@@ -12,7 +12,9 @@ stages to run (left out: every stage an active reviewer has), and `testing`:
 `caller` is the model Pi calls the review tool with and how: `model`, which is required, the `contextLength` it is loaded
 with and `promptFile`, both optional. The rest default to every change in the change list, 1 run, 1 session at a time, a
 context of 16384 (`orchestrator_memory.CALLER_CONTEXT`) and the driver's own prompt. The memory budget belongs to the
-machine, so it is not a setting here. `caller.promptFile`, relative to the config's folder, is what the calling model is
+machine, so it is not a setting here. `sessionTimeoutSeconds`, optional, is how long one session may take, a whole number
+of 1 or more; the command line's `--timeout` replaces it, and with neither it is the reviewer's request timeout
+(`codebase_reviewer_config_lib.read_request_timeout`). `caller.promptFile`, relative to the config's folder, is what the calling model is
 told instead of that prompt; it must hold `{type}` and `{params}`, which are filled in for each session.
 `judge` is the model that judges a finished
 run (`orchestrate.py judge`, `orchestrator_judge.py`) and how: `model`, the `contextLength` it is loaded with
@@ -89,7 +91,7 @@ EXPECTED_FILE = "expected.json"
 BASELINES_SUFFIX = ".baselines.json"
 REVIEWER_KEYS = ("reviewers", "rubric")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
-TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge")
+TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge", "sessionTimeoutSeconds")
 CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature")
 JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature", "findings")
 FINDINGS_ENTRY_KEYS = ("key", "defects")
@@ -169,6 +171,10 @@ class LiveTest:
     temperatures: Mapping = field(default_factory=dict)
     # `{change: path}` of the changes that have a context file; empty for a run with no reasoning stage.
     contexts: Mapping = field(default_factory=dict)
+    # `testing.sessionTimeoutSeconds`; None when the config sets none.
+    session_timeout: Optional[int] = None
+    # `{reviewer name: timeoutSeconds}` for the active reviewers of a stage in `stages` that set one.
+    request_timeouts: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -380,7 +386,7 @@ def judge_settings(path: Path, change_list: Optional[Path] = None) -> tuple:
 
 
 def _testing(data: dict, known_changes: tuple, problems: list) -> tuple:
-    """`(changes, runs, max_running)`."""
+    """`(changes, runs, max_running, session_timeout or None)`."""
     testing = data.get("testing", {})
     if not isinstance(testing, dict):
         problems.append(f"testing must be an object (got {type(testing).__name__})")
@@ -388,8 +394,10 @@ def _testing(data: dict, known_changes: tuple, problems: list) -> tuple:
     unknown = sorted(set(testing) - set(TESTING_KEYS))
     if unknown:
         problems.append(f"testing: unknown key(s) {', '.join(map(repr, unknown))} (allowed: {', '.join(TESTING_KEYS)})")
+    session_timeout = (_whole_number(testing, "sessionTimeoutSeconds", problems)
+                       if "sessionTimeoutSeconds" in testing else None)
     return (_changes(testing, known_changes, problems), _whole_number(testing, "runs", problems),
-            _whole_number(testing, "maxRunning", problems))
+            _whole_number(testing, "maxRunning", problems), session_timeout)
 
 
 def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
@@ -576,7 +584,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
         known = tuple(change.change_id for change in change_set)
     except changesets.ChangeSetError as exc:
         raise NotRunnable([*problems, str(exc)]) from exc
-    changes, config_runs, max_running = _testing(data, known, problems)
+    changes, config_runs, max_running, session_timeout = _testing(data, known, problems)
     runs = config_runs if runs is None else runs
     caller = _caller(data, path.parent, problems)
     written = _written_stages(data, problems)
@@ -584,6 +592,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     doc: Optional[dict] = None
     stages: tuple = written or ()
     temperatures: dict = {}
+    request_timeouts: dict = {}
     try:
         doc = pi_driver.reviewers_from_config(path, _first_active_role(data))
         config = validate_reviewers(json.loads(json.dumps(doc)), path=str(path))
@@ -599,6 +608,9 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
                 problems.append(f"stage {role!r} is selected, but no active reviewer has that type")
         if not understand:
             stages = tuple(role for role in stages if role != UNDERSTAND_ROLE)
+        request_timeouts = {reviewer.name: reviewer.timeout_seconds
+                            for role in ROLES if role in stages for reviewer in config.active_reviewers(role)
+                            if reviewer.timeout_seconds is not None}
     if UNDERSTAND_ROLE in stages and STAGE_REASONING not in stages:
         problems.append(f"stage {UNDERSTAND_ROLE!r} needs the 'reasoning' stage: a run without it starts from fixed findings")
     supplied: dict = {}
@@ -631,7 +643,8 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     if problems or doc is None:
         raise NotRunnable(problems)
     return LiveTest(path.stem, path, stages, doc, changes, runs, caller.model, max_running, supplied, must_drop,
-                    caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures, contexts)
+                    caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures, contexts,
+                    session_timeout, request_timeouts)
 
 
 def remembering(estimator: Callable) -> Callable:
