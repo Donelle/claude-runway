@@ -147,7 +147,7 @@ an example with one reviewer of each kind and one rubric entry:
 | `changes` | The changes of [the change set](../README.md#the-change-set) to review | every change in `change_set.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it. A model asked at temperature 0 gives the same answers each time, so repeats show variance only for a model asked above 0 (a reasoning or verifier reviewer's `temperature`; a classifier's does not change its answer) or a calling model not set to 0 | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
-| `sessionTimeoutSeconds` | How long one session may take, a whole number of 1 or more; `--timeout` replaces it ([Time limits](#time-limits)) | the reviewer's request timeout |
+| `sessionTimeoutSeconds` | How long one session may take, a whole number of 1 or more; it replaces `--timeout` ([Time limits](#time-limits)) | `--timeout`, else the reviewer's request timeout |
 | `judge` | How `orchestrate.py judge` judges a finished run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0), which `judge.json` and `judge.md` name; and `findings`, the defects the run is expected to find: `"all"` (every change it reviews, every known defect), or a list of `{"key": "change-13"}` entries, which expect every known defect of the change, or `{"key": "change-02", "defects": ["F2"]}` for only those; a change not listed has no expectation and its findings are not judged. It is refused when it is another string, a `key` is not in `testing.changes`, is named twice or is a clean change, a defect is not the change's or is named twice, or an entry has other keys. It never reaches a session. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
 
 The memory budget belongs to the machine, so it is not a config setting (see [../orchestrator/README.md](../orchestrator/README.md)). Neither
@@ -167,7 +167,7 @@ name.
 
 | Limit | Covers | Set by, first one that is there | Default |
 | :--- | :--- | :--- | :--- |
-| Session | one Pi session: every request of one reviewer on one change | `--timeout`, `testing.sessionTimeoutSeconds`, `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS` | 600 seconds |
+| Session | one Pi session: every request of one reviewer on one change | `testing.sessionTimeoutSeconds`, `--timeout`, `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS` | 600 seconds |
 | Request | one request to a reviewer's model | the reviewer's `timeoutSeconds`, `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS` | 600 seconds |
 
 A session holds several requests, so one very long request can use up the whole session when both limits are the same
@@ -195,7 +195,7 @@ verifier and classifier); a config of one change is `pipeline-[format]-[NN].json
 ([A single change](#a-single-change)). A config can also run [the understand stage](#the-understand-stage), which no name says.
 
 A reasoning session of a `pipeline-mlx-NN` config can need more than the default session limit: give those more with
-`--timeout` or `testing.sessionTimeoutSeconds`.
+`testing.sessionTimeoutSeconds`, or with `--timeout` for a config that does not set it.
 
 A config with no reasoning stage would review the five changes that have fixed findings to start from: `change-02`,
 `change-03`, `change-04`, `change-05` and `change-13` ([A verifier or classifier alone](#a-verifier-or-classifier-alone)).

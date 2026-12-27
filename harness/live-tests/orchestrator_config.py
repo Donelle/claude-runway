@@ -13,7 +13,7 @@ stages to run (left out: every stage an active reviewer has), and `testing`:
 with and `promptFile`, both optional. The rest default to every change in the change list, 1 run, 1 session at a time, a
 context of 16384 (`orchestrator_memory.CALLER_CONTEXT`) and the driver's own prompt. The memory budget belongs to the
 machine, so it is not a setting here. `sessionTimeoutSeconds`, optional, is how long one session may take, a whole number
-of 1 or more; the command line's `--timeout` replaces it, and with neither it is the reviewer's request timeout
+of 1 or more; it replaces the command line's `--timeout`, and with neither it is the reviewer's request timeout
 (`codebase_reviewer_config_lib.read_request_timeout`). `caller.promptFile`, relative to the config's folder, is what the calling model is
 told instead of that prompt; it must hold `{type}` and `{params}`, which are filled in for each session.
 `judge` is the model that judges a finished

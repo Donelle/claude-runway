@@ -19,9 +19,9 @@
             killed run may have left. It removes and unloads nothing.
   run       the precheck again, then the test, with a line for each event and a report in the run's folder under
             `logs/`. `--runs` replaces the config's `testing.runs`. `--plan-only` only shows the model load plan: it needs
-            LM Studio and nothing else, and creates nothing. `--timeout` is the limit of one session, in seconds; without it
-            the config's `testing.sessionTimeoutSeconds`, else `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS` (600 when
-            unset). The limit is printed first, with a warning for each reviewer whose `timeoutSeconds` is not shorter. Ctrl+C
+            LM Studio and nothing else, and creates nothing. The limit of one session, in seconds, is the config's
+            `testing.sessionTimeoutSeconds`, else `--timeout`, else `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS` (600
+            when unset). It is printed first, with a warning for each reviewer whose `timeoutSeconds` is not shorter. Ctrl+C
             stops the run. `--no-understand` leaves the understand stage and its model out of a config that has it (the verifier
             then gets no context file either), so the two runs can be compared. HOWEVER IT ENDS, its last line starts `run ended`, which is what a watcher of the output waits for
             (an argument the parser refuses stops it before that).
@@ -364,16 +364,16 @@ def plan_only(setup: Setup, test: configs.LiveTest, memory_gb: Optional[float]) 
 
 
 def session_limit(setup: Setup, test: configs.LiveTest, given: Optional[int]) -> tuple:
-    """`(seconds one session may take, where that came from)`: `--timeout`, else the config's, else the reviewer's request
+    """`(seconds one session may take, where that came from)`: the config's, else `--timeout`, else the reviewer's request
     timeout on this machine. That variable is read whichever wins, since each session's requests use it."""
     try:
         requests = read_request_timeout(setup.env)
     except ConfigError as exc:
         raise CannotRun(str(exc)) from exc
-    if given is not None:
-        return given, "--timeout"
     if test.session_timeout is not None:
         return test.session_timeout, "the config's testing.sessionTimeoutSeconds"
+    if given is not None:
+        return given, "--timeout"
     return requests, REQUEST_TIMEOUT_ENV_VAR if setup.env.get(REQUEST_TIMEOUT_ENV_VAR, "").strip() else "the default"
 
 
@@ -695,7 +695,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="leave the understand stage and its model out, to compare a run with and without it")
     run.add_argument("--memory-gb", type=float, help=budget_help)
     run.add_argument("--timeout", type=_from_one,
-                     help="seconds one session may take (default: the config's testing.sessionTimeoutSeconds, else "
+                     help="seconds one session may take; a config's testing.sessionTimeoutSeconds replaces it (default: "
                           f"{REQUEST_TIMEOUT_ENV_VAR}, else {DEFAULT_REQUEST_TIMEOUT_SECONDS})")
     commands.add_parser("stop", help="stop the active run and wait for it")
     judge = commands.add_parser("judge", help="have a judge model read the findings of a finished run with a reasoning stage")

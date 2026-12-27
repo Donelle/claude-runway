@@ -725,13 +725,16 @@ class SessionLimitTests(Base):
     def test_the_reviewers_request_timeout_is_used_when_neither_the_command_nor_the_config_names_one(self):
         self.assertEqual(self.limits(env={self.ENV: "450"}), (450, self.ENV))
 
+    def test_the_command_lines_limit_is_used_when_the_config_names_none(self):
+        self.assertEqual(self.limits("--timeout", "700", env={self.ENV: "450"}), (700, "--timeout"))
+
     def test_the_configs_limit_wins_over_the_variable(self):
         self.assertEqual(self.limits(testing={"sessionTimeoutSeconds": 900}, env={self.ENV: "450"}),
                          (900, "the config's testing.sessionTimeoutSeconds"))
 
-    def test_the_command_lines_limit_wins_even_when_it_is_the_default_figure(self):
-        self.assertEqual(self.limits("--timeout", "600", testing={"sessionTimeoutSeconds": 900}, env={self.ENV: "450"}),
-                         (600, "--timeout"))
+    def test_the_configs_limit_wins_over_the_command_line(self):
+        self.assertEqual(self.limits("--timeout", "700", testing={"sessionTimeoutSeconds": 900}, env={self.ENV: "450"}),
+                         (900, "the config's testing.sessionTimeoutSeconds"))
 
     def test_a_variable_that_is_no_number_refuses_the_run(self):
         self.assertEqual(self.run_config("three", "--timeout", "900", env={self.ENV: "soon"}), 2, self.text())
