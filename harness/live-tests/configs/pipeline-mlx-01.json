@@ -21,7 +21,7 @@
   ],
   "reviewers": [
     {
-      "name": "understand",
+      "name": "understand-1",
       "model": "openai/gpt-oss-20b",
       "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
       "active": true,
@@ -60,11 +60,12 @@
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 32768,
-      "temperature": 0.2
+      "temperature": 1.0,
+      "topK": 64,
+      "topP": 0.95
     },
     {
-      "temperature": 0.2,
-      "name": "reasoning",
+      "name": "reasoning-1",
       "model": "qwen/qwen3.8-27b",
       "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
       "promptFile": "../prompts/reasoning-qwen3.md",
@@ -72,6 +73,11 @@
       "type": [
         "reasoning"
       ],
+      "temperature": 1.0,
+      "topK": 20,
+      "topP": 0.95,
+      "repeatPenalty": 1.0,
+      "presencePenalty": 0.0,
       "loadOnDemand": true,
       "contextLength": 132768,
       "maxToolCalls": 15,
@@ -99,6 +105,7 @@
       "contextShare": 0.4,
       "maxToolCalls": 15,
       "temperature": 0.7,
+      "topP": 0.95,
       "tools": [
         "read_file",
         "grep",
@@ -118,7 +125,7 @@
       ],
       "loadOnDemand": true,
       "contextLength": 31072,
-      "temperature": 0.2,
+      "temperature": 0.15,
       "contextShare": 0.4,
       "tools": [
         "read_file",
@@ -150,7 +157,9 @@
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 31072,
-      "temperature": 0.2
+      "temperature": 0.6,
+      "topK": 20,
+      "topP": 0.95
     },
     {
       "name": "classifier",
@@ -172,10 +181,15 @@
     "caller": {
       "model": "gemma-4-12b-coder-fable5-composer2.5",
       "promptFile": "../prompts/caller-gemma-4.md",
-      "temperature": 0.1
+      "temperature": 1.0,
+      "topK": 64,
+      "topP": 0.95
     },
     "judge": {
       "model": "google/gemma-4-12b",
+      "temperature": 1.0,
+      "topK": 64,
+      "topP": 0.95,
       "contextLength": 16384,
       "timeoutSeconds": 180,
       "promptFile": "../prompts/judge-gemma-4.md",
