@@ -426,8 +426,9 @@ def _answer_line(answer: Optional[Answer], what: str, limit: int = 600, note: Op
 
 def _disagree(answer: Answer) -> bool:
     """Whether the answers shown begin with different status words. A checked answer's rival that failed its check is not shown, and is
-    no disagreement."""
-    return len({each.status for each in (answer, *answer.also)}) > 1
+    no disagreement; with an answer that begins with none of the words, nothing can be told."""
+    words = {each.status for each in (answer, *answer.also)}
+    return "" not in words and len(words) > 1
 
 
 _CITATION_NUMBER = re.compile(r"^citation (\d+):")
@@ -1020,7 +1021,7 @@ def _with_found(cited: list, found: Sequence[tuple], executor: Any, own: Sequenc
 
 def _unique_words(answer: Answer) -> list:
     """The status words of the answers shown, each once, in their order."""
-    return list(dict.fromkeys(each.status.lower() or "unknown" for each in (answer, *answer.also)))
+    return list(dict.fromkeys(each.status.lower() for each in (answer, *answer.also)))
 
 
 def reason_context(review: Optional[UnderstandingReview], executor: Any) -> "tuple[str, dict]":

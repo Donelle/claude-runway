@@ -681,7 +681,7 @@ class TwoReviewers(Temp):
         self.assertIsNone(und.stage_header(review))
         self.assertEqual(review.groups[0].differences[0].given_by, ("b",))
         self.assertFalse(review.groups[0].differences[0].disputed)
-        self.assertTrue(any(p.startswith("reviewer 'a': group 1 before:") for p in review.problems), review.problems)
+        self.assertTrue(any(p.startswith("reviewer 'a' (its own numbering): group 1 before:") for p in review.problems), review.problems)
 
     def test_both_failing_is_a_failed_stage(self):
         repo = self.repo()
@@ -715,6 +715,26 @@ class TwoReviewers(Temp):
         difference = section["groups"][0]["differences"][0]
         self.assertEqual(set(difference), {"number", "now", "intended", "relied_on"})
         self.assertEqual(set(difference["now"]), {"question", "difference", "status", "answer", "citations", "checked", "problems"})
+
+    def test_a_kept_answer_with_no_text_is_read_back(self):
+        repo = self.repo()
+        script = {**good_script(repo.short), "before": [[("record_answer", {"question": "before", "citations": []})]]}
+        review = self.run_stage(repo, Model(script).client)
+        self.assertEqual((review.groups[0].before.answer, review.groups[0].before.checked), ("", False))
+        section = files.understanding_section(review)
+        self.assertEqual(files.understanding_section(files.understanding_from_data(section, "u")), section)
+        section["groups"][0]["before"]["checked"] = True
+        with self.assertRaisesRegex(ReviewError, "must not be blank"):
+            files.understanding_from_data(section, "u")
+
+    def test_an_answer_with_no_status_word_is_not_shown_as_a_disagreement(self):
+        def saved(name, status):
+            return Answer("intended", "x", (), False, (), 1, status, reviewer=name)
+
+        entry = und.DifferenceEntry(1, intended=replace(saved("a", "STATED"), also=(saved("b", ""),)), given_by=("a", "b"))
+        review = und.UnderstandingReview(reviewers=("a", "b"), groups=[und.GroupResult(1, ("a.txt",), differences=[entry])])
+        self.assertNotIn("disagree", und.format_differences(review))
+        self.assertNotIn("disagree", und.reason_context(review, None)[0])
 
     def test_an_answer_shown_beside_another_holds_none_of_its_own(self):
         answer = {"question": "before", "answer": "x", "citations": [], "checked": True}

@@ -128,6 +128,21 @@ class DifferentGroupings(unittest.TestCase):
         self.assertEqual((out.reviewers, len(out.groups), out.failed), (("a", "b"), 1, False))
         self.assertEqual(out.problems, ["reviewer 'a': the overview request failed"])
 
+    def test_a_first_reviewer_that_failed_every_group_does_not_set_the_grouping(self):
+        first = review("a", group(1, ["a.txt", "b.txt"], failed=True))
+        second = review("b", group(1, ["a.txt"]), group(2, ["b.txt"]))
+        self.assertEqual([g.files for g in merge_understandings([first, second]).groups], [("a.txt",), ("b.txt",)])
+
+    def test_an_unchecked_before_stays_for_a_file_no_checked_one_is_about(self):
+        def unchecked(number, files, text):
+            return GroupResult(number, tuple(files), before=answer("before", text, cite(files[0], 1), checked=False))
+
+        whole = review("a", unchecked(1, ["a.txt", "b.txt"], "whole"))
+        parts = review("b", group(1, ["a.txt"], before="only a"), unchecked(2, ["b.txt"], "only b"))
+        self.assertEqual(texts(merge_understandings([whole, parts]).groups[0].before), [("a", "whole"), ("b", "only a"), ("b", "only b")])
+        covered = review("b", group(1, ["a.txt", "b.txt"], before="both"))
+        self.assertEqual(texts(merge_understandings([whole, covered]).groups[0].before), [("b", "both")])
+
     def test_nothing_from_either_is_a_failed_stage(self):
         out = merge_understandings([review("a"), review("b")])
         self.assertTrue(out.failed)
@@ -141,7 +156,7 @@ class Failures(unittest.TestCase):
         out = merge_understandings([first, second])
         self.assertFalse(out.groups[0].failed)
         self.assertEqual([(d.now.answer, d.disputed) for d in out.groups[0].differences], [("x", False)])
-        self.assertEqual(out.groups[0].problems, ["reviewer 'a': group 1 now: down"])
+        self.assertEqual(out.groups[0].problems, ["reviewer 'a' (its own numbering): group 1 now: down"])
 
     def test_a_group_both_failed_is_failed(self):
         out = merge_understandings([review("a", group(1, ["a.txt"], failed=True)), review("b", group(1, ["a.txt"], failed=True))])

@@ -8,16 +8,16 @@ own, on what the sessions saved.
 
 The rules, all from paths, line numbers and the status words; no model is asked and no code is read as any language:
 
-  * **Groups.** The first reviewer's grouping is kept (the reviewers come in the reviewers file's order). The two may split the
-    files differently, so another reviewer's `before` answer goes to every kept group that shares a file with the group it was
-    given for.
+  * **Groups.** The grouping kept is that of the first reviewer that understood any group (the reviewers come in the reviewers
+    file's order). The two may split the files differently, so another reviewer's `before` answer goes to every kept group that
+    shares a file with the group it was given for.
   * **The same difference** is one whose `now` answers, from the two reviewers, cite overlapping lines of the same file and
     version. Matched one to one, the pair sharing the most lines first.
   * **A difference only one gave** is kept. It is marked disputed when another reviewer understood the files it cites and did
     not give it; a reviewer that failed there gave no second opinion, so it is not marked.
   * **Two answers to one question.** A checked answer wins over an unchecked one; two checked (or two unchecked) answers are
-    both shown. Status words that differ are a disagreement. `before` and `now` have no status word, so nothing says whether
-    two of them agree.
+    both shown. An unchecked `before` stays when it is about a file of the group that no checked one is about. Status words that
+    differ are a disagreement. `before` and `now` have no status word, so nothing says whether two of them agree.
   * **A failed group** of one reviewer gives nothing. A group is failed only when no reviewer understood any of its files.
 
 Standard library only, apart from the sibling libs.
@@ -87,6 +87,15 @@ def _joined(answers: Sequence[Answer]) -> Optional[Answer]:
     agreed = len(words) == 1 if len({a.reviewer for a in answers}) > 1 and "" not in words else None
     first, *others = [replace(a, agreed=agreed, also=()) for a in shown]
     return replace(first, also=tuple(others))
+
+
+def _joined_befores(befores: Sequence[tuple]) -> Optional[Answer]:
+    """The `before` answers of one kept group as one, from `(answer, the files of the kept group it is about)`. With different
+    groupings a checked answer may be about some of the files only, so it replaces an unchecked one only where it covers the same files.
+    With no status word there is no agreement to state."""
+    checked = {path for answer, files in befores if answer.checked for path in files}
+    shown = [replace(answer, also=()) for answer, files in befores if answer.checked or not files <= checked]
+    return replace(shown[0], also=tuple(shown[1:])) if shown else None
 
 
 def _stamp(answer: Answer, reviewer: str, group: GroupResult) -> Answer:
@@ -159,9 +168,13 @@ def _unique(items) -> list:
     return list(dict.fromkeys(items))
 
 
-def _named(reviewer: str, problem: str) -> str:
+def named_problem(reviewer: str, problem: str) -> str:
+    """`problem` with the reviewer that had it. One about a group says that its numbers are the reviewer's own: the merged list has
+    other groups and numbers its differences again."""
     prefix = f"reviewer {reviewer!r}"
-    return problem if problem.startswith(prefix) else f"{prefix}: {problem}"
+    if problem.startswith(prefix):
+        return problem
+    return f"{prefix} (its own numbering): {problem}" if problem.startswith("group ") else f"{prefix}: {problem}"
 
 
 def _summed(groups: Sequence[GroupResult]) -> dict:
@@ -180,10 +193,10 @@ def merge_understandings(reviews: Sequence[UnderstandingReview]) -> Understandin
     names = tuple(review.reviewer for review in reviews)
     merged = UnderstandingReview(
         reviewer=", ".join(names), reviewers=names,
-        problems=_unique(_named(review.reviewer, p) for review in reviews for p in review.problems),
+        problems=_unique(named_problem(review.reviewer, p) for review in reviews for p in review.problems),
         warnings=_unique(w for review in reviews for w in review.warnings),
     )
-    frame = next((review for review in reviews if review.groups), None)
+    frame = next((review for review in reviews if not review.failed), None) or next((review for review in reviews if review.groups), None)
     if frame is None:
         return merged
     kept = list(frame.groups)
@@ -214,13 +227,13 @@ def merge_understandings(reviews: Sequence[UnderstandingReview]) -> Understandin
         overlapping = [(name, other) for name, other in beside if not other.failed]
         origins = [origin for d in here for origin in d.origins]
         sources = list({id(other): (name, other) for name, other in (*overlapping, *origins)}.values())
-        befores = [_stamp(other.before, name, other) for name, other in overlapping if other.before is not None]
+        befores = [(_stamp(other.before, name, other), files & set(other.files)) for name, other in overlapping if other.before is not None]
         merged.groups.append(GroupResult(
             number=group.number,
             files=group.files,
-            before=_joined(befores),
+            before=_joined_befores(befores),
             differences=[_merged_entry(n, d, understood, changed) for n, d in enumerate(here, start=1)],
-            problems=_unique(_named(name, problem) for name, other in beside for problem in other.problems),
+            problems=_unique(named_problem(name, problem) for name, other in beside for problem in other.problems),
             failed=not sources,
             lookups=_summed([other for _name, other in sources]),
             found=_unique(at for _name, other in sources for at in other.found),
@@ -228,4 +241,4 @@ def merge_understandings(reviews: Sequence[UnderstandingReview]) -> Understandin
     return merged
 
 
-__all__ = ["merge_understandings"]
+__all__ = ["merge_understandings", "named_problem"]

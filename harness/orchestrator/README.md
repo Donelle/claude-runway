@@ -29,8 +29,8 @@ are independent.
 
 **The understand stage** passes on a file of its own: the session's `understanding` section is saved as
 `understanding.json`, and the reasoning and verifier sessions get its path. It needs the reasoning stage. With two
-understand reviewers, the usable sessions' sections are merged as the review tool merges them, in the order of the
-reviewers file. When it gives nothing usable the review goes on without it, as the review tool does.
+understand reviewers, their sections are merged by the review tool's own function, in the order of the reviewers file; one
+that failed is part of the merge, as it is in the tool. When it gives nothing usable the review goes on without it, as the review tool does.
 
 **A run with no reasoning stage starts from findings the caller supplies** (`supplied`, asked once for each review before
 anything runs): findings for a verifier, or findings with what verification made of each for a classifier. The pipeline

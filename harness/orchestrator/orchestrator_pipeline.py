@@ -532,8 +532,9 @@ class _Pipeline:
         done = result(combining.COMBINED if usable else combining.NO_USABLE_REVIEWER)
         if usable:
             # In the reviewers file's order, as the review tool merges them: the sessions are in the order their models are used.
-            ordered = sorted(usable, key=lambda verdict: self.file_order.index(verdict.reviewer))
-            state.understanding = combining.combine_understanding(ordered, several=len(self.entries[state.index]) > 1)
+            # The failed ones too: the tool's merge is told of them.
+            ordered = sorted(state.verdicts.values(), key=lambda verdict: self.file_order.index(verdict.reviewer))
+            state.understanding = combining.combine_understanding(ordered)
             path = self.folder / state.review.key / "understanding.json"
             if not self._write(path, state.understanding):
                 state.results[state.index] = done

@@ -573,7 +573,8 @@ def _answer(
     question = data.get("question")
     if question != expected or question not in QUESTIONS:
         problems.append(f"{where}: 'question' must be {expected!r}")
-    text = _text(data, "answer", where, problems, blank_ok=False)
+    # An answer that was refused for having no text is kept as unchecked, so a saved one can be blank.
+    text = _text(data, "answer", where, problems, blank_ok=data.get("checked") is not True)
     if text is not None and len(text) > MAX_ANSWER_CHARS:
         problems.append(f"{where}: 'answer' is longer than {MAX_ANSWER_CHARS} characters")
     citations = data.get("citations", [])
