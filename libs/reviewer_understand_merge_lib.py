@@ -199,17 +199,11 @@ def merge_understandings(reviews: Sequence[UnderstandingReview]) -> Understandin
     frame = next((review for review in reviews if not review.failed), None) or next((review for review in reviews if review.groups), None)
     if frame is None:
         return merged
+    # Every reviewer splits the same change and puts each of its files in a group, so these groups hold every file.
     kept = list(frame.groups)
-    covered = {path for group in kept for path in group.files}
-    for review in reviews:
-        # The same change is split by each reviewer, so every file is already there; a group of files that is not is kept as its own.
-        for group in review.groups:
-            if not covered & set(group.files):
-                kept.append(GroupResult(number=max(g.number for g in kept) + 1, files=group.files, failed=True))
-                covered |= set(group.files)
     good = {review.reviewer: [g for g in review.groups if not g.failed] for review in reviews}
     understood = {name: frozenset(path for group in groups for path in group.files) for name, groups in good.items()}
-    changed = frozenset(covered)
+    changed = frozenset(path for group in kept for path in group.files)
 
     differences: list = []
     for position, group in enumerate(frame.groups):
