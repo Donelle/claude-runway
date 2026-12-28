@@ -567,13 +567,32 @@ class ReviewerTableTests(unittest.TestCase):
         demand = SimpleNamespace(stages=[SimpleNamespace(role="reasoning", reviewers=[("a", "m"), ("b", "m")])])
         saved = {"review": "change-01/run-1", "stage": "reasoning", "reviewer": "a", "status": "failed", "seconds": 1.0}
         verdicts = [SimpleNamespace(reviewer=name, status=combining.FAILED) for name in ("a", "b")]
-        outcome = SimpleNamespace(reviews=[SimpleNamespace(
+        outcome = SimpleNamespace(unsaved=(), reviews=[SimpleNamespace(
             review=SimpleNamespace(key="change-01/run-1"),
             stages=[SimpleNamespace(stage="reasoning", reviewers=verdicts)])])
         rows = {row["reviewer"]: row for row in reports.reviewer_table(demand, [saved], outcome)}
         self.assertEqual({name: (row["sessions"], row["failed"], row["unsaved"]) for name, row in rows.items()},
                          {"a": (1, 1, 0), "b": (0, 1, 1)})
 
+
+    def test_a_session_that_ran_and_was_not_saved_has_no_known_count(self):
+        ran = SimpleNamespace(reviews=[], unsaved=(("change-01/run-9", "reasoning", "a"),))
+        row, shown = self.rows(outcome=ran)
+        self.assertEqual((shown, row["requests"]), (["-", "-", "-"], None))
+        row, shown = self.rows({"requests": 2, "replies": 2, "readable": 2}, outcome=ran)
+        self.assertEqual(shown, ["2+", "2+", "2+"])
+
+    def test_no_reply_at_all_means_none_was_readable(self):
+        counts = reports._session_counts({"results": [], "relay_counts": {"requests": 1, "replies": 0}}, "reasoning", "a")
+        self.assertEqual(counts, {"requests": 1, "replies": 0, "readable": 0})
+
+    def test_an_understand_row_gives_the_requests_and_replies_of_the_record(self):
+        demand = SimpleNamespace(stages=[SimpleNamespace(role="understand", reviewers=[("u", "m")])])
+        saved = {"review": "change-01/run-1", "stage": "understand", "reviewer": "u", "status": "usable", "seconds": 1.0,
+                 "requests": 22, "replies": 21}
+        (row,) = reports.reviewer_table(demand, [saved], None)
+        self.assertEqual([reports._count_text(row, key) for key in ("requests", "replies", "readable")], ["22", "21", "-"])
+        self.assertEqual(row["uncounted"], {})
 
     def rows(self, *sessions, outcome=None):
         demand = SimpleNamespace(stages=[SimpleNamespace(role="reasoning", reviewers=[("a", "m")])])

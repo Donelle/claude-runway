@@ -240,6 +240,14 @@ ALL_STAGES = doc(("r1", "reasoning"), ("v1", "verifier"), ("c1", "classifier"))
 ONE_FINDING = World(findings={"m-r1": [raised("x is wrong", "x = 1")]})
 
 
+class ASessionThatCannotBeSaved(Base):
+    def test_it_is_named_in_the_outcome(self):
+        (self.findings_dir / "change-6/run-1/sessions/reasoning-01-r1.json").mkdir(parents=True)  # a file cannot go there
+        outcome = self.run_it(doc(("r1", "reasoning")))
+        self.assertEqual(outcome.unsaved, (("change-6/run-1", "reasoning", "r1"),))
+        self.assertEqual(outcome.status, "incomplete")
+
+
 # ---------------------------------------------------------------------------
 # The same results as the all-in-one review
 # ---------------------------------------------------------------------------

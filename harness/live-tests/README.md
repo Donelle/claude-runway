@@ -336,12 +336,16 @@ large as they are. `/api/v0/` in a line's `path` is the reviewer's call, `/v1/` 
 and no container is left, the harness writes such a session's requests to the harness database from its record, with the
 record's times, as a run whose `source` is `relay-record` and whose outcome is `incomplete`; the report's Database
 section names each. The run is filed under the repository, diff range and branch every harness session reviews. What the
-record cannot say is left empty: the chunk a request was for, how long each lookup took, the findings and the understand
-stage's answers. A session whose reviewer did write its requests is left as it is.
+record cannot say is left empty: the chunk a request was for, how long each lookup took, the findings, the understand
+stage's answers, why a saved answer was refused and whether the model was asked again. A lookup that cut its own result
+is not marked as cut, and one there was no room to show the model has size 0 and no error. A session whose reviewer did
+write its requests is left as it is.
 
-A reviewer's **Requests**, **Replies** and **Readable** come from the review result its session saved. A session that
-saved none (it timed out, or was stopped) has its requests and replies counted from that record, and what was readable
-is not known. In a row, `-` is a count that is not known and `6+` is at least 6: some session's count is not known.
+A reviewer's **Requests**, **Replies** and **Readable** come from the review result its session saved. A session whose
+result holds none (it timed out, was stopped, or every request failed) has its requests and replies counted from that
+record, and what was readable is not known unless nothing was replied. An understand reviewer's requests and replies come
+from the record too, and its **Readable** is always `-`. A session whose file could not be saved has no known count. In a
+row, `-` is a count that is not known and `6+` is at least 6: some session's count is not known.
 
 The report lists every finding of every review, whole: the file, lines and claim; what the verifiers made of it; and, when a
 classifier ran, the rubric entry, level and average probability it got. It counts the findings raised, before and after

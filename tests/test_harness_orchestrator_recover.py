@@ -7,17 +7,27 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-for _part in ("libs", "harness/pi", "harness/orchestrator"):
+for _part in ("tests", "libs", "harness/pi", "harness/orchestrator"):
     sys.path.insert(0, str(REPO_ROOT / _part))
 
+import openai_lib  # noqa: E402
 import orchestrator_recover as recovery  # noqa: E402
 import pi_driver  # noqa: E402
 import reviewer_db_lib  # noqa: E402
+import reviewer_native_tools_lib as native  # noqa: E402
+from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
+from fake_lmstudio import FakeLmStudio  # noqa: E402
+from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
+from reasoning_reviewer_lib import run_reasoning_review  # noqa: E402
+from reviewer_tools_lib import ToolResult  # noqa: E402
 
 PATH = "/api/v0/chat/completions"
 MACHINE = "http://gpu-box:1234/v1"
@@ -38,9 +48,14 @@ def answered(number: int, at: float, message: dict) -> dict:
 
 FIRST = [{"role": "system", "content": "review"}, {"role": "user", "content": "the change"}]
 SECOND = [*FIRST, {"role": "assistant", "content": None, "tool_calls": [LOOKUP]},
-          {"role": "tool", "tool_call_id": "c1", "content": "line one"}]
+          {"role": "tool", "tool_call_id": "c1", "content": native._LABEL + "line one"}]
 RECORD = [asked(1, 100.0, FIRST, tools=TOOLS), answered(1, 130.0, {"content": "", "tool_calls": [LOOKUP]}),
           asked(2, 131.0, SECOND, tools=TOOLS)]
+
+
+def reviewers(stage: str = "reasoning", **over) -> dict:
+    return {"rubric": [], "reviewers": [{"name": "r1", "model": "m-1", "type": [stage], "active": True,
+                                         "prompt": "Find defects.", "loadOnDemand": False, "tools": ["read_file", "grep"], **over}]}
 
 
 class RecoverTests(unittest.TestCase):
@@ -54,12 +69,12 @@ class RecoverTests(unittest.TestCase):
         self.sessions = self.findings / "change-01" / "run-1" / "sessions"
         self.sessions.mkdir(parents=True)
 
-    def save(self, name="reasoning-01-r1", record=RECORD, **result):
+    def save(self, name="reasoning-01-r1", record=RECORD, stage="reasoning", doc=None, **result):
         values = {"results": [], "stopped_by": "timeout", "ended_at": 160.0, "relay_counts": {"requests": 2, "replies": 1},
                   **result}
         (self.sessions / f"{name}.json").write_text(json.dumps({
-            "request": {"review": "change-01/run-1", "review_id": "run-change-01-r1", "stage": "reasoning", "reviewer": "r1",
-                        "model": "m-1"},
+            "request": {"review": "change-01/run-1", "review_id": "run-change-01-r1", "stage": stage, "reviewer": "r1",
+                        "model": "m-1", "reviewers": doc or reviewers(stage)},
             "result": values}), encoding="utf-8")
         (self.sessions / f"{name}.requests.jsonl").write_text("".join(json.dumps(line) + "\n" for line in record),
                                                               encoding="utf-8")
@@ -97,6 +112,15 @@ class RecoverTests(unittest.TestCase):
         self.assertTrue((self.database.parent / recovery.METRICS_FILE_NAME).is_file())
         self.assertFalse(Path(elsewhere).exists())
 
+    def test_answers_that_are_not_known_are_not_counted_in_the_metrics(self):
+        self.save("understand-01-r1", stage="understand")
+        self.recover()
+        with contextlib.closing(sqlite3.connect(self.database.parent / recovery.METRICS_FILE_NAME)) as connection:
+            tables = [name for name, in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+            events = " ".join(str(row) for name in tables for row in connection.execute(f'SELECT * FROM "{name}"'))
+        self.assertIn('"requests": 2', events)
+        self.assertNotIn("understanding", events)
+
     def test_a_session_is_not_written_twice(self):
         self.save()
         self.recover()
@@ -117,6 +141,88 @@ class RecoverTests(unittest.TestCase):
         added, problems = self.recover()
         self.assertEqual(len(added), 1)
         self.assertIn("broken.json", problems[0])
+
+
+class _Model(BaseHTTPRequestHandler):
+    """A model that asks for two lookups and then answers. It keeps what the relay's record would hold."""
+
+    server: "_ModelServer"
+
+    def log_message(self, format, *args) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        number = len(self.server.record) // 2 + 1
+        sent = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8")
+        self.server.record.append({"at": time.time(), "event": "request", "id": number, "path": PATH, "body": sent})
+        calls = [{"id": f"c{n}", "type": "function", "function": {"name": name, "arguments": "{}"}}
+                 for n, name in enumerate(("grep", "read_file"), start=1)]
+        message = {"role": "assistant", "content": "", "tool_calls": calls} if number == 1 else \
+            {"role": "assistant", "content": "NO DEFECTS"}
+        reply = json.dumps({"id": "x", "object": "chat.completion", "created": 0, "model": "m-1",
+                            "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+                            "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}})
+        self.server.record.append({"at": time.time(), "event": "reply", "id": number, "status": 200, "body": reply})
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(reply.encode("utf-8"))))
+        self.end_headers()
+        self.wfile.write(reply.encode("utf-8"))
+
+
+class _ModelServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        self.record: list = []
+        super().__init__(("127.0.0.1", 0), _Model)
+
+
+class _Lookups:
+    def run(self, name: str, arguments: dict) -> ToolResult:
+        if name == "grep":
+            return ToolResult("no such file", error=True)
+        return ToolResult("a line of the file\n" * 2000)  # more than the room for results, so it is cut
+
+
+class SameRowsTests(unittest.TestCase):
+    """What is loaded from a record against what the reviewer itself writes for the same conversation."""
+
+    setUp = RecoverTests.setUp
+    save = RecoverTests.save
+    rows = RecoverTests.rows
+    recover = RecoverTests.recover
+
+    def test_a_loaded_session_reads_like_one_the_reviewer_wrote(self):
+        server = _ModelServer()
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        doc = reviewers(temperature=0.2, maxToolCalls=5, contextLength=8192, contextShare=0.4)
+        metrics = str(self.database.parent / "own-metrics.db")
+        with mock.patch.dict(os.environ, {"CLAUDE_RUNWAY_METRICS_DB": metrics}):
+            own = reviewer_db_lib.RunRecorder(source="mcp", review_type="reasoning", db_path=self.database,
+                                              lmstudio_url=MACHINE, settings={"review_id": "another-review"})
+            run_reasoning_review(
+                validate_reviewers(json.loads(json.dumps(doc)), path="the test's reviewers"),
+                ModelLoader("http://lm", http=FakeLmStudio(loaded=("m-1",), contexts={"m-1": 8192})),
+                openai_lib.build_openai_client(f"http://127.0.0.1:{server.server_address[1]}/api/v0", "key", 10),
+                "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-x\n+y\n",
+                self.database.parent, 1, recorder=own, executor=_Lookups())
+            own.close()
+        self.save(record=server.record, doc=doc, ended_at=time.time(), relay_counts={"requests": 2, "replies": 2})
+        added, problems = self.recover()
+        self.assertEqual((len(added), problems), (1, ()))
+        requests = ("SELECT prompt_chars, reply_chars, prompt_tokens, reply_tokens, outcome, need_round, need_limit_hit, "
+                    "setup_hash, reply_format, prompt_hash, s.settings FROM requests r JOIN reviewer_setups s "
+                    "ON s.id = r.setup_id WHERE r.run_id = '{}' ORDER BY r.started_at")
+        lookups = ("SELECT round, tool, result_chars, shown_chars, error, truncated FROM tool_calls "
+                   "WHERE run_id = '{}' ORDER BY id")
+        for query in (requests, lookups):
+            self.assertEqual(self.rows(query.format(added[0].run_id)), self.rows(query.format(own.run_id)))
+        failed, cut = self.rows(lookups.format(own.run_id))
+        self.assertLess(cut[3], cut[2])  # the conversation did hold a cut result
+        self.assertEqual(failed[4], 1)  # and a failed one
 
 
 if __name__ == "__main__":

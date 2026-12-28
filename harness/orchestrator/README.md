@@ -18,6 +18,7 @@ A development tool, not product code: CI does not lint or type-check `harness/`.
 | `orchestrator_combine.py` | Whether a session's result can be used, and one stage's usable results merged into one. Pure. |
 | `orchestrator_pipeline.py` | Runs each review's sessions in order, passes findings between stages, saves what they gave. |
 | `orchestrator_control.py` | One run per machine, its folder and state, stopping it, and when the harness database may be read. |
+| `orchestrator_recover.py` | Adds a killed session's requests to the harness database, from the relay's record. |
 | `shared_db_check.py` | Checks that several containers can record into one reviewer database (see `../pi/README.md`). |
 
 ## Running a review's sessions
@@ -135,7 +136,9 @@ The pipeline's tests use the review tool itself with only the model calls stubbe
 - **The harness database is read only when nothing suggests a container may still be writing it:** every session
   returned a result that confirms its container is gone (a session that raised is a doubt, since no result came back;
   one that never started is not), and Docker lists no `claude-runway-pi-` or `claude-runway-db-check-` container. Then
-  its integrity is checked and each session's record is matched by run id and review ID. It is never written or created.
+  its integrity is checked and each session's record is matched by run id and review ID. The check never writes or creates
+  it. Once it has passed, `orchestrator_recover.py` adds the requests of the sessions that were killed before their
+  reviewer wrote them; when it does not pass, each such session is reported as not added.
 - **"Complete" means clean.** A run whose reviews are complete is incomplete when a model may be left loaded, a record is
   missing or under another review ID, the integrity check fails or the database could not be read. Exit codes: 0
   complete, 1 incomplete, 2 could not start, 3 stopped.

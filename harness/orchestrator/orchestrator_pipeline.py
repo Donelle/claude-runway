@@ -134,6 +134,7 @@ class PipelineOutcome:
     reviews: tuple  # a ReviewResult for each review, in the order given
     stopped: bool = False
     error: str = ""  # why the run ended early, when it was not a stop
+    unsaved: tuple = ()  # (review key, stage, reviewer) of each session that ran and whose file could not be saved
 
     @property
     def status(self) -> str:
@@ -216,6 +217,7 @@ class _Pipeline:
         self.supplied = supplied
         self.stages = [stage.role for stage in demand.stages]
         self.error = ""
+        self.unsaved: list = []
         self._check_arguments()
         try:
             config = validate_reviewers(copy.deepcopy(reviewers_doc), path="the run's reviewers")
@@ -632,7 +634,7 @@ class _Pipeline:
             record = saved.pop("record", None)  # every prompt and reply: a file of its own beside the session's
             if record is not None:
                 self._write_text(path.with_suffix(RECORD_SUFFIX), record)
-        self._write(path, {
+        written = self._write(path, {
             "request": {
                 "review": request.review.key, "review_id": request.review.review_id, "stage": request.stage,
                 "reviewer": request.reviewer, "model": request.model, "position": request.position,
@@ -644,6 +646,8 @@ class _Pipeline:
             "error": error,
             "verdict": {"status": verdict.status, "reason": verdict.reason},
         })
+        if not written:
+            self.unsaved.append((request.review.key, request.stage, request.reviewer))
 
     # -- the outcome ---------------------------------------------------------------
 
@@ -663,4 +667,4 @@ class _Pipeline:
             reviews.append(ReviewResult(
                 state.review, tuple(stages), state.findings, state.verification, state.ungrounded, state.classification,
                 state.understanding))
-        return PipelineOutcome(tuple(reviews), stopped=stopped, error=self.error)
+        return PipelineOutcome(tuple(reviews), stopped=stopped, error=self.error, unsaved=tuple(self.unsaved))

@@ -10,8 +10,9 @@ A container sees one reviewer only, so everything about the whole run is here:
     Nothing here depends on an operating system signal to stop a run, which matters on Windows.
   * THE RUN ITSELF: `run_review` gives the pipeline its model driver, closes the driver however the run ends, and says how
     the run ended.
-  * THE DATABASE: the harness never writes it, and reads it only when nothing suggests a container may still be writing it
-    (`check_database`). Each session writes its own record from inside its container.
+  * THE DATABASE: the harness reads it only when nothing suggests a container may still be writing it (`check_database`).
+    Each session writes its own record from inside its container. The harness writes to it only after that check passed,
+    to add a killed session's requests (`orchestrator_recover`).
 
 It is not told which change a review is of or where the answers are: the caller gives the session runner. It knows about the
 Pi driver only for the names of its containers, the error that means a session never started, and how to keep a `docker`
@@ -660,9 +661,12 @@ def _close(driver: models.ModelDriver, tell: Callable[[str], None]) -> models.Cl
 
 def _recover(findings: Path, database: Path, base_url: str, checked: DatabaseCheck) -> tuple:
     """`(added, problems)`: the killed sessions' requests written to the database. Only when the database was read and
-    is sound, which also means no container is left that could be writing it."""
+    is sound, which also means no container is left that could be writing it. A session left out is a problem of its own:
+    nothing adds it later."""
     if not checked.read or checked.integrity != "ok":
-        return (), ()
+        why = "the database was not read" if not checked.read else "the database is not sound"
+        return (), tuple(f"{name}: its requests were not added to the database, because {why}"
+                         for name in recovery.waiting(findings))
     try:
         return recovery.recover(findings, database, pi_driver.container_url(base_url))
     except Exception as exc:  # the run's own result must not be lost to this

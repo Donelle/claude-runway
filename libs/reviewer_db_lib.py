@@ -802,7 +802,10 @@ class RunRecorder:
         lmstudio_url: Optional[str] = None,
         db_path: Optional[Path] = None,
         clock: Callable[[], float] = time.time,
+        count_understanding: bool = True,
     ):
+        # False for a run whose saved answers are not known: figures worked out without them would read as "none were given".
+        self._count_answers = count_understanding
         self.run_id = uuid.uuid4().hex
         self.source = source
         self.review_type = review_type
@@ -1145,7 +1148,7 @@ class RunRecorder:
     def _understanding_metrics(self) -> dict:
         """`_count_understanding`, or nothing when it fails: a fault in counting must not lose the run's record."""
         try:
-            return self._count_understanding()
+            return self._count_understanding() if self._count_answers else {}
         except Exception as exc:
             _warn(f"could not work out the understand stage's metrics ({type(exc).__name__}: {exc})")
             return {}

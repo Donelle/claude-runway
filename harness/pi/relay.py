@@ -162,6 +162,8 @@ class _Handler(BaseHTTPRequestHandler):
             headers = {key: value for key, value in self.headers.items() if key.lower() not in _ONE_CONNECTION}
             headers["Accept-Encoding"] = "identity"  # a compressed reply could not be read in the record
             if upstream.username is not None:
+                # A header name's case does not matter to the server, so the caller's is dropped however it is spelled.
+                headers = {key: value for key, value in headers.items() if key.lower() != "authorization"}
                 pair = f"{urllib.parse.unquote(upstream.username)}:{urllib.parse.unquote(upstream.password or '')}"
                 headers["Authorization"] = "Basic " + base64.b64encode(pair.encode("utf-8")).decode("ascii")
             connection.request(self.command, self.path, body or None, headers)

@@ -36,6 +36,7 @@ class _Stub(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.seen.append((self.path, body, self.headers.get("Authorization")))
+        self.server.authorizations.append(self.headers.get_all("Authorization"))
         if body.get("hang"):
             self.connection.settimeout(WAIT_SECONDS)
             with contextlib.suppress(OSError):
@@ -60,6 +61,7 @@ class Stub(ThreadingHTTPServer):
 
     def __init__(self) -> None:
         self.seen: list = []
+        self.authorizations: list = []  # every Authorization header of each request
         self.hung_up = threading.Event()
         super().__init__(("127.0.0.1", 0), _Stub)
 
@@ -137,6 +139,14 @@ class RelayTests(unittest.TestCase):
     def test_the_urls_user_name_and_password_reach_lm_studio(self):
         self.send(self.relay_to("alice:s3cret@"), {})
         self.assertEqual(self.stub.seen[0][2], "Basic YWxpY2U6czNjcmV0")
+
+    def test_a_callers_own_authorization_is_replaced_however_it_is_spelled(self):
+        server = self.relay_to("alice:s3cret@")
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=WAIT_SECONDS)
+        self.addCleanup(connection.close)
+        connection.request("POST", CALLER_PATH, "{}", {"authorization": "Bearer placeholder"})
+        connection.getresponse().read()
+        self.assertEqual(self.stub.authorizations, [["Basic YWxpY2U6czNjcmV0"]])
 
     def test_a_record_is_there_before_anything_is_sent(self):
         self.relay_to()

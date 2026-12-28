@@ -6,13 +6,16 @@ the reviewer's own writer, at the record's times, as one run whose `source` is `
 diff range and branch every harness session reviews.
 
 What the record cannot say is left empty: which chunk a request was for, how long each lookup took, the findings, the
-understand stage's answers, and whether a reply could be read.
+understand stage's answers (and its figures in the metrics store), whether a reply could be read, why a saved answer was
+refused and whether the model was asked again. A lookup that cut its own result is not marked as cut, and a result there
+was no room to show was never sent, so it has size 0 and is not marked as an error.
 
 Only call it when no session's container is left: a write from the host while a container writes the database has
 damaged it.
 """
 
 import contextlib
+import copy
 import json
 import os
 import sqlite3
@@ -31,8 +34,10 @@ import openai_lib  # noqa: E402
 import pi_driver  # noqa: E402
 import relay  # noqa: E402
 import reviewer_db_lib  # noqa: E402
+from codebase_reviewer_config_lib import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER, ConfigError, validate_reviewers  # noqa: E402
 from orchestrator_pipeline import RECORD_SUFFIX  # noqa: E402
-from reviewer_native_tools_lib import OFF_MENU  # noqa: E402
+from reasoning_reviewer_lib import prompt_hash_of  # noqa: E402
+from reviewer_native_tools_lib import OFF_MENU, read_sent_result, sent_chars  # noqa: E402
 
 SOURCE = "relay-record"  # `runs.source` of a run written here
 METRICS_FILE_NAME = "metrics.db"  # beside the harness database, where the containers write their reviews' events too
@@ -68,6 +73,18 @@ def _calls(message: dict) -> list:
     return [c for c in message.get("tool_calls") or [] if isinstance(c, dict) and isinstance(c.get("function"), dict)]
 
 
+def _setup(asked_for: dict, tools_sent: bool) -> tuple:
+    """The session's reviewer, and what its requests are recorded under, as its own stage passes it: a report groups times
+    by these, so a request loaded here joins the ones the reviewer wrote itself."""
+    reviewer = validate_reviewers(copy.deepcopy(asked_for["reviewers"]), path="the session's reviewers").reviewers[0]
+    stage = asked_for["stage"]
+    reasoning = stage == STAGE_REASONING
+    reply_format = reviewer.reply_format if reasoning else {STAGE_VERIFIER: "json", STAGE_CLASSIFIER: "probability"}.get(stage)
+    return reviewer, {"reply_format": reply_format, "translator": reviewer.translator if reasoning else None,
+                      "prompt_hash": prompt_hash_of(reviewer, tools_sent and stage != STAGE_CLASSIFIER),
+                      "settings": reviewer.settings_text()}
+
+
 def _already_written(database: Path, review_id: str, stage: str, reviewer: str) -> bool:
     """True when the reviewer wrote this session's requests itself (its run closed, and the session failed after that)."""
     with contextlib.closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True)) as connection:
@@ -101,18 +118,19 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
                                            repo=pi_driver.C_REPO, base_ref=pi_driver.changesets.BASE_REF,
                                            head_ref=pi_driver.changesets.HEAD_REF,
                                            branch=pi_driver.changesets.HEAD_REF,  # what git calls a checked-out tag
-                                           lmstudio_url=machine_url, db_path=database, clock=lambda: now[0])
+                                           lmstudio_url=machine_url, db_path=database, clock=lambda: now[0],
+                                           count_understanding=False)
     bodies = [_object(request.get("body")) for request, _answer in calls]
+    tools_sent = any(body.get("tools") for body in bodies)
+    configured, setup = _setup(asked_for, tools_sent)
     # What came back from each lookup: it is sent to the model in a later request.
     results = {m.get("tool_call_id"): _text(m.get("content")) for body in bodies for m in _messages(body) if m.get("role") == "tool"}
     for (asked, answer), body in zip(calls, bodies, strict=True):
         messages = _messages(body)
         rounds = sum(1 for m in messages if m.get("role") == "assistant" and _calls(m))
-        chars = sum(len(_text(m.get("content"))) + sum(len(_text(c["function"].get("arguments"))) for c in _calls(m))
-                    for m in messages)
         now[0] = asked["at"]
         request = recorder.request(reviewer=reviewer, role=stage, model=_text(body.get("model")) or asked_for["model"],
-                                   prompt_chars=chars)
+                                   prompt_chars=sent_chars(messages, body.get("tools")), **setup)
         offered = {_text((t.get("function") or {}).get("name")) for t in body.get("tools") or [] if isinstance(t, dict)}
         if offered or rounds:  # the request that had to answer is sent no tools
             request.tool_round(rounds, limit_hit=bool(rounds) and not offered)
@@ -127,10 +145,10 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
         message = choices[0].get("message") or {}
         for call in _calls(message):
             if call.get("id") in results:
-                content = results[call["id"]]
+                size, shown, error = read_sent_result(results[call["id"]], configured.max_tool_calls)
                 name = _text(call["function"].get("name"))
-                request.tool_call(name if name in offered else OFF_MENU, len(content), error=content.startswith("error:"),
-                                  round_number=rounds + 1, shown_chars=len(content))
+                request.tool_call(name if name in offered else OFF_MENU, size, error=error, round_number=rounds + 1,
+                                  shown_chars=shown)
         usage = openai_lib._usage_from(SimpleNamespace(usage=reply.get("usage"), stats=reply.get("stats")))
         request.finish(_text(message.get("content")), usage=usage)
     recorder.add_stage(stage, started, ended, (asked_for["model"],))
@@ -144,6 +162,29 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
     return recorder.run_id if written else None
 
 
+def _to_add(result: object) -> bool:
+    """A session with no review result whose record holds requests. No counts: nothing is known to have been sent, or the
+    record is not complete."""
+    return isinstance(result, dict) and not result.get("results") and bool((result.get("relay_counts") or {}).get("requests"))
+
+
+def _sessions(findings: Path) -> list:
+    return sorted(Path(findings).glob("**/sessions/*.json"))
+
+
+def waiting(findings: Path) -> tuple:
+    """The file names of the sessions whose requests `recover` would look to add. A file that cannot be read is one of them."""
+    names = []
+    for path in _sessions(findings):
+        try:
+            needed = _to_add(json.loads(path.read_text(encoding="utf-8"))["result"])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            needed = True
+        if needed:
+            names.append(path.name)
+    return tuple(names)
+
+
 def recover(findings: Path, database: Path, machine_url: str) -> tuple:
     """`(added, problems)` for the sessions saved under `findings` that have no review result and whose record holds
     requests the database does not. `machine_url` is LM Studio as the containers reach it, which says which machine ran
@@ -151,19 +192,18 @@ def recover(findings: Path, database: Path, machine_url: str) -> tuple:
     added: list = []
     problems: list = []
     database = Path(database)
-    for path in sorted(Path(findings).glob("**/sessions/*.json")):
+    for path in _sessions(findings):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             asked_for, result = data["request"], data["result"]
-            # No counts: nothing is known to have been sent, or the record is not complete.
-            if not isinstance(result, dict) or result.get("results") or not (result.get("relay_counts") or {}).get("requests"):
+            if not _to_add(result):
                 continue
             calls = relay.reviewer_calls(path.with_suffix(RECORD_SUFFIX).read_text(encoding="utf-8"))
             who = (asked_for["review"], asked_for["stage"], asked_for["reviewer"])
             if not calls or _already_written(database, asked_for["review_id"], who[1], who[2]):
                 continue
             run_id = _write(database, machine_url, asked_for, result, calls)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, sqlite3.Error) as exc:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, sqlite3.Error, ConfigError) as exc:
             problems.append(f"{path.name}: its requests were not added to the database ({type(exc).__name__}: {exc})")
             continue
         if run_id is None:

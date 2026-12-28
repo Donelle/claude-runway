@@ -548,6 +548,32 @@ class DatabaseCheckTests(Base):
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM runs").fetchone()[0], 1)
 
 
+class KilledSessionsTests(Base):
+    """Adding a killed session's requests to the database, when it cannot be done."""
+
+    def setUp(self):
+        super().setUp()
+        sessions = self.root / "findings" / "sessions"
+        sessions.mkdir(parents=True)
+        for name, result in (("killed", {"results": [], "relay_counts": {"requests": 2}}), ("written", {"results": [{}]})):
+            (sessions / f"{name}.json").write_text(json.dumps({"result": result}), encoding="utf-8")
+
+    def add(self, checked):
+        return control._recover(self.root / "findings", self.root / "db", "http://127.0.0.1:1234/v1", checked)
+
+    def test_a_session_left_out_because_of_the_database_is_said(self):
+        for checked in (control.DatabaseCheck(False, ("unsure",)), control.DatabaseCheck(True, integrity="row 1 missing")):
+            added, problems = self.add(checked)
+            self.assertEqual((added, len(problems)), ((), 1))
+            self.assertIn("killed.json", problems[0])
+
+    def test_a_failure_to_add_is_said_and_does_not_raise(self):
+        with mock.patch.object(control.recovery, "recover", side_effect=RuntimeError("boom")):
+            added, problems = self.add(control.DatabaseCheck(True, integrity="ok"))
+        self.assertEqual((added, len(problems)), ((), 1))
+        self.assertIn("boom", problems[0])
+
+
 class FinalStatusTests(Base):
     CLEAN = control.DatabaseCheck(True, integrity="ok")
     UNREAD = control.DatabaseCheck(False, ("unsure",))

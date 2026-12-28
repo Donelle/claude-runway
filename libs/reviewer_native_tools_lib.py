@@ -61,6 +61,7 @@ Standard library only apart from the reviewer config and the call type; the exec
 """
 
 import json
+import re
 import time
 from typing import Any, Callable, Optional, Sequence
 
@@ -280,6 +281,35 @@ _RECORD_ROOM = len(_AFTER_RESULT) + max(len(_RECORD_NOW.format(limit=10**6)), le
 _ANSWER_ROOM = 6000
 
 
+def _message_chars(message: dict) -> int:
+    """The characters one message of a request adds to its recorded size: its text, any thinking and its calls' arguments."""
+    return (
+        len(str(message.get("content") or ""))
+        + sum(len(value) for key, value in message.items() if key not in _MESSAGE_KEYS)
+        + sum(len(call["function"]["arguments"]) for call in message.get("tool_calls") or ())
+    )
+
+
+def sent_chars(messages: Sequence[dict], tools: Optional[list] = None) -> int:
+    """The recorded size of a request, from what was sent (`requests.prompt_chars`): for a reader of the request itself."""
+    return sum(_message_chars(message) for message in messages) + (len(json.dumps(tools)) if tools else 0)
+
+
+def read_sent_result(content: str, max_calls: int) -> "tuple[int, int, bool]":
+    """`(result_chars, shown_chars, error)` of the tool message `content`, as a session with `max_calls` sent it: the label,
+    the cut marker and what the session said after the result are not part of it. A result there was no room to show gives 0 for
+    all three: its size was never sent. For a reader of the requests; the session records these itself (`read`)."""
+    for message in (_FINAL, _FINAL_BUDGET, _RECORD_NOW, _RECORD_NOW_BUDGET):
+        content = content.removesuffix(_AFTER_RESULT + message.format(limit=max_calls))
+    if content == _UNSHOWN:
+        return 0, 0, False
+    body = content.removeprefix(_LABEL)
+    cut = re.search(re.escape(_CUT).replace(re.escape("{n}"), r"(\d+)") + r"\Z", body)
+    if cut:
+        body = body[: cut.start()]
+    return len(body) + (int(cut.group(1)) if cut else 0), len(body), body.startswith("error:")
+
+
 def tool_definitions(names: Sequence[str]) -> list:
     """The function definitions for the tools in `names` (the reviewer's `tools`, or a step's menu), in that order; a name not
     known is skipped."""
@@ -415,12 +445,7 @@ class NativeToolSession:
     @property
     def history_chars(self) -> int:
         """The characters the conversation after the user message adds to a request, for the request's size."""
-        total = 0
-        for message in self._history:
-            total += len(str(message.get("content") or ""))
-            total += sum(len(value) for key, value in message.items() if key not in _MESSAGE_KEYS)
-            total += sum(len(call["function"]["arguments"]) for call in message.get("tool_calls", ()))
-        return total
+        return sum(_message_chars(message) for message in self._history)
 
     @property
     def request_chars(self) -> int:

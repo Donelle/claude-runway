@@ -1386,5 +1386,18 @@ class OrchestratorExecutor(unittest.TestCase):
         self.assertIs(run_verify.call_args.kwargs["executor"], stub)
 
 
+class ReadSentResultTests(unittest.TestCase):
+    """Reading a tool message back, for a reader of the requests."""
+
+    def test_what_the_session_adds_is_not_part_of_the_result(self):
+        told = native._AFTER_RESULT + native._FINAL.format(limit=5)
+        self.assertEqual(native.read_sent_result(native._LABEL + "error: no" + told, 5), (9, 9, True))
+        self.assertEqual(native.read_sent_result(native._LABEL + "abc" + native._CUT.format(n=40), 5), (43, 3, False))
+
+    def test_a_result_there_was_no_room_to_show_has_no_size(self):
+        self.assertEqual(native.read_sent_result(native._UNSHOWN + native._AFTER_RESULT + native._FINAL_BUDGET, 5),
+                         (0, 0, False))
+
+
 if __name__ == "__main__":
     unittest.main()
