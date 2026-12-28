@@ -182,6 +182,7 @@
       "change-01"
     ],
     "runs": 1,
+    "sessionTimeoutSeconds": 900,
     "caller": {
       "model": "gemma-4-12b-coder-fable5-composer2.5",
       "promptFile": "../prompts/caller-gemma-4.md",
@@ -199,7 +200,7 @@
       "repeatPenalty": 1.0,
       "contextLength": 132768,
       "reasoningEffort": "xhigh",
-      "timeoutSeconds": 900,
+      "timeoutSeconds": 180,
       "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [
         {
