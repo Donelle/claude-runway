@@ -247,6 +247,14 @@ class TheStage(Temp):
                 self.assertIn(und._OVERVIEW_INSTRUCTIONS, model.seen[0]["messages"][0]["content"])
                 self.assertEqual({kwargs.get("timeout") for kwargs in model.seen}, sent)
 
+    def test_every_request_the_overview_included_is_limited_by_the_reviewers_max_output_tokens(self):
+        repo = self.repo(two_files=True)
+        model = Model(good_script(repo.short))
+        self.run_stage(repo, model.client, replace(reviewer(), max_output_tokens=100))
+        self.assertGreater(len(model.seen), 1)
+        self.assertIn(und._OVERVIEW_INSTRUCTIONS, model.seen[0]["messages"][0]["content"])
+        self.assertEqual({request["max_tokens"] for request in model.seen}, {100})
+
     def test_every_request_the_overview_included_is_sent_with_the_reviewers_sampling_settings(self):
         repo = self.repo(two_files=True)
         model = Model(good_script(repo.short))

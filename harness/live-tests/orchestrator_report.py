@@ -599,7 +599,8 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
     sessions, unreadable = read_sessions(folder)
     reviewers = [{**row, "temperature": test.temperatures[(row["stage"], row["reviewer"])],
                   "sampling": sampling_keys(test.samplings.get((row["stage"], row["reviewer"]), {})),
-                  "thinking": test.thinkings.get((row["stage"], row["reviewer"]), {})}
+                  "thinking": test.thinkings.get((row["stage"], row["reviewer"]), {}),
+                  "max_output_tokens": test.output_limits.get((row["stage"], row["reviewer"]))}
                  for row in reviewer_table(demand, sessions, run.outcome)]
     checks = code_checks(test, run.status, listed)
     status, exit_code = run.status, run.exit_code
@@ -878,6 +879,10 @@ def render(report: dict) -> str:
                 for row in report["reviewers"] if row.get("thinking")]
     if thinking:
         lines += ["", "Thinking settings:", *thinking]
+    limited = [f"- {one_line(row['stage'])} {one_line(row['reviewer'])}: maxOutputTokens: {row['max_output_tokens']}"
+               for row in report["reviewers"] if row.get("max_output_tokens") is not None]
+    if limited:
+        lines += ["", "Output limits:", *limited]
     unsaved = [f"{one_line(row['stage'])} {one_line(row['reviewer'])}: {row['unsaved']}"
                for row in report["reviewers"] if row["unsaved"]]
     if unsaved:  # without this a row can show more failures than sessions and nothing says why

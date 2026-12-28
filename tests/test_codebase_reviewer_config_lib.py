@@ -985,6 +985,40 @@ class RequestTimeout(unittest.TestCase):
         self.assertIn("request timeout 450s", describe_config(validate_reviewers(_valid()), settings))
 
 
+class MaxOutputTokens(unittest.TestCase):
+    def _with(self, value, index=0):
+        data = _valid()
+        data["reviewers"][index]["maxOutputTokens"] = value
+        return data
+
+    def test_without_the_key_there_is_no_limit_of_the_reviewers_own(self):
+        for one in validate_reviewers(_valid()).reviewers:
+            self.assertIsNone(one.max_output_tokens)
+            self.assertNotIn("maxOutputTokens", one.settings_text())
+        self.assertNotIn("maxOutputTokens", describe_config(validate_reviewers(_valid())))
+
+    def test_any_type_of_reviewer_may_set_it_and_there_is_no_maximum(self):
+        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+            for value in (1, 10000, 10**12):
+                with self.subTest(reviewer=index, value=value):
+                    one = validate_reviewers(self._with(value, index)).reviewers[index]
+                    self.assertEqual(one.max_output_tokens, value)
+                    self.assertEqual(one.request_options(), {})  # each stage puts it in the request's own limit
+
+    def test_what_is_not_a_whole_number_of_1_or_more_is_refused_naming_the_reviewer_and_the_key(self):
+        name = _valid()["reviewers"][0]["name"]
+        for value in ("10", None, True, [], 0, -1, 1.5, 20.0, float("nan"), float("inf")):
+            with self.subTest(value=repr(value)):
+                problems = _problems(self._with(value))
+                self.assertTrue(any(f"({name!r}): 'maxOutputTokens' must be a whole number of 1 or more" in p for p in problems),
+                                problems)
+
+    def test_describe_config_and_the_recorded_settings_name_it(self):
+        config = validate_reviewers(self._with(10000))
+        self.assertIn("; maxOutputTokens: 10000", describe_config(config))
+        self.assertEqual(config.reviewers[0].settings_text(), "maxOutputTokens: 10000")
+
+
 class UnderstandReviewer(unittest.TestCase):
     """The `understand` role: a reviewer that answers what a change did, by reading and searching the repository."""
 

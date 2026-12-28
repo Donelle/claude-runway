@@ -617,6 +617,16 @@ class OutputLimit(unittest.TestCase):
         for (_, system, content), options in zip(stub.calls, stub.options, strict=True):
             self.assertEqual(options, {"max_tokens": output_limit_for(4096, len(system) + len(content)), "temperature": 0})
 
+    def test_max_output_tokens_lowers_the_limit_and_never_raises_it(self):
+        for most, expected in ((100, lambda room: 100), (10**6, lambda room: room)):
+            with self.subTest(most=most):
+                stub = StubComplete(lambda *a: verdict())
+                fake = FakeLmStudio(loaded=("model-a",), contexts={"model-a": 4096})
+                verify_findings(cfg(replace(rv("v1", "model-a"), max_output_tokens=most)), ModelLoader(BASE, http=fake), object(),
+                                [fnd()], reader(self.FILES), 1, complete=stub)
+                ((_, system, content),), (options,) = stub.calls, stub.options
+                self.assertEqual(options["max_tokens"], expected(output_limit_for(4096, len(system) + len(content))))
+
     def test_every_request_is_sent_with_the_verifiers_temperature(self):
         stub = StubComplete(lambda *a: verdict())
         verify_findings(cfg(replace(rv("v1", "model-a"), temperature=0.7)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),

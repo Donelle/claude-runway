@@ -151,7 +151,7 @@ an example with one reviewer of each kind and one rubric entry:
   [the codebase reviewer's reviewers file](../../docs/codebase-reviewer.md). The main ones: `name`,
   `model`, `prompt` and/or `promptFile`, `active`, `type`, `loadOnDemand`, `contextLength`, `tools` (`read_file`, `grep`
   and the other lookup tools; they need a model that reports `tool_use`), `contextShare` (the share of the reviewer's context kept for what its tool
-  calls return, 0.25 if left out), `temperature`, `topK`, `topP`, `repeatPenalty`, `presencePenalty`, `thinking`, `reasoningEffort` and `timeoutSeconds` (the limit of one model request). A `promptFile` is relative to the config's folder, and the Pi driver refuses one it will not copy into a
+  calls return, 0.25 if left out), `temperature`, `topK`, `topP`, `repeatPenalty`, `presencePenalty`, `thinking`, `reasoningEffort`, `maxOutputTokens` (the most one request may generate; the run report lists it for each reviewer that sets one, classifiers aside) and `timeoutSeconds` (the limit of one model request). A `promptFile` is relative to the config's folder, and the Pi driver refuses one it will not copy into a
   container; a `translator` and a `definitionFile` are refused.
 - **`rubric`** holds the entries a classifier checks a finding against: `name`, `level`, `score` (the average probability a
   finding needs to match) and `definition`. **Only a classifier session is given it**; a reasoning or verifier session gets an
@@ -356,7 +356,8 @@ zero, and a count from a stage that lost a reviewer is marked partial.
 
 It also says how each model was asked. The first line gives the calling model's temperature ("default" when the config sets
 none) and the sampling settings it sets; the Reviewers table gives each reviewer's temperature, with a line under it for
-each reviewer that sets other sampling settings. `judge.json` and `judge.md` name the judge's.
+each reviewer that sets other sampling settings, and an "Output limits" line for each that sets `maxOutputTokens` (classifiers
+aside). `judge.json` and `judge.md` name the judge's.
 
 [`change_set.json`](change_set.json) holds the changes: the repository and commit of each, its known defects (what was wrong,
 the commit that fixed it, its message and the lines it changed or the deleted file it brought back), and which changes are clean. [The change

@@ -24,10 +24,11 @@ REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(REPO_ROOT / "libs"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
-from codebase_reviewer_config_lib import Reviewer, ReviewersConfig  # noqa: E402
+from codebase_reviewer_config_lib import Reviewer, ReviewersConfig, load_prompt  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader, ModelNotLoadedError  # noqa: E402
+from reviewer_db_lib import hash_text  # noqa: E402
 from reasoning_reviewer_lib import (  # noqa: E402
     CONTEXT_FORMAT,
     ChangeContext,
@@ -1886,6 +1887,43 @@ class ReviewerThinkingSettings(unittest.TestCase):
         hashes = {prompt_hash_of(replace(rv(), **settings))
                   for settings in ({"thinking": False}, {"reasoning_effort": "low"}, {"reasoning_effort": "high"})}
         self.assertEqual(len(hashes | {plain}), 4)
+
+
+class ReviewerMaxOutputTokens(unittest.TestCase):
+    DIFF = file_diff("big.py", [[f"+line {h}-{i}" for i in range(20)] for h in range(8)])
+
+    def _run(self, reviewer):
+        stub = StubComplete(lambda *a: reply())
+        fake = FakeLmStudio(loaded=("model-a",), contexts={"model-a": 4096})
+        run_reasoning_review(cfg(reviewer), ModelLoader(BASE, http=fake), object(), self.DIFF, Path("/unused"), 1,
+                             chunk_chars=1000, complete=stub)
+        self.assertGreater(len(stub.calls), 1)
+        worked_out = [output_limit_for(4096, len(system) + len(content)) for _, system, content in stub.calls]
+        return [options["max_tokens"] for options in stub.options], worked_out
+
+    def test_it_lowers_the_limit_of_every_request_and_never_raises_it(self):
+        sent, _ = self._run(replace(rv(), max_output_tokens=100))
+        self.assertEqual(set(sent), {100})
+        sent, worked_out = self._run(replace(rv(), max_output_tokens=10**6))
+        self.assertEqual(sent, worked_out)
+        sent, worked_out = self._run(rv())
+        self.assertEqual(sent, worked_out)
+
+    def test_a_reply_it_stopped_is_reported_with_its_number_and_the_next_chunk_is_still_asked(self):
+        client = FakeOpenAIClient(lambda kwargs: Reply.cut_off(""))
+        fake = FakeLmStudio(loaded=("model-a",), contexts={"model-a": 8192})
+        result = run_reasoning_review(cfg(replace(rv(), max_output_tokens=100)), ModelLoader(BASE, http=fake), client, self.DIFF,
+                                      Path("/unused"), 1, chunk_chars=1000)
+        self.assertGreater(len(client.calls), 1)
+        self.assertEqual(len(result.errors), len(client.calls))
+        for error in result.errors:
+            self.assertIn("cut off at the output limit of 100 tokens", error)
+
+    def test_it_is_another_recorded_setup_and_without_it_the_hash_is_unchanged(self):
+        plain = prompt_hash_of(rv())
+        self.assertEqual(plain, hash_text(load_prompt(rv())))  # nothing but the prompt is hashed
+        hashes = {prompt_hash_of(replace(rv(), max_output_tokens=value)) for value in (100, 200)}
+        self.assertEqual(len(hashes | {plain}), 3)
 
 
 class ACutOffReply(unittest.TestCase):

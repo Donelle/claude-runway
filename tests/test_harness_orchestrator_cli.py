@@ -386,6 +386,24 @@ class CompleteRunTests(Base):
                           for entry in data["reviewers"]})
         self.assertIn(f"Thinking settings:\n- {quiet['type'][0]} {quiet['name']}: thinking: false", self.markdown())
 
+    def test_the_report_names_the_output_limits_of_the_reviewers_that_set_one_but_no_classifiers(self):
+        path = self.config("capped")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for entry in data["reviewers"]:
+            entry["maxOutputTokens"] = 5000
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.run_config("capped"), 0, self.text())
+        rows = {(row["stage"], row["reviewer"]): row["max_output_tokens"] for row in self.report()["reviewers"]}
+        self.assertIn("classifier", {stage for stage, _ in rows})
+        self.assertEqual(rows, {key: None if key[0] == "classifier" else 5000 for key in rows})
+        listed = self.markdown().split("Output limits:\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(listed, [f"- {stage} {name}: maxOutputTokens: 5000" for stage, name in rows if stage != "classifier"])
+
+    def test_with_no_output_limit_the_report_says_nothing_of_one(self):
+        self.assertEqual(self.run_config(), 0, self.text())
+        self.assertEqual({row["max_output_tokens"] for row in self.report()["reviewers"]}, {None})
+        self.assertNotIn("Output limits", self.markdown())
+
     def test_a_callers_thinking_settings_reach_each_session_and_its_check_and_the_report_names_them(self):
         path = self.config("hush", {"caller": {"model": "gemma", "thinking": False, "topK": 20}})
         self.assertEqual(self.run_config("hush"), 0, self.text())
