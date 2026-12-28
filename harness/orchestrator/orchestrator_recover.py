@@ -34,6 +34,7 @@ import openai_lib  # noqa: E402
 import pi_driver  # noqa: E402
 import relay  # noqa: E402
 import reviewer_db_lib  # noqa: E402
+from classifier_reviewer_lib import _probability  # noqa: E402
 from codebase_reviewer_config_lib import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER, ConfigError, validate_reviewers  # noqa: E402
 from orchestrator_pipeline import RECORD_SUFFIX  # noqa: E402
 from reasoning_reviewer_lib import prompt_hash_of  # noqa: E402
@@ -85,6 +86,41 @@ def _setup(asked_for: dict, tools_sent: bool) -> tuple:
                       "settings": reviewer.settings_text()}
 
 
+def _menus(bodies: list) -> list:
+    """For each request, the tools its conversation was ever offered. The reviewer records a call by its name when the tool
+    is on that menu, also on a request that no longer offers it (the lookups are used up)."""
+    def conversation(body: dict) -> str:
+        opening = []
+        for message in _messages(body):
+            if message.get("role") == "assistant":
+                break
+            opening.append(message)
+        return json.dumps(opening, sort_keys=True)
+
+    menus: dict = {}
+    keys = [conversation(body) for body in bodies]
+    for key, body in zip(keys, bodies, strict=True):
+        menus.setdefault(key, set()).update(
+            _text((t.get("function") or {}).get("name")) for t in body.get("tools") or [] if isinstance(t, dict))
+    return [menus[key] for key in keys]
+
+
+def _finish(request, reply: dict, message: dict, stage: str) -> None:
+    """Closes a recorded request as its stage does: a classifier records the probability it read, or that there was none,
+    and every other stage the reply's text."""
+    response = json.loads(json.dumps(reply), object_hook=lambda fields: SimpleNamespace(**fields))
+    usage = openai_lib._usage_from(SimpleNamespace(usage=reply.get("usage"), stats=reply.get("stats")))
+    if stage != STAGE_CLASSIFIER:
+        request.finish(_text(message.get("content")), usage=usage)
+        return
+    value, kind, _detail = openai_lib.probability_from(response)
+    if value is None:
+        request.finish(None, failure_kind=kind, usage=usage)
+        request.problem("the reply gave no probability")
+    else:
+        request.finish(_probability(value), usage=usage)
+
+
 def _already_written(database: Path, review_id: str, stage: str, reviewer: str) -> bool:
     """True when the reviewer wrote this session's requests itself (its run closed, and the session failed after that)."""
     with contextlib.closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True)) as connection:
@@ -125,7 +161,7 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
     configured, setup = _setup(asked_for, tools_sent)
     # What came back from each lookup: it is sent to the model in a later request.
     results = {m.get("tool_call_id"): _text(m.get("content")) for body in bodies for m in _messages(body) if m.get("role") == "tool"}
-    for (asked, answer), body in zip(calls, bodies, strict=True):
+    for (asked, answer), body, menu in zip(calls, bodies, _menus(bodies), strict=True):
         messages = _messages(body)
         rounds = sum(1 for m in messages if m.get("role") == "assistant" and _calls(m))
         now[0] = asked["at"]
@@ -147,10 +183,9 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
             if call.get("id") in results:
                 size, shown, error = read_sent_result(results[call["id"]], configured.max_tool_calls)
                 name = _text(call["function"].get("name"))
-                request.tool_call(name if name in offered else OFF_MENU, size, error=error, round_number=rounds + 1,
+                request.tool_call(name if name in menu else OFF_MENU, size, error=error, round_number=rounds + 1,
                                   shown_chars=shown)
-        usage = openai_lib._usage_from(SimpleNamespace(usage=reply.get("usage"), stats=reply.get("stats")))
-        request.finish(_text(message.get("content")), usage=usage)
+        _finish(request, reply, message, stage)
     recorder.add_stage(stage, started, ended, (asked_for["model"],))
     now[0] = ended
     how = _text(result.get("stopped_by")) or "unknown"

@@ -21,12 +21,14 @@ for _part in ("tests", "libs", "harness/pi", "harness/orchestrator"):
 import openai_lib  # noqa: E402
 import orchestrator_recover as recovery  # noqa: E402
 import pi_driver  # noqa: E402
+import relay  # noqa: E402
 import reviewer_db_lib  # noqa: E402
 import reviewer_native_tools_lib as native  # noqa: E402
+from classifier_reviewer_lib import classify_findings  # noqa: E402
 from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
-from reasoning_reviewer_lib import run_reasoning_review  # noqa: E402
+from reasoning_reviewer_lib import Finding, run_reasoning_review  # noqa: E402
 from reviewer_tools_lib import ToolResult  # noqa: E402
 
 PATH = "/api/v0/chat/completions"
@@ -121,6 +123,26 @@ class RecoverTests(unittest.TestCase):
         self.assertIn('"requests": 2', events)
         self.assertNotIn("understanding", events)
 
+    def test_a_lookup_no_longer_offered_keeps_its_name_and_a_made_up_one_does_not(self):
+        def calls(*names, first=1):
+            return [{"id": f"c{n}", "type": "function", "function": {"name": name, "arguments": "{}"}}
+                    for n, name in enumerate(names, first)]
+
+        def result(call):
+            return {"role": "tool", "tool_call_id": call, "content": native._LABEL + "text"}
+
+        read, recording = TOOLS[0], {"type": "function", "function": {"name": "record_answer"}}
+        second = [*FIRST, {"role": "assistant", "content": None, "tool_calls": calls("read_file")}, result("c1")]
+        later = calls("read_file", "made_up", first=2)
+        third = [*second, {"role": "assistant", "content": None, "tool_calls": later}, result("c2"), result("c3")]
+        self.save(record=[
+            asked(1, 100.0, FIRST, tools=[read, recording]), answered(1, 101.0, {"content": "", "tool_calls": calls("read_file")}),
+            asked(2, 102.0, second, tools=[recording]), answered(2, 103.0, {"content": "", "tool_calls": later}),
+            asked(3, 104.0, third, tools=[recording])], stage="understand", relay_counts={"requests": 3, "replies": 2})
+        self.recover()
+        self.assertEqual(self.rows("SELECT tool FROM tool_calls ORDER BY id"),
+                         [("read_file",), ("read_file",), (native.OFF_MENU,)])
+
     def test_a_session_is_not_written_twice(self):
         self.save()
         self.recover()
@@ -173,9 +195,9 @@ class _Model(BaseHTTPRequestHandler):
 class _ModelServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self) -> None:
+    def __init__(self, handler=_Model) -> None:
         self.record: list = []
-        super().__init__(("127.0.0.1", 0), _Model)
+        super().__init__(("127.0.0.1", 0), handler)
 
 
 class _Lookups:
@@ -223,6 +245,72 @@ class SameRowsTests(unittest.TestCase):
         failed, cut = self.rows(lookups.format(own.run_id))
         self.assertLess(cut[3], cut[2])  # the conversation did hold a cut result
         self.assertEqual(failed[4], 1)  # and a failed one
+
+
+class _Classifier(BaseHTTPRequestHandler):
+    """Answers the first yes/no question with probabilities and the second without. Keeps what the relay's record would
+    hold."""
+
+    server: "_ModelServer"
+
+    def log_message(self, format, *args) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        number = len(self.server.record) // 2 + 1
+        sent = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8")
+        self.server.record.append({"at": time.time(), "event": "request", "id": number, "path": self.path, "body": sent})
+        top = [{"token": "yes", "logprob": -0.1, "bytes": None}, {"token": "no", "logprob": -2.5, "bytes": None}]
+        logprobs = {"content": [{"token": "yes", "logprob": -0.1, "bytes": None, "top_logprobs": top}]}
+        reply = json.dumps({"id": "x", "object": "chat.completion", "created": 0, "model": "m-1",
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": "yes"},
+                                         "finish_reason": "length", "logprobs": logprobs if number == 1 else None}],
+                            "usage": {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}})
+        self.server.record.append({"at": time.time(), "event": "reply", "id": number, "status": 200, "body": reply})
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(reply.encode("utf-8"))))
+        self.end_headers()
+        self.wfile.write(reply.encode("utf-8"))
+
+
+class SameClassifierRowsTests(unittest.TestCase):
+    """The same comparison for a classifier, which asks on the OpenAI-compatible API and records a probability."""
+
+    setUp = RecoverTests.setUp
+    save = RecoverTests.save
+    rows = RecoverTests.rows
+    recover = RecoverTests.recover
+
+    def test_a_loaded_session_reads_like_one_the_reviewer_wrote(self):
+        server = _ModelServer(_Classifier)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        doc = reviewers("classifier", tools=[])
+        doc["rubric"] = [{"name": name, "level": "high", "definition": f"The code {name}.", "score": 0.5}
+                         for name in ("crashes", "leaks")]
+        with mock.patch.dict(os.environ, {"CLAUDE_RUNWAY_METRICS_DB": str(self.database.parent / "own-metrics.db")}):
+            own = reviewer_db_lib.RunRecorder(source="mcp", review_type="classifier", db_path=self.database,
+                                              lmstudio_url=MACHINE, settings={"review_id": "another-review"})
+            classify_findings(
+                validate_reviewers(json.loads(json.dumps(doc)), path="the test's reviewers"),
+                ModelLoader("http://lm", http=FakeLmStudio(loaded=("m-1",))),
+                openai_lib.build_openai_client(f"http://127.0.0.1:{server.server_address[1]}/v1", "key", 10),
+                [Finding("a.py", 1, 1, "bug", "it fails", "x", ("r1",), (), "y")], 1, recorder=own)
+            own.close()
+        record = "".join(json.dumps(line) + "\n" for line in server.record)
+        self.assertEqual(relay.reviewer_counts(record), {"requests": 2, "replies": 2})
+        self.save(record=server.record, stage="classifier", doc=doc, ended_at=time.time(),
+                  relay_counts=relay.reviewer_counts(record))
+        added, problems = self.recover()
+        self.assertEqual((len(added), problems), (1, ()))
+        query = ("SELECT prompt_chars, reply_chars, prompt_tokens, reply_tokens, outcome, problems, setup_hash, reply_format, "
+                 "prompt_hash, s.settings FROM requests r JOIN reviewer_setups s ON s.id = r.setup_id "
+                 "WHERE r.run_id = '{}' ORDER BY r.started_at")
+        mine = self.rows(query.format(own.run_id))
+        self.assertEqual(self.rows(query.format(added[0].run_id)), mine)
+        self.assertEqual([row[5] for row in mine], [0, 1])  # one probability read, one reply without any
 
 
 if __name__ == "__main__":

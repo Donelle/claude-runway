@@ -1934,7 +1934,8 @@ class SessionTests(unittest.TestCase):
         container = self.container_for()
         d.run_session(self.spec(lmstudio_url="http://alice:s3cret@host.docker.internal:5555/v1"), spawn=container)
         relayed = f"http://127.0.0.1:{d.relay.DEFAULT_PORT}/v1"
-        self.assertEqual((container.model_url, container.server["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"]), (relayed, relayed))
+        self.assertEqual((container.model_url, container.server["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"]),
+                         (f"http://127.0.0.1:{d.relay.DEFAULT_PORT}/caller/v1", relayed))  # so the record tells them apart
         self.assertEqual(container.relay_settings, {
             "upstream": "http://alice:s3cret@host.docker.internal:5555/v1", "port": d.relay.DEFAULT_PORT,
             "record": f"{d.C_RESULTS}/{d.RELAY_RECORD}"})
@@ -1944,7 +1945,7 @@ class SessionTests(unittest.TestCase):
 
     def test_the_relays_record_and_the_reviewers_counts_come_back(self):
         record = "".join(json.dumps(entry) + "\n" for entry in (
-            {"event": "request", "id": 1, "path": "/v1/chat/completions"},
+            {"event": "request", "id": 1, "path": "/caller/v1/chat/completions"},
             {"event": "request", "id": 2, "path": "/api/v0/chat/completions"},
             {"event": "reply", "id": 2, "status": 200},
             {"event": "request", "id": 3, "path": "/api/v0/chat/completions"}))

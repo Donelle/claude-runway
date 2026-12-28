@@ -511,13 +511,22 @@ def yes_probability(
         return None
     _usage_state.usage = _usage_from(response)
     _tool_state.thinking = _thinking_from(response)
+    value, kind, detail = probability_from(response)
+    if value is None:
+        _failure_state.kind = kind
+        _failure_state.detail = detail
+    return value
+
+
+def probability_from(response) -> Tuple[Optional[float], Optional[str], Optional[str]]:
+    """`(probability of "yes", None, None)` of a reply to a yes_probability() request, or `(None, kind, detail)` for a
+    reply no number can be read from (the kinds are yes_probability()'s own). For it, and for a reader of the replies."""
     try:
         candidates = response.choices[0].logprobs.content[0].top_logprobs
     except (AttributeError, IndexError, TypeError):
         candidates = None
     if not candidates:
-        _failure_state.kind = "no_probabilities"
-        return None
+        return None, "no_probabilities", None
     yes = no = 0.0
     for candidate in candidates:
         word = str(candidate.token).strip().lower()
@@ -526,11 +535,9 @@ def yes_probability(
         elif word == "no":
             no += math.exp(candidate.logprob)
     if yes + no < MIN_ANSWER_MASS:
-        _failure_state.kind = "no_answer"
         likeliest = sorted(candidates, key=lambda c: c.logprob, reverse=True)[:3]
-        _failure_state.detail = ", ".join(f"{str(c.token)!r} {math.exp(c.logprob):.0%}" for c in likeliest)
-        return None
-    return yes / (yes + no)
+        return None, "no_answer", ", ".join(f"{str(c.token)!r} {math.exp(c.logprob):.0%}" for c in likeliest)
+    return yes / (yes + no), None, None
 
 
 class _Completions:

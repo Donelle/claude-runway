@@ -1286,7 +1286,8 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
         encoding="utf-8")
     relayed = relay.relay_url(lmstudio_url)
     (agent / "models.json").write_text(
-        json.dumps(models_file(model, context_length, relayed, caller_temperature, caller_sampling), indent=2),
+        json.dumps(models_file(model, context_length, relay.relay_url(lmstudio_url, caller=True), caller_temperature,
+                               caller_sampling), indent=2),
         encoding="utf-8")
     (agent / "mcp.json").write_text(
         json.dumps(mcp_file(relayed, mcp_timeout, lmstudio_timeout, review_id, machine_url=lmstudio_url), indent=2),

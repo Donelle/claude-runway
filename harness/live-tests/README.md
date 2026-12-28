@@ -330,7 +330,8 @@ passed keeps none.
 one line for each request the calling model or the reviewer sent, and one for its reply, or for why none came (with what
 had arrived by then), written as each happens by the relay the session's container runs ([harness/pi](../pi/README.md)).
 It is there for a session that was killed. It holds whole prompts and replies, the reviewed code among them, and is as
-large as they are. `/api/v0/` in a line's `path` is the reviewer's call, `/v1/` the calling model's.
+large as they are. A line whose `path` starts with `/caller/` is the calling model's, and every
+other chat completion the reviewer's.
 
 **In the database.** A reviewer writes its run when it closes, which a killed session never does. When the run is over
 and no container is left, the harness writes such a session's requests to the harness database from its record, with the

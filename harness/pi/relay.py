@@ -1,8 +1,11 @@
 """A recording relay to LM Studio, run inside a session's container: `relay.py SETTINGS.json COMMAND...`.
 
-Pi and the reviewer are pointed at it instead of at LM Studio. It forwards each request unchanged and appends a line to
-the record for the request, and another for its reply (or for why none came), at the moment each happens. So what was
-sent and answered is known even for a session that was killed, whose reviewer never saved a result.
+Pi and the reviewer are pointed at it instead of at LM Studio. It forwards each request and appends a line to the record
+for the request, and another for its reply (or for why none came), at the moment each happens. So what was sent and
+answered is known even for a session that was killed, whose reviewer never saved a result.
+
+Pi's URL on the relay starts its path with `CALLER_PREFIX`, which the relay takes off before forwarding. The record keeps
+it, so a line says whose call it is: the reviewer and the calling model can use the same endpoint of LM Studio.
 
 SETTINGS.json holds `upstream` (LM Studio's URL as the container sees it), `port` and `record`. It is a file, not
 arguments, because the URL can carry a user name and password. The relay listens, then forks: the child serves, in its
@@ -33,6 +36,8 @@ from typing import Optional
 HOST = "127.0.0.1"
 # The port inside the container, which has its own network, so nothing else can hold it.
 DEFAULT_PORT = 8765
+# The start of the calling model's path on the relay; the reviewer's requests have their path as LM Studio has it.
+CALLER_PREFIX = "/caller"
 # Headers that belong to one connection, so they are not passed on.
 _ONE_CONNECTION = frozenset({"connection", "keep-alive", "transfer-encoding", "host", "accept-encoding"})
 _WATCH_SECONDS = 0.2
@@ -41,19 +46,21 @@ REQUEST, REPLY, NO_REPLY = "request", "reply", "no reply"
 RECORD_FAILED = "relay: the record could not be written"
 
 
-def relay_url(upstream: str, port: int = DEFAULT_PORT) -> str:
-    """The URL a client in the container uses in place of `upstream`: the same path, on the relay."""
+def relay_url(upstream: str, port: int = DEFAULT_PORT, *, caller: bool = False) -> str:
+    """The URL a client in the container uses in place of `upstream`: the same path, on the relay. `caller` is for the
+    calling model, whose requests are then told apart from the reviewer's."""
     parts = urllib.parse.urlsplit(upstream)
-    return urllib.parse.urlunsplit(parts._replace(scheme="http", netloc=f"{HOST}:{port}"))
+    path = CALLER_PREFIX + parts.path if caller else parts.path
+    return urllib.parse.urlunsplit(parts._replace(scheme="http", netloc=f"{HOST}:{port}", path=path))
 
 
 def reviewer_calls(record: str) -> list:
     """The reviewer's calls in a record's text, in the order they were made: `(request, answer)` of the record's lines,
     `answer` being its `reply` or `no reply` line, or None when the container was killed before one was written.
 
-    The reviewer calls LM Studio's native API (`/api/v0/chat/completions`) and Pi the OpenAI-compatible one (`/v1/...`),
-    so the path says whose call a line is. A session runs one reviewer, so every reviewer call is that reviewer's. A line
-    that is not whole (the container was killed while it was written) is skipped."""
+    A chat completion whose path does not start with `CALLER_PREFIX` is the reviewer's, on whichever of LM Studio's APIs
+    it was made. A session runs one reviewer, so every reviewer call is that reviewer's. A line that is not whole (the
+    container was killed while it was written) is skipped."""
     asked: dict = {}
     answers: dict = {}
     for line in record.splitlines():
@@ -62,7 +69,7 @@ def reviewer_calls(record: str) -> list:
             event, number = entry["event"], entry["id"]
             if event == REQUEST:
                 path = urllib.parse.urlsplit(entry["path"]).path
-                if "/api/v0/" in path and path.endswith("/chat/completions"):
+                if not path.startswith(CALLER_PREFIX + "/") and path.endswith("/chat/completions"):
                     asked[number] = entry
             elif event in (REPLY, NO_REPLY):
                 answers[number] = entry
@@ -166,7 +173,8 @@ class _Handler(BaseHTTPRequestHandler):
                 headers = {key: value for key, value in headers.items() if key.lower() != "authorization"}
                 pair = f"{urllib.parse.unquote(upstream.username)}:{urllib.parse.unquote(upstream.password or '')}"
                 headers["Authorization"] = "Basic " + base64.b64encode(pair.encode("utf-8")).decode("ascii")
-            connection.request(self.command, self.path, body or None, headers)
+            path = self.path.removeprefix(CALLER_PREFIX) if self.path.startswith(CALLER_PREFIX + "/") else self.path
+            connection.request(self.command, path, body or None, headers)
             threading.Thread(target=watch, args=(connection.sock,), daemon=True).start()
             reply = connection.getresponse()
             status, chunked = reply.status, reply.chunked

@@ -22,7 +22,7 @@ sys.path.insert(0, str(PI_DIR))
 import relay  # noqa: E402
 
 WAIT_SECONDS = 10
-REVIEWER_PATH, CALLER_PATH = "/api/v0/chat/completions", "/v1/chat/completions"
+REVIEWER_PATH, CALLER_PATH = "/api/v0/chat/completions", "/caller/v1/chat/completions"
 
 
 class _Stub(BaseHTTPRequestHandler):
@@ -113,6 +113,11 @@ class RelayTests(unittest.TestCase):
         self.assertEqual(self.send(self.relay_to(), {"pieces": pieces}, CALLER_PATH), (200, "".join(pieces)))
         self.assertEqual(self.entries(2)[1]["body"], "".join(pieces))
 
+    def test_the_callers_mark_is_kept_in_the_record_and_not_sent_on(self):
+        self.send(self.relay_to(), {}, CALLER_PATH)
+        self.assertEqual([path for path, _body, _authorization in self.stub.seen], ["/v1/chat/completions"])
+        self.assertEqual(self.entries(2)[0]["path"], CALLER_PATH)
+
     def test_a_caller_that_hangs_up_is_recorded_and_lm_studio_is_hung_up_on(self):
         server = self.relay_to()
         body = json.dumps({"hang": True}).encode("utf-8")
@@ -154,6 +159,7 @@ class RelayTests(unittest.TestCase):
 
     def test_the_relay_url_keeps_the_path(self):
         self.assertEqual(relay.relay_url("https://u:p@lmstudio.example:5555/proxy/v1", 9000), "http://127.0.0.1:9000/proxy/v1")
+        self.assertEqual(relay.relay_url("http://lmstudio.example/v1", 9000, caller=True), "http://127.0.0.1:9000/caller/v1")
 
 
 class BrokenReplyTests(unittest.TestCase):
@@ -273,6 +279,12 @@ class ReviewerCountsTests(unittest.TestCase):
                           {"event": "reply", "id": 2, "status": 200}, {"event": "reply", "id": 3, "status": 400},
                           {"event": "no reply", "id": 4, "status": None})
         self.assertEqual(got, {"requests": 3, "replies": 1})
+
+    def test_a_reviewers_call_on_the_openai_compatible_api_counts(self):
+        # A classifier asks there, the same endpoint the calling model uses.
+        got = self.counts({"event": "request", "id": 1, "path": "/v1/chat/completions"},
+                          {"event": "reply", "id": 1, "status": 200}, {"event": "request", "id": 2, "path": CALLER_PATH})
+        self.assertEqual(got, {"requests": 1, "replies": 1})
 
     def test_a_half_written_last_line_is_skipped(self):
         got = self.counts({"event": "request", "id": 1, "path": REVIEWER_PATH}, tail='{"event": "reply", "id": 1, "sta')
