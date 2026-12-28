@@ -14,7 +14,9 @@ import os
 import sqlite3
 import sys
 import tempfile
+import types
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -408,7 +410,117 @@ class SessionUnit(unittest.TestCase):
         self.assertIn("Calls to record_answer do not count towards that number.", text)
 
 
+class ThinkingGoesBack(unittest.TestCase):
+    def session(self, budget=10_000, **kw):
+        return native.NativeToolSession(reviewer(**kw), StubExecutor(), budget)
+
+    def test_the_next_request_holds_it_under_the_key_it_came_under(self):
+        for field in openai_lib.THINKING_FIELDS:
+            session = self.session()
+            session.read("", [call("grep", pattern="a")], FakeReq(), openai_lib.Thinking(field, "let me see"))
+            assistant = session.extras()["history"][0]
+            self.assertEqual(assistant[field], "let me see")
+            self.assertEqual([key for key in openai_lib.THINKING_FIELDS if key in assistant], [field])
+
+    def test_thinking_under_an_unknown_key_is_counted_and_sent_back_under_it(self):
+        session = self.session()
+        session.read("", [call("grep", pattern="a")], FakeReq())
+        without = session.history_chars
+        other = self.session()
+        other.read("", [call("grep", pattern="a")], FakeReq(), openai_lib.Thinking("micky_mouse", "t" * 100))
+        self.assertEqual(other.extras()["history"][0]["micky_mouse"], "t" * 100)
+        self.assertEqual(other.history_chars - without, 100)
+
+    def test_it_counts_in_the_history_and_leaves_less_room_for_results(self):
+        sizes = []
+        for thinking in (None, openai_lib.Thinking("reasoning_content", "t" * 500)):
+            session = native.NativeToolSession(reviewer(), StubExecutor({"grep": ToolResult("g" * 50_000)}), 2000)
+            req = FakeReq()
+            session.read("", [call("grep", pattern="a")], req, thinking)
+            sizes.append((session.history_chars, req.shown[0]))
+        (history, shown), (with_history, with_shown) = sizes
+        self.assertEqual(shown - with_shown, 500)
+        self.assertEqual(with_history, history)  # the same room, shared differently
+
+    def test_thinking_that_does_not_fit_stops_the_conversation(self):
+        session, req = self.session(budget=1000), FakeReq()
+        outcome = session.read("", [call("grep", pattern="a")], req, openai_lib.Thinking("reasoning_content", "t" * 1000))
+        self.assertEqual(outcome, native.STOPPED)
+        self.assertIn("its thinking did not fit", session.stopped)
+        self.assertTrue(session.limit_hit)
+        self.assertEqual(req.rounds[-1], (0, True))
+
+    def test_only_the_thinking_decides_not_the_call_beside_it(self):
+        session = self.session()
+        session._used = session.budget - 220
+        thinking = openai_lib.Thinking("reasoning_content", "t" * 150)
+        self.assertEqual(session.read("", [call("grep", pattern="p" * 100)], FakeReq(), thinking), native.CALLED)
+        self.assertEqual(session.stopped, "")
+
+    def test_a_stop_adds_no_warning_about_results(self):
+        session = self.session(budget=1000)
+        session.read("", [call("grep", pattern="a")], FakeReq(), openai_lib.Thinking("reasoning_content", "t" * 1000))
+        self.assertEqual(session.warnings, [])
+
+    def test_without_thinking_a_long_reply_is_not_a_stop(self):
+        session = self.session(budget=1000)
+        self.assertEqual(session.read("x" * 2000, [call("grep", pattern="a")], FakeReq()), native.CALLED)
+        self.assertEqual(session.stopped, "")
+
+    def test_a_further_question_carries_the_answers_thinking_and_needs_room_for_it(self):
+        session = self.session()
+        thinking = openai_lib.Thinking("reasoning_content", "why")
+        self.assertTrue(session.follow_up("answer", "and?", thinking))
+        self.assertEqual(session.extras()["history"][0], {"role": "assistant", "content": "answer", "reasoning_content": "why"})
+        full = self.session(budget=1000)
+        self.assertFalse(full.follow_up("answer", "and?", openai_lib.Thinking("reasoning_content", "t" * 1000)))
+        self.assertIn("its thinking did not fit", full.stopped)
+        self.assertNotIn("history", full.extras())
+        no_room = self.session(budget=1000)
+        self.assertFalse(no_room.follow_up("answer", "q" * 1000, thinking))  # the question does not fit; the thinking would
+        self.assertEqual(no_room.stopped, "")
+
+
 class CompleteWithTools(unittest.TestCase):
+    def test_the_thinking_of_a_reply_is_reported_once_under_the_key_it_came_under(self):
+        for field in openai_lib.THINKING_FIELDS:
+            client = scripted(Reply(thinking="hmm", thinking_field=field))
+            openai_lib.complete(client, "m", "s", "u", tools=native.tool_definitions(TOOLS))
+            self.assertEqual(openai_lib.take_thinking(), openai_lib.Thinking(field, "hmm"))
+            self.assertIsNone(openai_lib.take_thinking())
+
+    def test_a_request_that_must_answer_still_reports_thinking_and_one_outside_a_tool_conversation_does_not(self):
+        history = [{"role": "assistant", "content": "a"}, {"role": "user", "content": "b"}]
+        openai_lib.complete(scripted(Reply("x", thinking="hmm")), "m", "s", "u", history=history)
+        self.assertEqual(openai_lib.take_thinking(), openai_lib.Thinking("reasoning_content", "hmm"))
+        openai_lib.complete(scripted(Reply("x", thinking="hmm")), "m", "s", "u")
+        self.assertIsNone(openai_lib.take_thinking())
+
+    def test_a_text_field_the_sdk_does_not_know_is_thinking_when_neither_name_is_there(self):
+        openai_lib.complete(scripted(Reply(thinking="hmm", thinking_field="micky_mouse")), "m", "s", "u", tools=native.tool_definitions(TOOLS))
+        self.assertEqual(openai_lib.take_thinking(), openai_lib.Thinking("micky_mouse", "hmm"))
+
+    def test_the_two_names_are_taken_before_an_unknown_field(self):
+        message = types.SimpleNamespace(reasoning="named", model_extra={"micky_mouse": "other", "reasoning": "named"})
+        response = types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)])
+        self.assertEqual(openai_lib._thinking_from(response), openai_lib.Thinking("reasoning", "named"))
+
+    def test_the_sdks_own_message_keeps_an_unknown_field_where_it_is_read_from(self):
+        try:
+            from openai.types.chat import ChatCompletionMessage
+        except ImportError:
+            self.skipTest("the openai SDK is not installed")
+        message = ChatCompletionMessage.model_validate({"role": "assistant", "content": "text", "refusal": "no", "micky_mouse": "hmm"})
+        response = types.SimpleNamespace(choices=[types.SimpleNamespace(message=message)])
+        self.assertEqual(openai_lib._thinking_from(response), openai_lib.Thinking("micky_mouse", "hmm"))
+
+    def test_blank_or_missing_thinking_is_none_and_an_earlier_one_is_not_left_behind(self):
+        defs = native.tool_definitions(TOOLS)
+        openai_lib.complete(scripted(Reply(thinking="hmm")), "m", "s", "u", tools=defs)
+        openai_lib.complete(scripted(Reply(thinking="  \n ")), "m", "s", "u", tools=defs)
+        self.assertIsNone(openai_lib.take_thinking())
+
+
     def test_without_tools_the_request_has_no_tools_parameter_and_two_messages(self):
         client = scripted("hello")
         self.assertEqual(openai_lib.complete(client, "m", "sys", "user"), "hello")
@@ -438,6 +550,22 @@ class CompleteWithTools(unittest.TestCase):
 
 
 class VerifierStage(unittest.TestCase):
+    def test_the_second_request_holds_the_thinking_the_first_reply_carried(self):
+        first = replace(Reply.calling(("grep", {"pattern": "a"})), thinking="who calls it?")
+        client = scripted(first, VERDICT)
+        verify(reviewer(), client, StubExecutor())
+        self.assertEqual(client.calls[1]["messages"][2]["reasoning_content"], "who calls it?")
+
+    def test_thinking_that_does_not_fit_leaves_the_finding_unchecked_and_says_why(self):
+        client = scripted(replace(Reply.calling(("grep", {"pattern": "a"})), thinking="t" * 100_000))
+        result = verify(reviewer(), client, StubExecutor())
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(result.verified[0].status, UNCHECKED)
+        [error] = [e for e in result.errors if "its thinking did not fit" in e]
+        self.assertEqual(error.count("reviewer 'r'"), 1)
+        counts = result.outcomes[0].value.counts
+        self.assertEqual((counts.replies, counts.unreadable), (1, 1))
+
     def test_a_verifier_that_calls_a_tool_gets_the_result_and_then_answers(self):
         executor = StubExecutor({"grep": ToolResult("b.py:9:run(user_input)")})
         client = scripted(Reply.calling(("grep", {"pattern": "run("})), VERDICT)
@@ -705,6 +833,19 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
 
 
 class ReasoningStage(unittest.TestCase):
+    def test_the_second_request_holds_the_thinking_the_first_reply_carried(self):
+        first = replace(Reply.calling(("grep", {"pattern": "a"})), thinking="who calls it?", thinking_field="reasoning")
+        client = scripted(first, FINDINGS_JSON)
+        reason(reviewer(roles=("reasoning",)), client, StubExecutor())
+        self.assertEqual(client.calls[1]["messages"][2]["reasoning"], "who calls it?")
+
+    def test_thinking_that_does_not_fit_stops_that_chunk_and_reports_it(self):
+        client = scripted(replace(Reply.calling(("grep", {"pattern": "a"})), thinking="t" * 100_000))
+        review = reason(reviewer(roles=("reasoning",)), client, StubExecutor())
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(review.finding_count, 0)
+        self.assertTrue(any("chunk 1/1" in e and "its thinking did not fit" in e for e in review.errors))
+
     def test_a_chunk_whose_reply_calls_a_tool_is_continued_with_the_result_and_then_answered(self):
         executor = StubExecutor({"read_file": ToolResult("   10   def helper(): ...")})
         client = scripted(Reply.calling(("read_file", {"path": "util.py", "start_line": 1, "end_line": 20})), FINDINGS_JSON)

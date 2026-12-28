@@ -797,6 +797,50 @@ class Writer:
 AS_TEXT = 'record_answer({"question": "relied_on", "difference": 1, "answer": "FOUND NONE", "citations": []})'
 
 
+class Thinking(Temp):
+    def thinking_model(self, repo, text):
+        """The good script, with `text` as the thinking of every reply."""
+        model = Model(good_script(repo.short))
+
+        def answer(kwargs):
+            reply = model(kwargs)
+            return replace(Reply(reply) if isinstance(reply, str) else reply, thinking=text)
+
+        return model, FakeOpenAIClient(answer)
+
+    def test_the_next_request_of_a_conversation_holds_it(self):
+        repo = self.repo()
+        model, client = self.thinking_model(repo, "what did it do?")
+        self.run_stage(repo, client)
+        sent = [m for kwargs in model.seen for m in kwargs["messages"] if m["role"] == "assistant"]
+        self.assertTrue(sent)
+        self.assertEqual({m.get("reasoning_content") for m in sent}, {"what did it do?"})
+
+    def test_thinking_that_does_not_fit_ends_each_conversation_and_keeps_what_it_saved(self):
+        repo = self.repo()
+        model, client = self.thinking_model(repo, "t" * 100_000)
+        review = self.run_stage(repo, client)
+        self.assertFalse(review.failed)
+        self.assertEqual(review.difference_count, 1)
+        self.assertEqual(len(review.answers()), 4)  # every step was still asked, and the answer in its one reply was saved
+        self.assertEqual(sum("its thinking did not fit" in p for p in review.problems), 4)
+
+
+    def test_a_further_question_the_thinking_leaves_no_room_for_is_reported(self):
+        repo = self.repo()
+        model = Model(good_script(repo.short))
+
+        def answer(kwargs):
+            reply = model(kwargs)
+            # Only the replies that answer in text carry thinking, so the lookups and saved answers are as usual.
+            return Reply(reply, thinking="t" * 100_000) if isinstance(reply, str) else reply
+
+        review = self.run_stage(repo, FakeOpenAIClient(answer))
+        self.assertEqual(len(review.answers()), 4)
+        [problem] = [p for p in review.problems if "its thinking did not fit" in p]
+        self.assertIn("relied_on", problem)
+
+
 class AskingAgain(Temp):
     def written(self, **steps):
         """The good script with some steps replaced."""
@@ -899,7 +943,7 @@ class AskingAgain(Temp):
     def test_the_lines_are_left_out_when_they_do_not_fit_and_the_last_question_is_still_asked(self):
         repo, model = self.written(relied_on=[[("grep", {"pattern": "30 days"})], *good_script("x")["relied_on"]])
         real = und.NativeToolSession.follow_up
-        with mock.patch.object(und.NativeToolSession, "follow_up", lambda s, reply, text: text == und._TRACE_VALUES and real(s, reply, text)):
+        with mock.patch.object(und.NativeToolSession, "follow_up", lambda s, reply, text, thinking: text == und._TRACE_VALUES and real(s, reply, text, thinking)):
             review = self.run_stage(repo, model.client)
         self.assertEqual(self.follow_ups(model), [und._TRACE_VALUES])
         self.assertEqual(review.problems, [])

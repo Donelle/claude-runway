@@ -70,7 +70,7 @@ from reasoning_reviewer_lib import (
     with_tool_notice,
 )
 from reviewer_db_lib import NULL_RECORDER
-from reviewer_native_tools_lib import CALLED, NativeToolSession, no_room_warning, room_is_usable
+from reviewer_native_tools_lib import CALLED, STOPPED, NativeToolSession, no_room_warning, room_is_usable
 from reviewer_scheduler_lib import check_resident_models, plan_stages, run_stages
 from runway_defaults import STAGE_REASONING, STAGE_VERIFIER
 
@@ -593,7 +593,7 @@ class VerifierResult:
     problems: list = field(default_factory=list)
     # Not problems: tool results cut to fit this verifier's room for them, or `tools` it could not use.
     warnings: list = field(default_factory=list)
-    # Positions of the findings it used up its tool calls, or its room for their results, on and then gave no usable verdict for.
+    # Positions of the findings it used up its tool calls, or its room for their results and its thinking, on and then gave no usable verdict for.
     limit_hit: set = field(default_factory=set)
     counts: ReplyCount = field(default_factory=ReplyCount)
 
@@ -677,6 +677,7 @@ def _verify_one(
                 )
                 cut = openai_lib.take_cut_off()
                 calls = openai_lib.take_tool_calls() if session is not None else None
+                thinking = openai_lib.take_thinking() if session is not None else None
                 finish_request(req, reply)
                 if reply is None:
                     failed += 1
@@ -687,8 +688,16 @@ def _verify_one(
                 result.counts.replies += 1
                 if session is not None and not cut:
                     # A reply the output limit stopped is not read for tool calls: its last call may be half written.
-                    if session.read(reply, calls, req) == CALLED:
+                    outcome = session.read(reply, calls, req, thinking)
+                    if outcome == CALLED:
                         asking = True
+                        continue
+                    if outcome == STOPPED:
+                        # No verdict: no vote, and a finding nobody else answered says it is unchecked (`verify_step`).
+                        result.limit_hit.add(index)
+                        result.counts.unreadable += 1  # it replied, and gave nothing that can be read as a verdict
+                        result.problems.append(f"finding {index + 1}/{len(findings)}: {session.stopped}")
+                        req.problem(session.stopped)
                         continue
                 decision, problem = parse_verdict(reply, reviewer.name)
                 if decision is not None:
@@ -703,7 +712,7 @@ def _verify_one(
                     if cut:
                         problem = cut_off_text(reviewer.name, cut)
                     if session is not None and session.limit_hit:
-                        # It used up its tool calls or its room for results and then gave no verdict: no vote, and a finding nobody else answered
+                        # It used up its tool calls or its room for the conversation and then gave no verdict: no vote, and a finding nobody else answered
                         # says why it is unchecked (`verify_step`).
                         result.limit_hit.add(index)
                     result.counts.unreadable += 1
@@ -799,7 +808,7 @@ def verify_step(
         note = ""
         if status == UNCHECKED:
             note = (
-                "a verifier used up its tool calls or its room for their results and gave no usable verdict"
+                "a verifier used up its tool calls or its room for their results and its thinking, and gave no usable verdict"
                 if index in gave_up
                 else "no verifier gave a usable answer"
             )

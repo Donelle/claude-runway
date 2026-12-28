@@ -71,6 +71,7 @@ from reviewer_answers_lib import ANSWER_TOOL, MAX_DIFFERENCES, Answer, AnswerBoo
 from reviewer_db_lib import NULL_RECORDER
 from reviewer_native_tools_lib import (
     CALLED,
+    STOPPED,
     MAX_ANSWER_CALLS,
     MAX_DIFFERENCE_ANSWER_CALLS,
     NativeToolSession,
@@ -665,6 +666,7 @@ class _Understander:
                 )
                 cut = openai_lib.take_cut_off()
                 calls = openai_lib.take_tool_calls()
+                thinking = openai_lib.take_thinking()
                 finish_request(req, reply)
                 if reply is None:
                     problem = _failure_text()
@@ -679,8 +681,12 @@ class _Understander:
                     note = cut_off_text(self.reviewer.name, cut)
                     req.problem(note)
                     group.problems.append(f"group {group.number} {step}: {note}")
-                elif session.read(reply, calls, req) == CALLED:
+                elif (outcome := session.read(reply, calls, req, thinking)) == CALLED:
                     asking = True
+                elif outcome == STOPPED:
+                    # Only this conversation ends: what it saved is kept, and the group's other steps are still asked.
+                    req.problem(session.stopped)
+                    group.problems.append(f"group {group.number} {step}: {session.stopped}")
                 else:
                     # A small model may write its `record_answer` calls as ordinary text, which saves nothing. Once per step.
                     missing = _missing_answers(step, book) if had_tools and not asked_again else ""
@@ -702,10 +708,14 @@ class _Understander:
                             question = question.format(lines="\n".join(lines))
                         else:
                             further.pop(0)
-                        if session.follow_up(reply, question):
+                        if session.follow_up(reply, question, thinking):
                             asking = asked_further = True
                             req.note("asked a further question about where the values come from")
                             self.recorder.debug("follow up", question, request=current["request"], reviewer=self.reviewer.name, where=where)
+                        elif session.stopped:
+                            req.problem(session.stopped)
+                            group.problems.append(f"group {group.number} {step}: {session.stopped}")
+                            break
                         elif not further:
                             group.problems.append(f"group {group.number} {step}: no room was left to follow the values through the change")
         book.keep_unchecked()
