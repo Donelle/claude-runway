@@ -450,6 +450,18 @@ class ThinkingGoesBack(unittest.TestCase):
         self.assertTrue(session.limit_hit)
         self.assertEqual(req.rounds[-1], (0, True))
 
+    def test_only_the_thinking_decides_not_the_call_beside_it(self):
+        session = self.session()
+        session._used = session.budget - 220
+        thinking = openai_lib.Thinking("reasoning_content", "t" * 150)
+        self.assertEqual(session.read("", [call("grep", pattern="p" * 100)], FakeReq(), thinking), native.CALLED)
+        self.assertEqual(session.stopped, "")
+
+    def test_a_stop_adds_no_warning_about_results(self):
+        session = self.session(budget=1000)
+        session.read("", [call("grep", pattern="a")], FakeReq(), openai_lib.Thinking("reasoning_content", "t" * 1000))
+        self.assertEqual(session.warnings, [])
+
     def test_without_thinking_a_long_reply_is_not_a_stop(self):
         session = self.session(budget=1000)
         self.assertEqual(session.read("x" * 2000, [call("grep", pattern="a")], FakeReq()), native.CALLED)
@@ -462,7 +474,11 @@ class ThinkingGoesBack(unittest.TestCase):
         self.assertEqual(session.extras()["history"][0], {"role": "assistant", "content": "answer", "reasoning_content": "why"})
         full = self.session(budget=1000)
         self.assertFalse(full.follow_up("answer", "and?", openai_lib.Thinking("reasoning_content", "t" * 1000)))
+        self.assertIn("its thinking did not fit", full.stopped)
         self.assertNotIn("history", full.extras())
+        no_room = self.session(budget=1000)
+        self.assertFalse(no_room.follow_up("answer", "q" * 1000, thinking))  # the question does not fit; the thinking would
+        self.assertEqual(no_room.stopped, "")
 
 
 class CompleteWithTools(unittest.TestCase):
@@ -545,7 +561,10 @@ class VerifierStage(unittest.TestCase):
         result = verify(reviewer(), client, StubExecutor())
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(result.verified[0].status, UNCHECKED)
-        self.assertTrue(any("its thinking did not fit" in e for e in result.errors))
+        [error] = [e for e in result.errors if "its thinking did not fit" in e]
+        self.assertEqual(error.count("reviewer 'r'"), 1)
+        counts = result.outcomes[0].value.counts
+        self.assertEqual((counts.replies, counts.unreadable), (1, 1))
 
     def test_a_verifier_that_calls_a_tool_gets_the_result_and_then_answers(self):
         executor = StubExecutor({"grep": ToolResult("b.py:9:run(user_input)")})

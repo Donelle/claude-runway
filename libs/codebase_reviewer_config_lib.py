@@ -65,7 +65,7 @@ with the request, runs each call, and sends the result back (`reviewer_native_to
 `tool_use` in LM Studio (`tool_support_problems`). Without `tools`, the reviewer's prompt and requests are exactly what they
 were, and it may use any model. `maxToolCalls` (optional, a whole number of 1 or more, default 5) is the most tool calls one
 chunk or finding may make; after that the model is told to answer. `contextShare` (optional, above 0 and at most 1, default
-0.25) is the share of the reviewer's room that tool results may fill across the whole conversation. Both are ignored without
+0.25) is the share of the reviewer's room kept for the whole tool conversation: tool results, and what the model writes in it, its thinking included. Both are ignored without
 `tools`.
 
 `temperature` (optional, a number of 0 or more, default 0) is sent with every request the reviewer makes, whatever its
@@ -121,8 +121,8 @@ MAX_REVIEW_ID_CHARS = 200
 # The tools a reviewer may be given with `tools`: the names `reviewer_tools_lib.TOOL_NAMES` runs. Spelled out
 # here because that module imports the reasoning stage, which imports this one; a test keeps the two lists equal.
 KNOWN_TOOLS = ("read_file", "grep", "list_changes", "compare", "find_mentions", "history")
-# The share of a reviewer's room (its context minus its system prompt and reply reserve) that tool results may fill,
-# across the whole conversation, when `contextShare` is not set (the default).
+# The share of a reviewer's room (its context minus its system prompt and reply reserve) kept for its tool conversation
+# (tool results, and what the model writes in it, its thinking included), when `contextShare` is not set (the default).
 DEFAULT_CONTEXT_SHARE = 0.25
 # The most tool calls one chunk or finding may make when `maxToolCalls` is not set (the default).
 DEFAULT_MAX_TOOL_CALLS = 5
@@ -192,7 +192,7 @@ class Reviewer:
     # The tools this reviewer may call natively (KNOWN_TOOLS names, in file order). Empty, the default, is no tools at all:
     # the reviewer's prompt and requests are exactly what they were before tools existed.
     tools: tuple = ()
-    # The share of the reviewer's room that tool results may fill across the conversation. Used only with `tools`.
+    # The share of the reviewer's room kept for its tool conversation. Used only with `tools`.
     context_share: float = DEFAULT_CONTEXT_SHARE
     # The most tool calls one chunk or finding may make. Used only with `tools`.
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
@@ -1095,7 +1095,7 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
         if r.tools:
             extras += (
                 f"; tools: {', '.join(r.tools)} (up to {r.max_tool_calls} calls, up to {r.context_share:g} of its room for what "
-                "they return)"
+                "they return and its thinking)"
             )
         if r.temperature:
             extras += f"; temperature: {r.temperature:g}"

@@ -163,7 +163,8 @@ class FindingGroup:
 class ReplyCount:
     """How one reviewer's requests went, in every stage: how many it sent, how many got a reply, and how many of those replies
     the reader could not read (a reply that is not in the stage's format, a translator that failed, a verdict that does not meet
-    the standard, no usable probability). A reply that calls tools is not an answer yet, and counts as readable.
+    the standard, no usable probability, thinking that did not fit a tool conversation and so ended it). A reply that calls tools
+    is not an answer yet, and counts as readable.
     The readable ones are `replies - unreadable`. It is what the structured results file reports as "how many replies were
     readable" (`libs/reviewer_files_lib.py`), so a reviewer that answered but whose answers could not be read is told apart from
     one that found nothing."""
@@ -1653,7 +1654,8 @@ def _review_one(
                         asking = True
                         continue
                     if outcome == STOPPED:
-                        result.problems.append(f"reviewer {reviewer.name!r}: chunk {number}/{len(chunks)}: {session.stopped}")
+                        result.counts.unreadable += 1  # it replied, and gave nothing that can be read as an answer
+                        result.problems.append(f"chunk {number}/{len(chunks)}: {session.stopped}")
                         req.problem(session.stopped)
                         continue
                 if reviewer.translator:

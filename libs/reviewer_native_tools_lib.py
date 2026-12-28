@@ -323,7 +323,7 @@ def no_room_warning(reviewer: Reviewer, budget: int) -> str:
 
 
 def tool_budget(reviewer: Reviewer, room: int) -> int:
-    """The characters tool results may hold across the whole conversation: `contextShare` of `room` (the reviewer's characters
+    """The characters the whole tool conversation may add (results, and what the model writes, its thinking included): `contextShare` of `room` (the reviewer's characters
     left after its system prompt and its reply reserve). 0 for a reviewer with no `tools`."""
     if not reviewer.tools:
         return 0
@@ -378,7 +378,7 @@ class NativeToolSession:
         self.warnings: list = []
         self._history: list = []
         self._asking_again = False  # set by `ask_again` for one request
-        self._used = 0  # characters of results shown so far
+        self._used = 0  # characters of the budget used so far: results shown, and what the model wrote
         self._cut = 0
         self._unshown = 0
         if self.budget < _MIN_RESULT_ROOM:
@@ -464,8 +464,9 @@ class NativeToolSession:
             return ANSWER
         number = self.rounds + 1
         # What the model wrote in this reply (its calls, and any text beside them) is part of the conversation too.
+        over = self._too_long(thinking)  # before the reply is counted: only the thinking decides
+        warnings = list(self.warnings)
         self._used += len(reply or "") + sum(len(c.name) + len(c.arguments) for c in calls) + (len(thinking.text) if thinking else 0)
-        over = thinking is not None and self._used > self.budget
         self._history.append(
             {
                 "role": "assistant",
@@ -524,6 +525,7 @@ class NativeToolSession:
         req.note(f"called {len(calls)} tool(s): {', '.join(names)}")
         if over:
             self.limit_hit = True
+            self.warnings = warnings  # no result of this round is ever sent, so none was short of room
             req.tool_round(number - 1, True)
             self.stopped = _THINKING_OVER.format(name=self.reviewer.name)
             return STOPPED
@@ -533,6 +535,10 @@ class NativeToolSession:
             # Said once, when the lookups run out: only `record_answer` is offered from here on.
             self._tell(_RECORD_NOW if self.calls >= self.max_calls else _RECORD_NOW_BUDGET)
         return CALLED
+
+    def _too_long(self, thinking: Optional[Thinking]) -> bool:
+        """Whether `thinking` alone is longer than what is left of the budget."""
+        return thinking is not None and len(thinking.text) > self.budget - self._used
 
     def _tell(self, message: str) -> None:
         """Adds `message` under the last tool result (see `_AFTER_RESULT`). Its room was kept out of the budget."""
@@ -558,9 +564,13 @@ class NativeToolSession:
 
     def follow_up(self, reply: str, message: str, thinking: Optional[Thinking] = None) -> bool:
         """Adds the model's answer, with its `thinking`, and a further question to the conversation, with `maxToolCalls` lookups to
-        make again. The room for results is not renewed. False, with nothing added, when no room is left for another result.
+        make again. The room for results is not renewed. False, with nothing added, when no room is left for another result;
+        when the thinking alone does not fit, the conversation is also over and `stopped` says why.
 
         Call it only after `read` returned `ANSWER`; the caller decides how often."""
+        if self._too_long(thinking):
+            self.stopped = _THINKING_OVER.format(name=self.reviewer.name)
+            return False
         said = reply or _UNSENT_REPLY
         added = len(said) + len(message) + (len(thinking.text) if thinking else 0)
         if self.budget - self._used - added < _MIN_RESULT_ROOM:

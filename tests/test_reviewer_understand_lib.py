@@ -826,6 +826,21 @@ class Thinking(Temp):
         self.assertEqual(sum("its thinking did not fit" in p for p in review.problems), 4)
 
 
+    def test_a_further_question_the_thinking_leaves_no_room_for_is_reported(self):
+        repo = self.repo()
+        model = Model(good_script(repo.short))
+
+        def answer(kwargs):
+            reply = model(kwargs)
+            # Only the replies that answer in text carry thinking, so the lookups and saved answers are as usual.
+            return Reply(reply, thinking="t" * 100_000) if isinstance(reply, str) else reply
+
+        review = self.run_stage(repo, FakeOpenAIClient(answer))
+        self.assertEqual(len(review.answers()), 4)
+        [problem] = [p for p in review.problems if "its thinking did not fit" in p]
+        self.assertIn("relied_on", problem)
+
+
 class AskingAgain(Temp):
     def written(self, **steps):
         """The good script with some steps replaced."""

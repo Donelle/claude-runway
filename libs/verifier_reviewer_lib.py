@@ -593,7 +593,7 @@ class VerifierResult:
     problems: list = field(default_factory=list)
     # Not problems: tool results cut to fit this verifier's room for them, or `tools` it could not use.
     warnings: list = field(default_factory=list)
-    # Positions of the findings it used up its tool calls, or its room for their results, on and then gave no usable verdict for.
+    # Positions of the findings it used up its tool calls, or its room for their results and its thinking, on and then gave no usable verdict for.
     limit_hit: set = field(default_factory=set)
     counts: ReplyCount = field(default_factory=ReplyCount)
 
@@ -695,7 +695,8 @@ def _verify_one(
                     if outcome == STOPPED:
                         # No verdict: no vote, and a finding nobody else answered says it is unchecked (`verify_step`).
                         result.limit_hit.add(index)
-                        result.problems.append(f"reviewer {reviewer.name!r}: finding {index + 1}/{len(findings)}: {session.stopped}")
+                        result.counts.unreadable += 1  # it replied, and gave nothing that can be read as a verdict
+                        result.problems.append(f"finding {index + 1}/{len(findings)}: {session.stopped}")
                         req.problem(session.stopped)
                         continue
                 decision, problem = parse_verdict(reply, reviewer.name)
@@ -711,7 +712,7 @@ def _verify_one(
                     if cut:
                         problem = cut_off_text(reviewer.name, cut)
                     if session is not None and session.limit_hit:
-                        # It used up its tool calls or its room for results and then gave no verdict: no vote, and a finding nobody else answered
+                        # It used up its tool calls or its room for the conversation and then gave no verdict: no vote, and a finding nobody else answered
                         # says why it is unchecked (`verify_step`).
                         result.limit_hit.add(index)
                     result.counts.unreadable += 1
@@ -807,7 +808,7 @@ def verify_step(
         note = ""
         if status == UNCHECKED:
             note = (
-                "a verifier used up its tool calls or its room for their results and gave no usable verdict"
+                "a verifier used up its tool calls or its room for their results and its thinking, and gave no usable verdict"
                 if index in gave_up
                 else "no verifier gave a usable answer"
             )

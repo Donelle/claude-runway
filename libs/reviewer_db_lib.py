@@ -21,7 +21,7 @@ Per classified finding (the classifier stage): which rubric entry and level it t
 classifier's own probability for every entry, in the `classifications` table (never the claim text: apart from `understanding_items`, this database holds no model-written text).
 Per tool call a reviewer or verifier made: the request it was made in, the round, the tool's name, the size
 of the result, how much of it reached the model (`shown_chars`), how long the tool took (`elapsed_ms`) and whether the tool cut it or it was an error, in `tool_calls`; and on the request itself, which round of the tool conversation it was
-(`need_round`) and whether it was the request that had to answer because the tool calls or the room for their results were used up (`need_limit_hit`). The two columns keep their first names, which a
+(`need_round`) and whether it was the request that had to answer because the tool calls or the room for the conversation were used up, or one whose thinking did not fit that room (`need_limit_hit`). The two columns keep their first names, which a
 rename would have to migrate. Never what the model wrote as the
 arguments, never what came back, and never a tool name the model made up (an off-menu name is stored as `(not on the menu)`).
 Per answer the understand stage saved (`record_answer`), in `understanding_items`: the request, the reviewer, the group of files, the question, the
@@ -687,7 +687,7 @@ class _Request:
     def tool_round(self, round_number: int, limit_hit: bool = False) -> None:
         """Marks this request as one of a tool conversation's: `round_number` is 0 for the first request and n for the request made
         after n rounds of tool calls; `limit_hit` is true for the request that had to answer because the tool calls or the room
-        for their results were used up. Stored in the columns `need_round` and `need_limit_hit`, which keep those names (a
+        for the conversation were used up, and for one whose thinking did not fit that room. Stored in the columns `need_round` and `need_limit_hit`, which keep those names (a
         rename would be a schema change)."""
         try:
             self._row["need_round"] = int(round_number)
@@ -1051,8 +1051,8 @@ class RunRecorder:
         machine = machine_for(self.lmstudio_url)
         timeouts = sum(1 for r in self._requests if r.get("outcome") == TIMED_OUT)
         failures = sum(1 for r in self._requests if r.get("outcome") in (FAILED, REFUSED))
-        # Totals only, for the shared metrics event: the calls made per stage, and the requests that had to answer because the
-        # tool calls or the room for their results were used up. What each call was stays in the database.
+        # Totals only, for the shared metrics event: the calls made per stage, and the requests that hit a limit (the tool
+        # calls or the room for the conversation). What each call was stays in the database.
         tool_calls: dict = {}
         for req in self._requests:
             made = len(req.get("tool_calls") or [])

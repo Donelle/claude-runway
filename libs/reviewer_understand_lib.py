@@ -712,6 +712,10 @@ class _Understander:
                             asking = asked_further = True
                             req.note("asked a further question about where the values come from")
                             self.recorder.debug("follow up", question, request=current["request"], reviewer=self.reviewer.name, where=where)
+                        elif session.stopped:
+                            req.problem(session.stopped)
+                            group.problems.append(f"group {group.number} {step}: {session.stopped}")
+                            break
                         elif not further:
                             group.problems.append(f"group {group.number} {step}: no room was left to follow the values through the change")
         book.keep_unchecked()
