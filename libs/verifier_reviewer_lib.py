@@ -625,8 +625,9 @@ def _verify_one(
     gave no usable verdict gives no vote on that finding (`VerifierResult.limit_hit`). One without `tools` makes one request per
     finding, with exactly the prompt and message it always had and no `tools` parameter.
 
-    Each request may generate what `context_tokens` has left after it (`output_limit_for`). A reply stopped by that limit
-    still counts when it holds a whole verdict; otherwise the problem names the limit and the finding gets no vote."""
+    Each request may generate what `context_tokens` has left after it, or the reviewer's `maxOutputTokens` when that is less
+    (`output_limit_for`). A reply stopped by that limit still counts when it holds a whole verdict; otherwise the problem names
+    the limit and the finding gets no vote."""
     use_tools = tools_enabled(reviewer, executor)
     plain = build_verifier_prompt(reviewer)
     system = with_tool_notice(reviewer, plain, executor)
@@ -670,7 +671,7 @@ def _verify_one(
                 result.counts.requests += 1
                 reply = complete(
                     client, reviewer.model, system, message,
-                    max_tokens=output_limit_for(context_tokens, sent),
+                    max_tokens=output_limit_for(context_tokens, sent, reviewer.max_output_tokens),
                     temperature=reviewer.temperature,
                     **reviewer.request_options(),
                     **(session.extras() if session is not None else {}),

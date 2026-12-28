@@ -77,7 +77,7 @@ for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi",
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-from runway_defaults import STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
+from runway_defaults import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
 import change_set_lib as changesets  # noqa: E402
 import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[reportMissingImports]
 # The three below are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
@@ -198,6 +198,9 @@ class LiveTest:
     # `testing.caller`'s thinking settings, as written, and the `reasoning_effort` they send.
     caller_thinking: Mapping = field(default_factory=dict)
     caller_effort: Optional[str] = None
+    # `{(stage, reviewer name): maxOutputTokens}` for the active reviewers that set one, read with the samplings. No classifier
+    # is listed: its request asks for a few tokens whatever the setting says.
+    output_limits: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -623,6 +626,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     temperatures: dict = {}
     samplings: dict = {}
     thinkings: dict = {}
+    output_limits: dict = {}
     request_timeouts: dict = {}
     try:
         doc = pi_driver.reviewers_from_config(path, _first_active_role(data))
@@ -636,6 +640,9 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
                      for role in ROLES for reviewer in config.active_reviewers(role)}
         thinkings = {(role, reviewer.name): reviewer.thinking_settings()
                      for role in ROLES for reviewer in config.active_reviewers(role)}
+        output_limits = {(role, reviewer.name): reviewer.max_output_tokens
+                         for role in ROLES if role != STAGE_CLASSIFIER for reviewer in config.active_reviewers(role)
+                         if reviewer.max_output_tokens is not None}
         active = tuple(role for role in ROLES if config.active_reviewers(role))
         stages = written or active
         for role in stages:
@@ -680,7 +687,8 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     return LiveTest(path.stem, path, stages, doc, changes, runs, caller.model, max_running, supplied, must_drop,
                     caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures, contexts,
                     session_timeout, request_timeouts, caller_sampling=caller.sampling, samplings=samplings,
-                    thinkings=thinkings, caller_thinking=caller.thinking, caller_effort=caller.effort)
+                    thinkings=thinkings, caller_thinking=caller.thinking, caller_effort=caller.effort,
+                    output_limits=output_limits)
 
 
 def remembering(estimator: Callable) -> Callable:

@@ -79,6 +79,11 @@ thinks, and go with every request the same way, as `reasoning_effort`. `thinking
 sends nothing by itself: LM Studio refuses "on", and a model that thinks does so unless told not to. So `thinking: false`
 with a `reasoningEffort` is an error. What a model does with the value is its own: `reasoning_support_warnings` says when
 LM Studio lists no such option for it.
+
+`maxOutputTokens` (optional, a whole number of 1 or more, no maximum) is the most one request may generate, a model's
+thinking included. A request's output limit is the smaller of it and what the context has left (`reasoning_reviewer_lib.
+output_limit_for`), so it can only lower the limit: it is how a looping model is stopped long before its context is full. It
+is per request, so each round of a tool conversation has its own. A classifier's request asks for a few tokens whatever it says.
 """
 
 import errno
@@ -149,7 +154,7 @@ _REVIEWER_KEYS = frozenset(
     {
         "name", "model", "prompt", "promptFile", "active", "type", "loadOnDemand", "contextLength",
         "replyFormat", "translator", "tools", "contextShare", "maxToolCalls", "temperature", "timeoutSeconds",
-        "topK", "topP", "repeatPenalty", "presencePenalty", "thinking", "reasoningEffort",
+        "topK", "topP", "repeatPenalty", "presencePenalty", "thinking", "reasoningEffort", "maxOutputTokens",
     }
 )
 # The optional sampling settings of a request, besides the temperature: the key a file spells each with, and the name it has
@@ -224,6 +229,8 @@ class Reviewer:
     # How much the model thinks (`thinking`, `reasoningEffort`). None, the default, sends nothing.
     thinking: Optional[bool] = None
     reasoning_effort: Optional[str] = None
+    # The most one request may generate (`maxOutputTokens`). None, the default, leaves the limit the context gives.
+    max_output_tokens: Optional[int] = None
 
     def effort_sent(self) -> Optional[str]:
         """The `reasoning_effort` every request of this reviewer carries, or None when it carries none."""
@@ -243,7 +250,8 @@ class Reviewer:
         sent = self.effort_sent()
         effort = {} if sent is None else {"thinking": False} if sent == NO_THINKING_EFFORT else {"reasoningEffort": sent}
         temperature = [f"temperature: {self.temperature:g}"] if self.temperature else []
-        return ", ".join([*thinking_texts(effort), *temperature, *sampling_texts(sampling_keys(self.sampling()))])
+        limit = [] if self.max_output_tokens is None else [f"maxOutputTokens: {self.max_output_tokens}"]
+        return ", ".join([*thinking_texts(effort), *temperature, *sampling_texts(sampling_keys(self.sampling())), *limit])
 
     def request_options(self) -> dict:
         """What a request of this reviewer adds to the call: its timeout, its sampling settings and its `reasoning_effort`,
@@ -789,6 +797,15 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
                     f"{where}: 'contextLength' must be a whole number of 1 or more (got {raw['contextLength']!r})"
                 )
                 context_ok = False
+        max_output_tokens: Optional[int] = None
+        output_ok = True
+        if "maxOutputTokens" in raw:
+            max_output_tokens = _int_in_range(raw["maxOutputTokens"], 1)
+            if max_output_tokens is None:
+                problems.append(
+                    f"{where}: 'maxOutputTokens' must be a whole number of 1 or more (got {raw['maxOutputTokens']!r})"
+                )
+                output_ok = False
         if (
             name is not None
             and model is not None
@@ -806,6 +823,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
             and sampling is not None
             and thinking is not None
             and context_ok
+            and output_ok
         ):
             entries.append(
                 Reviewer(
@@ -824,6 +842,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
                     max_tool_calls=max_tool_calls,
                     temperature=temperature,
                     timeout_seconds=timeout_seconds,
+                    max_output_tokens=max_output_tokens,
                     **sampling,
                     **thinking,
                 )
@@ -1218,6 +1237,8 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
             extras += f"; temperature: {r.temperature:g}"
         extras += "".join(f"; {text}" for text in sampling_texts(sampling_keys(r.sampling())))
         extras += "".join(f"; {text}" for text in thinking_texts(r.thinking_settings()))
+        if r.max_output_tokens is not None:
+            extras += f"; maxOutputTokens: {r.max_output_tokens}"
         if r.timeout_seconds is not None:
             extras += f"; request timeout: {r.timeout_seconds:g}s"
         lines.append(f"  - {r.name}: {state}, {'/'.join(r.roles)}, model {r.model} ({load}); prompt: {_prompt_source(r)}{extras}")

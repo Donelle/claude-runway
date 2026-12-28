@@ -269,6 +269,11 @@ class ClassifyFindings(unittest.TestCase):
         asked = [entry_of(content) for _, _, content in stub.calls]
         self.assertEqual(asked, [e.name for e in RUBRIC] * 2)
 
+    def test_max_output_tokens_adds_nothing_to_a_classifiers_request(self):
+        # The request asks for a few tokens of its own; lowering that would get no probability back.
+        _, stub, _ = self._run(cfg(replace(rv("c1"), max_output_tokens=1)), probs(), [fnd()])
+        self.assertEqual(stub.options, [{"temperature": 0}] * len(RUBRIC))
+
     def test_every_request_is_sent_with_the_classifiers_temperature(self):
         _, stub, _ = self._run(cfg(replace(rv("c1"), temperature=0.7)), probs(), [fnd()])
         self.assertEqual(stub.options, [{"temperature": 0.7}] * len(RUBRIC))

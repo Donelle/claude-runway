@@ -601,7 +601,8 @@ class _Understander:
             self.recorder.debug("message", message, request=request, reviewer=self.reviewer.name, where=where)
             reply = self.complete(
                 self.client, self.reviewer.model, system, message,
-                max_tokens=output_limit_for(self.context_tokens, len(system) + len(message)), temperature=self.reviewer.temperature,
+                max_tokens=output_limit_for(self.context_tokens, len(system) + len(message), self.reviewer.max_output_tokens),
+                temperature=self.reviewer.temperature,
                 **self.reviewer.request_options(),
             )
             cut = openai_lib.take_cut_off()
@@ -661,7 +662,8 @@ class _Understander:
                     first = False
                 reply = self.complete(
                     self.client, self.reviewer.model, system, message,
-                    max_tokens=output_limit_for(self.context_tokens, sent), temperature=self.reviewer.temperature,
+                    max_tokens=output_limit_for(self.context_tokens, sent, self.reviewer.max_output_tokens),
+                    temperature=self.reviewer.temperature,
                     **self.reviewer.request_options(), **session.extras(),
                 )
                 cut = openai_lib.take_cut_off()

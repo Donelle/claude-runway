@@ -809,16 +809,18 @@ def context_tokens_for(reviewer: Reviewer, loader: ModelLoader) -> int:
     return reviewer.context_length or ASSUMED_CONTEXT_TOKENS
 
 
-def output_limit_for(context_tokens: int, prompt_chars: int) -> int:
+def output_limit_for(context_tokens: int, prompt_chars: int, most: Optional[int] = None) -> int:
     """The `max_tokens` for a request of `prompt_chars` characters: the room the context has left after the prompt,
-    and never under the share `chunk_chars_for` keeps back for a reply.
+    and never under the share `chunk_chars_for` keeps back for a reply. `most` (a reviewer's `maxOutputTokens`) lowers
+    that when it is smaller, and never raises it.
 
     Without a limit a looping model goes on past its context until the request times out. This one is "stop when the
     context would be full". The prompt is counted at `OUTPUT_LIMIT_CHARS_PER_TOKEN`, a high guess, so for text of up to that
     many characters a token (all that was recorded) the limit is at least the room the reply really has and never cuts off
     one that fitted. Denser text can overshoot the context by a little; the server's own context stop then ends it."""
     prompt_tokens = -(-prompt_chars // OUTPUT_LIMIT_CHARS_PER_TOKEN)
-    return max(context_tokens - prompt_tokens, context_tokens // REPLY_RESERVE_DIVISOR, 1)
+    room = max(context_tokens - prompt_tokens, context_tokens // REPLY_RESERVE_DIVISOR, 1)
+    return room if most is None else min(room, most)
 
 
 def cut_off_text(reviewer: str, cut: openai_lib.CutOff) -> str:
@@ -1560,8 +1562,8 @@ def prompt_hash_of(reviewer: Reviewer, tools: bool = False) -> Optional[str]:
     A request made with tool calls (`tools`) hashes the reviewer's tools, its `maxToolCalls` and its `contextShare` in as well, so
     the same model with and without tools, or with two different limits, is two setups and their timings are never mixed.
     A temperature above 0 is hashed in too, for the same reason, and so is each sampling setting that is set
-    (`SAMPLING_SETTINGS`) and the `reasoning_effort` that is sent. Without tools, at temperature 0 and with none of them the
-    hash is what it always was."""
+    (`SAMPLING_SETTINGS`), the `reasoning_effort` that is sent and `maxOutputTokens`. Without tools, at temperature 0 and with
+    none of them the hash is what it always was."""
     try:
         text = load_prompt(reviewer)
         if tools:
@@ -1577,6 +1579,8 @@ def prompt_hash_of(reviewer: Reviewer, tools: bool = False) -> Optional[str]:
             text += f"\n{key}: {value!r}"
         if reviewer.effort_sent() is not None:
             text += f"\nreasoning_effort: {reviewer.effort_sent()}"
+        if reviewer.max_output_tokens is not None:
+            text += f"\nmaxOutputTokens: {reviewer.max_output_tokens}"
         return hash_text(text)
     except Exception:
         return None
@@ -1601,8 +1605,9 @@ def _review_one(
     """One reviewer over every chunk. Raises when it produced nothing at all
     (every request failed); partial failures are recorded as problems.
 
-    Each request may generate what `context_tokens` has left after it (`output_limit_for`). A reply stopped by that
-    limit is read for what it holds and is always a problem too, since findings may be missing from it.
+    Each request may generate what `context_tokens` has left after it, or the reviewer's `maxOutputTokens` when that is less
+    (`output_limit_for`). A reply stopped by that limit is read for what it holds and is always a problem too, since findings
+    may be missing from it.
 
     `chunks_for` gives the chunks, the text about the change that goes before each of them, and warnings about that text.
 
@@ -1645,7 +1650,7 @@ def _review_one(
                 result.counts.requests += 1
                 reply = complete(
                     client, reviewer.model, system, message,
-                    max_tokens=output_limit_for(context_tokens, sent),
+                    max_tokens=output_limit_for(context_tokens, sent, reviewer.max_output_tokens),
                     temperature=reviewer.temperature,
                     **reviewer.request_options(),
                     **(session.extras() if session is not None else {}),
