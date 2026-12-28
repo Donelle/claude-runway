@@ -630,6 +630,12 @@ class OutputLimit(unittest.TestCase):
                         object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
         self.assertEqual([{name: options[name] for name in settings} for options in stub.options], [settings, settings])
 
+    def test_every_request_is_sent_with_the_verifiers_reasoning_effort(self):
+        stub = StubComplete(lambda *a: verdict())
+        verify_findings(cfg(replace(rv("v1", "model-a"), thinking=False)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),
+                        object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
+        self.assertEqual([options["reasoning_effort"] for options in stub.options], ["none", "none"])
+
     def test_every_request_is_sent_with_the_verifiers_timeout(self):
         stub = StubComplete(lambda *a: verdict())
         verify_findings(cfg(replace(rv("v1", "model-a"), timeout_seconds=700)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),
@@ -642,6 +648,12 @@ class OutputLimit(unittest.TestCase):
         self.assertEqual([(v.status, v.note) for v in result.verified], [(UNCHECKED, "no verifier gave a usable answer")])
         self.assertEqual(len(result.errors), 1)
         self.assertIn(f"cut off at the output limit of {limit} tokens (7000 of them thinking)", result.errors[0])
+        self.assertNotIn("not JSON", result.errors[0])
+
+    def test_a_verifier_a_full_context_stopped_gives_no_vote_and_the_problem_says_the_context_was_full(self):
+        result, _ = self._verify(Reply("", "contextLengthReached", "length", 20))
+        self.assertEqual([v.status for v in result.verified], [UNCHECKED])
+        self.assertIn("the context was full (20 of 20 output tokens thinking)", result.errors[0])
         self.assertNotIn("not JSON", result.errors[0])
 
     def test_a_whole_verdict_that_was_cut_after_it_still_counts(self):

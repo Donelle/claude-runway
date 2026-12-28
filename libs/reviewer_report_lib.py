@@ -106,8 +106,15 @@ def _p90(values: list) -> Optional[float]:
     return percentile(numbers, 0.9) if numbers else None
 
 
+def _settings_column(conn: sqlite3.Connection) -> str:
+    """The expression for a setup's settings (`s` is `reviewer_setups`). A database an earlier version made has no such
+    column until something is recorded in it again, and is opened read-only here."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(reviewer_setups)")}
+    return "s.settings" if "settings" in columns else "NULL"
+
+
 def response_times(conn: sqlite3.Connection, *, model: Optional[str] = None, this_machine: bool = False) -> list:
-    """Per model and role: the response time of answered requests (n, median, p90, max, in seconds), how many requests
+    """Per model, role and settings (`Reviewer.settings_text`): the response time of answered requests (n, median, p90, max, in seconds), how many requests
     timed out or failed, and the timing and size figures of the answered ones, in milliseconds and tokens:
 
       latency_ms     submission to the final token, measured by the reviewer (includes any wait in LM Studio's queue)
@@ -115,17 +122,20 @@ def response_times(conn: sqlite3.Connection, *, model: Optional[str] = None, thi
       inter_token_ms average time between tokens, from LM Studio's tokens per second
       prompt_tokens, reply_tokens   what LM Studio counted (the reply count includes a reasoning model's thinking)
 
-    each as a median (and p90 for latency and first token). A figure no request reported is None. Sorted by model then role."""
+    each as a median (and p90 for latency and first token). A figure no request reported is None. Sorted by model, role and
+    settings."""
     clause, params = _machine_clause(conn, this_machine)
     sql = ("SELECT q.model, q.role, q.outcome, q.wall_s, q.latency_ms, q.ttft_ms, q.inter_token_ms, q.tokens_per_second, "
-           "q.prompt_tokens, q.reply_tokens FROM requests q JOIN runs r ON r.id = q.run_id WHERE 1 = 1" + clause)
+           f"q.prompt_tokens, q.reply_tokens, {_settings_column(conn)} AS settings FROM requests q JOIN runs r ON r.id = q.run_id "
+           "LEFT JOIN reviewer_setups s ON s.id = q.setup_id WHERE 1 = 1" + clause)
     args = list(params)
     if model:
         sql += " AND q.model = ?"
         args.append(model)
     grouped: dict = {}
     for row in conn.execute(sql, args):
-        entry = grouped.setdefault((row["model"], row["role"]), {"answered": [], "timed_out": 0, "failed": 0})
+        key = (row["model"], row["role"], row["settings"] or "")
+        entry = grouped.setdefault(key, {"answered": [], "timed_out": 0, "failed": 0})
         if row["outcome"] == reviewer_db_lib.ANSWERED:
             entry["answered"].append(row)
         elif row["outcome"] == reviewer_db_lib.TIMED_OUT:
@@ -133,7 +143,7 @@ def response_times(conn: sqlite3.Connection, *, model: Optional[str] = None, thi
         else:
             entry["failed"] += 1
     rows = []
-    for (name, role), entry in sorted(grouped.items(), key=lambda item: (str(item[0][0]), str(item[0][1]))):
+    for (name, role, settings), entry in sorted(grouped.items(), key=lambda item: tuple(str(part) for part in item[0])):
         answered = entry["answered"]
         times = [r["wall_s"] for r in answered]
         column = functools.partial(_column, answered)
@@ -141,6 +151,7 @@ def response_times(conn: sqlite3.Connection, *, model: Optional[str] = None, thi
         rows.append({
             "model": name,
             "role": role,
+            "settings": settings,
             "answered": len(times),
             "median_s": round(statistics.median(times), 2) if times else None,
             "p90_s": round(percentile(times, 0.9), 2) if times else None,
@@ -162,6 +173,17 @@ def response_times(conn: sqlite3.Connection, *, model: Optional[str] = None, thi
 # ---------------------------------------------------------------------------
 
 
+def _run_settings(conn: sqlite3.Connection, run_id: str) -> str:
+    """What to put after a run's model combination so that runs with different settings are not pooled: " (stage model:
+    settings; ...)", or "" when no request of the run had any."""
+    column = _settings_column(conn)
+    rows = conn.execute(
+        f"SELECT DISTINCT q.stage, q.model, {column} AS settings FROM requests q JOIN reviewer_setups s ON s.id = q.setup_id "
+        f"WHERE q.run_id = ? AND {column} IS NOT NULL ORDER BY q.stage, q.model, settings", (run_id,))
+    parts = [f"{row['stage']} {row['model']}: {row['settings']}" for row in rows]
+    return f" ({'; '.join(parts)})" if parts else ""
+
+
 def _review_rows(conn: sqlite3.Connection, this_machine: bool) -> list:
     """One dict per finished run: combination, wall time, load time, per-stage run time (loads removed), other."""
     clause, params = _machine_clause(conn, this_machine)
@@ -180,7 +202,8 @@ def _review_rows(conn: sqlite3.Connection, this_machine: bool) -> list:
             stage_s[stage["stage"]] = stage_s.get(stage["stage"], 0.0) + max(0.0, stage["wall_s"] - inside)
         load_s = sum(l["wall_s"] for l in loads)
         other = max(0.0, run["wall_s"] - load_s - sum(stage_s.values()))
-        out.append({"combination": run["combination"], "wall_s": run["wall_s"], "load_s": load_s, "stage_s": stage_s, "other_s": other})
+        out.append({"combination": run["combination"] + _run_settings(conn, run["id"]), "wall_s": run["wall_s"], "load_s": load_s,
+                    "stage_s": stage_s, "other_s": other})
     return out
 
 
@@ -272,7 +295,7 @@ def _timing_line(r: dict) -> str:
 def format_response_times(rows: list, *, scope: str = "") -> str:
     if not rows:
         return f"No answered requests recorded{scope}."
-    lines = [f"Response time per request, by model and role{scope}:"]
+    lines = [f"Response time per request, by model, role and settings{scope}:"]
     for r in rows:
         extra = []
         if r["timed_out"]:
@@ -280,7 +303,7 @@ def format_response_times(rows: list, *, scope: str = "") -> str:
         if r["failed"]:
             extra.append(f"{r['failed']} failed")
         lines.append(
-            f"- {r['model']} [{r['role']}]: {r['answered']} answered, median {_seconds(r['median_s'])}, "
+            f"- {r['model']} [{r['role']}]{' (' + r['settings'] + ')' if r.get('settings') else ''}: {r['answered']} answered, median {_seconds(r['median_s'])}, "
             f"p90 {_seconds(r['p90_s'])}, max {_seconds(r['max_s'])}" + (f" ({', '.join(extra)})" if extra else "")
         )
         timing = _timing_line(r)

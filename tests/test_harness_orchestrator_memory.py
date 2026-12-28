@@ -132,6 +132,21 @@ class TheRealCommandRunner(unittest.TestCase):
         self.assertIsNone(m.run_command(["/no/such/program-claude-runway"], 5))
 
 
+class TheSettingsEachModelIsAskedWith(unittest.TestCase):
+    def test_each_distinct_role_and_reasoning_effort_of_a_models_reviewers_is_kept(self):
+        def entry(name, kind, **settings):
+            return {"name": name, "model": "a", "prompt": "p", "active": True, "type": [kind], "loadOnDemand": True, **settings}
+
+        config = validate_reviewers({
+            "rubric": [{"name": "r", "level": "low", "definition": "d", "score": 0.5}],
+            "reviewers": [entry("one", "reasoning"), entry("two", "reasoning", reasoningEffort="low"),
+                          entry("three", "reasoning"), entry("four", "classifier", thinking=False)],
+        })
+        need = m.demand_from_config(config, "caller").needs
+        self.assertEqual(need["a"].efforts, (("reasoning", None), ("reasoning", "low"), ("classifier", "none")))
+        self.assertEqual(need["caller"].efforts, (("caller", None),))
+
+
 class TheBudget(unittest.TestCase):
     MAC = {"system": "Darwin", "machine": "arm64"}
 

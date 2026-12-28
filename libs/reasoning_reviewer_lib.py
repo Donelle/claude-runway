@@ -821,11 +821,16 @@ def output_limit_for(context_tokens: int, prompt_chars: int) -> int:
     return max(context_tokens - prompt_tokens, context_tokens // REPLY_RESERVE_DIVISOR, 1)
 
 
-def cut_off_text(reviewer: str, cut: tuple) -> str:
-    """The problem for a reply stopped by its output limit; `cut` is `openai_lib.take_cut_off()`'s answer."""
-    limit, thinking = cut
-    spent = f" ({thinking} of them thinking)" if thinking is not None else ""
-    return f"reviewer {reviewer!r}: the reply was cut off at the output limit of {limit} tokens{spent}"
+def cut_off_text(reviewer: str, cut: openai_lib.CutOff) -> str:
+    """The problem for a reply stopped early; `cut` is `openai_lib.take_cut_off()`'s answer."""
+    if cut.limit is not None:
+        spent = f" ({cut.thinking} of them thinking)" if cut.thinking is not None else ""
+        return f"reviewer {reviewer!r}: the reply was cut off at the output limit of {cut.limit} tokens{spent}"
+    spent = ""
+    if cut.thinking is not None:
+        of = f" of {cut.output}" if cut.output is not None else ""
+        spent = f" ({cut.thinking}{of} output tokens thinking)"
+    return f"reviewer {reviewer!r}: the reply was cut off because the context was full{spent}"
 
 
 def tools_enabled(reviewer: Reviewer, executor: object) -> bool:
@@ -1510,7 +1515,14 @@ def finish_request(req: Any, reply: Optional[str]) -> None:
     """Closes a recorded request with what the model returned: the token counts of a reply, or why there
     was none. Reads the failure reason without clearing it, so the message wording that follows still
     gets it. A request that failed after the model had answered (a classifier reply with no readable
-    probability) keeps its token counts; one that never got a reply has none to keep. Never raises."""
+    probability) keeps its token counts; one that never got a reply has none to keep. The thinking the reply carried is
+    recorded too, and left where it is for the tool conversation. Never raises."""
+    try:
+        thinking = openai_lib.peek_thinking()
+        if thinking is not None:
+            req.thinking(thinking.text)
+    except Exception:
+        pass
     try:
         if reply is None:
             req.finish(None, failure_kind=openai_lib.peek_failure()[0], usage=openai_lib.take_usage())
@@ -1548,7 +1560,8 @@ def prompt_hash_of(reviewer: Reviewer, tools: bool = False) -> Optional[str]:
     A request made with tool calls (`tools`) hashes the reviewer's tools, its `maxToolCalls` and its `contextShare` in as well, so
     the same model with and without tools, or with two different limits, is two setups and their timings are never mixed.
     A temperature above 0 is hashed in too, for the same reason, and so is each sampling setting that is set
-    (`SAMPLING_SETTINGS`). Without tools, at temperature 0 and with none of them the hash is what it always was."""
+    (`SAMPLING_SETTINGS`) and the `reasoning_effort` that is sent. Without tools, at temperature 0 and with none of them the
+    hash is what it always was."""
     try:
         text = load_prompt(reviewer)
         if tools:
@@ -1562,6 +1575,8 @@ def prompt_hash_of(reviewer: Reviewer, tools: bool = False) -> Optional[str]:
             text += f"\ntemperature: {reviewer.temperature!r}"
         for key, value in sampling_keys(reviewer.sampling()).items():
             text += f"\n{key}: {value!r}"
+        if reviewer.effort_sent() is not None:
+            text += f"\nreasoning_effort: {reviewer.effort_sent()}"
         return hash_text(text)
     except Exception:
         return None
@@ -1625,7 +1640,7 @@ def _review_one(
             with recorder.request(
                 reviewer=reviewer.name, role=STAGE_REASONING, model=reviewer.model, subject=("chunk", number),
                 prompt_chars=sent, reply_format=reviewer.reply_format, translator=reviewer.translator,
-                prompt_hash=prompt_hash,
+                prompt_hash=prompt_hash, settings=reviewer.settings_text(),
             ) as req:
                 result.counts.requests += 1
                 reply = complete(
@@ -1637,8 +1652,8 @@ def _review_one(
                 )
                 cut = openai_lib.take_cut_off()
                 calls = openai_lib.take_tool_calls() if session is not None else None
-                thinking = openai_lib.take_thinking() if session is not None else None
                 finish_request(req, reply)
+                thinking = openai_lib.take_thinking() if session is not None else None
                 if reply is None:
                     failed += 1
                     last_failure = _failure_text()

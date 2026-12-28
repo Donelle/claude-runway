@@ -489,11 +489,13 @@ class CompleteWithTools(unittest.TestCase):
             self.assertEqual(openai_lib.take_thinking(), openai_lib.Thinking(field, "hmm"))
             self.assertIsNone(openai_lib.take_thinking())
 
-    def test_a_request_that_must_answer_still_reports_thinking_and_one_outside_a_tool_conversation_does_not(self):
+    def test_thinking_is_reported_for_a_request_that_must_answer_and_for_one_outside_a_tool_conversation(self):
         history = [{"role": "assistant", "content": "a"}, {"role": "user", "content": "b"}]
         openai_lib.complete(scripted(Reply("x", thinking="hmm")), "m", "s", "u", history=history)
         self.assertEqual(openai_lib.take_thinking(), openai_lib.Thinking("reasoning_content", "hmm"))
         openai_lib.complete(scripted(Reply("x", thinking="hmm")), "m", "s", "u")
+        self.assertEqual(openai_lib.take_thinking(), openai_lib.Thinking("reasoning_content", "hmm"))
+        openai_lib.complete(scripted(Reply("x")), "m", "s", "u")
         self.assertIsNone(openai_lib.take_thinking())
 
     def test_a_text_field_the_sdk_does_not_know_is_thinking_when_neither_name_is_there(self):
@@ -1186,6 +1188,33 @@ class ToolSupport(unittest.TestCase):
                 self.assertIn("could not be checked", summary)
 
 
+class ReasoningOptions(unittest.TestCase):
+    def test_a_models_options_are_read_from_the_v1_model_list(self):
+        found = {"allowed_options": ["off", "on"], "default": "on"}
+        loader = ModelLoader("http://x:1234/v1", http=FakeLmStudio(reasoning={"a": found, "b": None}))
+        self.assertEqual(loader.reasoning_options("a"), found)
+        self.assertEqual(loader.reasoning_options("b"), {})  # listed, with no reasoning setting
+        self.assertIsNone(loader.reasoning_options("c"))  # not listed
+
+    def test_a_list_that_cannot_be_read_is_nothing_known(self):
+        loader = ModelLoader("http://x:1234/v1", http=FakeLmStudio(fail_on={"/api/v1/models": OSError("down")}))
+        self.assertIsNone(loader.reasoning_options("a"))
+
+
+class DoctorThinkingSettings(unittest.TestCase):
+    def test_doctor_notes_a_thinking_setting_the_model_does_not_list_without_calling_it_a_problem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reviewers = Path(tmp) / "reviewers.json"
+            reviewers.write_text(json.dumps({"rubric": [], "reviewers": [
+                {"name": "r", "model": "model-a", "prompt": "p", "active": True, "type": ["verifier"], "loadOnDemand": False,
+                 "thinking": False}]}), encoding="utf-8")
+            with mock.patch.object(doctor_lib, "ModelLoader") as loader_class:
+                loader_class.return_value.reasoning_options.return_value = {"allowed_options": ["low"]}
+                problem, summary = doctor_lib._check_reviewers_file({"REVIEWERS_FILE": str(reviewers)}, {}, Path(tmp))
+        self.assertIsNone(problem)
+        self.assertIn("lists no such option", summary)
+
+
 class Recording(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -1216,7 +1245,7 @@ class Recording(unittest.TestCase):
         return rec
 
     def test_schema_has_the_table_and_the_columns(self):
-        self.assertEqual(db.SCHEMA_VERSION, 15)
+        self.assertEqual(db.SCHEMA_VERSION, 16)
         self.record([VERDICT], StubExecutor())
         self.assertTrue({"need_round", "need_limit_hit", "asked_again"} <= {r["name"] for r in self.rows("PRAGMA table_info(requests)")})
         self.assertTrue({"request_id", "round", "tool", "result_chars", "truncated", "error", "shown_chars", "elapsed_ms", "refusal"}

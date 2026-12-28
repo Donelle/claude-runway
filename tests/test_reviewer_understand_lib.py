@@ -256,6 +256,14 @@ class TheStage(Temp):
             self.assertEqual((request["top_p"], request["presence_penalty"], request["extra_body"]),
                              (0.95, 0.0, {"top_k": 20, "repeat_penalty": 1.1}))
 
+    def test_every_request_the_overview_included_is_sent_with_the_reviewers_reasoning_effort(self):
+        repo = self.repo(two_files=True)
+        model = Model(good_script(repo.short))
+        self.run_stage(repo, model.client, replace(reviewer(), thinking=False))
+        self.assertGreater(len(model.seen), 1)
+        for request in model.seen:
+            self.assertEqual(request["extra_body"], {"reasoning_effort": "none"})
+
     def test_only_the_reliance_message_ends_with_the_question_about_values(self):
         repo = self.repo()
         model = Model(good_script(repo.short))
@@ -277,6 +285,19 @@ class TheStage(Temp):
         review = self.run_stage(repo, model.client)
         self.assertEqual([g.files for g in review.groups], [("policy.txt",), ("notes.txt",)])
         self.assertTrue(any(und._OVERVIEW_INSTRUCTIONS in c["messages"][0]["content"] for c in model.seen))
+
+    def test_an_overview_a_full_context_stopped_is_noted_as_that(self):
+        repo = self.repo(two_files=True)
+        overview = Reply("GROUP: policy.txt\nGROUP: notes.txt", "contextLengthReached", "length", 20)
+        review = self.run_stage(repo, Model(good_script(repo.short), overview=overview).client)
+        self.assertTrue(any("the context was full" in text for text in review.problems + review.warnings), review)
+
+    def test_a_step_a_full_context_stopped_is_a_problem_of_its_group(self):
+        repo = self.repo()
+        script = {**good_script(repo.short), "relied_on": [Reply("", "contextLengthReached", "length", 20)]}
+        review = self.run_stage(repo, Writer(script).client)  # a Writer takes a whole reply as a round
+        problems = [text for group in review.groups for text in group.problems]
+        self.assertTrue(any("relied_on" in text and "the context was full" in text for text in problems), problems)
 
     def test_the_overview_failing_ends_the_stage_with_no_groups(self):
         repo = self.repo(two_files=True)
@@ -1010,6 +1031,18 @@ class OwnDatabases(Temp):
 
 
 class Recording(OwnDatabases):
+    def test_every_understand_request_keeps_the_reviewers_settings(self):
+        repo = self.repo(two_files=True)
+        rec = db.RunRecorder(source="test", review_type="understand")
+        with rec:
+            self.run_stage(repo, Model(good_script(repo.short), overview="GROUP: policy.txt\nGROUP: notes.txt").client,
+                           rev=replace(reviewer(), reasoning_effort="low"), recorder=rec)
+        conn = sqlite3.connect(self.db_path)
+        kept = conn.execute("SELECT q.setup_id, s.settings FROM requests q JOIN reviewer_setups s ON s.id = q.setup_id").fetchall()
+        conn.close()
+        self.assertGreater(len(kept), 1)
+        self.assertEqual({settings for _setup, settings in kept}, {"reasoningEffort: low"})
+
     def test_each_conversation_is_a_request_with_the_understand_role(self):
         self.recorded()
         rows = self.rows("SELECT role, subject_kind, subject_id, reviewer FROM requests ORDER BY started_at, id")

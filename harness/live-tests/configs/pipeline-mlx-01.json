@@ -59,10 +59,12 @@
       ],
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 32768,
+      "contextLength": 131072,
       "temperature": 1.0,
       "topK": 64,
-      "topP": 0.95
+      "topP": 0.95,
+      "repeatPenalty": 1.0,
+      "reasoningEffort": "low"
     },
     {
       "name": "reasoning-1",
@@ -73,14 +75,13 @@
       "type": [
         "reasoning"
       ],
-      "temperature": 1.0,
-      "topK": 20,
+      "maxToolCalls": 100,
+      "temperature": 0.2,
+      "topK": 64,
       "topP": 0.95,
-      "repeatPenalty": 1.0,
-      "presencePenalty": 0.0,
+      "reasoningEffort": "low",
       "loadOnDemand": true,
       "contextLength": 132768,
-      "maxToolCalls": 15,
       "contextShare": 0.4,
       "tools": [
         "read_file",
@@ -103,9 +104,10 @@
       "loadOnDemand": true,
       "contextLength": 128000,
       "contextShare": 0.4,
-      "maxToolCalls": 15,
+      "maxToolCalls": 100,
       "temperature": 0.7,
       "topP": 0.95,
+      "reasoningEffort": "low",
       "tools": [
         "read_file",
         "grep",
@@ -126,7 +128,10 @@
       "loadOnDemand": true,
       "contextLength": 31072,
       "temperature": 0.15,
+      "timeoutSeconds": 180,
       "contextShare": 0.4,
+      "maxToolCalls": 100,
+      "reasoningEffort": "low",
       "tools": [
         "read_file",
         "grep",
@@ -134,8 +139,7 @@
         "compare",
         "find_mentions",
         "history"
-      ],
-      "maxToolCalls": 15
+      ]
     },
     {
       "name": "verifier-2",
@@ -153,13 +157,14 @@
         "find_mentions",
         "history"
       ],
-      "maxToolCalls": 15,
+      "maxToolCalls": 100,
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 31072,
+      "contextLength": 65536,
       "temperature": 0.6,
       "topK": 20,
-      "topP": 0.95
+      "topP": 0.95,
+      "reasoningEffort": "low"
     },
     {
       "name": "classifier",
@@ -170,7 +175,7 @@
         "classifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 16384
+      "contextLength": 36384
     }
   ],
   "testing": {
@@ -178,19 +183,24 @@
       "change-01"
     ],
     "runs": 1,
+    "sessionTimeoutSeconds": 900,
     "caller": {
       "model": "gemma-4-12b-coder-fable5-composer2.5",
       "promptFile": "../prompts/caller-gemma-4.md",
-      "temperature": 1.0,
+      "temperature": 1,
+      "reasoningEffort": "low",
       "topK": 64,
-      "topP": 0.95
+      "topP": 0.95,
+      "repeatPenalty": 1.0
     },
     "judge": {
       "model": "google/gemma-4-12b",
       "temperature": 1.0,
       "topK": 64,
       "topP": 0.95,
-      "contextLength": 16384,
+      "repeatPenalty": 1.0,
+      "contextLength": 132768,
+      "reasoningEffort": "xhigh",
       "timeoutSeconds": 180,
       "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [

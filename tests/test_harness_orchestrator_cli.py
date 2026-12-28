@@ -374,6 +374,29 @@ class CompleteRunTests(Base):
         self.assertEqual(self.report()["run"]["caller_sampling"], {})
         self.assertNotIn("Sampling settings", self.markdown())
 
+    def test_the_report_names_the_thinking_settings_of_the_reviewers_that_set_one(self):
+        path = self.config("quiet")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        quiet = data["reviewers"][0]
+        quiet["thinking"] = False
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.run_config("quiet"), 0, self.text())
+        self.assertEqual({row["reviewer"]: row["thinking"] for row in self.report()["reviewers"]},
+                         {entry["name"]: {"thinking": False} if entry["name"] == quiet["name"] else {}
+                          for entry in data["reviewers"]})
+        self.assertIn(f"Thinking settings:\n- {quiet['type'][0]} {quiet['name']}: thinking: false", self.markdown())
+
+    def test_a_callers_thinking_settings_reach_each_session_and_its_check_and_the_report_names_them(self):
+        path = self.config("hush", {"caller": {"model": "gemma", "thinking": False, "topK": 20}})
+        self.assertEqual(self.run_config("hush"), 0, self.text())
+        self.assertEqual([dict(spec.caller_sampling) for spec in self.sessions.specs],
+                         [{"top_k": 20, "reasoning_effort": "none"}] * len(self.sessions.specs))
+        loaded = orchestrate.configs.load(path, change_list=None)
+        self.assertEqual(loaded.demand().needs["gemma"].efforts[0], ("caller", "none"))
+        report = self.report()["run"]
+        self.assertEqual((report["caller_thinking"], report["caller_sampling"]), ({"thinking": False}, {"topK": 20}))
+        self.assertIn("Calling model: gemma (temperature default, topK: 20, thinking: false).", self.markdown())
+
     def test_the_report_names_the_temperature_of_each_reviewer(self):
         path = self.config("mixed")
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -1170,6 +1193,13 @@ class JudgeCommandTests(Base):
         self.assertEqual(done.call_args_list[0].kwargs["top_k"], 20)
         self.assertNotIn("top_k", done.call_args_list[1].kwargs)
 
+    def test_the_judge_is_asked_with_its_configs_reasoning_effort_and_the_result_names_the_setting(self):
+        folder = self.full_run(reasoningEffort="low")
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.samplings, [{"reasoning_effort": "low"}])
+        self.assertEqual(self.judged(folder)["thinking"], {"reasoningEffort": "low"})
+        self.assertIn("at temperature 0, reasoningEffort: low with the prompt", (folder / "judge.md").read_text(encoding="utf-8"))
+
     def test_each_configs_own_numbers_are_used(self):
         folder = self.full_run(contextLength=3000, maxReplyTokens=REPLY_TOKENS)
         self.assertEqual(self.judge(folder), 0, self.text())
@@ -1228,7 +1258,7 @@ class JudgeCommandTests(Base):
         import openai_lib
         cut = mock.Mock(return_value="MATCH: F1\nREASON: partial")
         with mock.patch.object(openai_lib, "complete", cut), \
-                mock.patch.object(openai_lib, "take_cut_off", return_value=(7000, 6990)):
+                mock.patch.object(openai_lib, "take_cut_off", return_value=openai_lib.CutOff(7000, 6990)):
             ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192)
             with self.assertRaises(orchestrate.judging.AskFailed) as caught:
                 ask("system", "content")
@@ -1238,11 +1268,22 @@ class JudgeCommandTests(Base):
         self.assertIn("testing.judge.contextLength", str(caught.exception))
         self.assertNotIn("maxReplyTokens", str(caught.exception))
 
+    def test_a_reply_a_full_context_stopped_is_unjudged_and_the_message_says_the_context_was_full(self):
+        import openai_lib
+        with mock.patch.object(openai_lib, "complete", mock.Mock(return_value="MATCH: F1")), \
+                mock.patch.object(openai_lib, "take_cut_off", return_value=openai_lib.CutOff(None, 3000, 4000)):
+            ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192)
+            with self.assertRaises(orchestrate.judging.AskFailed) as caught:
+                ask("system", "content")
+        self.assertIn("the context was full", str(caught.exception))
+        self.assertIn("(3000 of its 4000 output tokens were thinking)", str(caught.exception))
+        self.assertNotIn("-token limit", str(caught.exception))
+
     def test_a_maxreplytokens_in_the_config_replaces_the_limit_and_the_message_names_it(self):
         import openai_lib
         cut = mock.Mock(return_value="MATCH: F1\nREASON: partial")
         with mock.patch.object(openai_lib, "complete", cut), \
-                mock.patch.object(openai_lib, "take_cut_off", return_value=(900, None)):
+                mock.patch.object(openai_lib, "take_cut_off", return_value=openai_lib.CutOff(900)):
             ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192, 900)
             with self.assertRaises(orchestrate.judging.AskFailed) as caught:
                 ask("system", "content")
@@ -1461,7 +1502,7 @@ class UnderstandStageCommandTests(Base):
         specs: list = []
         context = self.root / "context.json"
         test = SimpleNamespace(caller="gemma", contexts={"change-02": context}, caller_prompt="{type} {params}",
-                               caller_temperature=None, caller_sampling={})
+                               caller_temperature=None, caller_sampling={}, caller_effort=None)
         demand = SimpleNamespace(needs={"gemma": SimpleNamespace(context=8192)})
         run = orchestrate.session_runner(self.setup(session=lambda spec, **_how: specs.append(spec)), test, demand, 60)
         saved = self.root / "understanding.json"

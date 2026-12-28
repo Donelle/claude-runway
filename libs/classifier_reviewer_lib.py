@@ -285,7 +285,8 @@ def _failure_text(model: str) -> tuple:
     if kind == "no_probabilities":
         text = (
             f"model {model!r} returned no token probabilities, which a classifier needs: "
-            "use a model and runtime that return them (a reasoning model, whose reply starts with its thinking, does not)"
+            "a model that thinks before it answers returns none, so set 'thinking': false on the classifier, or use a model "
+            "and runtime that return them"
         )
         return text, text, ""
     if kind == "no_answer":
@@ -334,7 +335,7 @@ def _classify_one(
             result.counts.requests += 1
             with recorder.request(
                 reviewer=reviewer.name, role=STAGE_CLASSIFIER, model=reviewer.model, subject=("finding", index + 1),
-                prompt_chars=len(system) + len(message), reply_format="probability", translator=None, prompt_hash=prompt_hash,
+                prompt_chars=len(system) + len(message), reply_format="probability", translator=None, prompt_hash=prompt_hash, settings=reviewer.settings_text(),
             ) as req:
                 value = probability(client, reviewer.model, system, message, temperature=reviewer.temperature, **reviewer.request_options())
                 finish_request(req, None if value is None else _probability(value))

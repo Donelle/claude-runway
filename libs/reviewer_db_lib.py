@@ -28,7 +28,7 @@ Per answer the understand stage saved (`record_answer`), in `understanding_items
 difference it is about, the status word it began with, whether every citation was found (`checked`), the answer text, the citations, how many were
 given and found, what was wrong with them, and how many times each lookup tool was run. This is the one table that holds text a model wrote, and
 only what it passed to `record_answer`: never the prompt, the model's raw reply or what a lookup returned. Those go to the DEBUG FILE
-(`codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, `RunRecorder.debug`), written whole when a run closes and never pruned, for the stages that ask for it.
+(`codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, `RunRecorder.debug`), written whole when a run closes and never pruned, for the stages that ask for it; so does the thinking a reply of any stage carried.
 A refused `record_answer` call also keeps what it was refused for (`tool_calls.refusal`: form, citation or both), and a request whose reply
 saved nothing, so that the model was asked again, is marked (`requests.asked_again`). From these and `understanding_items` the review event
 gets the understand stage's metrics, per model: numbers only.
@@ -94,13 +94,14 @@ from runway_defaults import STAGE_UNDERSTAND, STAGE_CLASSIFIER
 # code that wrote the column cannot record into a file without it (a new one, or one migrated from below version 10) until it
 # is restarted; its reviews still work, since recording fails open.
 # 15: `understanding_items.reviewer`, since two understand reviewers can answer in one run.
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 # A locked database costs a run at most this long, once, when it closes.
 BUSY_TIMEOUT_SECONDS = 2.0
 
 LOG_DIR_NAME = "codebase-reviewer-logs"
-# The full text of what an understand stage sent and got back, one file per run. Never pruned (see `RunRecorder.debug`).
+# The full text of what an understand stage sent and got back, and of every stage's thinking, one file per run. Never
+# pruned (see `RunRecorder.debug`).
 DEBUG_DIR_NAME = "codebase-reviewer-debug"
 LOG_LINE_CHARS = 600
 LOG_DETAIL_LINES = 12
@@ -179,7 +180,8 @@ CREATE TABLE IF NOT EXISTS reviewer_setups (
     model TEXT NOT NULL,
     reply_format TEXT,
     translator TEXT,
-    prompt_hash TEXT
+    prompt_hash TEXT,
+    settings TEXT
 );
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
@@ -341,6 +343,7 @@ _ADDED_COLUMNS = (
     ("requests", "asked_again", "INTEGER"),
     ("understanding_items", "refused_for", "TEXT"),
     ("understanding_items", "reviewer", "TEXT"),
+    ("reviewer_setups", "settings", "TEXT"),
 )
 
 
@@ -558,6 +561,9 @@ class _NullHandle:
     def note(self, text: str, detail: tuple = ()) -> None:
         pass
 
+    def thinking(self, text: str) -> None:
+        pass
+
     def tool_round(self, round_number: int, limit_hit: bool = False) -> None:
         pass
 
@@ -683,6 +689,17 @@ class _Request:
                                     kind="note", text=text, detail=detail)
         except Exception as exc:
             _warn(f"could not record a note ({type(exc).__name__}: {exc})")
+
+    def thinking(self, text: str) -> None:
+        """The thinking this request's reply carried apart from its text: kept whole in the run's debug file (it can quote the
+        code under review, like the prompts and replies there), with a line in the log that says how much and where."""
+        try:
+            stage, reviewer = self._row.get("stage") or "", self._row.get("reviewer") or ""
+            where = " ".join(str(part) for part in (stage, self._row.get("subject_kind"), self._row.get("subject_id")) if part)
+            self._recorder.debug("thinking", text, request=self.id[:8], reviewer=reviewer, where=where)
+            self.note(f"thinking: {len(text)} characters, in the debug file {self._recorder.debug_file()}")
+        except Exception as exc:
+            _warn(f"could not record a model's thinking ({type(exc).__name__}: {exc})")
 
     def tool_round(self, round_number: int, limit_hit: bool = False) -> None:
         """Marks this request as one of a tool conversation's: `round_number` is 0 for the first request and n for the request made
@@ -865,9 +882,11 @@ class RunRecorder:
         reply_format: Optional[str] = None,
         translator: Optional[str] = None,
         prompt_hash: Optional[str] = None,
+        settings: Optional[str] = None,
     ) -> _Request:
         """`with recorder.request(...) as req:` times one model request; call `req.finish(reply, ...)`
-        with the reply (None when it failed). `stage` defaults to the role."""
+        with the reply (None when it failed). `stage` defaults to the role. `settings` says what else changes the request
+        (`Reviewer.settings_text`)."""
         kind, subject_id = subject
         row = {
             "id": uuid.uuid4().hex,
@@ -891,7 +910,7 @@ class RunRecorder:
             "stop_reason": None,
             "problems": 0,
             "setup": {"model": model, "reply_format": reply_format or None, "translator": translator or None,
-                      "prompt_hash": prompt_hash},
+                      "prompt_hash": prompt_hash, **({"settings": settings} if settings else {})},
         }
         return _Request(self, row)
 
@@ -907,7 +926,8 @@ class RunRecorder:
         """One entry of the run's DEBUG FILE, which holds the full text of what a stage sent and got back (a system prompt, a message,
         a reply, a lookup's arguments and what it returned), for debugging. Nothing is cut and nothing is withheld. It is written when
         the run closes, to `codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, and is never pruned: the session logs' rotation looks only in
-        their own folder. Today the understand stage is the only caller. Fails open."""
+        their own folder. The understand stage writes what it sends and gets back; every stage writes a model's thinking
+        (`_Request.thinking`). Fails open."""
         try:
             with self._lock:
                 self._seq += 1
@@ -1278,8 +1298,10 @@ class RunRecorder:
     def _setup_row(conn: sqlite3.Connection, setup: dict) -> int:
         digest = hash_text(json.dumps(setup, sort_keys=True, default=str))
         conn.execute(
-            "INSERT OR IGNORE INTO reviewer_setups (setup_hash, model, reply_format, translator, prompt_hash) VALUES (?, ?, ?, ?, ?)",
-            (digest, setup.get("model") or "", setup.get("reply_format"), setup.get("translator"), setup.get("prompt_hash")),
+            "INSERT OR IGNORE INTO reviewer_setups (setup_hash, model, reply_format, translator, prompt_hash, settings) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (digest, setup.get("model") or "", setup.get("reply_format"), setup.get("translator"), setup.get("prompt_hash"),
+             setup.get("settings")),
         )
         return conn.execute("SELECT id FROM reviewer_setups WHERE setup_hash = ?", (digest,)).fetchone()[0]
 

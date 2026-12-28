@@ -53,7 +53,7 @@ import orchestrator_control as control  # noqa: E402  # pyright: ignore[reportMi
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMissingImports]
 from orchestrator_config import BASELINES_SUFFIX, LiveTest  # noqa: E402
-from codebase_reviewer_config_lib import sampling_keys, sampling_texts  # noqa: E402
+from codebase_reviewer_config_lib import sampling_keys, sampling_texts, thinking_texts  # noqa: E402
 from reviewer_files_lib import finding_to_dict, reasoning_findings  # noqa: E402
 from verifier_reviewer_lib import REJECTED, flatten  # noqa: E402
 from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
@@ -561,7 +561,8 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
         if verifying else None
     sessions, unreadable = read_sessions(folder)
     reviewers = [{**row, "temperature": test.temperatures[(row["stage"], row["reviewer"])],
-                  "sampling": sampling_keys(test.samplings.get((row["stage"], row["reviewer"]), {}))}
+                  "sampling": sampling_keys(test.samplings.get((row["stage"], row["reviewer"]), {})),
+                  "thinking": test.thinkings.get((row["stage"], row["reviewer"]), {})}
                  for row in reviewer_table(demand, sessions, run.outcome)]
     checks = code_checks(test, run.status, listed)
     status, exit_code = run.status, run.exit_code
@@ -577,6 +578,7 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
             # None when the config sets none: no temperature is sent, and the harness does not know LM Studio's own.
             "caller_temperature": test.caller_temperature,
             "caller_sampling": sampling_keys(test.caller_sampling),  # only what the config sets
+            "caller_thinking": dict(test.caller_thinking),
             # None for the driver's own prompt. The hash tells two wordings of one file apart.
             "caller_prompt": {"file": test.caller_prompt_file,
                               "sha256": hashlib.sha256(test.caller_prompt.encode("utf-8")).hexdigest()}
@@ -762,7 +764,7 @@ def render(report: dict) -> str:
     lines = [f"# Harness run: {one_line(run['config'])}", "",
              f"**{run['status']}** (exit {run['exit_code']}) in {run['seconds']:g} s. Stages: {', '.join(run['stages'])}. "
              f"Calling model: {one_line(run['caller'])} (temperature {_temperature_text(run['caller_temperature'])}"
-             f"{''.join(f', {text}' for text in sampling_texts(run['caller_sampling']))})."
+             f"{''.join(f', {text}' for text in [*sampling_texts(run['caller_sampling']), *thinking_texts(run.get('caller_thinking') or {})])})."
              f"{_prompt_text(run['caller_prompt'])} {counts['reviews']} review(s): "
              f"{', '.join(run['changes'])}, {run['runs']} run(s) each. Session limit: {run['session_timeout_seconds']:g} s "
              f"(from {one_line(run['session_timeout_source'])}).", "",
@@ -820,6 +822,10 @@ def render(report: dict) -> str:
                for row in report["reviewers"] if row["sampling"]]
     if sampled:
         lines += ["", "Sampling settings:", *sampled]
+    thinking = [f"- {one_line(row['stage'])} {one_line(row['reviewer'])}: {', '.join(thinking_texts(row['thinking']))}"
+                for row in report["reviewers"] if row.get("thinking")]
+    if thinking:
+        lines += ["", "Thinking settings:", *thinking]
     unsaved = [f"{one_line(row['stage'])} {one_line(row['reviewer'])}: {row['unsaved']}"
                for row in report["reviewers"] if row["unsaved"]]
     if unsaved:  # without this a row can show more failures than sessions and nothing says why

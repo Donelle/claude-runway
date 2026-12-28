@@ -127,6 +127,46 @@ class ResponseTimes(ReportTestCase):
         conn.close()
 
 
+class Settings(ReportTestCase):
+    """Runs whose reviewer had different settings are not pooled."""
+
+    def record_with(self, settings, seconds):
+        rec = db.RunRecorder(source="test", review_type="reasoning", clock=(clock := Clock()))
+        with rec.stage("reasoning", models=("m",)):
+            with rec.request(reviewer="rv", role="reasoning", model="m", prompt_hash=f"hash {settings}", settings=settings) as req:
+                clock.advance(seconds)
+                req.finish("x")
+        rec.close("finished")
+
+    def test_response_times_and_review_times_are_split_by_settings_and_name_them(self):
+        self.record_with("", 10)
+        self.record_with("thinking: false", 2)
+        self.record_with("reasoningEffort: xhigh", 60)
+        self.record_with("reasoningEffort: xhigh", 80)
+        conn = rep.open_database()
+        rows = {row["settings"]: (row["answered"], row["median_s"]) for row in rep.response_times(conn)}
+        self.assertEqual(rows, {"": (1, 10), "thinking: false": (1, 2), "reasoningEffort: xhigh": (2, 70)})
+        text = rep.format_response_times(rep.response_times(conn))
+        self.assertIn("- m [reasoning] (thinking: false): 1 answered", text)
+        self.assertIn("- m [reasoning]: 1 answered", text)
+        reviews = {row["combination"]: row["reviews"] for row in rep.review_times(conn)}
+        self.assertEqual(reviews, {"reasoning:m": 1, "reasoning:m (reasoning m: thinking: false)": 1,
+                                   "reasoning:m (reasoning m: reasoningEffort: xhigh)": 2})
+        self.assertEqual(len(rep.under_target(conn, minutes=5)), 3)
+        conn.close()
+
+    def test_a_database_from_before_the_settings_were_kept_is_still_read(self):
+        self.record_with("thinking: false", 2)
+        writer = sqlite3.connect(self.db_path)
+        writer.execute("ALTER TABLE reviewer_setups DROP COLUMN settings")
+        writer.commit()
+        writer.close()
+        conn = rep.open_database()
+        self.assertEqual([row["settings"] for row in rep.response_times(conn)], [""])
+        self.assertEqual([row["combination"] for row in rep.review_times(conn)], ["reasoning:m"])
+        conn.close()
+
+
 class ResponseTimeStats(ReportTestCase):
     """The millisecond timing and token figures beside a model's response times."""
 

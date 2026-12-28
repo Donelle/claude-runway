@@ -5,6 +5,7 @@ Loads and unloads LM Studio models for the `codebase-reviewer` server's
     POST {root}/api/v1/models/load     {"model": "<id>", "context_length": N}
     POST {root}/api/v1/models/unload   {"instance_id": "<id>"}
     GET  {root}/api/v0/models          (what is loaded right now)
+    GET  {root}/api/v1/models          (a model's reasoning options)
 
 `root` is the configured OpenAI-compatible base URL (`.../v1`) with that suffix
 removed: the native REST API is served at the host root, not under `/v1`.
@@ -135,6 +136,22 @@ class ModelLoader:
             for entry in data if isinstance(data, list) else []:
                 if isinstance(entry, dict) and entry.get("id") == model:
                     return entry
+        except Exception:
+            pass
+        return None
+
+    def reasoning_options(self, model: str) -> Optional[dict]:
+        """The `reasoning` capability LM Studio's `/api/v1/models` lists for `model` (`allowed_options`, `default`): `{}`
+        when the model is listed without one, None when it cannot be asked or is not listed. Never raises: it only feeds a
+        warning."""
+        try:
+            payload = self._http("GET", f"{self._root}/api/v1/models", None, LIST_TIMEOUT_SECONDS)
+            entries = payload.get("models") if isinstance(payload, dict) else None
+            for entry in entries if isinstance(entries, list) else []:
+                if isinstance(entry, dict) and entry.get("key") == model:
+                    capabilities = entry.get("capabilities")
+                    found = capabilities.get("reasoning") if isinstance(capabilities, dict) else None
+                    return found if isinstance(found, dict) else {}
         except Exception:
             pass
         return None

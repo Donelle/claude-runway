@@ -121,14 +121,22 @@ def make_judge_ask(setup_url: str, model: str, timeout: float, context_length: i
             raise judging.AskFailed(f"the request failed: {kind or 'unknown'}" + (f" ({reports.one_line(detail, 200)})" if detail else ""))
         cut = openai_lib.take_cut_off()
         if cut:
-            thinking = cut[1]
+            if cut.limit is None:
+                of = f" of its {cut.output}" if cut.output is not None else ""
+                used = f" ({cut.thinking}{of} output tokens were thinking)" if cut.thinking is not None else ""
+                raise judging.AskFailed(f"the context was full before the reply ended{used}; raise testing.judge.contextLength")
+            spent = f" ({cut.thinking} of those tokens were thinking)" if cut.thinking is not None else ""
             raise judging.AskFailed(
-                f"the reply ran into the {limit}-token limit before it ended"
-                + (f" ({thinking} of those tokens were thinking)" if thinking is not None else "")
+                f"the reply ran into the {limit}-token limit before it ended{spent}"
                 + ("; raise testing.judge.maxReplyTokens" if max_reply_tokens else "; raise testing.judge.contextLength"))
         return text
 
     return ask
+
+
+def _with_effort(sampling: Mapping, effort: Optional[str]) -> dict:
+    """A model's request arguments: its sampling settings and, when its config sets one, its `reasoning_effort`."""
+    return {**sampling, **({} if effort is None else {"reasoning_effort": effort})}
 
 
 @dataclass
@@ -408,7 +416,7 @@ def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, 
             understanding_file=request.understanding_file,
             review_id=request.review.review_id, context_length=demand.needs[test.caller].context, timeout=timeout,
             image=setup.image, docker=setup.docker, keep_events=True, caller_temperature=test.caller_temperature,
-            caller_sampling=test.caller_sampling,
+            caller_sampling=_with_effort(test.caller_sampling, test.caller_effort),
             prompt=prompt)
         # Isolated: a Ctrl+C here must reach only this process, or the `docker` client ends before the stop is seen.
         return setup.session(spec, stop=stop, spawn=pi_driver.spawn_isolated)
@@ -588,10 +596,10 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
                 # The command line's, else the config's, else the command's own limit for one request.
                 seconds = timeout or settings.timeout_seconds or judging.REQUEST_TIMEOUT_SECONDS
                 asker = setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens,
-                                          settings.temperature, settings.sampling)
+                                          settings.temperature, _with_effort(settings.sampling, settings.effort))
                 result = judging.build(report, change_set, model, asker, settings.prompt, settings.prompt_file,
                                        stop=lambda: control.stop_requested(folder), temperature=settings.temperature,
-                                       sampling=settings.sampling,
+                                       sampling=settings.sampling, thinking=settings.thinking,
                                        expected=settings.findings)
             finally:
                 # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.

@@ -1091,6 +1091,21 @@ class TheModelChecks(unittest.TestCase):
             self.assertIsNone(check("a", memory.ModelNeed("a", roles, True, None)))
             self.assertEqual((caps, bool(asked)), ([cap], classifies), roles)
 
+    def test_the_checks_send_the_reasoning_effort_of_the_reviewers_on_the_model(self):
+        sent: list = []
+        asked: list = []
+
+        def http(method, url, body, timeout):
+            sent.append(body.get("reasoning_effort"))
+            return {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}
+
+        check = m.model_checker(URL, http, lambda *a, **kw: asked.append(kw.get("reasoning_effort")) or (0.9, (None, None)))
+        need = memory.ModelNeed("a", ("reasoning", "classifier"), True, None,
+                                (("reasoning", None), ("classifier", "none")))
+        self.assertIsNone(check("a", need))
+        self.assertEqual(sent, [None, "none"])  # once for each distinct setting
+        self.assertEqual(asked, ["none"])  # the classifier's own, not the reasoning reviewer's
+
     def test_a_classifier_that_does_not_end_its_turn_is_not_also_asked_yes_or_no(self):
         asked: list = []
         http = self.http({"choices": [{"finish_reason": "length", "message": {}}]})

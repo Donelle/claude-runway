@@ -174,13 +174,17 @@ def left_behind(path: Path, loaded: Iterable[str]) -> list:
 # ---------------------------------------------------------------------------
 
 
-def check_ends_turn(base_url: str, model: str, max_tokens: int, http: memory.Http = memory.urllib_http) -> Optional[str]:
+def check_ends_turn(base_url: str, model: str, max_tokens: int, http: memory.Http = memory.urllib_http,
+                    reasoning_effort: Optional[str] = None) -> Optional[str]:
     """Asks `model`, which must already be loaded (LM Studio would otherwise load it itself, with its own settings), for one
     word. None when it ends its turn, else why that is a problem. A model that never ends its turn (usually a base model
-    rather than the -Instruct build, or a build without its chat template) runs to the context limit on every request."""
+    rather than the -Instruct build, or a build without its chat template) runs to the context limit on every request.
+    `reasoning_effort`, when given, is sent as the reviewer's own requests send it."""
     body = {"model": model, "temperature": 0, "max_tokens": max_tokens,
             "messages": [{"role": "system", "content": "You review code."},
                          {"role": "user", "content": "Reply with the single word: ok"}]}
+    if reasoning_effort is not None:
+        body["reasoning_effort"] = reasoning_effort
     try:
         reply = http("POST", f"{base_url.rstrip('/')}/chat/completions", body, CHECK_TIMEOUT_SECONDS)
         choice = reply["choices"][0]  # pyright: ignore[reportIndexIssue]  (any other shape is caught just below)
@@ -196,30 +200,34 @@ def check_ends_turn(base_url: str, model: str, max_tokens: int, http: memory.Htt
             "-Instruct build, or check its chat template in LM Studio.")
 
 
-def _ask_yes_probability(base_url: str, model: str, system: str, content: str) -> tuple:
+def _ask_yes_probability(base_url: str, model: str, system: str, content: str, reasoning_effort: Optional[str] = None) -> tuple:
     """`(probability or None, (failure kind, detail))`, asked the way the classifier stage asks, and limited as a reviewer's
     request is."""
     import openai_lib  # imported here: only a run with a classifier needs the `openai` package
     from lmstudio_client import build_client
 
     client = build_client(base_url, timeout=read_request_timeout(os.environ))
-    value = openai_lib.yes_probability(client, model, system, content)
+    value = openai_lib.yes_probability(client, model, system, content, reasoning_effort=reasoning_effort)
     return value, openai_lib.take_failure()
 
 
-def check_yes_no(base_url: str, model: str, ask: Callable = _ask_yes_probability) -> Optional[str]:
+def check_yes_no(base_url: str, model: str, ask: Callable = _ask_yes_probability,
+                 reasoning_effort: Optional[str] = None) -> Optional[str]:
     """Asks a classifier one question with an obvious answer. None when a probability came back, else why it cannot be a
-    classifier. Ending its turn is not enough: a model can begin every yes/no reply with something that is neither."""
+    classifier. Ending its turn is not enough: a model can begin every yes/no reply with something that is neither.
+    `reasoning_effort`, when given, is sent as the classifier's own requests send it."""
+    sent = {} if reasoning_effort is None else {"reasoning_effort": reasoning_effort}
     try:
         value, (kind, detail) = ask(base_url, model, "You check whether a statement is true.",
-                                    "Statement: 2 is greater than 1.\n\nIs the statement true?")
+                                    "Statement: 2 is greater than 1.\n\nIs the statement true?", **sent)
     except Exception as exc:  # whatever stops the question (no `openai` package, say) fails this check, not the others
         return f"{model}: could not ask it a yes/no question ({memory.error_detail(exc)})"
     if value is not None:
         return None
     shown = display_safe(detail)  # the server's text, as sent
     if kind == "no_probabilities":
-        return f"{model} returned no token probabilities, which a classifier needs: use a model and runtime that return them"
+        return (f"{model} returned no token probabilities, which a classifier needs: a model that thinks before it answers "
+                "returns none, so set 'thinking': false on the classifier, or use a model and runtime that return them")
     if kind == "no_answer":
         return (f"{model} cannot be a classifier: asked a yes/no question it began its reply with something other than Yes "
                 f"or No (its likeliest first tokens: {shown})")
@@ -227,14 +235,23 @@ def check_yes_no(base_url: str, model: str, ask: Callable = _ask_yes_probability
 
 
 def model_checker(base_url: str, http: memory.Http = memory.urllib_http, ask: Callable = _ask_yes_probability) -> Callable:
-    """`checker(model, need)`: the checks `need`'s roles call for. Returns a problem, or None."""
+    """`checker(model, need)`: the checks `need`'s roles call for, asked with each `reasoning_effort` its uses send. Returns
+    a problem, or None."""
 
     def check(model: str, need: memory.ModelNeed) -> Optional[str]:
         thinks = {memory.CALLER, STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER} & set(need.roles)
-        problem = check_ends_turn(base_url, model, THINKING_PROBE_TOKENS if thinks else PROBE_TOKENS, http)
-        if problem is None and STAGE_CLASSIFIER in need.roles:
-            problem = check_yes_no(base_url, model, ask)
-        return problem
+        limit = THINKING_PROBE_TOKENS if thinks else PROBE_TOKENS
+        for effort in dict.fromkeys(effort for _role, effort in need.efforts) or (None,):
+            problem = check_ends_turn(base_url, model, limit, http, effort)
+            if problem is not None:
+                return problem
+        if STAGE_CLASSIFIER in need.roles:
+            classifying = dict.fromkeys(effort for role, effort in need.efforts if role == STAGE_CLASSIFIER)
+            for effort in classifying or (None,):
+                problem = check_yes_no(base_url, model, ask, effort)
+                if problem is not None:
+                    return problem
+        return None
 
     return check
 
