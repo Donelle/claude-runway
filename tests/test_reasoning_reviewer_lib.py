@@ -24,10 +24,11 @@ REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(REPO_ROOT / "libs"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
-from codebase_reviewer_config_lib import Reviewer, ReviewersConfig  # noqa: E402
+from codebase_reviewer_config_lib import Reviewer, ReviewersConfig, load_prompt  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader, ModelNotLoadedError  # noqa: E402
+from reviewer_db_lib import hash_text  # noqa: E402
 from reasoning_reviewer_lib import (  # noqa: E402
     CONTEXT_FORMAT,
     ChangeContext,
@@ -1920,7 +1921,7 @@ class ReviewerMaxOutputTokens(unittest.TestCase):
 
     def test_it_is_another_recorded_setup_and_without_it_the_hash_is_unchanged(self):
         plain = prompt_hash_of(rv())
-        self.assertEqual(prompt_hash_of(replace(rv(), max_output_tokens=None)), plain)
+        self.assertEqual(plain, hash_text(load_prompt(rv())))  # nothing but the prompt is hashed
         hashes = {prompt_hash_of(replace(rv(), max_output_tokens=value)) for value in (100, 200)}
         self.assertEqual(len(hashes | {plain}), 3)
 

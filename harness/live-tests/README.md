@@ -356,7 +356,8 @@ zero, and a count from a stage that lost a reviewer is marked partial.
 
 It also says how each model was asked. The first line gives the calling model's temperature ("default" when the config sets
 none) and the sampling settings it sets; the Reviewers table gives each reviewer's temperature, with a line under it for
-each reviewer that sets other sampling settings. `judge.json` and `judge.md` name the judge's.
+each reviewer that sets other sampling settings, and an "Output limits" line for each that sets `maxOutputTokens` (classifiers
+aside). `judge.json` and `judge.md` name the judge's.
 
 [`change_set.json`](change_set.json) holds the changes: the repository and commit of each, its known defects (what was wrong,
 the commit that fixed it, its message and the lines it changed or the deleted file it brought back), and which changes are clean. [The change
