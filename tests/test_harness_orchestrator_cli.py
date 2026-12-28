@@ -374,6 +374,18 @@ class CompleteRunTests(Base):
         self.assertEqual(self.report()["run"]["caller_sampling"], {})
         self.assertNotIn("Sampling settings", self.markdown())
 
+    def test_the_report_names_the_thinking_settings_of_the_reviewers_that_set_one(self):
+        path = self.config("quiet")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        quiet = data["reviewers"][0]
+        quiet["thinking"] = False
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.run_config("quiet"), 0, self.text())
+        self.assertEqual({row["reviewer"]: row["thinking"] for row in self.report()["reviewers"]},
+                         {entry["name"]: {"thinking": False} if entry["name"] == quiet["name"] else {}
+                          for entry in data["reviewers"]})
+        self.assertIn(f"Thinking settings:\n- {quiet['type'][0]} {quiet['name']}: thinking: false", self.markdown())
+
     def test_the_report_names_the_temperature_of_each_reviewer(self):
         path = self.config("mixed")
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -1228,7 +1240,7 @@ class JudgeCommandTests(Base):
         import openai_lib
         cut = mock.Mock(return_value="MATCH: F1\nREASON: partial")
         with mock.patch.object(openai_lib, "complete", cut), \
-                mock.patch.object(openai_lib, "take_cut_off", return_value=(7000, 6990)):
+                mock.patch.object(openai_lib, "take_cut_off", return_value=openai_lib.CutOff(7000, 6990)):
             ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192)
             with self.assertRaises(orchestrate.judging.AskFailed) as caught:
                 ask("system", "content")
@@ -1238,11 +1250,22 @@ class JudgeCommandTests(Base):
         self.assertIn("testing.judge.contextLength", str(caught.exception))
         self.assertNotIn("maxReplyTokens", str(caught.exception))
 
+    def test_a_reply_a_full_context_stopped_is_unjudged_and_the_message_says_the_context_was_full(self):
+        import openai_lib
+        with mock.patch.object(openai_lib, "complete", mock.Mock(return_value="MATCH: F1")), \
+                mock.patch.object(openai_lib, "take_cut_off", return_value=openai_lib.CutOff(None, 3000)):
+            ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192)
+            with self.assertRaises(orchestrate.judging.AskFailed) as caught:
+                ask("system", "content")
+        self.assertIn("the context was full", str(caught.exception))
+        self.assertIn("3000 of those tokens were thinking", str(caught.exception))
+        self.assertNotIn("-token limit", str(caught.exception))
+
     def test_a_maxreplytokens_in_the_config_replaces_the_limit_and_the_message_names_it(self):
         import openai_lib
         cut = mock.Mock(return_value="MATCH: F1\nREASON: partial")
         with mock.patch.object(openai_lib, "complete", cut), \
-                mock.patch.object(openai_lib, "take_cut_off", return_value=(900, None)):
+                mock.patch.object(openai_lib, "take_cut_off", return_value=openai_lib.CutOff(900)):
             ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192, 900)
             with self.assertRaises(orchestrate.judging.AskFailed) as caught:
                 ask("system", "content")

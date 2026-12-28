@@ -247,6 +247,18 @@ class ListReviewers(unittest.TestCase):
         ):
             self.mod.list_reviewers()
 
+    def test_a_thinking_setting_the_model_does_not_list_is_an_advisory(self):
+        data = _reviewers()
+        data["reviewers"][0]["thinking"] = False
+        fake = FakeLmStudio(reasoning={"model-a": {"allowed_options": ["low", "high"]}})
+        with self._env(REVIEWERS_FILE=self._file(data)), mock.patch.object(
+            self.mod, "ModelLoader", lambda url, **kw: ModelLoader(url, http=fake, **kw)
+        ):
+            out = self.mod.list_reviewers()
+        self.assertIn("Advisories:", out)
+        self.assertIn("Reviewer 'quoting' sets 'thinking': false, but LM Studio lists no such option", out)
+        self.assertEqual(fake.posts("/load"), [])
+
     def _with_fake(self, fake):
         return mock.patch.object(self.mod, "ModelLoader", lambda url, **kw: ModelLoader(url, http=fake, **kw))
 

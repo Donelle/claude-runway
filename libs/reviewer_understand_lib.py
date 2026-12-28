@@ -666,8 +666,8 @@ class _Understander:
                 )
                 cut = openai_lib.take_cut_off()
                 calls = openai_lib.take_tool_calls()
-                thinking = openai_lib.take_thinking()
                 finish_request(req, reply)
+                thinking = openai_lib.take_thinking()
                 if reply is None:
                     problem = _failure_text()
                     req.problem(problem)

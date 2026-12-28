@@ -73,6 +73,12 @@ chunk or finding may make; after that the model is told to answer. `contextShare
 
 `topK` (a whole number of 1 or more), `topP` (above 0, at most 1), `repeatPenalty` (above 0) and `presencePenalty` (any
 finite number) are optional too, sent in the same way when set and not sent when left out (`SAMPLING_SETTINGS`).
+
+`thinking` (optional, true or false) and `reasoningEffort` (optional, one of `REASONING_EFFORTS`) say how much the model
+thinks, and go with every request the same way, as `reasoning_effort`. `thinking: false` sends "none". `thinking: true`
+sends nothing by itself: LM Studio refuses "on", and a model that thinks does so unless told not to. So `thinking: false`
+with a `reasoningEffort` is an error. What a model does with the value is its own: `reasoning_support_warnings` says when
+LM Studio lists no such option for it.
 """
 
 import errno
@@ -126,6 +132,12 @@ KNOWN_TOOLS = ("read_file", "grep", "list_changes", "compare", "find_mentions", 
 DEFAULT_CONTEXT_SHARE = 0.25
 # The most tool calls one chunk or finding may make when `maxToolCalls` is not set (the default).
 DEFAULT_MAX_TOOL_CALLS = 5
+# The values a reviewer's `reasoningEffort` may take: what LM Studio accepts as `reasoning_effort`, apart from "none",
+# which a reviewer asks for with `thinking: false`.
+REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh")
+# The `reasoning_effort` that turns thinking off, and the name LM Studio's list of a model's options gives it.
+NO_THINKING_EFFORT = "none"
+NO_THINKING_OPTION = "off"
 # What LM Studio's model list (`/api/v0/models`) puts in a model's `capabilities` when it was trained to call tools.
 TOOL_USE_CAPABILITY = "tool_use"
 
@@ -134,7 +146,7 @@ _REVIEWER_KEYS = frozenset(
     {
         "name", "model", "prompt", "promptFile", "active", "type", "loadOnDemand", "contextLength",
         "replyFormat", "translator", "tools", "contextShare", "maxToolCalls", "temperature", "timeoutSeconds",
-        "topK", "topP", "repeatPenalty", "presencePenalty",
+        "topK", "topP", "repeatPenalty", "presencePenalty", "thinking", "reasoningEffort",
     }
 )
 # The optional sampling settings of a request, besides the temperature: the key a file spells each with, and the name it has
@@ -206,15 +218,29 @@ class Reviewer:
     top_p: Optional[float] = None
     repeat_penalty: Optional[float] = None
     presence_penalty: Optional[float] = None
+    # How much the model thinks (`thinking`, `reasoningEffort`). None, the default, sends nothing.
+    thinking: Optional[bool] = None
+    reasoning_effort: Optional[str] = None
+
+    def effort_sent(self) -> Optional[str]:
+        """The `reasoning_effort` every request of this reviewer carries, or None when it carries none."""
+        return NO_THINKING_EFFORT if self.thinking is False else self.reasoning_effort
+
+    def thinking_settings(self) -> dict:
+        """The thinking settings this reviewer sets, as a file spells them, for a description or a report."""
+        settings = (("thinking", self.thinking), ("reasoningEffort", self.reasoning_effort))
+        return {key: value for key, value in settings if value is not None}
 
     def sampling(self) -> dict:
         """The sampling settings this reviewer sets, by request argument name, in SAMPLING_SETTINGS order."""
         return {name: getattr(self, name) for _key, name in SAMPLING_SETTINGS if getattr(self, name) is not None}
 
     def request_options(self) -> dict:
-        """What a request of this reviewer adds to the call: its timeout and its sampling settings, each only when set."""
+        """What a request of this reviewer adds to the call: its timeout, its sampling settings and its `reasoning_effort`,
+        each only when set."""
         timed = {} if self.timeout_seconds is None else {"timeout": self.timeout_seconds}
-        return {**timed, **self.sampling()}
+        effort = self.effort_sent()
+        return {**timed, **self.sampling(), **({} if effort is None else {"reasoning_effort": effort})}
 
 
 @dataclass(frozen=True)
@@ -610,6 +636,34 @@ def validate_sampling(raw: dict, where: str, problems: list) -> Optional[dict]:
     return found if ok else None
 
 
+def _validate_thinking(raw: dict, where: str, problems: list) -> Optional[dict]:
+    """The reviewer's `thinking` and `reasoningEffort` by field name (only the ones it sets), or None with every problem
+    recorded."""
+    found: dict = {}
+    ok = True
+    if "thinking" in raw:
+        if isinstance(raw["thinking"], bool):
+            found["thinking"] = raw["thinking"]
+        else:
+            problems.append(f"{where}: 'thinking' must be true or false (got {raw['thinking']!r})")
+            ok = False
+    if "reasoningEffort" in raw:
+        value = raw["reasoningEffort"]
+        allowed = ", ".join(repr(effort) for effort in REASONING_EFFORTS)
+        if value == NO_THINKING_EFFORT:
+            problems.append(f"{where}: 'reasoningEffort' must be one of {allowed}; to turn thinking off use 'thinking': false")
+            ok = False
+        elif value not in REASONING_EFFORTS:
+            problems.append(f"{where}: 'reasoningEffort' must be one of {allowed} (got {value!r})")
+            ok = False
+        else:
+            found["reasoning_effort"] = value
+    if found.get("thinking") is False and "reasoningEffort" in raw:
+        problems.append(f"{where}: 'thinking' is false, so 'reasoningEffort' cannot be set too: they are one request field")
+        ok = False
+    return found if ok else None
+
+
 def sampling_keys(values: Mapping) -> dict:
     """Sampling settings by request argument name, as a file spells them (`{"topK": 20}`), for a report."""
     return {key: values[name] for key, name in SAMPLING_SETTINGS if name in values}
@@ -618,6 +672,11 @@ def sampling_keys(values: Mapping) -> dict:
 def sampling_texts(settings: Mapping) -> list:
     """`["topK: 20", "topP: 0.95"]` for settings spelled as a file spells them (`sampling_keys`)."""
     return [f"{key}: {value:g}" if isinstance(value, float) else f"{key}: {value}" for key, value in settings.items()]
+
+
+def thinking_texts(settings: Mapping) -> list:
+    """`["thinking: false", "reasoningEffort: low"]` for settings spelled as a file spells them (`thinking_settings`)."""
+    return [f"{key}: {str(value).lower() if isinstance(value, bool) else value}" for key, value in settings.items()]
 
 
 def _validate_timeout(raw: dict, where: str, problems: list) -> "tuple[bool, Optional[float]]":
@@ -699,6 +758,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
         temperature = validate_temperature(raw, where, problems)
         timeout_ok, timeout_seconds = _validate_timeout(raw, where, problems)
         sampling = validate_sampling(raw, where, problems)
+        thinking = _validate_thinking(raw, where, problems)
         context_length: Optional[int] = None
         context_ok = True
         if "contextLength" in raw:
@@ -723,6 +783,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
             and temperature is not None
             and timeout_ok
             and sampling is not None
+            and thinking is not None
             and context_ok
         ):
             entries.append(
@@ -743,6 +804,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
                     temperature=temperature,
                     timeout_seconds=timeout_seconds,
                     **sampling,
+                    **thinking,
                 )
             )
     return entries
@@ -975,7 +1037,7 @@ def advisories(config: ReviewersConfig) -> list:
     is set by the reviewers' prompts, which the user owns. So nothing here changes what runs; it only
     says what the current setup implies:
     - a single reasoning reviewer has to cover every kind of defect by itself;
-    - two reviewers on the same model with the same prompt and penalties, both at temperature 0 (and so giving the
+    - two reviewers on the same model with the same prompt, penalties and thinking, both at temperature 0 (and so giving the
       same answers), only repeat each other (`topK` and `topP` change nothing at temperature 0; the penalties can, depending on the engine and model);
     - a reviewer with a `promptFile` is not given the built-in reply instructions (the file replaces them), so
       its replies are only readable when the file describes the format `replyFormat` selects."""
@@ -1005,7 +1067,8 @@ def advisories(config: ReviewersConfig) -> list:
             # A promptFile that vanished or became unreadable after validation is reported where it is
             # used (load_prompt wraps the failure in ConfigError); a note about prompts must not raise.
             continue
-        by_key.setdefault((reviewer.model, text, reviewer.repeat_penalty, reviewer.presence_penalty), []).append(reviewer.name)
+        setup = (reviewer.model, text, reviewer.repeat_penalty, reviewer.presence_penalty, reviewer.effort_sent())
+        by_key.setdefault(setup, []).append(reviewer.name)
     for (model, *_setup), names in by_key.items():
         if len(names) > 1:
             notes.append(
@@ -1069,6 +1132,39 @@ def tool_support_problems(
     return errors, warnings
 
 
+def reasoning_support_warnings(
+    config: "ReviewersConfig", reasoning_options: Callable[[str], Optional[dict]], roles: Optional[Sequence[str]] = None,
+) -> list:
+    """Warnings for the active reviewers whose model may not do what their thinking settings ask. `reasoning_options(model)`
+    is the `reasoning` capability LM Studio's `/api/v1/models` lists for a model (as `ModelLoader.reasoning_options` returns
+    it): `{}` for a listed model with none, None when it cannot be asked or the model is not listed. With `roles`, only
+    reviewers that have one of those roles are looked at. Only a reviewer that sends a `reasoning_effort` is, so nothing is
+    asked of LM Studio otherwise. Warnings only: the request is sent as configured, and the server decides what it does."""
+    warnings: list = []
+    listed: dict = {}
+    for reviewer in config.active_reviewers():
+        effort = reviewer.effort_sent()
+        if effort is None or (roles is not None and not any(role in reviewer.roles for role in roles)):
+            continue
+        if reviewer.model not in listed:
+            listed[reviewer.model] = reasoning_options(reviewer.model)
+        found = listed[reviewer.model]
+        if found is None:
+            continue  # nothing is known about it
+        allowed = found.get("allowed_options")
+        allowed = [str(option) for option in allowed] if isinstance(allowed, list) else []
+        asked = "'thinking': false" if reviewer.thinking is False else f"'reasoningEffort': {effort!r}"
+        who = f"Reviewer {reviewer.name!r} sets {asked}, but LM Studio lists"
+        if not allowed:
+            warnings.append(f"{who} no reasoning setting for its model {reviewer.model!r}, so it may have no effect.")
+        elif (NO_THINKING_OPTION if effort == NO_THINKING_EFFORT else effort) not in allowed:
+            warnings.append(
+                f"{who} no such option for its model {reviewer.model!r} (its options: {', '.join(allowed)}), so the model may "
+                "think as it would without it."
+            )
+    return warnings
+
+
 def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings] = None) -> str:
     """One text summary of a valid config: settings, rubric and reviewers."""
     lines = []
@@ -1100,6 +1196,7 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
         if r.temperature:
             extras += f"; temperature: {r.temperature:g}"
         extras += "".join(f"; {text}" for text in sampling_texts(sampling_keys(r.sampling())))
+        extras += "".join(f"; {text}" for text in thinking_texts(r.thinking_settings()))
         if r.timeout_seconds is not None:
             extras += f"; request timeout: {r.timeout_seconds:g}s"
         lines.append(f"  - {r.name}: {state}, {'/'.join(r.roles)}, model {r.model} ({load}); prompt: {_prompt_source(r)}{extras}")
@@ -1111,6 +1208,10 @@ __all__ = [
     "validate_sampling",
     "sampling_keys",
     "sampling_texts",
+    "thinking_texts",
+    "REASONING_EFFORTS",
+    "NO_THINKING_EFFORT",
+    "reasoning_support_warnings",
     "LEVELS",
     "ROLES",
     "UNDERSTAND_ROLE",

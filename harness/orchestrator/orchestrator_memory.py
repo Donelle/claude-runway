@@ -176,6 +176,8 @@ class ModelNeed:
     roles: tuple  # CALLER first when it is the calling model, then the reviewer roles in stage order
     load_on_demand: bool  # False: its reviewers say it must already be loaded
     context: Optional[int]  # the context it must have; None leaves it to LM Studio's default
+    # Each distinct (role, `reasoning_effort` sent) among its uses, None where a use sends none; the model checks ask with them.
+    efforts: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -206,6 +208,7 @@ def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLE
     uses: dict = {caller: [CALLER]}
     contexts: dict = {caller: [caller_context]}
     on_demand: dict = {caller: True}
+    efforts: dict = {caller: [(CALLER, None)]}
     for stage in plan_stages(config, roles):
         reviewers = []
         for reviewer in stage.reviewers():
@@ -213,6 +216,9 @@ def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLE
             model_roles = uses.setdefault(reviewer.model, [])
             if stage.role not in model_roles:
                 model_roles.append(stage.role)
+            sent = efforts.setdefault(reviewer.model, [])
+            if (stage.role, reviewer.effort_sent()) not in sent:
+                sent.append((stage.role, reviewer.effort_sent()))
             if reviewer.context_length is not None:
                 contexts.setdefault(reviewer.model, []).append(reviewer.context_length)
             # The calling model is loaded by the run whatever its reviewers say, so their `loadOnDemand: false` is satisfied.
@@ -224,7 +230,8 @@ def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLE
         raise ValueError(f"no reviewer is active in the stage(s) {', '.join(roles)}")
     needs = {
         # The largest context any use asks for: one loaded copy serves them all.
-        model: ModelNeed(model, tuple(model_roles), on_demand[model], max(contexts.get(model, []), default=None))
+        model: ModelNeed(model, tuple(model_roles), on_demand[model], max(contexts.get(model, []), default=None),
+                         tuple(efforts[model]))
         for model, model_roles in uses.items()
     }
     return Demand(caller, needs, tuple(stages))

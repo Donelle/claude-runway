@@ -5,8 +5,8 @@ which server is behind it (libs/lmstudio_client.py adds the LM Studio specifics)
 Two halves, both importable without `openai` installed:
   - the request functions (`complete`, `yes_probability`) and their side
     channels (why the last request on this thread failed, its token counts,
-    whether `complete`'s optional `max_tokens` stopped its reply, and the tool
-    calls and thinking a reply of `complete` carried).
+    whether its output limit or a full context stopped a reply of `complete`, and
+    the tool calls and thinking a reply carried).
     They take the client as an argument and only call
     `client.chat.completions.create(...)`, so they depend on no SDK. They live
     here, and not in libs/local_compress_lib.py, so the codebase-reviewer
@@ -207,11 +207,17 @@ class Thinking:
 
 
 def take_thinking() -> Optional[Thinking]:
-    """Return and clear the thinking of this thread's last complete() reply to a request with `tools` or `history`, or None when
-    it carried none (or complete() was replaced by a test stub, or the request failed)."""
-    thinking = getattr(_tool_state, "thinking", None)
+    """Return and clear the thinking of this thread's last complete() or yes_probability() reply, or None when it carried none
+    (or the request was replaced by a test stub, or it failed)."""
+    thinking = peek_thinking()
     _tool_state.thinking = None
     return thinking
+
+
+def peek_thinking() -> Optional[Thinking]:
+    """Like take_thinking(), but leaves it in place. For the recording of a request, which must not take the thinking from the
+    tool conversation that sends it back."""
+    return getattr(_tool_state, "thinking", None)
 
 
 def _thinking_from(response) -> Optional[Thinking]:
@@ -304,39 +310,58 @@ def server_error_text(exc: BaseException) -> Optional[str]:
     return text if text.strip() else None
 
 
-def take_cut_off() -> Optional[Tuple[int, Optional[int]]]:
-    """Return and clear (output limit, thinking tokens) when this thread's last complete() reply was stopped by the
-    `max_tokens` it was given, else None. The thinking count is None when the server did not break it out.
+@dataclass(frozen=True)
+class CutOff:
+    """A reply that was stopped before the model finished. `limit` is the `max_tokens` that stopped it, or None when the
+    context was full first. `thinking` is how many of its tokens were thinking and `output` how many it generated in all, each
+    None when the server did not say."""
+
+    limit: Optional[int]
+    thinking: Optional[int] = None
+    output: Optional[int] = None
+
+
+def take_cut_off() -> Optional[CutOff]:
+    """Return and clear why this thread's last complete() reply was stopped early (its output limit, or a full context), else
+    None.
 
     A reply stopped this way is returned like any other, and may be empty (a reasoning model that never finished
-    thinking) or half an answer, so a caller that passes `max_tokens` has to ask. A reply stopped because the
-    context was full (LM Studio's "contextLengthReached") is not this: the limit was never reached."""
+    thinking) or half an answer, so a caller has to ask."""
     cut = getattr(_usage_state, "cut_off", None)
     _usage_state.cut_off = None
     return cut
 
 
-def _cut_off_from(response, max_tokens: int, usage: Optional[dict]) -> Optional[Tuple[int, Optional[int]]]:
-    """Whether `response` was stopped by `max_tokens`, as take_cut_off() reports it. Duck-typed, never raises.
+def _cut_off_from(response, max_tokens: Optional[int], usage: Optional[dict]) -> Optional[CutOff]:
+    """Whether `response` was stopped early, as take_cut_off() reports it. Duck-typed, never raises.
 
-    LM Studio's native path says which limit stopped it (`stats.stop_reason`), and that is believed over
-    `finish_reason`, which is "length" for a full context too. A server with no stop reason has only the latter."""
+    LM Studio's native path says what stopped it (`stats.stop_reason`: "contextLengthReached" for a full context,
+    "maxPredictedTokensReached" for the limit), and that is believed over `finish_reason`, which is "length" for both.
+    A server with no stop reason has only the latter, and it is read as the limit when one was sent."""
     try:
-        stop_reason = (usage or {}).get("stop_reason")
+        counts = usage or {}
+        thinking, output = counts.get("reasoning_tokens"), counts.get("completion_tokens")
+        stop_reason = counts.get("stop_reason")
+        if stop_reason == "contextLengthReached":
+            return CutOff(None, thinking, output)
+        if max_tokens is None:
+            return None
         if stop_reason:
             hit = stop_reason == "maxPredictedTokensReached"
         else:
             hit = getattr(response.choices[0], "finish_reason", None) == "length"
-        return (max_tokens, (usage or {}).get("reasoning_tokens")) if hit else None
+        return CutOff(max_tokens, thinking, output) if hit else None
     except Exception:
         return None
 
 
-def _sampling_args(top_k, top_p, repeat_penalty, presence_penalty) -> dict:
-    """The request arguments for the sampling settings that are set; with none, nothing is added to the request. The SDK has
-    `top_p` and `presence_penalty` of its own; `top_k` and `repeat_penalty` are LM Studio's, so they go in `extra_body`."""
+def _setting_args(top_k, top_p, repeat_penalty, presence_penalty, reasoning_effort) -> dict:
+    """The request arguments for the settings that are set; with none, nothing is added to the request. The SDK has `top_p`
+    and `presence_penalty` of its own; `top_k` and `repeat_penalty` are LM Studio's, so they go in `extra_body`, and so does
+    `reasoning_effort`, whose values the server decides and not the SDK."""
     args = {name: value for name, value in (("top_p", top_p), ("presence_penalty", presence_penalty)) if value is not None}
-    extra = {name: value for name, value in (("top_k", top_k), ("repeat_penalty", repeat_penalty)) if value is not None}
+    named = (("top_k", top_k), ("repeat_penalty", repeat_penalty), ("reasoning_effort", reasoning_effort))
+    extra = {name: value for name, value in named if value is not None}
     return {**args, "extra_body": extra} if extra else args
 
 
@@ -355,6 +380,7 @@ def complete(
     top_p: Optional[float] = None,
     repeat_penalty: Optional[float] = None,
     presence_penalty: Optional[float] = None,
+    reasoning_effort: Optional[str] = None,
 ) -> Optional[str]:
     """Returns the completion text, or None if the request failed for any reason
     (connection error, model not found, timeout, HTTP 400, etc.) -- callers must
@@ -370,16 +396,17 @@ def complete(
     caller builds it.
 
     `max_tokens` is the most the model may generate (LM Studio counts a reasoning
-    model's thinking in it); left out, no limit is sent. A reply it stopped is
-    reported by take_cut_off().
+    model's thinking in it); left out, no limit is sent. A reply it stopped, or one
+    a full context stopped, is reported by take_cut_off().
 
-    `temperature` is sent as given; 0, the default, makes the model repeat itself. `top_k`, `top_p`, `repeat_penalty`
-    and `presence_penalty` are sent when given and left out of the request when not (`_sampling_args`).
+    `temperature` is sent as given; 0, the default, makes the model repeat itself. `top_k`, `top_p`, `repeat_penalty`,
+    `presence_penalty` and `reasoning_effort` (how much a model thinks; "none" is not at all) are sent when given and left
+    out of the request when not (`_setting_args`).
 
     `tools` (OpenAI function definitions) lets the model call them natively; without it no `tools` parameter is sent at all,
     so a caller that never passes it makes the request it always made. The calls a reply made are reported by
-    take_tool_calls(), and the reply text is then usually empty; the thinking a reply of a tool conversation carried beside its
-    text is reported by take_thinking(). `history` is the conversation after the user message
+    take_tool_calls(), and the reply text is then usually empty; the thinking a reply carried beside its text is reported by
+    take_thinking(). `history` is the conversation after the user message
     (the assistant's tool calls and the tool results that answer them), in OpenAI message form, for the next request of a
     tool conversation.
 
@@ -402,7 +429,7 @@ def complete(
                 *(history or ()),
             ],
             temperature=temperature,
-            **_sampling_args(top_k, top_p, repeat_penalty, presence_penalty),
+            **_setting_args(top_k, top_p, repeat_penalty, presence_penalty, reasoning_effort),
             **limit,
             **offered,
             **timed,
@@ -427,11 +454,8 @@ def complete(
     _usage_state.usage = usage
     if offered:
         _tool_state.calls = _tool_calls_from(response)
-    if offered or history:
-        # A request without `tools` can still belong to a tool conversation: the one that must answer may be asked a further question.
-        _tool_state.thinking = _thinking_from(response)
-    if max_tokens is not None:
-        _usage_state.cut_off = _cut_off_from(response, max_tokens, usage)
+    _tool_state.thinking = _thinking_from(response)
+    _usage_state.cut_off = _cut_off_from(response, max_tokens, usage)
     return response.choices[0].message.content or ""
 
 
@@ -445,7 +469,7 @@ _TOP_LOGPROBS = 10
 def yes_probability(
     oai_client, model: str, system: str, content: str, temperature: float = 0, *, timeout: Optional[float] = None,
     top_k: Optional[int] = None, top_p: Optional[float] = None, repeat_penalty: Optional[float] = None,
-    presence_penalty: Optional[float] = None,
+    presence_penalty: Optional[float] = None, reasoning_effort: Optional[str] = None,
 ) -> Optional[float]:
     """Asks one yes/no question and returns the model's probability of "yes", from 0 to 1, or None if there is none.
 
@@ -459,6 +483,7 @@ def yes_probability(
     _failure_state.kind = None
     _failure_state.detail = None
     _usage_state.usage = None
+    _tool_state.thinking = None
     try:
         response = oai_client.chat.completions.create(
             model=model,
@@ -467,7 +492,7 @@ def yes_probability(
                 {"role": "user", "content": content},
             ],
             temperature=temperature,
-            **_sampling_args(top_k, top_p, repeat_penalty, presence_penalty),
+            **_setting_args(top_k, top_p, repeat_penalty, presence_penalty, reasoning_effort),
             # At least 3: LM Studio returns no token probabilities for a one-token reply.
             max_tokens=3,
             logprobs=True,
@@ -485,6 +510,7 @@ def yes_probability(
             _failure_state.kind = "other"
         return None
     _usage_state.usage = _usage_from(response)
+    _tool_state.thinking = _thinking_from(response)
     try:
         candidates = response.choices[0].logprobs.content[0].top_logprobs
     except (AttributeError, IndexError, TypeError):

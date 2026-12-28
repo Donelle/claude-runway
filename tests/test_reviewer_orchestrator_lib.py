@@ -139,6 +139,28 @@ def A(name, targets=None):
     return orch.Action(name, targets)
 
 
+class ThinkingSupport(unittest.TestCase):
+    def _notes(self, review_type, lmstudio_reasoning):
+        config = ReviewersConfig(rubric=RUBRIC, reviewers=(
+            replace(reviewer("thinker", model="model-t"), thinking=False),
+            replace(reviewer("checker", model="model-v", roles=("verifier",)), reasoning_effort="low"),
+        ))
+        state = state_for(config, lmstudio=ModelLoader(BASE, http=FakeLmStudio(reasoning=lmstudio_reasoning)))
+        orch._check_thinking_support(state, orch.RulesPolicy(review_type))
+        return state.notes
+
+    def test_a_run_notes_each_reviewer_it_will_call_whose_model_may_not_do_what_is_asked(self):
+        listed = {"model-t": {"allowed_options": ["low"]}, "model-v": {"allowed_options": ["off", "on"]}}
+        notes = self._notes("reasoning", listed)
+        self.assertEqual(len(notes), 1)  # the verifier is not called by a reasoning review
+        self.assertIn("'thinker'", notes[0])
+        self.assertEqual(len(self._notes("verifier", listed)), 2)
+
+    def test_a_model_that_does_what_is_asked_adds_no_note(self):
+        listed = {"model-t": {"allowed_options": ["off", "on"]}}
+        self.assertEqual(self._notes("reasoning", listed), [])
+
+
 class SameAsTheOldPath(unittest.TestCase):
     """The same stubbed inputs through the old `run_*` path and through the orchestrator give byte-identical text, and the
     run's record gets the same notes."""

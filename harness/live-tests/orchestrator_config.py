@@ -187,6 +187,8 @@ class LiveTest:
     # argument name and read when the config was loaded, as the temperatures are.
     caller_sampling: Mapping = field(default_factory=dict)
     samplings: Mapping = field(default_factory=dict)
+    # `{(stage, reviewer name): settings}` of the reviewers' thinking settings, as a file spells them, read with the samplings.
+    thinkings: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -607,6 +609,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     stages: tuple = written or ()
     temperatures: dict = {}
     samplings: dict = {}
+    thinkings: dict = {}
     request_timeouts: dict = {}
     try:
         doc = pi_driver.reviewers_from_config(path, _first_active_role(data))
@@ -617,6 +620,8 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
         temperatures = {(role, reviewer.name): reviewer.temperature
                         for role in ROLES for reviewer in config.active_reviewers(role)}
         samplings = {(role, reviewer.name): reviewer.sampling()
+                     for role in ROLES for reviewer in config.active_reviewers(role)}
+        thinkings = {(role, reviewer.name): reviewer.thinking_settings()
                      for role in ROLES for reviewer in config.active_reviewers(role)}
         active = tuple(role for role in ROLES if config.active_reviewers(role))
         stages = written or active
@@ -661,7 +666,8 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
         raise NotRunnable(problems)
     return LiveTest(path.stem, path, stages, doc, changes, runs, caller.model, max_running, supplied, must_drop,
                     caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures, contexts,
-                    session_timeout, request_timeouts, caller_sampling=caller.sampling, samplings=samplings)
+                    session_timeout, request_timeouts, caller_sampling=caller.sampling, samplings=samplings,
+                    thinkings=thinkings)
 
 
 def remembering(estimator: Callable) -> Callable:

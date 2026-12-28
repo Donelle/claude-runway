@@ -90,6 +90,25 @@ class CompleteSendsExactlyTheRequestItAlwaysSent(unittest.TestCase):
                 self.assertEqual(client.calls[0]["timeout"], 700)
                 self.assertNotIn("timeout", client.calls[1])
 
+    def test_a_reasoning_effort_is_sent_in_the_body_beside_the_other_settings_and_left_out_when_not_given(self):
+        for ask in (openai_lib.complete, openai_lib.yes_probability):
+            with self.subTest(ask=ask.__name__):
+                client = RecordingClient(_response("hello"))
+                ask(client, "m", "s", "c", reasoning_effort="none")
+                ask(client, "m", "s", "c", reasoning_effort="low", top_k=20)
+                ask(client, "m", "s", "c")
+                off, low, plain = client.calls
+                self.assertEqual(off["extra_body"], {"reasoning_effort": "none"})
+                self.assertEqual(low["extra_body"], {"top_k": 20, "reasoning_effort": "low"})
+                self.assertNotIn("extra_body", plain)
+
+    def test_the_thinking_of_a_yes_no_reply_is_reported_and_the_next_request_clears_it(self):
+        client = FakeOpenAIClient(lambda kwargs: Reply("", thinking="hmm"))
+        openai_lib.yes_probability(client, "m", "s", "q")
+        self.assertEqual(openai_lib.peek_thinking(), openai_lib.Thinking("reasoning_content", "hmm"))
+        openai_lib.yes_probability(RecordingClient(OSError("down")), "m", "s", "q")
+        self.assertIsNone(openai_lib.take_thinking())
+
     def test_each_sampling_setting_is_sent_where_the_server_reads_it_and_none_is_added_when_left_out(self):
         for ask in (openai_lib.complete, openai_lib.yes_probability):
             with self.subTest(ask=ask.__name__):
@@ -154,10 +173,11 @@ class CompleteOutputLimit(unittest.TestCase):
     def test_a_reply_stopped_by_the_limit_is_reported_with_the_thinking_it_held(self):
         _, reply, cut = self._ask(Reply.cut_off("", reasoning_tokens=499), max_tokens=500)
         self.assertEqual(reply, "")  # still returned like any reply: a caller that passed a limit has to ask
-        self.assertEqual(cut, (500, 499))
+        self.assertEqual(cut, openai_lib.CutOff(500, 499, 20))
 
     def test_a_server_that_does_not_break_out_thinking_gives_none_for_it(self):
-        self.assertEqual(self._ask(Reply.cut_off("half an answer"))[2], (500, None))
+        cut = self._ask(Reply.cut_off("half an answer"))[2]
+        self.assertEqual((cut.limit, cut.thinking), (500, None))
 
     def test_reading_clears_it(self):
         self._ask(Reply.cut_off())
@@ -166,13 +186,19 @@ class CompleteOutputLimit(unittest.TestCase):
     def test_a_reply_that_ended_by_itself_is_not_cut_off(self):
         self.assertIsNone(self._ask("done")[2])
 
-    def test_a_full_context_is_not_the_limit(self):
+    def test_a_full_context_is_reported_as_that_and_not_as_the_limit(self):
         """LM Studio reports finish_reason "length" for this too; its own stop reason says it was the context."""
-        self.assertIsNone(self._ask(Reply("", "contextLengthReached", "length"))[2])
+        cut = self._ask(Reply("", "contextLengthReached", "length", 120))[2]
+        self.assertEqual(cut, openai_lib.CutOff(None, 120, 20))
+
+    def test_a_full_context_is_reported_for_a_request_with_no_limit_too(self):
+        openai_lib.complete(FakeOpenAIClient(lambda kwargs: Reply("", "contextLengthReached", "length")), "m", "s", "c")
+        self.assertIsNone(openai_lib.take_cut_off().limit)
 
     def test_with_no_stop_reason_a_length_finish_is_the_limit(self):
         """LM Studio's /v1 path has no `stats`; the OpenAI finish_reason is all there is."""
-        self.assertEqual(self._ask(Reply("x", None, "length"))[2], (500, None))
+        cut = self._ask(Reply("x", None, "length"))[2]
+        self.assertEqual((cut.limit, cut.thinking), (500, None))
         self.assertIsNone(self._ask(Reply("x", None, "stop"))[2])
 
     def test_a_request_with_no_limit_is_never_reported_as_cut_off(self):

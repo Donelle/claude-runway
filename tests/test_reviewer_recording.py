@@ -34,7 +34,8 @@ import reviewer_db_lib as db  # noqa: E402
 import verifier_reviewer_lib  # noqa: E402
 from classifier_reviewer_lib import classify_findings  # noqa: E402
 from codebase_reviewer_config_lib import Reviewer, ReviewersConfig, RubricEntry  # noqa: E402
-from fake_lmstudio import FakeLmStudio  # noqa: E402
+from fake_lmstudio import FakeLmStudio
+from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader, reviewer_api_url  # noqa: E402
 from reasoning_reviewer_lib import Finding, chunk_diff, format_review, run_reasoning_review  # noqa: E402
 from verifier_reviewer_lib import verify_findings  # noqa: E402
@@ -496,6 +497,39 @@ def _load_server():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+class ThinkingRecording(IsolatedEnv):
+    """A reply's thinking is kept whole in the run's debug file; the session log says how much and where."""
+
+    THOUGHT = "Let me look at x. " * 200  # longer than the log's line limit
+
+    def _run(self, answer):
+        config = ReviewersConfig(rubric=(), reviewers=(reviewer(),))
+        rec = db.RunRecorder(source="test", review_type="reasoning", session_id="sess-think")
+        with rec:
+            run_reasoning_review(config, ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),
+                                 FakeOpenAIClient(lambda kwargs: answer), DIFF, self.dir, 1, recorder=rec)
+        log = (db.log_dir(self.db_path) / db.log_file_name(rec.session_id)).read_text(encoding="utf-8")
+        return rec, log
+
+    def test_the_thinking_is_in_the_debug_file_whole_and_the_log_points_at_it(self):
+        rec, log = self._run(Reply(FINDING_JSON, thinking=self.THOUGHT))
+        written = (db.debug_dir(self.db_path) / rec.debug_file()).read_text(encoding="utf-8")
+        self.assertIn(self.THOUGHT, written)
+        self.assertIn("thinking | reasoning chunk 1 | quoting | request ", written)
+        self.assertIn(f"thinking: {len(self.THOUGHT)} characters, in the debug file {rec.debug_file()}", log)
+        self.assertNotIn("Let me look at x", log)
+
+    def test_a_reply_with_no_thinking_makes_no_debug_file(self):
+        _, log = self._run(Reply(FINDING_JSON))
+        self.assertFalse(db.debug_dir(self.db_path).exists())
+        self.assertNotIn("thinking:", log)
+
+    def test_a_reply_a_full_context_stopped_is_recorded_as_that(self):
+        _, log = self._run(Reply("", "contextLengthReached", "length", 20, thinking="hmm"))
+        self.assertIn("the reply was cut off because the context was full (20 of 20 output tokens thinking)", log)
+        self.assertNotIn("no FINDING blocks", log)
 
 
 class ServerRecordsEveryReview(IsolatedEnv):

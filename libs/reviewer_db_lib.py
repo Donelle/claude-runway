@@ -28,7 +28,7 @@ Per answer the understand stage saved (`record_answer`), in `understanding_items
 difference it is about, the status word it began with, whether every citation was found (`checked`), the answer text, the citations, how many were
 given and found, what was wrong with them, and how many times each lookup tool was run. This is the one table that holds text a model wrote, and
 only what it passed to `record_answer`: never the prompt, the model's raw reply or what a lookup returned. Those go to the DEBUG FILE
-(`codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, `RunRecorder.debug`), written whole when a run closes and never pruned, for the stages that ask for it.
+(`codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, `RunRecorder.debug`), written whole when a run closes and never pruned, for the stages that ask for it; so does the thinking a reply of any stage carried.
 A refused `record_answer` call also keeps what it was refused for (`tool_calls.refusal`: form, citation or both), and a request whose reply
 saved nothing, so that the model was asked again, is marked (`requests.asked_again`). From these and `understanding_items` the review event
 gets the understand stage's metrics, per model: numbers only.
@@ -100,7 +100,8 @@ SCHEMA_VERSION = 15
 BUSY_TIMEOUT_SECONDS = 2.0
 
 LOG_DIR_NAME = "codebase-reviewer-logs"
-# The full text of what an understand stage sent and got back, one file per run. Never pruned (see `RunRecorder.debug`).
+# The full text of what an understand stage sent and got back, and of every stage's thinking, one file per run. Never
+# pruned (see `RunRecorder.debug`).
 DEBUG_DIR_NAME = "codebase-reviewer-debug"
 LOG_LINE_CHARS = 600
 LOG_DETAIL_LINES = 12
@@ -558,6 +559,9 @@ class _NullHandle:
     def note(self, text: str, detail: tuple = ()) -> None:
         pass
 
+    def thinking(self, text: str) -> None:
+        pass
+
     def tool_round(self, round_number: int, limit_hit: bool = False) -> None:
         pass
 
@@ -683,6 +687,17 @@ class _Request:
                                     kind="note", text=text, detail=detail)
         except Exception as exc:
             _warn(f"could not record a note ({type(exc).__name__}: {exc})")
+
+    def thinking(self, text: str) -> None:
+        """The thinking this request's reply carried apart from its text: kept whole in the run's debug file (it can quote the
+        code under review, like the prompts and replies there), with a line in the log that says how much and where."""
+        try:
+            stage, reviewer = self._row.get("stage") or "", self._row.get("reviewer") or ""
+            where = " ".join(str(part) for part in (stage, self._row.get("subject_kind"), self._row.get("subject_id")) if part)
+            self._recorder.debug("thinking", text, request=self.id[:8], reviewer=reviewer, where=where)
+            self.note(f"thinking: {len(text)} characters, in the debug file {self._recorder.debug_file()}")
+        except Exception as exc:
+            _warn(f"could not record a model's thinking ({type(exc).__name__}: {exc})")
 
     def tool_round(self, round_number: int, limit_hit: bool = False) -> None:
         """Marks this request as one of a tool conversation's: `round_number` is 0 for the first request and n for the request made
@@ -907,7 +922,8 @@ class RunRecorder:
         """One entry of the run's DEBUG FILE, which holds the full text of what a stage sent and got back (a system prompt, a message,
         a reply, a lookup's arguments and what it returned), for debugging. Nothing is cut and nothing is withheld. It is written when
         the run closes, to `codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, and is never pruned: the session logs' rotation looks only in
-        their own folder. Today the understand stage is the only caller. Fails open."""
+        their own folder. The understand stage writes what it sends and gets back; every stage writes a model's thinking
+        (`_Request.thinking`). Fails open."""
         try:
             with self._lock:
                 self._seq += 1

@@ -677,8 +677,8 @@ def _verify_one(
                 )
                 cut = openai_lib.take_cut_off()
                 calls = openai_lib.take_tool_calls() if session is not None else None
-                thinking = openai_lib.take_thinking() if session is not None else None
                 finish_request(req, reply)
+                thinking = openai_lib.take_thinking() if session is not None else None
                 if reply is None:
                     failed += 1
                     last_failure = _failure_text()

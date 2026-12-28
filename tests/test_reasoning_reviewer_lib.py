@@ -1869,6 +1869,25 @@ class ReviewerSamplingSettings(unittest.TestCase):
         self.assertEqual(len(hashes | {plain}), len(self.ALL) + 1)
 
 
+class ReviewerThinkingSettings(unittest.TestCase):
+    def test_every_request_is_sent_with_the_reviewers_reasoning_effort_and_none_without_one(self):
+        diff = file_diff("big.py", [[f"+line {h}-{i}" for i in range(20)] for h in range(8)])
+        for settings, sent in (({"thinking": False}, "none"), ({"reasoning_effort": "low"}, "low"), ({}, None)):
+            with self.subTest(settings=settings):
+                stub = StubComplete(lambda *a: reply())
+                run_reasoning_review(cfg(replace(rv(), **settings)), ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",))),
+                                     object(), diff, Path("/unused"), 1, chunk_chars=1000, complete=stub)
+                self.assertGreater(len(stub.calls), 1)
+                self.assertEqual({options.get("reasoning_effort") for options in stub.options}, {sent})
+
+    def test_each_effort_sent_is_another_recorded_setup_and_none_keeps_the_hash(self):
+        plain = prompt_hash_of(rv())
+        self.assertEqual(prompt_hash_of(replace(rv(), thinking=True)), plain)  # it sends the same request
+        hashes = {prompt_hash_of(replace(rv(), **settings))
+                  for settings in ({"thinking": False}, {"reasoning_effort": "low"}, {"reasoning_effort": "high"})}
+        self.assertEqual(len(hashes | {plain}), 4)
+
+
 class ACutOffReply(unittest.TestCase):
     """A reply the output limit stopped is reported as that, never as a wrong format, and the review is incomplete."""
 

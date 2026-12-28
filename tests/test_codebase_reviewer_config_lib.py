@@ -26,6 +26,8 @@ from codebase_reviewer_config_lib import (  # noqa: E402
     ROLES,
     ConfigError,
     advisories,
+    reasoning_support_warnings,
+    REASONING_EFFORTS,
     describe_config,
     load_prompt,
     load_reviewers_file,
@@ -771,6 +773,112 @@ class Temperature(unittest.TestCase):
     def test_describe_config_shows_it_only_when_above_0(self):
         self.assertNotIn("temperature", describe_config(validate_reviewers(_valid())))
         self.assertIn("temperature: 0.7", describe_config(validate_reviewers(self._with(0.7))))
+
+
+class ThinkingSettings(unittest.TestCase):
+    def _with(self, index=0, **settings):
+        data = _valid()
+        data["reviewers"][index].update(settings)
+        return data
+
+    def _reviewer(self, index=0, **settings):
+        return validate_reviewers(self._with(index, **settings)).reviewers[index]
+
+    def test_with_neither_set_a_request_carries_no_reasoning_effort(self):
+        for reviewer in validate_reviewers(_valid()).reviewers:
+            self.assertEqual((reviewer.effort_sent(), reviewer.thinking_settings(), reviewer.request_options()), (None, {}, {}))
+
+    def test_thinking_false_sends_none_and_an_effort_is_sent_as_written(self):
+        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+            with self.subTest(reviewer=index):
+                self.assertEqual(self._reviewer(index, thinking=False).request_options(), {"reasoning_effort": "none"})
+                for effort in REASONING_EFFORTS:
+                    self.assertEqual(self._reviewer(index, reasoningEffort=effort).request_options(), {"reasoning_effort": effort})
+
+    def test_thinking_true_sends_nothing_by_itself(self):
+        self.assertEqual(self._reviewer(thinking=True).request_options(), {})
+        self.assertEqual(self._reviewer(thinking=True, reasoningEffort="low").request_options(), {"reasoning_effort": "low"})
+
+    def test_an_unknown_effort_is_refused_naming_the_allowed_ones(self):
+        name = _valid()["reviewers"][0]["name"]
+        for value in ("off", "on", "max", "", 1, True, None, ["low"]):
+            with self.subTest(value=value):
+                problems = _problems(self._with(reasoningEffort=value))
+                self.assertTrue(any(f"({name!r}): 'reasoningEffort' must be one of 'minimal', 'low'" in p for p in problems), problems)
+
+    def test_an_effort_of_none_points_at_the_thinking_flag(self):
+        problems = _problems(self._with(reasoningEffort="none"))
+        self.assertTrue(any("use 'thinking': false" in p for p in problems), problems)
+
+    def test_thinking_must_be_true_or_false(self):
+        for value in ("off", 0, None, "false"):
+            with self.subTest(value=value):
+                problems = _problems(self._with(thinking=value))
+                self.assertTrue(any("'thinking' must be true or false" in p for p in problems), problems)
+
+    def test_thinking_false_with_an_effort_is_refused(self):
+        problems = _problems(self._with(thinking=False, reasoningEffort="low"))
+        self.assertTrue(any("cannot be set too" in p for p in problems), problems)
+
+    def test_describe_config_shows_only_the_ones_set(self):
+        self.assertNotIn("thinking:", describe_config(validate_reviewers(_valid())))
+        self.assertIn("; thinking: false", describe_config(validate_reviewers(self._with(thinking=False))))
+        self.assertIn("; reasoningEffort: low", describe_config(validate_reviewers(self._with(reasoningEffort="low"))))
+
+    def test_reviewers_that_think_differently_do_not_only_repeat_each_other(self):
+        def notes(**second):
+            data = _valid()
+            one = {**data["reviewers"][0], "type": ["reasoning"]}
+            data["reviewers"] = [one, {**one, "name": "again", **second}]
+            return [n for n in advisories(validate_reviewers(data)) if "same prompt" in n]
+
+        self.assertTrue(notes())
+        self.assertTrue(notes(thinking=True))  # sends what the first one sends
+        self.assertFalse(notes(thinking=False))
+        self.assertFalse(notes(reasoningEffort="high"))
+
+
+class ReasoningSupportWarnings(unittest.TestCase):
+    LEVELS = {"allowed_options": ["low", "medium", "high"], "default": "low"}
+    ON_OFF = {"allowed_options": ["off", "on"], "default": "on"}
+
+    def _warnings(self, options, roles=None, **settings):
+        data = _valid()
+        data["reviewers"][0].update(settings)
+        asked = []
+
+        def listed(model):
+            asked.append(model)
+            return options
+
+        return reasoning_support_warnings(validate_reviewers(data), listed, roles), asked
+
+    def test_lm_studio_is_not_asked_for_a_reviewer_that_sends_nothing(self):
+        for settings in ({}, {"thinking": True}):
+            self.assertEqual(self._warnings(None, **settings), ([], []))
+
+    def test_an_option_the_model_lists_is_not_warned_about(self):
+        self.assertEqual(self._warnings(self.ON_OFF, thinking=False)[0], [])
+        self.assertEqual(self._warnings(self.LEVELS, reasoningEffort="high")[0], [])
+
+    def test_thinking_off_on_a_model_that_cannot_turn_it_off_is_warned_about(self):
+        warnings = self._warnings(self.LEVELS, thinking=False)[0]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("'thinking': false", warnings[0])
+        self.assertIn("its options: low, medium, high", warnings[0])
+
+    def test_a_level_the_model_does_not_list_is_warned_about(self):
+        warnings = self._warnings(self.ON_OFF, reasoningEffort="low")[0]
+        self.assertIn("'reasoningEffort': 'low'", warnings[0])
+
+    def test_a_model_listed_with_no_reasoning_setting_is_warned_about(self):
+        self.assertIn("no reasoning setting", self._warnings({}, thinking=False)[0][0])
+
+    def test_a_model_that_cannot_be_asked_about_is_not_warned_about(self):
+        self.assertEqual(self._warnings(None, thinking=False)[0], [])
+
+    def test_only_the_roles_asked_for_are_looked_at(self):
+        self.assertEqual(self._warnings(self.LEVELS, roles=("understand",), thinking=False), ([], []))
 
 
 class SamplingSettings(unittest.TestCase):

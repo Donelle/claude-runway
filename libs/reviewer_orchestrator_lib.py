@@ -50,7 +50,9 @@ from classifier_reviewer_lib import (
     classify_findings,
     format_classified_review,
 )
-from codebase_reviewer_config_lib import UNDERSTAND_ROLE, ConfigError, ReviewersConfig, tool_support_problems
+from codebase_reviewer_config_lib import (
+    UNDERSTAND_ROLE, ConfigError, ReviewersConfig, reasoning_support_warnings, tool_support_problems,
+)
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError
 from reasoning_reviewer_lib import (
     ChangeContext,
@@ -456,6 +458,26 @@ def refusal(state: RunState, action: object) -> Optional[str]:
 _TOOL_STEP_ROLES = {UNDERSTAND: UNDERSTAND_ROLE, REASON: STAGE_REASONING, VERIFY: STAGE_VERIFIER}
 
 
+def _run_roles(state: RunState, policy: Optional[Policy] = None) -> Optional[tuple]:
+    """The reviewer roles of the steps this run will ask a model to do: the policy's plan, less the steps the caller supplied.
+    None, meaning every role, for a policy with no plan."""
+    plan = getattr(policy, "plan", None)
+    if plan is None:
+        return None
+    steps = {**_TOOL_STEP_ROLES, CLASSIFY: STAGE_CLASSIFIER}
+    return tuple(
+        steps[step] for step in plan
+        # `understand` does not run when the reasoning stage was supplied (a run from a findings file).
+        if step in steps and step not in state.supplied and not (step == UNDERSTAND and REASON in state.supplied)
+    )
+
+
+def _check_thinking_support(state: RunState, policy: Optional[Policy] = None) -> None:
+    """Notes on the result each reviewer of this run whose model may not do what its thinking settings ask
+    (`reasoning_support_warnings`). The run goes on."""
+    state.notes.extend(reasoning_support_warnings(state.config, state.loader.reasoning_options, _run_roles(state, policy)))
+
+
 def _check_tool_support(state: RunState, policy: Optional[Policy] = None) -> None:
     """Refuses the run when a reviewer that will run has `tools` and its model does not report `tool_use` in LM Studio, before any
     model is loaded: such a reviewer cannot call tools, and running it without them would be a different review than the file asks
@@ -480,6 +502,7 @@ def _check_tool_support(state: RunState, policy: Optional[Policy] = None) -> Non
 
 def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
     _check_tool_support(state, policy)
+    _check_thinking_support(state, policy)
     if UNDERSTAND in state.supplied and state.understanding is not None:
         state.notes.append("the understanding was read from a file, and the understand stage did not run")
     if REASON in state.supplied and state.context is not None and state.context.supplied:

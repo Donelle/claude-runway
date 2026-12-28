@@ -256,6 +256,14 @@ class TheStage(Temp):
             self.assertEqual((request["top_p"], request["presence_penalty"], request["extra_body"]),
                              (0.95, 0.0, {"top_k": 20, "repeat_penalty": 1.1}))
 
+    def test_every_request_the_overview_included_is_sent_with_the_reviewers_reasoning_effort(self):
+        repo = self.repo(two_files=True)
+        model = Model(good_script(repo.short))
+        self.run_stage(repo, model.client, replace(reviewer(), thinking=False))
+        self.assertGreater(len(model.seen), 1)
+        for request in model.seen:
+            self.assertEqual(request["extra_body"], {"reasoning_effort": "none"})
+
     def test_only_the_reliance_message_ends_with_the_question_about_values(self):
         repo = self.repo()
         model = Model(good_script(repo.short))

@@ -280,6 +280,10 @@ class ClassifyFindings(unittest.TestCase):
         _, stub, _ = self._run(cfg(replace(rv("c1"), **settings)), probs(), [fnd()])
         self.assertEqual(stub.options, [{"temperature": 0, **settings}] * len(RUBRIC))
 
+    def test_every_request_is_sent_with_the_classifiers_reasoning_effort(self):
+        _, stub, _ = self._run(cfg(replace(rv("c1"), thinking=False)), probs(), [fnd()])
+        self.assertEqual([options["reasoning_effort"] for options in stub.options], ["none"] * len(RUBRIC))
+
     def test_every_request_is_sent_with_the_classifiers_timeout(self):
         _, stub, _ = self._run(cfg(replace(rv("c1"), timeout_seconds=700)), probs(), [fnd()])
         self.assertEqual([options["timeout"] for options in stub.options], [700] * len(RUBRIC))

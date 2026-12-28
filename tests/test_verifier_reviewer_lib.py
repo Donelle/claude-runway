@@ -630,6 +630,12 @@ class OutputLimit(unittest.TestCase):
                         object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
         self.assertEqual([{name: options[name] for name in settings} for options in stub.options], [settings, settings])
 
+    def test_every_request_is_sent_with_the_verifiers_reasoning_effort(self):
+        stub = StubComplete(lambda *a: verdict())
+        verify_findings(cfg(replace(rv("v1", "model-a"), thinking=False)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),
+                        object(), [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
+        self.assertEqual([options["reasoning_effort"] for options in stub.options], ["none", "none"])
+
     def test_every_request_is_sent_with_the_verifiers_timeout(self):
         stub = StubComplete(lambda *a: verdict())
         verify_findings(cfg(replace(rv("v1", "model-a"), timeout_seconds=700)), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])),
