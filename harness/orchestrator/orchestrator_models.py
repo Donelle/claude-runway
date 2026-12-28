@@ -226,7 +226,8 @@ def check_yes_no(base_url: str, model: str, ask: Callable = _ask_yes_probability
         return None
     shown = display_safe(detail)  # the server's text, as sent
     if kind == "no_probabilities":
-        return f"{model} returned no token probabilities, which a classifier needs: use a model and runtime that return them"
+        return (f"{model} returned no token probabilities, which a classifier needs: a model that thinks before it answers "
+                "returns none, so set 'thinking': false on the classifier, or use a model and runtime that return them")
     if kind == "no_answer":
         return (f"{model} cannot be a classifier: asked a yes/no question it began its reply with something other than Yes "
                 f"or No (its likeliest first tokens: {shown})")

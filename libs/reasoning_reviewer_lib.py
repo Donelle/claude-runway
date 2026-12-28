@@ -1640,7 +1640,7 @@ def _review_one(
             with recorder.request(
                 reviewer=reviewer.name, role=STAGE_REASONING, model=reviewer.model, subject=("chunk", number),
                 prompt_chars=sent, reply_format=reviewer.reply_format, translator=reviewer.translator,
-                prompt_hash=prompt_hash,
+                prompt_hash=prompt_hash, settings=reviewer.settings_text(),
             ) as req:
                 result.counts.requests += 1
                 reply = complete(

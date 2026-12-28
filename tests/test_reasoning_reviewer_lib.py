@@ -1934,6 +1934,7 @@ class ACutOffReply(unittest.TestCase):
         result, _ = self._run(cfg(rv()), Reply("", "contextLengthReached", "length"))
         self.assertEqual(len(result.errors), 1)
         self.assertNotIn("output limit", result.errors[0])
+        self.assertIn("the context was full", result.errors[0])
 
     def test_a_translator_given_half_a_reply_does_not_get_the_blame(self):
         bad = self.root / "tr.py"

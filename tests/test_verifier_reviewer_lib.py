@@ -650,6 +650,12 @@ class OutputLimit(unittest.TestCase):
         self.assertIn(f"cut off at the output limit of {limit} tokens (7000 of them thinking)", result.errors[0])
         self.assertNotIn("not JSON", result.errors[0])
 
+    def test_a_verifier_a_full_context_stopped_gives_no_vote_and_the_problem_says_the_context_was_full(self):
+        result, _ = self._verify(Reply("", "contextLengthReached", "length", 20))
+        self.assertEqual([v.status for v in result.verified], [UNCHECKED])
+        self.assertIn("the context was full (20 of 20 output tokens thinking)", result.errors[0])
+        self.assertNotIn("not JSON", result.errors[0])
+
     def test_a_whole_verdict_that_was_cut_after_it_still_counts(self):
         result, _ = self._verify(Reply.cut_off(verdict("confirmed")))
         self.assertEqual([v.status for v in result.verified], [CONFIRMED])

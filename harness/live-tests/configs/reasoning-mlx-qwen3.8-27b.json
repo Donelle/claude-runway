@@ -49,7 +49,7 @@
         "find_mentions",
         "history"
       ],
-      "maxToolCalls": 30,
+      "maxToolCalls": 100,
       "temperature": 0.2,
       "topK": 64,
       "topP": 0.95,
@@ -78,8 +78,8 @@
       "repeatPenalty": 1.0,
       "contextLength": 16384,
       "timeoutSeconds": 180,
-      "promptFile": "../prompts/judge-gemma-4.md",
       "reasoningEffort": "xhigh",
+      "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [
         {
           "key": "change-01"

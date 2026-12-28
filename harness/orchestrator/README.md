@@ -395,7 +395,7 @@ check or a mismatch; 2 it refused the run or could not run; 3 stopped (Ctrl+C).
 The **model checks** need every model loaded once, so they are the plan's first stage. Each model must end its turn when
 asked for one word (40 tokens; 2000 for the calling model and an understand, reasoning or verifier model, which may think
 first), and a classifier must answer yes or no with a probability. Each request carries the `thinking` or `reasoningEffort`
-of the reviewers on that model, once for each distinct setting. Every model is checked, then any failure refuses the
+of the reviewers on that model, and of the calling model when that is the model, once for each distinct setting. Every model is checked, then any failure refuses the
 run.
 
 ## The memory budget

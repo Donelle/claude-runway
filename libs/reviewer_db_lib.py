@@ -94,7 +94,7 @@ from runway_defaults import STAGE_UNDERSTAND, STAGE_CLASSIFIER
 # code that wrote the column cannot record into a file without it (a new one, or one migrated from below version 10) until it
 # is restarted; its reviews still work, since recording fails open.
 # 15: `understanding_items.reviewer`, since two understand reviewers can answer in one run.
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 # A locked database costs a run at most this long, once, when it closes.
 BUSY_TIMEOUT_SECONDS = 2.0
@@ -180,7 +180,8 @@ CREATE TABLE IF NOT EXISTS reviewer_setups (
     model TEXT NOT NULL,
     reply_format TEXT,
     translator TEXT,
-    prompt_hash TEXT
+    prompt_hash TEXT,
+    settings TEXT
 );
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
@@ -342,6 +343,7 @@ _ADDED_COLUMNS = (
     ("requests", "asked_again", "INTEGER"),
     ("understanding_items", "refused_for", "TEXT"),
     ("understanding_items", "reviewer", "TEXT"),
+    ("reviewer_setups", "settings", "TEXT"),
 )
 
 
@@ -880,9 +882,11 @@ class RunRecorder:
         reply_format: Optional[str] = None,
         translator: Optional[str] = None,
         prompt_hash: Optional[str] = None,
+        settings: Optional[str] = None,
     ) -> _Request:
         """`with recorder.request(...) as req:` times one model request; call `req.finish(reply, ...)`
-        with the reply (None when it failed). `stage` defaults to the role."""
+        with the reply (None when it failed). `stage` defaults to the role. `settings` says what else changes the request
+        (`Reviewer.settings_text`)."""
         kind, subject_id = subject
         row = {
             "id": uuid.uuid4().hex,
@@ -906,7 +910,7 @@ class RunRecorder:
             "stop_reason": None,
             "problems": 0,
             "setup": {"model": model, "reply_format": reply_format or None, "translator": translator or None,
-                      "prompt_hash": prompt_hash},
+                      "prompt_hash": prompt_hash, **({"settings": settings} if settings else {})},
         }
         return _Request(self, row)
 
@@ -1294,8 +1298,10 @@ class RunRecorder:
     def _setup_row(conn: sqlite3.Connection, setup: dict) -> int:
         digest = hash_text(json.dumps(setup, sort_keys=True, default=str))
         conn.execute(
-            "INSERT OR IGNORE INTO reviewer_setups (setup_hash, model, reply_format, translator, prompt_hash) VALUES (?, ?, ?, ?, ?)",
-            (digest, setup.get("model") or "", setup.get("reply_format"), setup.get("translator"), setup.get("prompt_hash")),
+            "INSERT OR IGNORE INTO reviewer_setups (setup_hash, model, reply_format, translator, prompt_hash, settings) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (digest, setup.get("model") or "", setup.get("reply_format"), setup.get("translator"), setup.get("prompt_hash"),
+             setup.get("settings")),
         )
         return conn.execute("SELECT id FROM reviewer_setups WHERE setup_hash = ?", (digest,)).fetchone()[0]
 

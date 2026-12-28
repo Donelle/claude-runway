@@ -133,6 +133,9 @@ def list_reviewers(check_models: bool = False) -> str:
     missing, unreadable or invalid this returns an "Error:" naming the file and
     EVERY problem in it, and no review would run until it is fixed.
 
+    A reviewer with `thinking` or `reasoningEffort` also makes it ask LM Studio for that model's options, to
+    warn when the model does not list what is asked for.
+
     check_models: when true, also asks LM Studio what is loaded and reports each
       active reviewer whose model must already be loaded (loadOnDemand false)
       and is not.

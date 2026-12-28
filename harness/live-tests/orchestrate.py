@@ -121,9 +121,11 @@ def make_judge_ask(setup_url: str, model: str, timeout: float, context_length: i
             raise judging.AskFailed(f"the request failed: {kind or 'unknown'}" + (f" ({reports.one_line(detail, 200)})" if detail else ""))
         cut = openai_lib.take_cut_off()
         if cut:
-            spent = f" ({cut.thinking} of those tokens were thinking)" if cut.thinking is not None else ""
             if cut.limit is None:
-                raise judging.AskFailed(f"the context was full before the reply ended{spent}; raise testing.judge.contextLength")
+                of = f" of its {cut.output}" if cut.output is not None else ""
+                used = f" ({cut.thinking}{of} output tokens were thinking)" if cut.thinking is not None else ""
+                raise judging.AskFailed(f"the context was full before the reply ended{used}; raise testing.judge.contextLength")
+            spent = f" ({cut.thinking} of those tokens were thinking)" if cut.thinking is not None else ""
             raise judging.AskFailed(
                 f"the reply ran into the {limit}-token limit before it ended{spent}"
                 + ("; raise testing.judge.maxReplyTokens" if max_reply_tokens else "; raise testing.judge.contextLength"))

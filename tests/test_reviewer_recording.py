@@ -532,6 +532,25 @@ class ThinkingRecording(IsolatedEnv):
         self.assertNotIn("no FINDING blocks", log)
 
 
+class SettingsRecording(IsolatedEnv):
+    """Each stage keeps its reviewer's settings with the setup, so that the report does not pool different ones."""
+
+    def test_the_reasoning_verifier_and_classifier_stages_keep_their_reviewers_settings(self):
+        quiet = dataclasses.replace(reviewer("q", roles=("reasoning", "verifier", "classifier")), thinking=False)
+        config = ReviewersConfig(rubric=(RubricEntry("crash", "high", "valid input raises", 0.5),), reviewers=(quiet,))
+        model = ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"]))
+        finding = Finding(file="a.py", line_start=1, line_end=1, cls="crash", claim="c", failing_input="i", quote="x = 1",
+                          reviewers=["q"])
+        rec = db.RunRecorder(source="test", review_type="classifier")
+        with rec:
+            run_reasoning_review(config, model, FakeClient([FINDING_JSON]), DIFF, self.dir, 1, recorder=rec)
+            verify_findings(config, model, FakeClient(["no verdict"]), [finding], lambda path: "x = 1\n", 1, recorder=rec)
+            classify_findings(config, model, ProbabilityClient(lambda system, user: 0.9), [finding], 1, recorder=rec)
+        kept = self.rows("SELECT DISTINCT q.role, s.settings FROM requests q JOIN reviewer_setups s ON s.id = q.setup_id ORDER BY q.role")
+        self.assertEqual([(row["role"], row["settings"]) for row in kept],
+                         [("classifier", "thinking: false"), ("reasoning", "thinking: false"), ("verifier", "thinking: false")])
+
+
 class ServerRecordsEveryReview(IsolatedEnv):
     def setUp(self):
         super().setUp()

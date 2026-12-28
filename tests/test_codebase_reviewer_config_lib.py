@@ -825,6 +825,13 @@ class ThinkingSettings(unittest.TestCase):
         self.assertIn("; thinking: false", describe_config(validate_reviewers(self._with(thinking=False))))
         self.assertIn("; reasoningEffort: low", describe_config(validate_reviewers(self._with(reasoningEffort="low"))))
 
+    def test_the_settings_text_holds_what_changes_a_request_and_is_empty_without(self):
+        self.assertEqual(validate_reviewers(_valid()).reviewers[0].settings_text(), "")
+        self.assertEqual(self._reviewer(thinking=True).settings_text(), "")
+        self.assertEqual(self._reviewer(thinking=False, temperature=0.7, topK=20).settings_text(),
+                         "thinking: false, temperature: 0.7, topK: 20")
+        self.assertEqual(self._reviewer(reasoningEffort="low").settings_text(), "reasoningEffort: low")
+
     def test_reviewers_that_think_differently_do_not_only_repeat_each_other(self):
         def notes(**second):
             data = _valid()

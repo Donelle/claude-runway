@@ -1271,12 +1271,12 @@ class JudgeCommandTests(Base):
     def test_a_reply_a_full_context_stopped_is_unjudged_and_the_message_says_the_context_was_full(self):
         import openai_lib
         with mock.patch.object(openai_lib, "complete", mock.Mock(return_value="MATCH: F1")), \
-                mock.patch.object(openai_lib, "take_cut_off", return_value=openai_lib.CutOff(None, 3000)):
+                mock.patch.object(openai_lib, "take_cut_off", return_value=openai_lib.CutOff(None, 3000, 4000)):
             ask = orchestrate.make_judge_ask("http://x", "judge", 5, 8192)
             with self.assertRaises(orchestrate.judging.AskFailed) as caught:
                 ask("system", "content")
         self.assertIn("the context was full", str(caught.exception))
-        self.assertIn("3000 of those tokens were thinking", str(caught.exception))
+        self.assertIn("(3000 of its 4000 output tokens were thinking)", str(caught.exception))
         self.assertNotIn("-token limit", str(caught.exception))
 
     def test_a_maxreplytokens_in_the_config_replaces_the_limit_and_the_message_names_it(self):
