@@ -578,6 +578,7 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
             # None when the config sets none: no temperature is sent, and the harness does not know LM Studio's own.
             "caller_temperature": test.caller_temperature,
             "caller_sampling": sampling_keys(test.caller_sampling),  # only what the config sets
+            "caller_thinking": dict(test.caller_thinking),
             # None for the driver's own prompt. The hash tells two wordings of one file apart.
             "caller_prompt": {"file": test.caller_prompt_file,
                               "sha256": hashlib.sha256(test.caller_prompt.encode("utf-8")).hexdigest()}
@@ -763,7 +764,7 @@ def render(report: dict) -> str:
     lines = [f"# Harness run: {one_line(run['config'])}", "",
              f"**{run['status']}** (exit {run['exit_code']}) in {run['seconds']:g} s. Stages: {', '.join(run['stages'])}. "
              f"Calling model: {one_line(run['caller'])} (temperature {_temperature_text(run['caller_temperature'])}"
-             f"{''.join(f', {text}' for text in sampling_texts(run['caller_sampling']))})."
+             f"{''.join(f', {text}' for text in [*sampling_texts(run['caller_sampling']), *thinking_texts(run.get('caller_thinking') or {})])})."
              f"{_prompt_text(run['caller_prompt'])} {counts['reviews']} review(s): "
              f"{', '.join(run['changes'])}, {run['runs']} run(s) each. Session limit: {run['session_timeout_seconds']:g} s "
              f"(from {one_line(run['session_timeout_source'])}).", "",

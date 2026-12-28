@@ -386,6 +386,17 @@ class CompleteRunTests(Base):
                           for entry in data["reviewers"]})
         self.assertIn(f"Thinking settings:\n- {quiet['type'][0]} {quiet['name']}: thinking: false", self.markdown())
 
+    def test_a_callers_thinking_settings_reach_each_session_and_its_check_and_the_report_names_them(self):
+        path = self.config("hush", {"caller": {"model": "gemma", "thinking": False, "topK": 20}})
+        self.assertEqual(self.run_config("hush"), 0, self.text())
+        self.assertEqual([dict(spec.caller_sampling) for spec in self.sessions.specs],
+                         [{"top_k": 20, "reasoning_effort": "none"}] * len(self.sessions.specs))
+        loaded = orchestrate.configs.load(path, change_list=None)
+        self.assertEqual(loaded.demand().needs["gemma"].efforts[0], ("caller", "none"))
+        report = self.report()["run"]
+        self.assertEqual((report["caller_thinking"], report["caller_sampling"]), ({"thinking": False}, {"topK": 20}))
+        self.assertIn("Calling model: gemma (temperature default, topK: 20, thinking: false).", self.markdown())
+
     def test_the_report_names_the_temperature_of_each_reviewer(self):
         path = self.config("mixed")
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -1182,6 +1193,13 @@ class JudgeCommandTests(Base):
         self.assertEqual(done.call_args_list[0].kwargs["top_k"], 20)
         self.assertNotIn("top_k", done.call_args_list[1].kwargs)
 
+    def test_the_judge_is_asked_with_its_configs_reasoning_effort_and_the_result_names_the_setting(self):
+        folder = self.full_run(reasoningEffort="low")
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.samplings, [{"reasoning_effort": "low"}])
+        self.assertEqual(self.judged(folder)["thinking"], {"reasoningEffort": "low"})
+        self.assertIn("at temperature 0, reasoningEffort: low with the prompt", (folder / "judge.md").read_text(encoding="utf-8"))
+
     def test_each_configs_own_numbers_are_used(self):
         folder = self.full_run(contextLength=3000, maxReplyTokens=REPLY_TOKENS)
         self.assertEqual(self.judge(folder), 0, self.text())
@@ -1484,7 +1502,7 @@ class UnderstandStageCommandTests(Base):
         specs: list = []
         context = self.root / "context.json"
         test = SimpleNamespace(caller="gemma", contexts={"change-02": context}, caller_prompt="{type} {params}",
-                               caller_temperature=None, caller_sampling={})
+                               caller_temperature=None, caller_sampling={}, caller_effort=None)
         demand = SimpleNamespace(needs={"gemma": SimpleNamespace(context=8192)})
         run = orchestrate.session_runner(self.setup(session=lambda spec, **_how: specs.append(spec)), test, demand, 60)
         saved = self.root / "understanding.json"

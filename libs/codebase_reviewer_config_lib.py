@@ -224,12 +224,11 @@ class Reviewer:
 
     def effort_sent(self) -> Optional[str]:
         """The `reasoning_effort` every request of this reviewer carries, or None when it carries none."""
-        return NO_THINKING_EFFORT if self.thinking is False else self.reasoning_effort
+        return effort_of(self.thinking, self.reasoning_effort)
 
     def thinking_settings(self) -> dict:
         """The thinking settings this reviewer sets, as a file spells them, for a description or a report."""
-        settings = (("thinking", self.thinking), ("reasoningEffort", self.reasoning_effort))
-        return {key: value for key, value in settings if value is not None}
+        return thinking_keys({"thinking": self.thinking, "reasoning_effort": self.reasoning_effort})
 
     def sampling(self) -> dict:
         """The sampling settings this reviewer sets, by request argument name, in SAMPLING_SETTINGS order."""
@@ -636,9 +635,20 @@ def validate_sampling(raw: dict, where: str, problems: list) -> Optional[dict]:
     return found if ok else None
 
 
-def _validate_thinking(raw: dict, where: str, problems: list) -> Optional[dict]:
-    """The reviewer's `thinking` and `reasoningEffort` by field name (only the ones it sets), or None with every problem
-    recorded."""
+def effort_of(thinking: Optional[bool], reasoning_effort: Optional[str]) -> Optional[str]:
+    """The `reasoning_effort` a request carries for these settings, or None when it carries none."""
+    return NO_THINKING_EFFORT if thinking is False else reasoning_effort
+
+
+def thinking_keys(values: Mapping) -> dict:
+    """Thinking settings by field name, as a file spells them (`{"thinking": False}`), only the ones set."""
+    names = (("thinking", "thinking"), ("reasoningEffort", "reasoning_effort"))
+    return {key: values[name] for key, name in names if values.get(name) is not None}
+
+
+def validate_thinking(raw: dict, where: str, problems: list) -> Optional[dict]:
+    """`raw`'s `thinking` and `reasoningEffort` by field name (only the ones it sets), or None with every problem recorded. A
+    reviewer entry is held to it, and so are the harness's caller and judge settings."""
     found: dict = {}
     ok = True
     if "thinking" in raw:
@@ -758,7 +768,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
         temperature = validate_temperature(raw, where, problems)
         timeout_ok, timeout_seconds = _validate_timeout(raw, where, problems)
         sampling = validate_sampling(raw, where, problems)
-        thinking = _validate_thinking(raw, where, problems)
+        thinking = validate_thinking(raw, where, problems)
         context_length: Optional[int] = None
         context_ok = True
         if "contextLength" in raw:
@@ -1160,7 +1170,7 @@ def reasoning_support_warnings(
         elif (NO_THINKING_OPTION if effort == NO_THINKING_EFFORT else effort) not in allowed:
             warnings.append(
                 f"{who} no such option for its model {reviewer.model!r} (its options: {', '.join(allowed)}), so the model may "
-                "think as it would without it."
+                "not follow the setting."
             )
     return warnings
 
@@ -1209,6 +1219,9 @@ __all__ = [
     "sampling_keys",
     "sampling_texts",
     "thinking_texts",
+    "thinking_keys",
+    "validate_thinking",
+    "effort_of",
     "REASONING_EFFORTS",
     "NO_THINKING_EFFORT",
     "reasoning_support_warnings",

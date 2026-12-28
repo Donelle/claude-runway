@@ -198,17 +198,18 @@ class Demand:
 
 
 def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLES,
-                       caller_context: int = CALLER_CONTEXT) -> Demand:
+                       caller_context: int = CALLER_CONTEXT, caller_effort: Optional[str] = None) -> Demand:
     """What a run of `config`'s active reviewers in the stages of `roles`, called by `caller`, needs loaded. The grouping by
     stage and model is the scheduler's own (`plan_stages`); how and when to load is not. `caller_context` is what the
-    calling model is asked to be loaded with; a reviewer on the same model that asks for more wins."""
+    calling model is asked to be loaded with; a reviewer on the same model that asks for more wins. `caller_effort` is the
+    `reasoning_effort` the calling model is asked with, None for none."""
     if not caller or not caller.strip():
         raise ValueError("a calling model is required")
     stages = []
     uses: dict = {caller: [CALLER]}
     contexts: dict = {caller: [caller_context]}
     on_demand: dict = {caller: True}
-    efforts: dict = {caller: [(CALLER, None)]}
+    efforts: dict = {caller: [(CALLER, caller_effort)]}
     for stage in plan_stages(config, roles):
         reviewers = []
         for reviewer in stage.reviewers():

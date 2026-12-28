@@ -408,6 +408,23 @@ class NotRunnableTests(Base):
                 self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": judge_node(**{key: bad})}),
                                         "testing.judge", repr(key))
 
+    def test_the_caller_and_judge_take_the_reviewers_thinking_settings(self):
+        self.write("x\n", "j.md")
+        test = self.load(a_config({"caller": {"model": "gemma", "thinking": False},
+                                   "judge": judge_node(reasoningEffort="xhigh")}), "tuned.json")
+        self.assertEqual((test.caller_thinking, test.caller_effort), ({"thinking": False}, "none"))
+        self.assertEqual((test.judge.thinking, test.judge.effort), ({"reasoningEffort": "xhigh"}, "xhigh"))
+        test = self.load(a_config({"caller": {"model": "gemma"}, "judge": judge_node()}), "plain.json")
+        self.assertEqual((test.caller_effort, test.judge.effort), (None, None))
+
+    def test_an_invalid_caller_or_judge_thinking_setting_is_refused_naming_the_block_and_the_key(self):
+        self.write("x\n", "j.md")
+        for key, bad in (("thinking", "off"), ("reasoningEffort", "max")):
+            with self.subTest(key=key):
+                self.assert_one_problem(a_config({"caller": {"model": "gemma", key: bad}}), "testing.caller", repr(key))
+                self.assert_one_problem(a_config({"caller": {"model": "gemma"}, "judge": judge_node(**{key: bad})}),
+                                        "testing.judge", repr(key))
+
     def test_with_no_temperature_the_caller_has_none_and_the_judge_has_0(self):
         self.write("x\n", "j.md")
         test = self.load(a_config({"caller": {"model": "gemma"}, "judge": judge_node()}))

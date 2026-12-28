@@ -39,7 +39,7 @@ has for it.
 
 `caller` and `judge` also take `topK`, `topP`, `repeatPenalty` and `presencePenalty`, held to the reviewers' rules
 (`codebase_reviewer_config_lib.validate_sampling`). One that is set is sent with that model's requests; one that is not is
-not sent.
+not sent. They take `thinking` and `reasoningEffort` as a reviewer does too (`validate_thinking`), sent the same way.
 
 THE UNDERSTAND STAGE is run like the others when `stages` selects it (or is left out and a reviewer has that type). It needs
 the reasoning stage. `load(..., understand=False)` leaves it and its model out and changes nothing else, so that one config can
@@ -84,8 +84,9 @@ import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[r
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_pipeline as pipeline  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
-from codebase_reviewer_config_lib import (ROLES, SAMPLING_SETTINGS, UNDERSTAND_ROLE, ConfigError, read_settings,  # noqa: E402
-                                          validate_reviewers, validate_sampling, validate_temperature)
+from codebase_reviewer_config_lib import (ROLES, SAMPLING_SETTINGS, UNDERSTAND_ROLE, ConfigError, effort_of,  # noqa: E402
+                                          read_settings, thinking_keys, validate_reviewers, validate_sampling,
+                                          validate_temperature, validate_thinking)
 from reasoning_reviewer_lib import ReviewError  # noqa: E402
 from reviewer_files_lib import read_findings_file  # noqa: E402
 from verifier_reviewer_lib import flatten  # noqa: E402
@@ -97,9 +98,10 @@ REVIEWER_KEYS = ("reviewers", "rubric")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge", "sessionTimeoutSeconds")
 SAMPLING_KEYS = tuple(key for key, _name in SAMPLING_SETTINGS)
-CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature", *SAMPLING_KEYS)
+THINKING_KEYS = ("thinking", "reasoningEffort")
+CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature", *SAMPLING_KEYS, *THINKING_KEYS)
 JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature", *SAMPLING_KEYS,
-              "findings")
+              *THINKING_KEYS, "findings")
 FINDINGS_ENTRY_KEYS = ("key", "defects")
 # What `testing.judge.findings` says for every change and every known defect.
 ALL = "all"
@@ -129,6 +131,8 @@ class CallerSettings:
     prompt: str = ""  # its text
     temperature: Optional[float] = None  # None: not set, so none is sent
     sampling: Mapping = field(default_factory=dict)  # the sampling settings set, by request argument name
+    thinking: Mapping = field(default_factory=dict)  # `thinking` and `reasoningEffort`, as written
+    effort: Optional[str] = None  # the `reasoning_effort` they send; None: none
 
 
 @dataclass(frozen=True)
@@ -146,6 +150,8 @@ class JudgeSettings:
     # an entry that left `defects` off already holding every known defect of its change.
     findings: Union[None, str, tuple] = None
     sampling: Mapping = field(default_factory=dict)  # the sampling settings set, by request argument name
+    thinking: Mapping = field(default_factory=dict)  # `thinking` and `reasoningEffort`, as written
+    effort: Optional[str] = None  # the `reasoning_effort` they send; None: none
 
 
 @dataclass(frozen=True)
@@ -189,11 +195,14 @@ class LiveTest:
     samplings: Mapping = field(default_factory=dict)
     # `{(stage, reviewer name): settings}` of the reviewers' thinking settings, as a file spells them, read with the samplings.
     thinkings: Mapping = field(default_factory=dict)
+    # `testing.caller`'s thinking settings, as written, and the `reasoning_effort` they send.
+    caller_thinking: Mapping = field(default_factory=dict)
+    caller_effort: Optional[str] = None
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
         config = validate_reviewers(json.loads(json.dumps(self.reviewers_doc)), path=str(self.path))
-        return memory.demand_from_config(config, self.caller, self.stages, self.caller_context)
+        return memory.demand_from_config(config, self.caller, self.stages, self.caller_context, self.caller_effort)
 
     def reviews(self, run_folder_name: str) -> list:
         """One review for each change and run, in that order. The key names its folder under the findings folder, and
@@ -375,9 +384,11 @@ def _judge(data: object, folder: Path, problems: list, change_set: Sequence, cha
         written, text = "", ""
     temperature = validate_temperature(node, "testing.judge", problems)
     sampling = validate_sampling(node, "testing.judge", problems)
+    thinking = validate_thinking(node, "testing.judge", problems) or {}
     findings = _findings(node["findings"], change_set, changes, problems) if "findings" in node else None
     return JudgeSettings(model.strip(), numbers["contextLength"], numbers["maxReplyTokens"], written, text,
-                         numbers["timeoutSeconds"], temperature or 0, findings, sampling or {})
+                         numbers["timeoutSeconds"], temperature or 0, findings, sampling or {}, thinking_keys(thinking),
+                         effort_of(thinking.get("thinking"), thinking.get("reasoning_effort")))
 
 
 def judge_settings(path: Path, change_list: Optional[Path] = None) -> tuple:
@@ -442,7 +453,9 @@ def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
                                  prefix="testing.caller")
     temperature = validate_temperature(node, "testing.caller", problems) if "temperature" in node else None
     sampling = validate_sampling(node, "testing.caller", problems)
-    return CallerSettings(model.strip(), context, written, text, temperature, sampling or {})
+    thinking = validate_thinking(node, "testing.caller", problems) or {}
+    return CallerSettings(model.strip(), context, written, text, temperature, sampling or {}, thinking_keys(thinking),
+                          effort_of(thinking.get("thinking"), thinking.get("reasoning_effort")))
 
 
 def _prompt_file(section: object, folder: Path, problems: list, key: str, placeholders: tuple = (),
@@ -667,7 +680,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     return LiveTest(path.stem, path, stages, doc, changes, runs, caller.model, max_running, supplied, must_drop,
                     caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures, contexts,
                     session_timeout, request_timeouts, caller_sampling=caller.sampling, samplings=samplings,
-                    thinkings=thinkings)
+                    thinkings=thinkings, caller_thinking=caller.thinking, caller_effort=caller.effort)
 
 
 def remembering(estimator: Callable) -> Callable:
