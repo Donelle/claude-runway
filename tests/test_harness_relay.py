@@ -3,8 +3,11 @@ stands in for LM Studio; nothing else is reached."""
 
 import contextlib
 import http.client
+import io
 import json
+import os
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -13,7 +16,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness" / "pi"))
+PI_DIR = Path(__file__).resolve().parents[1] / "harness" / "pi"
+sys.path.insert(0, str(PI_DIR))
 
 import relay  # noqa: E402
 
@@ -140,6 +144,112 @@ class RelayTests(unittest.TestCase):
 
     def test_the_relay_url_keeps_the_path(self):
         self.assertEqual(relay.relay_url("https://u:p@lmstudio.example:5555/proxy/v1", 9000), "http://127.0.0.1:9000/proxy/v1")
+
+
+class BrokenReplyTests(unittest.TestCase):
+    """LM Studio failing part way, stood in for by a server that sends given bytes and closes."""
+
+    HEAD = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.record = Path(folder.name) / "requests.jsonl"
+
+    def reply_through_the_relay(self, answer: bytes):
+        """The client's response for one request, when LM Studio sends `answer` and closes."""
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+
+        def serve():
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(answer)
+
+        threading.Thread(target=serve, daemon=True).start()
+        server = relay.Relay(f"http://127.0.0.1:{listener.getsockname()[1]}/v1", str(self.record), 0)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=WAIT_SECONDS)
+        self.addCleanup(connection.close)
+        connection.request("POST", REVIEWER_PATH, "{}")
+        return connection.getresponse()
+
+    def outcome(self) -> dict:
+        end = time.monotonic() + WAIT_SECONDS
+        while len(lines := self.record.read_text(encoding="utf-8").splitlines()) < 2 and time.monotonic() < end:
+            time.sleep(0.02)
+        return json.loads(lines[1])
+
+    def assert_no_reply(self) -> None:
+        got = self.outcome()
+        self.assertEqual((got["event"], got["caller_gave_up"]), (relay.NO_REPLY, False), got)
+        self.assertEqual(relay.reviewer_counts(self.record.read_text(encoding="utf-8")), {"requests": 1, "replies": 0})
+
+    def test_a_connection_dropped_before_any_reply_is_an_error_and_not_the_caller_giving_up(self):
+        self.assertEqual(self.reply_through_the_relay(b"").status, 502)
+        self.assert_no_reply()
+
+    def test_a_chunked_reply_that_breaks_off_reaches_the_caller_broken(self):
+        reply = self.reply_through_the_relay(self.HEAD + b"Transfer-Encoding: chunked\r\n\r\n9\r\ndata: one\r\n50\r\nhalf")
+        with self.assertRaises(http.client.IncompleteRead):
+            reply.read()
+        self.assert_no_reply()
+
+    def test_a_reply_shorter_than_its_stated_length_is_not_a_reply(self):
+        reply = self.reply_through_the_relay(self.HEAD + b"Content-Length: 100\r\n\r\nhalf")
+        with self.assertRaises(http.client.IncompleteRead):
+            reply.read()
+        self.assert_no_reply()
+
+    def test_a_whole_chunked_reply_is_passed_on_whole(self):
+        reply = self.reply_through_the_relay(self.HEAD + b"Transfer-Encoding: chunked\r\n\r\n9\r\ndata: one\r\n0\r\n\r\n")
+        self.assertEqual((reply.chunked, reply.read()), (True, b"data: one"))
+        self.assertEqual(self.outcome()["event"], relay.REPLY)
+
+    def test_a_record_that_cannot_be_written_is_said_once_and_the_request_still_goes(self):
+        self.record = self.record.parent  # a folder cannot be written as a file
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            reply = self.reply_through_the_relay(self.HEAD + b"Content-Length: 2\r\n\r\nok")
+            self.assertEqual((reply.status, reply.read()), (200, b"ok"))
+        self.assertEqual(said.getvalue().count(relay.RECORD_FAILED), 1, said.getvalue())
+
+
+@unittest.skipUnless(hasattr(os, "fork"), "the relay runs in a Linux container and forks")
+class LauncherTests(unittest.TestCase):
+    """`relay.py SETTINGS COMMAND...` as the container runs it."""
+
+    def test_the_command_runs_with_the_relay_up_and_only_it_writes_the_output(self):
+        with tempfile.TemporaryDirectory() as folder:
+            free = socket.socket()
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+            free.close()
+            stub = Stub()
+            threading.Thread(target=stub.serve_forever, daemon=True).start()
+            self.addCleanup(stub.server_close)
+            self.addCleanup(stub.shutdown)
+            settings, record = Path(folder) / "relay.json", Path(folder) / "requests.jsonl"
+            settings.write_text(json.dumps({"upstream": f"http://127.0.0.1:{stub.server_address[1]}/v1", "port": port,
+                                            "record": str(record)}), encoding="utf-8")
+            # The command ends the relay's process too, which here has no container to end it.
+            command = ("import http.client, os, signal, sys\n"
+                       f"c = http.client.HTTPConnection('127.0.0.1', {port}, timeout={WAIT_SECONDS})\n"
+                       f"c.request('POST', '{REVIEWER_PATH}', '{{}}')\n"
+                       "print(c.getresponse().read().decode())\n"
+                       "sys.stdout.flush()\n"
+                       "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                       "os.killpg(0, signal.SIGTERM)\n"
+                       "sys.exit(3)\n")
+            done = subprocess.run([sys.executable, str(PI_DIR / "relay.py"), str(settings), sys.executable, "-c", command],
+                                  capture_output=True, text=True, timeout=60, start_new_session=True)
+            self.assertEqual((done.returncode, done.stdout), (3, '{"ok": true}\n'), done.stderr)
+            self.assertEqual(relay.reviewer_counts(record.read_text(encoding="utf-8")), {"requests": 1, "replies": 1})
 
 
 class ReviewerCountsTests(unittest.TestCase):

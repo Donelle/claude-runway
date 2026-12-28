@@ -8,11 +8,15 @@ SETTINGS.json holds `upstream` (LM Studio's URL as the container sees it), `port
 arguments, because the URL can carry a user name and password. The relay listens, then forks: the child serves, in its
 own process, and the parent becomes COMMAND, so the port is open before the command can use it.
 
-Standard library only: it runs on the container image's Python. The driver imports it on the host for `relay_url` and
-`reviewer_counts`.
+A record it cannot write does not stop the forwarding: it says `RECORD_FAILED` on stderr, and the driver then takes the
+record as incomplete.
+
+Standard library only: it runs on the container image's Python. The harness imports it on the host for `relay_url`,
+`reviewer_calls` and `reviewer_counts`.
 """
 
 import base64
+import contextlib
 import http.client
 import itertools
 import json
@@ -34,6 +38,7 @@ _ONE_CONNECTION = frozenset({"connection", "keep-alive", "transfer-encoding", "h
 _WATCH_SECONDS = 0.2
 
 REQUEST, REPLY, NO_REPLY = "request", "reply", "no reply"
+RECORD_FAILED = "relay: the record could not be written"
 
 
 def relay_url(upstream: str, port: int = DEFAULT_PORT) -> str:
@@ -42,14 +47,15 @@ def relay_url(upstream: str, port: int = DEFAULT_PORT) -> str:
     return urllib.parse.urlunsplit(parts._replace(scheme="http", netloc=f"{HOST}:{port}"))
 
 
-def reviewer_counts(record: str) -> dict:
-    """`{"requests": n, "replies": n}` of the reviewer in a record's text.
+def reviewer_calls(record: str) -> list:
+    """The reviewer's calls in a record's text, in the order they were made: `(request, answer)` of the record's lines,
+    `answer` being its `reply` or `no reply` line, or None when the container was killed before one was written.
 
     The reviewer calls LM Studio's native API (`/api/v0/chat/completions`) and Pi the OpenAI-compatible one (`/v1/...`),
     so the path says whose call a line is. A session runs one reviewer, so every reviewer call is that reviewer's. A line
     that is not whole (the container was killed while it was written) is skipped."""
-    asked: set = set()
-    answered: set = set()
+    asked: dict = {}
+    answers: dict = {}
     for line in record.splitlines():
         try:
             entry = json.loads(line)
@@ -57,34 +63,77 @@ def reviewer_counts(record: str) -> dict:
             if event == REQUEST:
                 path = urllib.parse.urlsplit(entry["path"]).path
                 if "/api/v0/" in path and path.endswith("/chat/completions"):
-                    asked.add(number)
-            elif event == REPLY and entry["status"] == 200:
-                answered.add(number)
+                    asked[number] = entry
+            elif event in (REPLY, NO_REPLY):
+                answers[number] = entry
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-    return {"requests": len(asked), "replies": len(asked & answered)}
+    return [(request, answers.get(number)) for number, request in asked.items()]
+
+
+def reviewer_counts(record: str) -> dict:
+    """`{"requests": n, "replies": n}` of the reviewer in a record's text."""
+    calls = reviewer_calls(record)
+    replies = sum(1 for _request, answer in calls
+                  if answer is not None and answer["event"] == REPLY and answer.get("status") == 200)
+    return {"requests": len(calls), "replies": replies}
 
 
 class _Record:
     def __init__(self, path: str) -> None:
         self.path = path
         self.lock = threading.Lock()
+        self.failed = False
         # Made at the start, so a session that sent nothing leaves an empty record and not a missing one.
-        with open(path, "a", encoding="utf-8"):
-            pass
+        self._write("")
+
+    def _write(self, text: str) -> None:
+        try:
+            with self.lock, open(self.path, "a", encoding="utf-8") as handle:
+                handle.write(text)
+        except OSError as exc:
+            if not self.failed:  # once: a full disk would otherwise say it for every line
+                self.failed = True
+                print(f"{RECORD_FAILED} ({type(exc).__name__}: {exc})", file=sys.stderr, flush=True)
 
     def add(self, **entry) -> None:
-        with self.lock, open(self.path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps({"at": round(time.time(), 3), **entry}) + "\n")
+        self._write(json.dumps({"at": round(time.time(), 3), **entry}) + "\n")
+
+
+class _CallerGone(Exception):
+    """Writing to the caller failed: it has hung up."""
 
 
 class _Handler(BaseHTTPRequestHandler):
     server: "Relay"
+    # 1.1, so that a chunked reply can be passed on chunked: a caller then sees one that LM Studio broke off as broken.
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, format, *args) -> None:
         pass  # the record is the log, and this would go to the session's stderr
 
+    def _send(self, data: bytes) -> None:
+        try:
+            self.wfile.write(data)
+            self.wfile.flush()
+        except OSError as exc:
+            raise _CallerGone from exc
+
+    def _send_head(self, reply: http.client.HTTPResponse) -> None:
+        try:
+            self.send_response(reply.status)
+            for key, value in reply.getheaders():
+                if key.lower() not in _ONE_CONNECTION and key.lower() not in ("server", "date"):
+                    self.send_header(key, value)
+            if reply.chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.end_headers()
+        except OSError as exc:
+            raise _CallerGone from exc
+
     def _forward(self) -> None:
+        self.close_connection = True
         number = next(self.server.numbers)
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         self.server.record.add(event=REQUEST, id=number, method=self.command, path=self.path,
@@ -118,32 +167,39 @@ class _Handler(BaseHTTPRequestHandler):
             connection.request(self.command, self.path, body or None, headers)
             threading.Thread(target=watch, args=(connection.sock,), daemon=True).start()
             reply = connection.getresponse()
-            status = reply.status
-            self.send_response(status)
-            for key, value in reply.getheaders():
-                if key.lower() not in _ONE_CONNECTION and key.lower() not in ("server", "date"):
-                    self.send_header(key, value)
-            self.send_header("Connection", "close")
-            self.end_headers()
+            status, chunked = reply.status, reply.chunked
+            # Neither chunked nor of a stated length: only the close ends it, so a hang-up of our own would look the same.
+            ends_at_close = not chunked and reply.length is None
+            self._send_head(reply)
             while chunk := reply.read1(65536):  # as it arrives: a streamed reply must not be held back
                 parts.append(chunk)
-                self.wfile.write(chunk)
-                self.wfile.flush()
-            self._finish(number, status, parts, gave_up.is_set(), None)
-        except (BrokenPipeError, ConnectionResetError) as exc:
-            self._finish(number, status, parts, True, exc)
+                self._send(b"%x\r\n%s\r\n" % (len(chunk), chunk) if chunked else chunk)
+            if reply.length:  # a reply of a stated length that ended short raises nothing by itself
+                raise http.client.IncompleteRead(b"", reply.length)
+            if ends_at_close and gave_up.is_set():
+                self._finish(number, status, parts, True, None)
+                return
+            # LM Studio's reply is whole, whatever the caller does from here on.
+            self._finish(number, status, parts, False, None, whole=True)
+            if chunked:
+                with contextlib.suppress(_CallerGone):
+                    self._send(b"0\r\n\r\n")
+        except _CallerGone as exc:
+            self._finish(number, status, parts, True, exc.__cause__)
         except (OSError, http.client.HTTPException) as exc:
             self._finish(number, status, parts, gave_up.is_set(), exc)
+            # Once a head is sent, closing without the rest of the reply is what tells the caller it was cut off.
             if status is None and not gave_up.is_set():
-                self.send_error(502, f"the relay could not get a reply from LM Studio ({type(exc).__name__})")
+                with contextlib.suppress(OSError):
+                    self.send_error(502, f"the relay could not get a reply from LM Studio ({type(exc).__name__})")
         finally:
             done.set()
             connection.close()
-            self.close_connection = True
 
-    def _finish(self, number: int, status: Optional[int], parts: list, gave_up: bool, error: Optional[Exception]) -> None:
+    def _finish(self, number: int, status: Optional[int], parts: list, gave_up: bool, error: Optional[BaseException],
+                *, whole: bool = False) -> None:
         body = b"".join(parts).decode("utf-8", "replace")
-        if error is None and not gave_up:  # hanging up can end a stream as quietly as finishing it does
+        if whole:
             self.server.record.add(event=REPLY, id=number, status=status, body=body)
         else:
             self.server.record.add(event=NO_REPLY, id=number, status=status, body=body, caller_gave_up=gave_up,

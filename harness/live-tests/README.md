@@ -332,6 +332,13 @@ had arrived by then), written as each happens by the relay the session's contain
 It is there for a session that was killed. It holds whole prompts and replies, the reviewed code among them, and is as
 large as they are. `/api/v0/` in a line's `path` is the reviewer's call, `/v1/` the calling model's.
 
+**In the database.** A reviewer writes its run when it closes, which a killed session never does. When the run is over
+and no container is left, the harness writes such a session's requests to the harness database from its record, with the
+record's times, as a run whose `source` is `relay-record` and whose outcome is `incomplete`; the report's Database
+section names each. The run is filed under the repository, diff range and branch every harness session reviews. What the
+record cannot say is left empty: the chunk a request was for, how long each lookup took, the findings and the understand
+stage's answers. A session whose reviewer did write its requests is left as it is.
+
 A reviewer's **Requests**, **Replies** and **Readable** come from the review result its session saved. A session that
 saved none (it timed out, or was stopped) has its requests and replies counted from that record, and what was readable
 is not known. In a row, `-` is a count that is not known and `6+` is at least 6: some session's count is not known.

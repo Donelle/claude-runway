@@ -627,6 +627,8 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
             "problems": list(run.database.problems),
             "records": [{"review": r.review, "stage": r.stage, "reviewer": r.reviewer, "status": r.status,
                          "run_id": r.run_id} for r in run.database.records],
+            "recovered": [{"review": r.review, "stage": r.stage, "reviewer": r.reviewer, "requests": r.requests,
+                           "run_id": r.run_id} for r in run.recovered],
         },
     }
 
@@ -893,6 +895,9 @@ def render(report: dict) -> str:
             tally[record["status"]] = tally.get(record["status"], 0) + 1
         said = ", ".join(f"{number} {status}" for status, number in tally.items()) or "no session to match"
         lines.append(f"- Integrity: {one_line(database['integrity'], 400)}. Session records: {said}")
+    lines += [f"- Added from the relay's record: {one_line(item['review'])} {one_line(item['stage'])} "
+              f"{one_line(item['reviewer'])}, {item['requests']} request(s) (run `{item['run_id']}`)"
+              for item in database.get("recovered", [])]
     lines += [f"- {one_line(problem, 600)}" for problem in database["problems"]]
     return "\n".join(lines) + "\n"
 

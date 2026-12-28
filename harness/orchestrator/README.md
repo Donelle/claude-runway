@@ -103,6 +103,8 @@ Under the findings folder the caller gives, in a folder per review:
 - `sessions/<stage>-<position>-<reviewer>.json`: what the session was asked, its result and the verdict on it,
   written as soon as it ends. The result holds Pi's events (`result.events`) only when the session did not pass. When an unexpected error ends the run, the sessions still running are stopped, waited for
   and saved too. A reviewer whose model could not be had ran no session, so it has no file.
+- `sessions/<stage>-<position>-<reviewer>.requests.jsonl`: every request the session sent to LM Studio and its reply,
+  as the relay in its container wrote them ([harness/pi](../pi/README.md)).
 - `verifier-input.json` and `classifier-input.json`: what each of those stages was given.
 - `understanding.json`: what the understand stage saved, as the later sessions were given it.
 

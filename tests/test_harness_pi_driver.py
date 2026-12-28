@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -1938,6 +1939,8 @@ class SessionTests(unittest.TestCase):
             "upstream": "http://alice:s3cret@host.docker.internal:5555/v1", "port": d.relay.DEFAULT_PORT,
             "record": f"{d.C_RESULTS}/{d.RELAY_RECORD}"})
         self.assertNotIn("s3cret", " ".join(container.command))
+        self.assertEqual(container.server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_MACHINE_URL"],
+                         "http://alice:s3cret@host.docker.internal:5555/v1")
 
     def test_the_relays_record_and_the_reviewers_counts_come_back(self):
         record = "".join(json.dumps(entry) + "\n" for entry in (
@@ -1948,6 +1951,26 @@ class SessionTests(unittest.TestCase):
         result = d.run_session(self.spec(), spawn=self.container_for(record=record))
         self.assertEqual((result.record, result.relay_counts), (record, {"requests": 2, "replies": 1}))
         self.assertEqual([r["type"] for r in result.results], ["reasoning"])  # the record is not read as a results file
+
+    def test_a_record_the_relay_could_not_write_is_kept_and_its_counts_are_not_used(self):
+        record = json.dumps({"event": "request", "id": 1, "path": "/api/v0/chat/completions"}) + "\n"
+        with mock.patch.object(d, "relay_could_not_record", return_value=True):
+            result = d.run_session(self.spec(), spawn=self.container_for(record=record))
+        self.assertEqual((result.record, result.relay_counts), (record, None))
+        self.assertIn(d.relay.RECORD_FAILED, result.stderr_tail[-1])
+
+    def test_the_relay_saying_it_could_not_write_is_found_in_the_sessions_errors(self):
+        stderr = self.folder / "err.log"
+        self.assertFalse(d.relay_could_not_record(stderr))
+        stderr.write_text("noise\n", encoding="utf-8")
+        self.assertFalse(d.relay_could_not_record(stderr))
+        stderr.write_text(f"noise\n{d.relay.RECORD_FAILED} (OSError)\nmore\n", encoding="utf-8")
+        self.assertTrue(d.relay_could_not_record(stderr))
+
+    def test_a_result_says_when_the_session_ended(self):
+        before = time.time()
+        result = d.run_session(self.spec(), spawn=self.container_for())
+        self.assertGreaterEqual(result.ended_at, before - 1)
 
     def test_a_session_with_no_record_has_no_counts_from_one(self):
         result = d.run_session(self.spec(), spawn=self.container_for())

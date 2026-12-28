@@ -32,7 +32,8 @@ WHAT IT HOLDS TO:
 
 SAVED FILES, under `<findings folder>/<review key>/`: `sessions/<stage>-<position>-<reviewer>.json` (what was asked for,
 the whole result and the verdict on it; the result of a session that did not pass also holds Pi's events, see
-`RunResult.events`) `verifier-input.json` and `classifier-input.json` (each stage's input,
+`RunResult.events`) `sessions/<the same name>.requests.jsonl`
+(the session's record of requests and replies, when it has one) `verifier-input.json` and `classifier-input.json` (each stage's input,
 supplied findings included) and `understanding.json` (what the understand stage understood).
 
 Standard library only, apart from the sibling libs.

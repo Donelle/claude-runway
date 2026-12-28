@@ -1282,6 +1282,13 @@ class ResultsFileAndReviewId(ServerRunWithStubbedModels):
                     for p in self.results.glob("*.json")}
         self.assertEqual(sections, {"reasoning": ["reasoning"], "classifier": ["classifier"]})
 
+    def test_the_machine_is_told_from_the_address_that_names_it_when_one_is_set(self):
+        self.review("verifier", {"findings_file": self.supplied}, CLAUDE_RUNWAY_LMSTUDIO_URL="http://127.0.0.1:8765/v1",
+                    CLAUDE_RUNWAY_CODEBASE_REVIEWER_MACHINE_URL="http://gpu-box:1234/v1")
+        conn = sqlite3.connect(self.db)
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT host FROM machines").fetchall(), [("gpu-box",)])
+
     def test_without_the_settings_nothing_is_written_and_the_record_is_exactly_what_it_was(self):
         self.review("verifier", {"findings_file": self.supplied})
         self.assertFalse(self.results.exists())
