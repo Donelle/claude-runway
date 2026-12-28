@@ -19,6 +19,9 @@ class Reply:
     reasoning_tokens: Optional[int] = None
     # Native tool calls the reply makes, as (id, name, arguments text) triples.
     tool_calls: tuple = ()
+    # Thinking carried apart from the text, and the message key it comes under, such as "reasoning_content" or "reasoning".
+    thinking: str = ""
+    thinking_field: str = "reasoning_content"
 
     @classmethod
     def calling(cls, *calls, content: str = "") -> "Reply":
@@ -50,6 +53,10 @@ class FakeOpenAIClient:
             for call_id, name, arguments in reply.tool_calls
         ] or None
         message = types.SimpleNamespace(content=reply.content, tool_calls=calls)
+        if reply.thinking:
+            # The SDK keeps a field it does not know both as an attribute and in `model_extra`.
+            setattr(message, reply.thinking_field, reply.thinking)
+            message.model_extra = {reply.thinking_field: reply.thinking}
         return types.SimpleNamespace(
             choices=[types.SimpleNamespace(message=message, finish_reason=reply.finish_reason)],
             usage={"prompt_tokens": 10, "completion_tokens": 20, "completion_tokens_details": details},

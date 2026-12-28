@@ -47,6 +47,7 @@ from reply_translator_lib import TranslatorError, translate
 from reviewer_db_lib import NULL_RECORDER, hash_text
 from reviewer_native_tools_lib import (
     CALLED,
+    STOPPED,
     NativeToolSession,
     no_room_warning,
     room_is_usable,
@@ -1635,6 +1636,7 @@ def _review_one(
                 )
                 cut = openai_lib.take_cut_off()
                 calls = openai_lib.take_tool_calls() if session is not None else None
+                thinking = openai_lib.take_thinking() if session is not None else None
                 finish_request(req, reply)
                 if reply is None:
                     failed += 1
@@ -1646,8 +1648,13 @@ def _review_one(
                 if session is not None and not cut:
                     # A reply the output limit stopped is not read for tool calls: its last call may be half written, and
                     # running it would spend one of the few calls on a lookup nobody finished asking for.
-                    if session.read(reply, calls, req) == CALLED:
+                    outcome = session.read(reply, calls, req, thinking)
+                    if outcome == CALLED:
                         asking = True
+                        continue
+                    if outcome == STOPPED:
+                        result.problems.append(f"reviewer {reviewer.name!r}: chunk {number}/{len(chunks)}: {session.stopped}")
+                        req.problem(session.stopped)
                         continue
                 if reviewer.translator:
                     try:

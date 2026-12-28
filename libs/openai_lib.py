@@ -4,8 +4,9 @@ which server is behind it (libs/lmstudio_client.py adds the LM Studio specifics)
 
 Two halves, both importable without `openai` installed:
   - the request functions (`complete`, `yes_probability`) and their side
-    channels (why the last request on this thread failed, its token counts, and
-    whether `complete`'s optional `max_tokens` stopped its reply).
+    channels (why the last request on this thread failed, its token counts,
+    whether `complete`'s optional `max_tokens` stopped its reply, and the tool
+    calls and thinking a reply of `complete` carried).
     They take the client as an argument and only call
     `client.chat.completions.create(...)`, so they depend on no SDK. They live
     here, and not in libs/local_compress_lib.py, so the codebase-reviewer
@@ -191,6 +192,45 @@ class ToolCall:
     arguments: str
 
 
+# The message keys looked at first for a reply's thinking, apart from the reply text (LM Studio uses either, by model). A reply
+# with neither is read for any other text field the SDK does not know (`_thinking_from`).
+THINKING_FIELDS = ("reasoning_content", "reasoning")
+
+
+@dataclass(frozen=True)
+class Thinking:
+    """The thinking a reply carried apart from its text: the message key it came under and the text. A tool conversation sends
+    it back under the same key."""
+
+    field: str
+    text: str
+
+
+def take_thinking() -> Optional[Thinking]:
+    """Return and clear the thinking of this thread's last complete() reply to a request with `tools` or `history`, or None when
+    it carried none (or complete() was replaced by a test stub, or the request failed)."""
+    thinking = getattr(_tool_state, "thinking", None)
+    _tool_state.thinking = None
+    return thinking
+
+
+def _thinking_from(response) -> Optional[Thinking]:
+    """The thinking of an OpenAI-shaped response, or None when there is none. Duck-typed, never raises.
+
+    The text under one of THINKING_FIELDS; with neither, the first other text field of the message that the SDK does not know
+    (`model_extra`: the standard fields, such as `content` and `refusal`, are never in it)."""
+    try:
+        message = response.choices[0].message
+        named = [(field, getattr(message, field, None)) for field in THINKING_FIELDS]
+        extra = getattr(message, "model_extra", None)
+        for field, text in [*named, *(extra.items() if isinstance(extra, dict) else ())]:
+            if isinstance(text, str) and text.strip():
+                return Thinking(field, text)
+    except Exception:
+        return None
+    return None
+
+
 def take_tool_calls() -> Optional[Tuple[ToolCall, ...]]:
     """Return and clear the native tool calls of this thread's last complete() reply, or None when it made none (or complete()
     was replaced by a test stub, or the request failed)."""
@@ -338,7 +378,8 @@ def complete(
 
     `tools` (OpenAI function definitions) lets the model call them natively; without it no `tools` parameter is sent at all,
     so a caller that never passes it makes the request it always made. The calls a reply made are reported by
-    take_tool_calls(), and the reply text is then usually empty. `history` is the conversation after the user message
+    take_tool_calls(), and the reply text is then usually empty; the thinking a reply of a tool conversation carried beside its
+    text is reported by take_thinking(). `history` is the conversation after the user message
     (the assistant's tool calls and the tool results that answer them), in OpenAI message form, for the next request of a
     tool conversation.
 
@@ -348,6 +389,7 @@ def complete(
     _usage_state.usage = None
     _usage_state.cut_off = None
     _tool_state.calls = None
+    _tool_state.thinking = None
     limit = {} if max_tokens is None else {"max_tokens": max_tokens}
     offered = {"tools": list(tools)} if tools else {}
     timed = {} if timeout is None else {"timeout": timeout}
@@ -385,6 +427,9 @@ def complete(
     _usage_state.usage = usage
     if offered:
         _tool_state.calls = _tool_calls_from(response)
+    if offered or history:
+        # A request without `tools` can still belong to a tool conversation: the one that must answer may be asked a further question.
+        _tool_state.thinking = _thinking_from(response)
     if max_tokens is not None:
         _usage_state.cut_off = _cut_off_from(response, max_tokens, usage)
     return response.choices[0].message.content or ""
