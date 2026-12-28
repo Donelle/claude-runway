@@ -461,11 +461,20 @@ class NotCleanRunTests(Base):
     def test_a_failed_reviewer_is_incomplete_and_never_counted_as_nothing_found(self):
         def during(spec, stop):
             if spec.reviewers["reviewers"][0]["name"] == "second":
-                return pi_driver.RunResult(stopped_by="timeout")
+                return pi_driver.RunResult(stopped_by="timeout", record="{}\n", relay_counts={"requests": 6, "replies": 5})
 
         self.sessions.during = during
         self.assertEqual(self.run_config(), 1, self.text())
         report = self.report()
+        (timed_out,) = [row for row in report["reviewers"] if row["reviewer"] == "second"]
+        self.assertEqual((timed_out["requests"], timed_out["replies"], timed_out["readable"], timed_out["uncounted"]),
+                         (6, 5, None, {"readable": 1}))
+        self.assertIn("| 6 | 5 | - |", self.markdown())
+        self.assertIn(f"Sessions with counts that are not known ({timed_out['stage']} second: 1)", self.markdown())
+        (record,) = self.run_folder().glob("findings/*/run-*/sessions/*second.requests.jsonl")
+        self.assertEqual(record.read_text(encoding="utf-8"), "{}\n")
+        self.assertNotIn("record", json.loads(record.with_name(record.name.replace(".requests.jsonl", ".json"))
+                                              .read_text(encoding="utf-8"))["result"])
         scores = report["reviews"][0]["scores"]
         self.assertFalse(scores["reviewers"]["second"]["scored"])
         self.assertTrue(scores["before"]["partial"])

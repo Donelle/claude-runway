@@ -1,0 +1,184 @@
+"""A recording relay to LM Studio, run inside a session's container: `relay.py SETTINGS.json COMMAND...`.
+
+Pi and the reviewer are pointed at it instead of at LM Studio. It forwards each request unchanged and appends a line to
+the record for the request, and another for its reply (or for why none came), at the moment each happens. So what was
+sent and answered is known even for a session that was killed, whose reviewer never saved a result.
+
+SETTINGS.json holds `upstream` (LM Studio's URL as the container sees it), `port` and `record`. It is a file, not
+arguments, because the URL can carry a user name and password. The relay listens, then forks: the child serves, in its
+own process, and the parent becomes COMMAND, so the port is open before the command can use it.
+
+Standard library only: it runs on the container image's Python. The driver imports it on the host for `relay_url` and
+`reviewer_counts`.
+"""
+
+import base64
+import http.client
+import itertools
+import json
+import os
+import select
+import socket
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Optional
+
+HOST = "127.0.0.1"
+# The port inside the container, which has its own network, so nothing else can hold it.
+DEFAULT_PORT = 8765
+# Headers that belong to one connection, so they are not passed on.
+_ONE_CONNECTION = frozenset({"connection", "keep-alive", "transfer-encoding", "host", "accept-encoding"})
+_WATCH_SECONDS = 0.2
+
+REQUEST, REPLY, NO_REPLY = "request", "reply", "no reply"
+
+
+def relay_url(upstream: str, port: int = DEFAULT_PORT) -> str:
+    """The URL a client in the container uses in place of `upstream`: the same path, on the relay."""
+    parts = urllib.parse.urlsplit(upstream)
+    return urllib.parse.urlunsplit(parts._replace(scheme="http", netloc=f"{HOST}:{port}"))
+
+
+def reviewer_counts(record: str) -> dict:
+    """`{"requests": n, "replies": n}` of the reviewer in a record's text.
+
+    The reviewer calls LM Studio's native API (`/api/v0/chat/completions`) and Pi the OpenAI-compatible one (`/v1/...`),
+    so the path says whose call a line is. A session runs one reviewer, so every reviewer call is that reviewer's. A line
+    that is not whole (the container was killed while it was written) is skipped."""
+    asked: set = set()
+    answered: set = set()
+    for line in record.splitlines():
+        try:
+            entry = json.loads(line)
+            event, number = entry["event"], entry["id"]
+            if event == REQUEST:
+                path = urllib.parse.urlsplit(entry["path"]).path
+                if "/api/v0/" in path and path.endswith("/chat/completions"):
+                    asked.add(number)
+            elif event == REPLY and entry["status"] == 200:
+                answered.add(number)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return {"requests": len(asked), "replies": len(asked & answered)}
+
+
+class _Record:
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self.lock = threading.Lock()
+        # Made at the start, so a session that sent nothing leaves an empty record and not a missing one.
+        with open(path, "a", encoding="utf-8"):
+            pass
+
+    def add(self, **entry) -> None:
+        with self.lock, open(self.path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"at": round(time.time(), 3), **entry}) + "\n")
+
+
+class _Handler(BaseHTTPRequestHandler):
+    server: "Relay"
+
+    def log_message(self, format, *args) -> None:
+        pass  # the record is the log, and this would go to the session's stderr
+
+    def _forward(self) -> None:
+        number = next(self.server.numbers)
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        self.server.record.add(event=REQUEST, id=number, method=self.command, path=self.path,
+                               body=body.decode("utf-8", "replace"))
+        upstream = self.server.upstream
+        connect = http.client.HTTPSConnection if upstream.scheme == "https" else http.client.HTTPConnection
+        # No timeout of its own: the caller has one, and when it gives up the watcher below hangs up here too.
+        connection = connect(upstream.hostname or "", upstream.port)
+        done, gave_up = threading.Event(), threading.Event()
+        parts: list = []
+        status: Optional[int] = None
+
+        def watch(sock: socket.socket) -> None:
+            """Hangs up on LM Studio when the caller hangs up, so it stops generating as it would with no relay."""
+            try:
+                while not done.is_set():
+                    if select.select([self.connection], [], [], _WATCH_SECONDS)[0]:
+                        if not self.connection.recv(1, socket.MSG_PEEK):
+                            gave_up.set()
+                            sock.shutdown(socket.SHUT_RDWR)
+                        return
+            except (OSError, ValueError):
+                return  # the connection closed under the watcher: the request is over
+
+        try:
+            headers = {key: value for key, value in self.headers.items() if key.lower() not in _ONE_CONNECTION}
+            headers["Accept-Encoding"] = "identity"  # a compressed reply could not be read in the record
+            if upstream.username is not None:
+                pair = f"{urllib.parse.unquote(upstream.username)}:{urllib.parse.unquote(upstream.password or '')}"
+                headers["Authorization"] = "Basic " + base64.b64encode(pair.encode("utf-8")).decode("ascii")
+            connection.request(self.command, self.path, body or None, headers)
+            threading.Thread(target=watch, args=(connection.sock,), daemon=True).start()
+            reply = connection.getresponse()
+            status = reply.status
+            self.send_response(status)
+            for key, value in reply.getheaders():
+                if key.lower() not in _ONE_CONNECTION and key.lower() not in ("server", "date"):
+                    self.send_header(key, value)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            while chunk := reply.read1(65536):  # as it arrives: a streamed reply must not be held back
+                parts.append(chunk)
+                self.wfile.write(chunk)
+                self.wfile.flush()
+            self._finish(number, status, parts, gave_up.is_set(), None)
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            self._finish(number, status, parts, True, exc)
+        except (OSError, http.client.HTTPException) as exc:
+            self._finish(number, status, parts, gave_up.is_set(), exc)
+            if status is None and not gave_up.is_set():
+                self.send_error(502, f"the relay could not get a reply from LM Studio ({type(exc).__name__})")
+        finally:
+            done.set()
+            connection.close()
+            self.close_connection = True
+
+    def _finish(self, number: int, status: Optional[int], parts: list, gave_up: bool, error: Optional[Exception]) -> None:
+        body = b"".join(parts).decode("utf-8", "replace")
+        if error is None and not gave_up:  # hanging up can end a stream as quietly as finishing it does
+            self.server.record.add(event=REPLY, id=number, status=status, body=body)
+        else:
+            self.server.record.add(event=NO_REPLY, id=number, status=status, body=body, caller_gave_up=gave_up,
+                                   error=None if error is None else type(error).__name__)
+
+    do_GET = do_POST = _forward
+
+
+class Relay(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, upstream: str, record: str, port: int = DEFAULT_PORT) -> None:
+        self.upstream = urllib.parse.urlsplit(upstream)
+        self.record = _Record(record)
+        self.numbers = itertools.count(1)
+        super().__init__((HOST, port), _Handler)
+
+
+def main(argv: list) -> None:
+    if len(argv) < 2:
+        raise SystemExit("usage: relay.py SETTINGS.json COMMAND...")
+    with open(argv[0], encoding="utf-8") as handle:
+        settings = json.load(handle)
+    server = Relay(settings["upstream"], settings["record"], settings["port"])
+    command = argv[1:]
+    if os.fork() == 0:
+        # The command's standard output is the session's event stream, so nothing of the relay's may reach it.
+        quiet = os.open(os.devnull, os.O_RDWR)
+        os.dup2(quiet, 0)
+        os.dup2(quiet, 1)
+        server.serve_forever()
+        os._exit(0)
+    server.socket.close()
+    os.execvp(command[0], command)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

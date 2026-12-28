@@ -66,6 +66,7 @@ QUEUE_FREE_SESSIONS = 4
 _KEY_PART = re.compile(r"[A-Za-z0-9._-]+")
 _NOT_IN_A_FILE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _MAX_NAME_CHARS = 60
+RECORD_SUFFIX = ".requests.jsonl"  # the session's record of requests and replies, beside its `.json` file
 
 
 class PipelineError(Exception):
@@ -610,6 +611,14 @@ class _Pipeline:
             return False
         return True
 
+    def _write_text(self, path: Path, text: str) -> None:
+        """Saves a session's record. Losing it is said and no more: no stage reads it."""
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            self.tell(f"warning: cannot save {path} ({exc})")
+
     def _save_session(self, request: SessionRequest, result: object, error: Optional[str],
                       verdict: combining.SessionVerdict) -> None:
         name = _NOT_IN_A_FILE_NAME.sub("-", request.reviewer)[:_MAX_NAME_CHARS]
@@ -619,6 +628,9 @@ class _Pipeline:
             saved = dataclasses.asdict(result)
             if verdict.status == combining.USABLE:
                 saved.pop("events", None)  # Pi's events are kept to explain a session that did not pass, not for one that did
+            record = saved.pop("record", None)  # every prompt and reply: a file of its own beside the session's
+            if record is not None:
+                self._write_text(path.with_suffix(RECORD_SUFFIX), record)
         self._write(path, {
             "request": {
                 "review": request.review.key, "review_id": request.review.review_id, "stage": request.stage,

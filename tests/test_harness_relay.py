@@ -1,0 +1,166 @@
+"""Tests for harness/pi/relay.py, the recording relay a harness session's container runs. A stub server on this machine
+stands in for LM Studio; nothing else is reached."""
+
+import contextlib
+import http.client
+import json
+import socket
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness" / "pi"))
+
+import relay  # noqa: E402
+
+WAIT_SECONDS = 10
+REVIEWER_PATH, CALLER_PATH = "/api/v0/chat/completions", "/v1/chat/completions"
+
+
+class _Stub(BaseHTTPRequestHandler):
+    """Answers by what the request's body asks for: a whole reply, a streamed one, or none until the caller hangs up."""
+
+    server: "Stub"
+
+    def log_message(self, format, *args) -> None:
+        pass
+
+    def do_POST(self) -> None:
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.seen.append((self.path, body, self.headers.get("Authorization")))
+        if body.get("hang"):
+            self.connection.settimeout(WAIT_SECONDS)
+            with contextlib.suppress(OSError):
+                if not self.connection.recv(1):
+                    self.server.hung_up.set()
+            return
+        self.send_response(body.get("status", 200))
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        for piece in body.get("pieces", ['{"ok": true}']):
+            self.wfile.write(piece.encode("utf-8"))
+            self.wfile.flush()
+
+    def do_GET(self) -> None:
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'{"data": []}')
+
+
+class Stub(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self) -> None:
+        self.seen: list = []
+        self.hung_up = threading.Event()
+        super().__init__(("127.0.0.1", 0), _Stub)
+
+
+class RelayTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.record = Path(folder.name) / "requests.jsonl"
+        self.stub = self.serve(Stub())
+
+    def serve(self, server):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server
+
+    def relay_to(self, userinfo: str = ""):
+        return self.serve(relay.Relay(f"http://{userinfo}127.0.0.1:{self.stub.server_address[1]}/v1", str(self.record), 0))
+
+    def send(self, server, body: dict, path: str = REVIEWER_PATH) -> tuple:
+        connection = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=WAIT_SECONDS)
+        self.addCleanup(connection.close)
+        connection.request("POST", path, json.dumps(body), {"Authorization": "Bearer placeholder"})
+        reply = connection.getresponse()
+        return reply.status, reply.read().decode("utf-8")
+
+    def entries(self, count: int) -> list:
+        """The record's lines once there are `count` of them: a reply's line is written after its last byte is sent."""
+        end = time.monotonic() + WAIT_SECONDS
+        while True:
+            lines = self.record.read_text(encoding="utf-8").splitlines()
+            if len(lines) >= count or time.monotonic() > end:
+                return [json.loads(line) for line in lines]
+            time.sleep(0.02)
+
+    def test_a_request_and_its_reply_are_passed_on_and_recorded(self):
+        server = self.relay_to()
+        self.assertEqual(self.send(server, {"prompt": "the code"}), (200, '{"ok": true}'))
+        self.assertEqual(self.stub.seen, [(REVIEWER_PATH, {"prompt": "the code"}, "Bearer placeholder")])
+        asked, answered = self.entries(2)
+        self.assertEqual((asked["event"], asked["path"], json.loads(asked["body"])),
+                         (relay.REQUEST, REVIEWER_PATH, {"prompt": "the code"}))
+        self.assertEqual((answered["event"], answered["id"], answered["status"], answered["body"]),
+                         (relay.REPLY, asked["id"], 200, '{"ok": true}'))
+
+    def test_a_streamed_reply_is_passed_on_and_recorded_whole(self):
+        pieces = ["data: one\n\n", "data: two\n\n", "data: [DONE]\n\n"]
+        self.assertEqual(self.send(self.relay_to(), {"pieces": pieces}, CALLER_PATH), (200, "".join(pieces)))
+        self.assertEqual(self.entries(2)[1]["body"], "".join(pieces))
+
+    def test_a_caller_that_hangs_up_is_recorded_and_lm_studio_is_hung_up_on(self):
+        server = self.relay_to()
+        body = json.dumps({"hang": True}).encode("utf-8")
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=WAIT_SECONDS) as caller:
+            caller.sendall(f"POST {REVIEWER_PATH} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+            end = time.monotonic() + WAIT_SECONDS
+            while not self.stub.seen and time.monotonic() < end:
+                time.sleep(0.02)
+        self.assertTrue(self.stub.hung_up.wait(WAIT_SECONDS))
+        asked, gone = self.entries(2)
+        self.assertEqual((gone["event"], gone["id"], gone["caller_gave_up"]), (relay.NO_REPLY, asked["id"], True))
+
+    def test_an_lm_studio_that_cannot_be_reached_gives_the_caller_an_error(self):
+        closed = socket.socket()
+        closed.bind(("127.0.0.1", 0))
+        port = closed.getsockname()[1]
+        closed.close()
+        server = self.serve(relay.Relay(f"http://127.0.0.1:{port}/v1", str(self.record), 0))
+        status, _ = self.send(server, {})
+        self.assertEqual(status, 502)
+        gone = self.entries(2)[1]
+        self.assertEqual((gone["event"], gone["caller_gave_up"]), (relay.NO_REPLY, False))
+
+    def test_the_urls_user_name_and_password_reach_lm_studio(self):
+        self.send(self.relay_to("alice:s3cret@"), {})
+        self.assertEqual(self.stub.seen[0][2], "Basic YWxpY2U6czNjcmV0")
+
+    def test_a_record_is_there_before_anything_is_sent(self):
+        self.relay_to()
+        self.assertEqual(self.record.read_text(encoding="utf-8"), "")
+
+    def test_the_relay_url_keeps_the_path(self):
+        self.assertEqual(relay.relay_url("https://u:p@lmstudio.example:5555/proxy/v1", 9000), "http://127.0.0.1:9000/proxy/v1")
+
+
+class ReviewerCountsTests(unittest.TestCase):
+    def counts(self, *entries, tail: str = "") -> dict:
+        return relay.reviewer_counts("".join(json.dumps(entry) + "\n" for entry in entries) + tail)
+
+    def test_only_the_reviewers_calls_count_and_only_a_good_reply_is_one(self):
+        asked = [{"event": "request", "id": number, "path": REVIEWER_PATH} for number in (2, 3, 4)]
+        got = self.counts({"event": "request", "id": 1, "path": CALLER_PATH}, {"event": "reply", "id": 1, "status": 200},
+                          {"event": "request", "id": 5, "path": "/api/v0/models"}, *asked,
+                          {"event": "reply", "id": 2, "status": 200}, {"event": "reply", "id": 3, "status": 400},
+                          {"event": "no reply", "id": 4, "status": None})
+        self.assertEqual(got, {"requests": 3, "replies": 1})
+
+    def test_a_half_written_last_line_is_skipped(self):
+        got = self.counts({"event": "request", "id": 1, "path": REVIEWER_PATH}, tail='{"event": "reply", "id": 1, "sta')
+        self.assertEqual(got, {"requests": 1, "replies": 0})
+
+    def test_an_empty_record_is_no_requests(self):
+        self.assertEqual(relay.reviewer_counts(""), {"requests": 0, "replies": 0})
+
+
+if __name__ == "__main__":
+    unittest.main()

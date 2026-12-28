@@ -27,6 +27,7 @@ import threading
 import unittest
 import urllib.error
 from pathlib import Path
+from typing import Optional
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -238,8 +239,10 @@ class FakeContainer:
     """Stands in for `docker run` in a whole session: it keeps what the container was given (read while the folders exist),
     leaves results files in the results mount as the review tool does, and plays Pi's events."""
 
-    def __init__(self, calls, *, results=("reasoning",), hang: bool = False, returncode: int = 0) -> None:
+    def __init__(self, calls, *, results=("reasoning",), hang: bool = False, returncode: int = 0,
+                 record: Optional[str] = None) -> None:
         self.calls, self.results, self.hang, self.returncode = calls, results, hang, returncode
+        self.record = record
         self.runs = 0
 
     def __call__(self, command, stderr_file) -> FakeProcess:
@@ -251,6 +254,11 @@ class FakeContainer:
         self.reviewers = json.loads((config / "reviewers.json").read_text(encoding="utf-8"))
         self.prompt_files = {p.name: p.read_text(encoding="utf-8") for p in sorted((config / "prompts").glob("*"))}
         self.server = json.loads((agent / "mcp.json").read_text(encoding="utf-8"))["mcpServers"][d.MCP_SERVER_NAME]
+        self.model_url = json.loads((agent / "models.json").read_text(encoding="utf-8"))["providers"][d.PROVIDER]["baseUrl"]
+        self.relay_settings = json.loads((config / d.RELAY_SETTINGS).read_text(encoding="utf-8"))
+        self.relay_script = (config / d.RELAY_SCRIPT).read_bytes()
+        if self.record is not None:
+            (mount_source(command, d.C_RESULTS) / d.RELAY_RECORD).write_text(self.record, encoding="utf-8")
         findings = mount_source(command, d.C_FINDINGS)
         self.findings = {p.name: p.read_text(encoding="utf-8") for p in findings.iterdir()} if findings else None
         database = mount_source(command, d.C_DB)
@@ -1533,6 +1541,11 @@ class ChangeInTheSummaryTests(unittest.TestCase):
         self.assertEqual((code, summary["change"], summary["stopped_by"]), (0, "change-02", "completed"))
         self.assertEqual(self.run_driver("--change", "change-06")[1]["change"], "change-06")
 
+    def test_the_printed_summary_leaves_the_prompts_of_the_record_out(self):
+        _code, summary = self.run_driver()
+        self.assertNotIn("record", summary)
+        self.assertIn("relay_counts", summary)
+
     def test_the_change_leads_the_json_so_a_person_reading_it_sees_what_was_reviewed(self):
         _code, summary = self.run_driver()
         self.assertEqual(next(iter(summary)), "change")
@@ -1906,7 +1919,39 @@ class SessionTests(unittest.TestCase):
         d.run_session(self.spec(timeout=100), spawn=container)
         at = container.command.index("--entrypoint")
         self.assertEqual(container.command[at + 1], "/usr/bin/timeout")
-        self.assertEqual(container.command[at + 3:at + 6], [f"--kill-after={d.KILL_AFTER_SECONDS}", str(100 + d.BACKSTOP_MARGIN_SECONDS), "pi"])
+        self.assertEqual(container.command[at + 3:at + 5], [f"--kill-after={d.KILL_AFTER_SECONDS}", str(100 + d.BACKSTOP_MARGIN_SECONDS)])
+
+    def test_the_relay_starts_first_and_then_becomes_pi(self):
+        container = self.container_for()
+        d.run_session(self.spec(), spawn=container)
+        at = container.command.index(d.C_VENV_PYTHON)
+        self.assertEqual(container.command[at + 1:at + 4],
+                         [f"{d.C_CONFIG}/{d.RELAY_SCRIPT}", f"{d.C_CONFIG}/{d.RELAY_SETTINGS}", "pi"])
+        self.assertEqual(container.relay_script, (PI_DIR / d.RELAY_SCRIPT).read_bytes())
+
+    def test_pi_and_the_reviewer_call_the_relay_and_the_relay_calls_lm_studio(self):
+        container = self.container_for()
+        d.run_session(self.spec(lmstudio_url="http://alice:s3cret@host.docker.internal:5555/v1"), spawn=container)
+        relayed = f"http://127.0.0.1:{d.relay.DEFAULT_PORT}/v1"
+        self.assertEqual((container.model_url, container.server["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"]), (relayed, relayed))
+        self.assertEqual(container.relay_settings, {
+            "upstream": "http://alice:s3cret@host.docker.internal:5555/v1", "port": d.relay.DEFAULT_PORT,
+            "record": f"{d.C_RESULTS}/{d.RELAY_RECORD}"})
+        self.assertNotIn("s3cret", " ".join(container.command))
+
+    def test_the_relays_record_and_the_reviewers_counts_come_back(self):
+        record = "".join(json.dumps(entry) + "\n" for entry in (
+            {"event": "request", "id": 1, "path": "/v1/chat/completions"},
+            {"event": "request", "id": 2, "path": "/api/v0/chat/completions"},
+            {"event": "reply", "id": 2, "status": 200},
+            {"event": "request", "id": 3, "path": "/api/v0/chat/completions"}))
+        result = d.run_session(self.spec(), spawn=self.container_for(record=record))
+        self.assertEqual((result.record, result.relay_counts), (record, {"requests": 2, "replies": 1}))
+        self.assertEqual([r["type"] for r in result.results], ["reasoning"])  # the record is not read as a results file
+
+    def test_a_session_with_no_record_has_no_counts_from_one(self):
+        result = d.run_session(self.spec(), spawn=self.container_for())
+        self.assertEqual((result.record, result.relay_counts), (None, None))
 
     def test_two_sessions_never_share_a_container_name(self):
         names = set()
@@ -2306,6 +2351,17 @@ class ReadResultsTests(unittest.TestCase):
         (self.folder / "b.json").write_text("[1]", encoding="utf-8")
         results, problems = d.read_results(self.folder)
         self.assertEqual((results, len(problems)), ([], 2))
+
+    def test_a_record_that_is_a_link_is_not_followed(self):
+        outside = Path(self._tmp.name) / "outside.txt"
+        outside.write_text(KEY_MARKER, encoding="utf-8")
+        try:
+            (self.folder / d.RELAY_RECORD).symlink_to(outside)
+        except OSError as error:
+            self.skipTest(f"cannot create a symlink here: {error}")
+        text, problem = d.read_record(self.folder)
+        self.assertIsNone(text)
+        self.assertIn(d.RELAY_RECORD, problem)
 
     def test_a_link_in_the_folder_is_not_followed(self):
         outside = Path(self._tmp.name) / "outside.json"

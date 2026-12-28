@@ -326,6 +326,16 @@ end, the turn records; not the streamed updates, and cut at 200,000 characters: 
 nothing more is kept, so there are no gaps, and a closing `events_left_out` record counts what was cut). A session that
 passed keeps none.
 
+**What was sent to LM Studio.** Every session also has `<stage>-<position>-<reviewer>.requests.jsonl` beside its file:
+one line for each request the calling model or the reviewer sent, and one for its reply, or for why none came (with what
+had arrived by then), written as each happens by the relay the session's container runs ([harness/pi](../pi/README.md)).
+It is there for a session that was killed. It holds whole prompts and replies, the reviewed code among them, and is as
+large as they are. `/api/v0/` in a line's `path` is the reviewer's call, `/v1/` the calling model's.
+
+A reviewer's **Requests**, **Replies** and **Readable** come from the review result its session saved. A session that
+saved none (it timed out, or was stopped) has its requests and replies counted from that record, and what was readable
+is not known. In a row, `-` is a count that is not known and `6+` is at least 6: some session's count is not known.
+
 The report lists every finding of every review, whole: the file, lines and claim; what the verifiers made of it; and, when a
 classifier ran, the rubric entry, level and average probability it got. It counts the findings raised, before and after
 verification, and the ones on clean changes, which have no known defect. **Nothing in it says a finding found a known

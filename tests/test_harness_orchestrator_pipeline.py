@@ -418,6 +418,19 @@ class WhatIsSaved(Base):
         broken = self.saved("reasoning-03-r3.json")
         self.assertEqual((broken["result"], broken["error"]), (None, "RuntimeError: no container"))
 
+    def test_a_sessions_record_is_saved_beside_it_and_not_inside_it(self):
+        def before(request, stop):
+            return RunResult(stopped_by="timeout", record='{"event": "request"}\n', relay_counts={"requests": 1, "replies": 0})
+
+        self.run_it(doc(("r1.5", "reasoning")), world=ONE_FINDING, before=before)
+        sessions = self.findings_dir / "change-6" / "run-1" / "sessions"
+        self.assertEqual(sorted(path.name for path in sessions.iterdir()),
+                         ["reasoning-01-r1.5.json", "reasoning-01-r1.5.requests.jsonl"])
+        self.assertEqual((sessions / "reasoning-01-r1.5.requests.jsonl").read_text(encoding="utf-8"), '{"event": "request"}\n')
+        saved = self.saved("reasoning-01-r1.5.json")["result"]
+        self.assertNotIn("record", saved)
+        self.assertEqual(saved["relay_counts"], {"requests": 1, "replies": 0})
+
     def test_pis_events_are_saved_for_a_session_that_did_not_pass_and_left_out_for_one_that_did(self):
         events = [{"type": "turn_start"}, {"type": "turn_end"}]
         reviewers = doc(("r1", "reasoning"), ("r2", "reasoning"))
