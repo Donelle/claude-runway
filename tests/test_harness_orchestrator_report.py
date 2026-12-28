@@ -567,12 +567,60 @@ class ReviewerTableTests(unittest.TestCase):
         demand = SimpleNamespace(stages=[SimpleNamespace(role="reasoning", reviewers=[("a", "m"), ("b", "m")])])
         saved = {"review": "change-01/run-1", "stage": "reasoning", "reviewer": "a", "status": "failed", "seconds": 1.0}
         verdicts = [SimpleNamespace(reviewer=name, status=combining.FAILED) for name in ("a", "b")]
-        outcome = SimpleNamespace(reviews=[SimpleNamespace(
+        outcome = SimpleNamespace(unsaved=(), reviews=[SimpleNamespace(
             review=SimpleNamespace(key="change-01/run-1"),
             stages=[SimpleNamespace(stage="reasoning", reviewers=verdicts)])])
         rows = {row["reviewer"]: row for row in reports.reviewer_table(demand, [saved], outcome)}
         self.assertEqual({name: (row["sessions"], row["failed"], row["unsaved"]) for name, row in rows.items()},
                          {"a": (1, 1, 0), "b": (0, 1, 1)})
+
+
+    def test_a_session_that_ran_and_was_not_saved_has_no_known_count(self):
+        ran = SimpleNamespace(reviews=[], unsaved=(("change-01/run-9", "reasoning", "a"),))
+        row, shown = self.rows(outcome=ran)
+        self.assertEqual((shown, row["requests"]), (["-", "-", "-"], None))
+        row, shown = self.rows({"requests": 2, "replies": 2, "readable": 2}, outcome=ran)
+        self.assertEqual(shown, ["2+", "2+", "2+"])
+
+    def test_no_reply_at_all_means_none_was_readable(self):
+        counts = reports._session_counts({"results": [], "relay_counts": {"requests": 1, "replies": 0}}, "reasoning", "a")
+        self.assertEqual(counts, {"requests": 1, "replies": 0, "readable": 0})
+
+    def test_an_understand_row_gives_the_requests_and_replies_of_the_record(self):
+        demand = SimpleNamespace(stages=[SimpleNamespace(role="understand", reviewers=[("u", "m")])])
+        saved = {"review": "change-01/run-1", "stage": "understand", "reviewer": "u", "status": "usable", "seconds": 1.0,
+                 "requests": 22, "replies": 21}
+        (row,) = reports.reviewer_table(demand, [saved], None)
+        self.assertEqual([reports._count_text(row, key) for key in ("requests", "replies", "readable")], ["22", "21", "-"])
+        self.assertEqual(row["uncounted"], {})
+
+    def rows(self, *sessions, outcome=None):
+        demand = SimpleNamespace(stages=[SimpleNamespace(role="reasoning", reviewers=[("a", "m")])])
+        saved = [{"review": f"change-01/run-{number}", "stage": "reasoning", "reviewer": "a", "status": "failed",
+                  "seconds": 1.0, **counts} for number, counts in enumerate(sessions, 1)]
+        (row,) = reports.reviewer_table(demand, saved, outcome)
+        return row, [reports._count_text(row, key) for key in ("requests", "replies", "readable")]
+
+    def test_counts_are_summed_over_the_sessions_that_give_them(self):
+        row, shown = self.rows({"requests": 6, "replies": 5, "readable": 4}, {"requests": 1, "replies": 0, "readable": 0})
+        self.assertEqual((shown, row["uncounted"]), (["7", "5", "4"], {}))
+
+    def test_a_row_with_a_session_that_gives_no_count_says_at_least(self):
+        row, shown = self.rows({"requests": 6, "replies": 5, "readable": 4}, {})
+        self.assertEqual((shown, row["uncounted"]),
+                         (["6+", "5+", "4+"], {"requests": 1, "replies": 1, "readable": 1}))
+
+    def test_a_count_no_session_gives_is_not_known_rather_than_0(self):
+        row, shown = self.rows({})
+        self.assertEqual((shown, row["requests"]), (["-", "-", "-"], None))
+
+    def test_0_beside_a_session_that_is_not_counted_is_not_shown_as_0(self):
+        row, shown = self.rows({"requests": 0, "replies": 0, "readable": 0}, {})
+        self.assertEqual((shown, row["replies"]), (["-", "-", "-"], None))
+
+    def test_a_reviewer_with_no_session_asked_nothing(self):
+        _row, shown = self.rows()
+        self.assertEqual(shown, ["0", "0", "0"])
 
 
 class SessionFileTests(unittest.TestCase):
@@ -601,6 +649,23 @@ class SessionFileTests(unittest.TestCase):
         got, problems = reports.read_sessions(self.folder)
         self.assertEqual((len(got), problems), (5, []))
         self.assertNotIn("requests", got[0])
+
+    def test_a_session_with_no_review_result_is_counted_from_the_relays_record(self):
+        self.save("a.json", {"elapsed_seconds": 600.0, "results": [], "relay_counts": {"requests": 6, "replies": 5}})
+        got, _problems = reports.read_sessions(self.folder)
+        self.assertEqual((got[0]["requests"], got[0]["replies"]), (6, 5))
+        self.assertNotIn("readable", got[0])  # the record cannot say what the reviewer could read
+
+    def test_a_record_with_no_requests_is_a_true_0(self):
+        self.save("a.json", {"results": [], "relay_counts": {"requests": 0, "replies": 0}})
+        got, _problems = reports.read_sessions(self.folder)
+        self.assertEqual((got[0]["requests"], got[0]["replies"], got[0]["readable"]), (0, 0, 0))
+
+    def test_the_saved_review_result_is_used_before_the_record(self):
+        self.save("a.json", {"relay_counts": {"requests": 9, "replies": 9}, "results": [{"reasoning": {"reviewers": [
+            {"name": "r1", "requests": 3, "replies": 2, "readable": 1}]}}]})
+        got, _problems = reports.read_sessions(self.folder)
+        self.assertEqual((got[0]["requests"], got[0]["replies"], got[0]["readable"]), (3, 2, 1))
 
     def test_a_file_that_cannot_be_read_is_said(self):
         (self.sessions / "broken.json").write_text("{", encoding="utf-8")

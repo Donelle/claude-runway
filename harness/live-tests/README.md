@@ -326,6 +326,28 @@ end, the turn records; not the streamed updates, and cut at 200,000 characters: 
 nothing more is kept, so there are no gaps, and a closing `events_left_out` record counts what was cut). A session that
 passed keeps none.
 
+**What was sent to LM Studio.** Every session also has `<stage>-<position>-<reviewer>.requests.jsonl` beside its file:
+one line for each request the calling model or the reviewer sent, and one for its reply, or for why none came (with what
+had arrived by then), written as each happens by the relay the session's container runs ([harness/pi](../pi/README.md)).
+It is there for a session that was killed. It holds whole prompts and replies, the reviewed code among them, and is as
+large as they are. A line whose `path` starts with `/caller/` is the calling model's, and every
+other chat completion the reviewer's.
+
+**In the database.** A reviewer writes its run when it closes, which a killed session never does. When the run is over
+and no container is left, the harness writes such a session's requests to the harness database from its record, with the
+record's times, as a run whose `source` is `relay-record` and whose outcome is `incomplete`; the report's Database
+section names each. The run is filed under the repository, diff range and branch every harness session reviews. What the
+record cannot say is left empty: the chunk a request was for, how long each lookup took, the findings, the understand
+stage's answers, why a saved answer was refused and whether the model was asked again. A lookup that cut its own result
+is not marked as cut, and one there was no room to show the model has size 0 and no error. A session whose reviewer did
+write its requests is left as it is.
+
+A reviewer's **Requests**, **Replies** and **Readable** come from the review result its session saved. A session whose
+result holds none (it timed out, was stopped, or every request failed) has its requests and replies counted from that
+record, and what was readable is not known unless nothing was replied. An understand reviewer's requests and replies come
+from the record too, and its **Readable** is always `-`. A session whose file could not be saved has no known count. In a
+row, `-` is a count that is not known and `6+` is at least 6: some session's count is not known.
+
 The report lists every finding of every review, whole: the file, lines and claim; what the verifiers made of it; and, when a
 classifier ran, the rubric entry, level and average probability it got. It counts the findings raised, before and after
 verification, and the ones on clean changes, which have no known defect. **Nothing in it says a finding found a known

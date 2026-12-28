@@ -387,17 +387,35 @@ def check_text(check: Mapping) -> str:
 # ---------------------------------------------------------------------------
 
 
+_COUNTS = ("requests", "replies", "readable")
+
+
 def _entry_counts(result: object, stage: str, reviewer: str) -> dict:
     """The reviewer's counts in a saved result; {} for any shape that does not hold them (it came out of a container)."""
     try:
         for item in result["results"]:  # pyright: ignore[reportIndexIssue]
             for entry in item.get(stage, {}).get("reviewers", []):
                 if entry.get("name") == reviewer:
-                    return {key: entry[key] for key in ("requests", "replies", "readable")
-                            if isinstance(entry.get(key), int)}
+                    return {key: entry[key] for key in _COUNTS if isinstance(entry.get(key), int)}
     except (AttributeError, KeyError, TypeError):
         pass
     return {}
+
+
+def _session_counts(result: object, stage: str, reviewer: str) -> dict:
+    """A session's counts: those of its saved review result, else those of the relay's record, which a killed session has
+    too. A count that neither gives is left out: it is not known, which is not 0. The record does not say which replies
+    the reviewer could read, so `readable` is known from it only when nothing was replied."""
+    counts = _entry_counts(result, stage, reviewer)
+    if counts:
+        return counts
+    recorded = result.get("relay_counts") if isinstance(result, dict) else None
+    if not isinstance(recorded, dict):
+        return {}
+    counts = {key: recorded[key] for key in ("requests", "replies") if isinstance(recorded.get(key), int)}
+    if counts.get("replies") == 0:
+        counts["readable"] = 0
+    return counts
 
 
 def read_sessions(folder: Path) -> tuple:
@@ -421,7 +439,7 @@ def read_sessions(folder: Path) -> tuple:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             problems.append(f"{path.name} cannot be read ({type(exc).__name__}: {exc})")
             continue
-        session.update(_entry_counts(result, session["stage"], session["reviewer"]))
+        session.update(_session_counts(result, session["stage"], session["reviewer"]))
         sessions.append(session)
     return sessions, problems
 
@@ -429,15 +447,29 @@ def read_sessions(folder: Path) -> tuple:
 def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> list:
     """One row for each reviewer of each stage, over every review: its sessions, what became of them, its requests and
     replies, and its time. A reviewer that failed with no saved session (its model could not be had, or its result could
-    not be saved) still counts as failed, and `unsaved` says how many of its failures those are."""
+    not be saved) still counts as failed, and `unsaved` says how many of its failures those are.
+
+    A count is the sum over the sessions it is known for. `uncounted` holds, for each count that some session does not
+    give, how many do not, a session that ran and could not be saved among them; with nothing but 0 counted beside them,
+    the count is None, as 0 would read as "it asked nothing". An understand reviewer has no `readable` count: its result
+    holds none, so its requests and replies come from the relay's record."""
     rows: dict = {}
     for stage in demand.stages:
         for name, model in stage.reviewers:
-            # The understand stage's section holds no request counts, and 0 would read as "it asked nothing".
-            counted = None if stage.role == STAGE_UNDERSTAND else 0
             rows[(stage.role, name)] = {"stage": stage.role, "reviewer": name, "model": model, "sessions": 0,
-                                        "usable": 0, "failed": 0, "stopped": 0, "unsaved": 0, "requests": counted,
-                                        "replies": counted, "readable": counted, "seconds": 0.0}
+                                        "usable": 0, "failed": 0, "stopped": 0, "unsaved": 0, "requests": 0,
+                                        "replies": 0, "readable": None if stage.role == STAGE_UNDERSTAND else 0,
+                                        "uncounted": {}, "seconds": 0.0}
+
+    def count(row: dict, session: Mapping) -> None:
+        for key in _COUNTS:
+            if row[key] is None:
+                continue
+            if key in session:
+                row[key] += session[key]
+            else:
+                row["uncounted"][key] = row["uncounted"].get(key, 0) + 1
+
     saved = set()
     for session in sessions:
         row = rows.get((session["stage"], session["reviewer"]))
@@ -447,9 +479,7 @@ def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> 
         row["sessions"] += 1
         if session["status"] in ("usable", "failed", "stopped"):
             row[session["status"]] += 1
-        for key in ("requests", "replies", "readable"):
-            if row[key] is not None:
-                row[key] += session.get(key, 0)
+        count(row, session)
         row["seconds"] = round(row["seconds"] + (session["seconds"] or 0.0), 1)
     for review in outcome.reviews if outcome else ():
         for stage in review.stages:
@@ -459,6 +489,13 @@ def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> 
                         and (review.review.key, stage.stage, verdict.reviewer) not in saved:
                     row["failed"] += 1
                     row["unsaved"] += 1
+    for review_key, stage, reviewer in outcome.unsaved if outcome else ():
+        row = rows.get((stage, reviewer))
+        if row is not None and (review_key, stage, reviewer) not in saved:
+            count(row, {})  # it ran, so what it asked is not known
+    for row in rows.values():
+        for key in row["uncounted"]:
+            row[key] = row[key] or None
     return list(rows.values())
 
 
@@ -599,6 +636,8 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
             "problems": list(run.database.problems),
             "records": [{"review": r.review, "stage": r.stage, "reviewer": r.reviewer, "status": r.status,
                          "run_id": r.run_id} for r in run.database.records],
+            "recovered": [{"review": r.review, "stage": r.stage, "reviewer": r.reviewer, "requests": r.requests,
+                           "run_id": r.run_id} for r in run.recovered],
         },
     }
 
@@ -759,6 +798,13 @@ def _temperature_text(value: Optional[float]) -> str:
     return "default" if value is None else f"{value:g}"
 
 
+def _count_text(row: Mapping, key: str) -> str:
+    """A reviewer row's count: `-` when it is not known, `6+` when some session's is not."""
+    if row[key] is None:
+        return "-"
+    return f"{row[key]}+" if key in row.get("uncounted", {}) else str(row[key])
+
+
 def render(report: dict) -> str:
     run, counts, found = report["run"], report["counts"], report["totals"]
     lines = [f"# Harness run: {one_line(run['config'])}", "",
@@ -814,9 +860,15 @@ def render(report: dict) -> str:
               "|---|---|---|---|---|---|---|---|---|---|---|"]
     for row in report["reviewers"]:
         cells = [row["stage"], row["reviewer"], row["model"], _temperature_text(row["temperature"]),
-                 *("-" if row[key] is None else row[key]
-                   for key in ("sessions", "usable", "failed", "requests", "replies", "readable", "seconds"))]
+                 row["sessions"], row["usable"], row["failed"], *(_count_text(row, key) for key in _COUNTS),
+                 row["seconds"]]
         lines.append("| " + " | ".join(one_line(cell).replace("|", "\\|") for cell in cells) + " |")
+    uncounted = [f"{one_line(row['stage'])} {one_line(row['reviewer'])}: {max(row['uncounted'].values())}"
+                 for row in report["reviewers"] if row.get("uncounted")]
+    if uncounted:
+        lines += ["", f"Sessions with counts that are not known ({'; '.join(uncounted)}): no saved review result gives "
+                      "them; a saved session without one gives what the relay's record holds. `-`: not known. `+`: at "
+                      "least that many."]
     # Only the reviewers that set one, so a run with none reads as it did.
     sampled = [f"- {one_line(row['stage'])} {one_line(row['reviewer'])}: {', '.join(sampling_texts(row['sampling']))}"
                for row in report["reviewers"] if row["sampling"]]
@@ -852,6 +904,9 @@ def render(report: dict) -> str:
             tally[record["status"]] = tally.get(record["status"], 0) + 1
         said = ", ".join(f"{number} {status}" for status, number in tally.items()) or "no session to match"
         lines.append(f"- Integrity: {one_line(database['integrity'], 400)}. Session records: {said}")
+    lines += [f"- Added from the relay's record: {one_line(item['review'])} {one_line(item['stage'])} "
+              f"{one_line(item['reviewer'])}, {item['requests']} request(s) (run `{item['run_id']}`)"
+              for item in database.get("recovered", [])]
     lines += [f"- {one_line(problem, 600)}" for problem in database["problems"]]
     return "\n".join(lines) + "\n"
 

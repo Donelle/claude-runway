@@ -82,8 +82,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from mcp.server.mcpserver import MCPServer
 
-from codebase_reviewer_config_lib import (ConfigError, advisories, describe_config, load_reviewers_file, read_request_timeout,
-                                          read_settings, reasoning_support_warnings)
+from codebase_reviewer_config_lib import (MACHINE_URL_ENV_VAR, ConfigError, advisories, describe_config, load_reviewers_file,
+                                          read_request_timeout, read_settings, reasoning_support_warnings)
 from lmstudio_client import DEFAULT_BASE_URL, LMStudioClient, build_client
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError, reviewer_api_url
 from reasoning_reviewer_lib import ReviewError, split_diff
@@ -276,7 +276,9 @@ def _recorder_for(review_type: str, values: dict) -> RunRecorder:
         head_ref=values["head_ref"],
         pr=values.get("pr"),
         settings=settings,
-        lmstudio_url=lmstudio_base_url(),
+        # Where the requests go says which machine ran the model, unless the setting names LM Studio itself: something
+        # that stands in front of it on this machine would otherwise be taken for it.
+        lmstudio_url=os.environ.get(MACHINE_URL_ENV_VAR, "").strip() or lmstudio_base_url(),
     )
 
 

@@ -120,6 +120,9 @@ DEFAULT_MAX_REVIEW_ROUNDS = 3
 # The reviewer's own limit for one request to LM Studio, for a reviewer with no `timeoutSeconds`, and the harness's limit for
 # one session. Its default is far above the other LM Studio users' 60 seconds: a review's request can run for minutes.
 REQUEST_TIMEOUT_ENV_VAR = "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"
+# LM Studio itself, when the reviewer reaches it through something else on this machine: it only says which machine ran the
+# model, for the database. Requests still go to CLAUDE_RUNWAY_LMSTUDIO_URL.
+MACHINE_URL_ENV_VAR = "CLAUDE_RUNWAY_CODEBASE_REVIEWER_MACHINE_URL"
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 600
 # The longest `REVIEW_ID` accepted: it is written into every run record and log line of the review.
 MAX_REVIEW_ID_CHARS = 200

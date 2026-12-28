@@ -10,8 +10,9 @@ A container sees one reviewer only, so everything about the whole run is here:
     Nothing here depends on an operating system signal to stop a run, which matters on Windows.
   * THE RUN ITSELF: `run_review` gives the pipeline its model driver, closes the driver however the run ends, and says how
     the run ended.
-  * THE DATABASE: the harness never writes it, and reads it only when nothing suggests a container may still be writing it
-    (`check_database`). Each session writes its own record from inside its container.
+  * THE DATABASE: the harness reads it only when nothing suggests a container may still be writing it (`check_database`).
+    Each session writes its own record from inside its container. The harness writes to it only after that check passed,
+    to add a killed session's requests (`orchestrator_recover`).
 
 It is not told which change a review is of or where the answers are: the caller gives the session runner. It knows about the
 Pi driver only for the names of its containers, the error that means a session never started, and how to keep a `docker`
@@ -44,6 +45,7 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi", Path(__file
 import orchestrator_memory as memory  # noqa: E402
 import orchestrator_models as models  # noqa: E402
 import orchestrator_pipeline as pipeline  # noqa: E402
+import orchestrator_recover as recovery  # noqa: E402
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]  (harness/pi is put on sys.path just above)
 
 # How a run ended, and the exit code each gives. The first two and "stopped" are the pipeline's own words.
@@ -634,6 +636,7 @@ class ReviewRun:
     unloaded: tuple = ()
     left: dict = field(default_factory=dict)  # model -> why it is, or may be, loaded on the run's account
     sessions: tuple = ()  # the SessionNotes
+    recovered: tuple = ()  # `orchestrator_recover.Recovered`: killed sessions added to the database from their records
 
     @property
     def exit_code(self) -> int:
@@ -654,6 +657,20 @@ def _close(driver: models.ModelDriver, tell: Callable[[str], None]) -> models.Cl
     except Exception as exc:  # the run's own result must not be lost to this
         tell(f"closing the model driver failed ({type(exc).__name__}: {exc})")
         return models.CloseReport(left={model: "the model driver failed while closing" for model in sorted(driver.owned)})
+
+
+def _recover(findings: Path, database: Path, base_url: str, checked: DatabaseCheck) -> tuple:
+    """`(added, problems)`: the killed sessions' requests written to the database. Only when the database was read and
+    is sound, which also means no container is left that could be writing it. A session left out is a problem of its own:
+    nothing adds it later."""
+    if not checked.read or checked.integrity != "ok":
+        why = "the database was not read" if not checked.read else "the database is not sound"
+        return (), tuple(f"{name}: its requests were not added to the database, because {why}"
+                         for name in recovery.waiting(findings))
+    try:
+        return recovery.recover(findings, database, pi_driver.container_url(base_url))
+    except Exception as exc:  # the run's own result must not be lost to this
+        return (), (f"killed sessions were not added to the database ({type(exc).__name__}: {exc})",)
 
 
 def _loaded_now(base_url: str, http: Optional[memory.Http]) -> Optional[tuple]:
@@ -707,7 +724,13 @@ def run_review(folder: Path, *, reviews: Sequence, reviewers_doc: dict, inventor
         tell(f"the run ended early: {error}")
     after = _loaded_now(base_url, http)
     checked = check_database(database, ledger.notes, ledger.doubts(), containers)
+    recovered, not_added = _recover(folder / FINDINGS_FOLDER, database, base_url, checked)
     status, reasons = final_status(status, closed.left, checked)
+    status = INCOMPLETE if status == COMPLETE and not_added else status
+    reasons += not_added
+    for item in recovered:
+        tell(f"{item.review}: {item.stage} {item.reviewer!r}: {item.requests} request(s) added to the database from the "
+             "relay's record")
     for reason in reasons:
         tell(reason)
     try:
@@ -716,7 +739,7 @@ def run_review(folder: Path, *, reviews: Sequence, reviewers_doc: dict, inventor
     except OSError as exc:
         tell(f"warning: could not save the run's state ({exc})")
     return ReviewRun(status, outcome, checked, error, check_failures, reasons, before, after, tuple(closed.unloaded),
-                     dict(closed.left), ledger.notes)
+                     dict(closed.left), ledger.notes, recovered)
 
 
 # ---------------------------------------------------------------------------

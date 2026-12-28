@@ -65,13 +65,14 @@ PI_DIR = Path(__file__).resolve().parent
 # `libs/` (the reviewer's config validator, `runway_defaults`, the LM Studio helpers) and `harness/live-tests/libs/` (the change set) are
 # imported by bare name, as everywhere in this repository. The only harness module used is `change_set_lib`, which depends on
 # nothing else there.
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "libs"):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "libs", PI_DIR):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import change_set_lib as changesets  # noqa: E402
-from codebase_reviewer_config_lib import (DEFAULT_REQUEST_TIMEOUT_SECONDS, REQUEST_TIMEOUT_ENV_VAR, ROLES, ConfigError,  # noqa: E402
-                                          read_request_timeout, read_settings, validate_reviewers)
+import relay  # noqa: E402
+from codebase_reviewer_config_lib import (DEFAULT_REQUEST_TIMEOUT_SECONDS, MACHINE_URL_ENV_VAR, REQUEST_TIMEOUT_ENV_VAR,  # noqa: E402
+                                          ROLES, ConfigError, read_request_timeout, read_settings, validate_reviewers)
 from runway_defaults import MCP_SERVERS_KEY, STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
 
 DEFAULT_IMAGE = "claude-runway-pi:dev"
@@ -102,6 +103,9 @@ C_CONFIG = "/config"  # the reviewers file, read-only
 C_AGENT = "/agent"  # PI_CODING_AGENT_DIR: Pi's settings, models.json and mcp.json for this run only
 C_RESULTS = "/results"  # where the review tool saves its structured results (REVIEW_OUTPUT_DIR), for this run only
 C_DB = "/db"  # the harness database and the reviewer's text logs, shared by every session and kept between runs
+# The relay (`relay.py`) and its settings are copied into the config folder, and it writes its record into the results one.
+RELAY_SCRIPT, RELAY_SETTINGS, RELAY_RECORD = "relay.py", "relay.json", "requests.jsonl"
+STDERR_NAME = "pi-stderr.log"  # the session's stderr, in its scratch folder
 C_FINDINGS = "/findings"  # only when the session has files to start from: a copy of each, read-only
 C_FINDINGS_FILE = f"{C_FINDINGS}/findings.json"
 C_CONTEXT_FILE = f"{C_FINDINGS}/context.json"
@@ -452,6 +456,12 @@ class RunResult:
     # Pi's events of the session, when the spec asked for them (`keep_events`): all but the streamed updates, up to a size limit
     # (see `EventKeeper`). Empty otherwise. It is how to see what the calling model sent when a session did not pass.
     events: list = field(default_factory=list)
+    # The relay's record of every request and reply of the session (`relay.py`): one JSON object to a line; None when there
+    # is none. Whole prompts and replies, so whoever saves the result keeps it in a file of its own.
+    record: Optional[str] = None
+    # The reviewer's requests and replies as the record has them; None with no record, or one that is not complete.
+    relay_counts: Optional[dict] = None
+    ended_at: Optional[float] = None  # when the session ended, in seconds since 1970, as the record's times are
 
     def exit_status(self) -> int:
         """The driver's own exit code: see the module docstring."""
@@ -724,11 +734,14 @@ def pi_arguments(model: str, prompt: str) -> list:
 
 
 def mcp_file(lmstudio_url: str, mcp_timeout: Optional[float] = None, lmstudio_timeout: Union[float, str, None] = None,
-             review_id: str = "") -> dict:
+             review_id: str = "", *, machine_url: str = "") -> dict:
     """Pi's mcp.json, registering the reviewer MCP server: the file `pi mcp add` would write, in the same shape.
 
     The driver writes it into the agent scratch folder instead of running `pi mcp add` in the container, so the LM Studio
     URL, which can carry a user name and password, is never on a command line (host `ps`, `docker inspect`, --dry-run).
+    The relay's settings hold it for the same reason.
+    `lmstudio_url` is where the reviewer sends its requests; in a session that is the relay, so `machine_url` names LM
+    Studio itself, for the record of which machine ran the model.
 
     Two different limits, each left out when None so its own default holds: `mcp_timeout` is Pi's `timeout` for one request
     to this server, which a whole `review` call must fit in while the server sends no progress (Pi's default is 60 seconds);
@@ -746,6 +759,8 @@ def mcp_file(lmstudio_url: str, mcp_timeout: Optional[float] = None, lmstudio_ti
         "CLAUDE_RUNWAY_LMSTUDIO_URL": lmstudio_url,
         "REVIEW_OUTPUT_DIR": C_RESULTS,
     }
+    if machine_url:
+        env[MACHINE_URL_ENV_VAR] = machine_url
     if review_id:
         env["REVIEW_ID"] = review_id
     if lmstudio_timeout is not None:
@@ -785,7 +800,7 @@ def docker_run_command(
 ) -> list:
     """The whole `docker run` command line, as a list (never a shell string, so no quoting problem and no injection).
 
-    It carries no LM Studio URL: that is in the models.json and mcp.json the driver wrote into the agent scratch folder."""
+    It carries no LM Studio URL: that is in the files the driver wrote into the config and agent scratch folders."""
     command = [
         # --init: a small init process is PID 1, and it forwards signals and reaps children. Without it the entrypoint,
         # `timeout`, would be PID 1, which the kernel gives no default signal handling.
@@ -807,6 +822,8 @@ def docker_run_command(
         spec = f"type=bind,source={host},target={inside}"
         command += ["--mount", spec if writable else spec + ",readonly"]
     command += ["--entrypoint", C_TIMEOUT, image, f"--kill-after={KILL_AFTER_SECONDS}", str(time_limit_seconds),
+                # The relay starts first, in a process of its own, and then becomes Pi.
+                C_VENV_PYTHON, f"{C_CONFIG}/{RELAY_SCRIPT}", f"{C_CONFIG}/{RELAY_SETTINGS}",
                 "pi", *pi_arguments(model, prompt)]
     return command
 
@@ -1262,11 +1279,19 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
     if not has_active(in_container, review_type):
         raise SessionError(f"the session's reviewers have no active {review_type} reviewer")
     (config / "reviewers.json").write_text(json.dumps(in_container, indent=2), encoding="utf-8")
+    # Pi and the reviewer are pointed at the relay, and the relay at LM Studio.
+    (config / RELAY_SCRIPT).write_bytes((PI_DIR / RELAY_SCRIPT).read_bytes())
+    (config / RELAY_SETTINGS).write_text(json.dumps(
+        {"upstream": lmstudio_url, "port": relay.DEFAULT_PORT, "record": f"{C_RESULTS}/{RELAY_RECORD}"}, indent=2),
+        encoding="utf-8")
+    relayed = relay.relay_url(lmstudio_url)
     (agent / "models.json").write_text(
-        json.dumps(models_file(model, context_length, lmstudio_url, caller_temperature, caller_sampling), indent=2),
+        json.dumps(models_file(model, context_length, relay.relay_url(lmstudio_url, caller=True), caller_temperature,
+                               caller_sampling), indent=2),
         encoding="utf-8")
     (agent / "mcp.json").write_text(
-        json.dumps(mcp_file(lmstudio_url, mcp_timeout, lmstudio_timeout, review_id), indent=2), encoding="utf-8")
+        json.dumps(mcp_file(relayed, mcp_timeout, lmstudio_timeout, review_id, machine_url=lmstudio_url), indent=2),
+        encoding="utf-8")
     findings = None
     if findings_file is not None or context_file is not None or understanding_file is not None:
         findings = scratch / "findings"
@@ -1324,6 +1349,28 @@ def read_results(folder: Path) -> tuple:
         else:
             problems.append(f"results file {path.name} is not a JSON object")
     return results, problems
+
+
+def read_record(folder: Path) -> tuple:
+    """`(text, problem)`: the relay's record in `folder`; the text is None when there is none or it cannot be read. The
+    container can write the folder, so only a regular file is read, as in `read_results`."""
+    path = folder / RELAY_RECORD
+    if not path.exists() and not path.is_symlink():
+        return None, None  # the container did not get as far as starting the relay
+    if path.is_symlink() or not path.is_file():
+        return None, f"the relay's record {RELAY_RECORD} is not a regular file, so it was not read"
+    try:
+        return path.read_text(encoding="utf-8", errors="replace"), None
+    except OSError as exc:
+        return None, f"the relay's record cannot be read ({type(exc).__name__}: {exc})"
+
+
+def relay_could_not_record(stderr_path: Path) -> bool:
+    """True when the relay said it could not write its record (a full disk), so the record is missing lines."""
+    try:
+        return relay.RECORD_FAILED in stderr_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
 
 
 def session_failures(tracker: CapTracker, results: list, review_type: str) -> list:
@@ -1475,13 +1522,21 @@ def run_session(spec: SessionSpec, *, stop: Optional[threading.Event] = None,
             session.command, tracker, spawn=spawn or _spawn, stop=stop,
             kill_container=lambda: kill_container(spec.docker, session.name),
             remove_container=lambda: remove_container(spec.docker, session.name),
-            stderr_path=session.scratch / "pi-stderr.log", on_event=seen)
+            stderr_path=session.scratch / STDERR_NAME, on_event=seen)
         if keeper is not None:
             result.events = keeper.kept()
         result.change, result.review_type, result.review_id = spec.change, spec.review_type, spec.review_id
         # Read before the scratch folder goes.
+        result.ended_at = round(time.time(), 3)
         result.results, unreadable = read_results(session.mounts.results)
         result.failures += unreadable
+        result.record, problem = read_record(session.mounts.results)
+        if relay_could_not_record(session.scratch / STDERR_NAME):
+            problem = f"{relay.RECORD_FAILED}, so its counts are not used"
+        if problem:
+            result.stderr_tail.append(problem)  # not a failure of the review: only the record of it is missing
+        elif result.record is not None:
+            result.relay_counts = relay.reviewer_counts(result.record)
         if result.stopped_by == "completed":
             result.failures += session_failures(tracker, result.results, spec.review_type)
         return result
@@ -1666,7 +1721,8 @@ def main(argv: Optional[list] = None) -> int:
         except SessionError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        print(f"LM Studio as the container sees it (in the agent folder's models.json and mcp.json): "
+        print(f"LM Studio as the container sees it (in the config folder's {RELAY_SETTINGS}; Pi and the reviewer are pointed "
+              "at the relay): "
               f"{display_url(lmstudio_in_container)}", file=sys.stderr)
         return 0
 
@@ -1701,7 +1757,9 @@ def main(argv: Optional[list] = None) -> int:
     finally:
         if log_file:
             log_file.close()
-    print(json.dumps(asdict(result), indent=2))
+    printed = asdict(result)
+    printed.pop("record")  # every prompt and reply of the session: too long to print, and `relay_counts` sums it up
+    print(json.dumps(printed, indent=2))
     return result.exit_status()
 
 

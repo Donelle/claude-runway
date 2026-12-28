@@ -461,11 +461,26 @@ class NotCleanRunTests(Base):
     def test_a_failed_reviewer_is_incomplete_and_never_counted_as_nothing_found(self):
         def during(spec, stop):
             if spec.reviewers["reviewers"][0]["name"] == "second":
-                return pi_driver.RunResult(stopped_by="timeout")
+                return pi_driver.RunResult(stopped_by="timeout", record=record, relay_counts={"requests": 6, "replies": 5})
 
+        record = "".join(json.dumps(line) + "\n" for number in range(6) for line in (
+            {"at": 100.0 + number, "event": "request", "id": number, "path": "/api/v0/chat/completions", "body": "{}"},
+            {"at": 100.5 + number, "event": "reply", "id": number, "status": 200 if number < 5 else 500, "body": "{}"}))
         self.sessions.during = during
         self.assertEqual(self.run_config(), 1, self.text())
         report = self.report()
+        (added,) = report["database"]["recovered"]
+        self.assertEqual((added["reviewer"], added["requests"]), ("second", 6))
+        self.assertIn("Added from the relay's record:", self.markdown())
+        (timed_out,) = [row for row in report["reviewers"] if row["reviewer"] == "second"]
+        self.assertEqual((timed_out["requests"], timed_out["replies"], timed_out["readable"], timed_out["uncounted"]),
+                         (6, 5, None, {"readable": 1}))
+        self.assertIn("| 6 | 5 | - |", self.markdown())
+        self.assertIn(f"Sessions with counts that are not known ({timed_out['stage']} second: 1)", self.markdown())
+        (path,) = self.run_folder().glob("findings/*/run-*/sessions/*second.requests.jsonl")
+        self.assertEqual(path.read_text(encoding="utf-8"), record)
+        self.assertNotIn("record", json.loads(path.with_name(path.name.replace(".requests.jsonl", ".json"))
+                                              .read_text(encoding="utf-8"))["result"])
         scores = report["reviews"][0]["scores"]
         self.assertFalse(scores["reviewers"]["second"]["scored"])
         self.assertTrue(scores["before"]["partial"])

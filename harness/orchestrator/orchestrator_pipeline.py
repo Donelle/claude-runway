@@ -32,7 +32,8 @@ WHAT IT HOLDS TO:
 
 SAVED FILES, under `<findings folder>/<review key>/`: `sessions/<stage>-<position>-<reviewer>.json` (what was asked for,
 the whole result and the verdict on it; the result of a session that did not pass also holds Pi's events, see
-`RunResult.events`) `verifier-input.json` and `classifier-input.json` (each stage's input,
+`RunResult.events`) `sessions/<the same name>.requests.jsonl`
+(the session's record of requests and replies, when it has one) `verifier-input.json` and `classifier-input.json` (each stage's input,
 supplied findings included) and `understanding.json` (what the understand stage understood).
 
 Standard library only, apart from the sibling libs.
@@ -66,6 +67,7 @@ QUEUE_FREE_SESSIONS = 4
 _KEY_PART = re.compile(r"[A-Za-z0-9._-]+")
 _NOT_IN_A_FILE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _MAX_NAME_CHARS = 60
+RECORD_SUFFIX = ".requests.jsonl"  # the session's record of requests and replies, beside its `.json` file
 
 
 class PipelineError(Exception):
@@ -132,6 +134,7 @@ class PipelineOutcome:
     reviews: tuple  # a ReviewResult for each review, in the order given
     stopped: bool = False
     error: str = ""  # why the run ended early, when it was not a stop
+    unsaved: tuple = ()  # (review key, stage, reviewer) of each session that ran and whose file could not be saved
 
     @property
     def status(self) -> str:
@@ -214,6 +217,7 @@ class _Pipeline:
         self.supplied = supplied
         self.stages = [stage.role for stage in demand.stages]
         self.error = ""
+        self.unsaved: list = []
         self._check_arguments()
         try:
             config = validate_reviewers(copy.deepcopy(reviewers_doc), path="the run's reviewers")
@@ -610,6 +614,14 @@ class _Pipeline:
             return False
         return True
 
+    def _write_text(self, path: Path, text: str) -> None:
+        """Saves a session's record. Losing it is said and no more: no stage reads it."""
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            self.tell(f"warning: cannot save {path} ({exc})")
+
     def _save_session(self, request: SessionRequest, result: object, error: Optional[str],
                       verdict: combining.SessionVerdict) -> None:
         name = _NOT_IN_A_FILE_NAME.sub("-", request.reviewer)[:_MAX_NAME_CHARS]
@@ -619,7 +631,10 @@ class _Pipeline:
             saved = dataclasses.asdict(result)
             if verdict.status == combining.USABLE:
                 saved.pop("events", None)  # Pi's events are kept to explain a session that did not pass, not for one that did
-        self._write(path, {
+            record = saved.pop("record", None)  # every prompt and reply: a file of its own beside the session's
+            if record is not None:
+                self._write_text(path.with_suffix(RECORD_SUFFIX), record)
+        written = self._write(path, {
             "request": {
                 "review": request.review.key, "review_id": request.review.review_id, "stage": request.stage,
                 "reviewer": request.reviewer, "model": request.model, "position": request.position,
@@ -631,6 +646,8 @@ class _Pipeline:
             "error": error,
             "verdict": {"status": verdict.status, "reason": verdict.reason},
         })
+        if not written:
+            self.unsaved.append((request.review.key, request.stage, request.reviewer))
 
     # -- the outcome ---------------------------------------------------------------
 
@@ -650,4 +667,4 @@ class _Pipeline:
             reviews.append(ReviewResult(
                 state.review, tuple(stages), state.findings, state.verification, state.ungrounded, state.classification,
                 state.understanding))
-        return PipelineOutcome(tuple(reviews), stopped=stopped, error=self.error)
+        return PipelineOutcome(tuple(reviews), stopped=stopped, error=self.error, unsaved=tuple(self.unsaved))
