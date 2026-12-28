@@ -48,7 +48,6 @@
       "temperature": 0.2
     },
     {
-      "temperature": 0.2,
       "name": "reasoning",
       "model": "qwen/qwen3.8-27b",
       "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
@@ -57,9 +56,13 @@
       "type": [
         "reasoning"
       ],
+      "maxToolCalls": 100,
+      "temperature": 0.2,
+      "topK": 64,
+      "topP": 0.95,
+      "reasoningEffort": "low",
       "loadOnDemand": true,
       "contextLength": 132768,
-      "maxToolCalls": 15,
       "contextShare": 0.4,
       "tools": [
         "read_file",
@@ -80,8 +83,11 @@
       ],
       "loadOnDemand": true,
       "contextLength": 31072,
-      "temperature": 0.2,
+      "temperature": 0.15,
+      "timeoutSeconds": 180,
       "contextShare": 0.4,
+      "maxToolCalls": 100,
+      "reasoningEffort": "low",
       "tools": [
         "read_file",
         "grep",
@@ -89,8 +95,7 @@
         "compare",
         "find_mentions",
         "history"
-      ],
-      "maxToolCalls": 15
+      ]
     },
     {
       "name": "verifier-2",
@@ -108,11 +113,14 @@
         "find_mentions",
         "history"
       ],
-      "maxToolCalls": 15,
+      "maxToolCalls": 100,
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 31072,
-      "temperature": 0.2
+      "contextLength": 65536,
+      "temperature": 0.6,
+      "topK": 20,
+      "topP": 0.95,
+      "reasoningEffort": "low"
     },
     {
       "name": "classifier",
@@ -131,15 +139,25 @@
       "change-02"
     ],
     "runs": 1,
+    "sessionTimeoutSeconds": 900,
     "caller": {
       "model": "gemma-4-12b-coder-fable5-composer2.5",
       "promptFile": "../prompts/caller-gemma-4.md",
-      "temperature": 0.1
+      "temperature": 1,
+      "reasoningEffort": "low",
+      "topK": 64,
+      "topP": 0.95,
+      "repeatPenalty": 1.0
     },
     "judge": {
       "model": "google/gemma-4-12b",
-      "contextLength": 16384,
-      "timeoutSeconds": 90,
+      "temperature": 1.0,
+      "topK": 64,
+      "topP": 0.95,
+      "repeatPenalty": 1.0,
+      "contextLength": 132768,
+      "reasoningEffort": "xhigh",
+      "timeoutSeconds": 180,
       "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [
         {
