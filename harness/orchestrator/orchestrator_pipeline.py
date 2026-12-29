@@ -312,6 +312,8 @@ class _Pipeline:
                 # verifier session must not hold them. The review tool accepts an empty rubric until a classifier is active.
                 rubric = copy.deepcopy(doc.get("rubric", [])) if stage.role == STAGE_CLASSIFIER else []
                 session_file = {"rubric": rubric, "reviewers": [entry]}
+                if "stuckCheck" in doc:  # read by the session's relay
+                    session_file["stuckCheck"] = copy.deepcopy(doc["stuckCheck"])
                 entries.append(_Entry(position, name, model, session_file))
             stages.append(entries)
         return stages

@@ -653,6 +653,8 @@ def reviewers_from_config(path: Path, review_type: str = STAGE_REASONING) -> dic
                 entry["promptFile"] = str(source)
         entries.append(entry)
     reviewers = {"rubric": rubric, "reviewers": entries}
+    if "stuckCheck" in data:
+        reviewers["stuckCheck"] = data["stuckCheck"]
     try:
         validate_reviewers(reviewers, path=str(path))
     except ConfigError as exc:
@@ -1273,7 +1275,7 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
     in_container = copy_prompt_files(reviewers, config, (REPO_ROOT,))
     try:
         # The server's own validator, on the file as it will see it, so a problem is found before a container starts.
-        validate_reviewers(in_container, base_dir=config, path="the session's reviewers")
+        check = validate_reviewers(in_container, base_dir=config, path="the session's reviewers").stuck_check
     except ConfigError as exc:
         raise SessionError(str(exc)) from exc
     if not has_active(in_container, review_type):
@@ -1281,8 +1283,11 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
     (config / "reviewers.json").write_text(json.dumps(in_container, indent=2), encoding="utf-8")
     # Pi and the reviewer are pointed at the relay, and the relay at LM Studio.
     (config / RELAY_SCRIPT).write_bytes((PI_DIR / RELAY_SCRIPT).read_bytes())
+    watched = {"everyChars": check.every_chars, "repeatedShare": check.repeated_share, "maxRetry": check.max_retry,
+               "repeatPenalty": check.repeat_penalty}
     (config / RELAY_SETTINGS).write_text(json.dumps(
-        {"upstream": lmstudio_url, "port": relay.DEFAULT_PORT, "record": f"{C_RESULTS}/{RELAY_RECORD}"}, indent=2),
+        {"upstream": lmstudio_url, "port": relay.DEFAULT_PORT, "record": f"{C_RESULTS}/{RELAY_RECORD}",
+         "stuckCheck": watched}, indent=2),
         encoding="utf-8")
     relayed = relay.relay_url(lmstudio_url)
     (agent / "models.json").write_text(

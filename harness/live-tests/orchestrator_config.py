@@ -3,11 +3,26 @@
 A config is a reviewers file (`reviewers`, `rubric`) with the keys the server would refuse: `stages`, which of the review's
 stages to run (left out: every stage an active reviewer has), and `testing`:
 
-    "testing": {"changes": ["change-02"], "runs": 1, "maxRunning": 1, "sessionTimeoutSeconds": 900,
-                "caller": {"model": "<model id>", "contextLength": 16384, "promptFile": "../prompts/<file>.md",
-                           "temperature": 0.2, "topK": 20, "topP": 0.95},
-                "judge": {"model": "<model id>", "contextLength": 8192, "promptFile": "../prompts/<file>.md",
-                          "temperature": 0}}
+    "testing": {
+        "changes": ["change-02"],
+        "runs": 1,
+        "maxRunning": 1,
+        "sessionTimeoutSeconds": 900,
+        "caller": {
+            "model": "<model id>",
+            "contextLength": 16384,
+            "promptFile": "../prompts/<file>.md",
+            "temperature": 0.2,
+            "topK": 20,
+            "topP": 0.95
+        },
+        "judge": {
+            "model": "<model id>",
+            "contextLength": 8192,
+            "promptFile": "../prompts/<file>.md",
+            "temperature": 0
+        }
+    }
 
 `caller` is the model Pi calls the review tool with and how: `model`, which is required, the `contextLength` it is loaded
 with and `promptFile`, both optional. The rest default to every change in the change list, 1 run, 1 session at a time, a
@@ -78,7 +93,7 @@ for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi",
         sys.path.insert(0, str(_directory))
 
 from runway_defaults import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
-import change_set_lib as changesets  # noqa: E402
+import change_set_lib as changesets  # pyright: ignore[reportMissingImports] # noqa: E402
 import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[reportMissingImports]
 # The three below are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -94,7 +109,7 @@ from verifier_reviewer_lib import flatten  # noqa: E402
 FINDINGS = HERE / "findings"
 EXPECTED_FILE = "expected.json"
 BASELINES_SUFFIX = ".baselines.json"
-REVIEWER_KEYS = ("reviewers", "rubric")
+REVIEWER_KEYS = ("reviewers", "rubric", "stuckCheck")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge", "sessionTimeoutSeconds")
 SAMPLING_KEYS = tuple(key for key, _name in SAMPLING_SETTINGS)

@@ -49,6 +49,8 @@ python tools/setup_project.py init /path/to/project --codebase-reviewer --review
 }
 ```
 
+The relay of a containerised review stops a reply that goes in circles. The file may have a `stuckCheck` section to change that check's default settings: see [Stopping a reply that goes in circles](../harness/pi/README.md#stopping-a-reply-that-goes-in-circles).
+
 `rubric[]` entries:
 
 - `name`: unique identifier.
@@ -441,6 +443,8 @@ Each request records these, so a model's speed can be compared with another's:
 | `inter_token_ms` | Average time between tokens, in milliseconds: `1000 / tokens_per_second`, the average interval while generating (the time to first token is not in it). | LM Studio's `stats.tokens_per_second`. |
 | `tokens_per_second`, `generation_ms`, `stop_reason` | The rate behind the line above, the generation time the server reports, and why generation ended (`eosFound`, or a length cut-off). | LM Studio's `stats`. |
 | `prompt_tokens`, `reply_tokens`, `reasoning_tokens` | Input and output token counts, and the part of the output spent thinking. | The response's `usage`. |
+
+**In the harness** the relay watches a reply for going in circles and reads it in pieces, which carry no `stats`, so for those requests it measures `ttft_ms`, `inter_token_ms`, `tokens_per_second` and `generation_ms` itself ([how](../harness/pi/README.md#stopping-a-reply-that-goes-in-circles)). There `ttft_ms` includes any wait in LM Studio's queue and `generation_ms` never includes the wait for the first token. When a reply was stopped and asked for again, those figures and the token counts are the last attempt's only, while `latency_ms` covers every attempt, so a large gap between them does not show queueing.
 
 The reviewer's completion client is built on LM Studio's native REST API (`/api/v0`), not the OpenAI-compatible `/v1`: both answer chat completions in the same shape, but only the native one fills in `stats` (checked live: on `/v1` it is an empty object). The model loader already needs that API, so no new requirement is added. A request whose response carries no `stats` (another server, or an older LM Studio) still records the latency and the token counts, and leaves the other timing columns empty. `generation_ms` is not comparable between runtimes: LM Studio's llama.cpp (GGUF) runtime counts the wait for the first token in it and its MLX runtime does not (checked live: a GGUF request showed 1543 ms to first token inside 14613 ms of generation and a 14628 ms latency; an MLX one showed 508 ms to first token beside 3063 ms of generation and a 3579 ms latency), so total time is `latency_ms` and generation speed is `inter_token_ms`. `ttft_ms` and `inter_token_ms` are LM Studio's own measurements, so they leave out the time a request waited for a free slot, which is what the measured `latency_ms` includes; a latency well above the generation time means requests are queueing (see `MAX_REVIEWERS` and LM Studio's Max Concurrent Predictions).
 

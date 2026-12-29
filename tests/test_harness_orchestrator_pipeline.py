@@ -353,6 +353,12 @@ class TheSameAsTheAllInOneReview(Base):
 
 
 class WhatASessionIsGiven(Base):
+    def test_the_stuck_check_goes_to_every_session_for_its_relay(self):
+        self.run_it({**copy.deepcopy(SEVERAL), "stuckCheck": {"everyChars": 100}}, world=SEVERAL_WORLD)
+        self.assertTrue(self.sessions.requests)
+        for request in self.sessions.requests:
+            self.assertEqual(request.reviewers["stuckCheck"], {"everyChars": 100})
+
     def test_a_reviewers_file_with_its_one_entry_not_loaded_on_demand_and_the_rubric_only_for_a_classifier(self):
         reviewers = copy.deepcopy(SEVERAL)
         written = copy.deepcopy(reviewers)

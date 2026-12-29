@@ -162,7 +162,12 @@ _REVIEWER_KEYS = frozenset(
 SAMPLING_SETTINGS = (
     ("topK", "top_k"), ("topP", "top_p"), ("repeatPenalty", "repeat_penalty"), ("presencePenalty", "presence_penalty"),
 )
-_TOP_LEVEL_KEYS = frozenset({"rubric", "reviewers"})
+_TOP_LEVEL_KEYS = frozenset({"rubric", "reviewers", "stuckCheck"})
+_STUCK_CHECK_KEYS = frozenset({"everyChars", "repeatedShare", "maxRetry", "repeatPenalty"})
+DEFAULT_CHECK_EVERY_CHARS = 7500
+DEFAULT_REPEATED_SHARE = 0.5
+DEFAULT_MAX_RETRY = 1
+DEFAULT_RETRY_REPEAT_PENALTY = 1.05
 
 
 class ConfigError(Exception):
@@ -262,11 +267,28 @@ class Reviewer:
 
 
 @dataclass(frozen=True)
+class StuckCheck:
+    """How a reply that goes in circles is stopped. The relay in front of LM Studio does it (`harness/pi/relay.py`);
+    the reviewer only reads that a reply was stopped. It is always on: these are the defaults, and each key the optional
+    `stuckCheck` section has replaces one of them."""
+
+    # A reply is looked at each time this many more characters have been written ...
+    every_chars: int = DEFAULT_CHECK_EVERY_CHARS
+    # ... and stopped when this share or more of the lines in one such block had already been written.
+    repeated_share: float = DEFAULT_REPEATED_SHARE
+    # A stopped reply's model is asked again this many times before the reply is given back as stopped. 0 asks once only.
+    max_retry: int = DEFAULT_MAX_RETRY
+    # The `repeat_penalty` a request that asks again carries, in place of the reviewer's own. The first request is not changed.
+    repeat_penalty: float = DEFAULT_RETRY_REPEAT_PENALTY
+
+
+@dataclass(frozen=True)
 class ReviewersConfig:
     rubric: tuple = ()
     reviewers: tuple = ()
     # The file this was read from ("" when built from data directly).
     path: str = ""
+    stuck_check: StuckCheck = StuckCheck()
 
     def active_reviewers(self, role: Optional[str] = None) -> list:
         """Active reviewers, in file order, optionally only those with `role`."""
@@ -429,6 +451,27 @@ def _required_bool(raw: dict, key: str, where: str, problems: list) -> Optional[
 def _unknown_keys(entry: dict, allowed: frozenset, where: str, problems: list) -> None:
     for key in sorted(k for k in entry if k not in allowed):
         problems.append(f"{where}: unknown key {key!r} (allowed: {', '.join(sorted(allowed))})")
+
+
+def _validate_stuck_check(section: object, problems: list) -> StuckCheck:
+    if not isinstance(section, dict):
+        problems.append(f"'stuckCheck' must be an object (got {type(section).__name__})")
+        return StuckCheck()
+    for key in sorted(k for k in section if k not in _STUCK_CHECK_KEYS):
+        problems.append(f"stuckCheck: unknown key {key!r} (allowed: {', '.join(sorted(_STUCK_CHECK_KEYS))})")
+    every = section.get("everyChars", DEFAULT_CHECK_EVERY_CHARS)
+    share = section.get("repeatedShare", DEFAULT_REPEATED_SHARE)
+    retries = section.get("maxRetry", DEFAULT_MAX_RETRY)
+    penalty = section.get("repeatPenalty", DEFAULT_RETRY_REPEAT_PENALTY)
+    if isinstance(every, bool) or not isinstance(every, int) or every < 1:
+        problems.append(f"stuckCheck: everyChars must be a whole number of 1 or more (got {every!r})")
+    if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
+        problems.append(f"stuckCheck: repeatedShare must be a number above 0 and at most 1 (got {share!r})")
+    if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+        problems.append(f"stuckCheck: maxRetry must be a whole number of 0 or more (got {retries!r})")
+    if (number := _finite_number(penalty)) is None or number <= 0:
+        problems.append(f"stuckCheck: repeatPenalty must be a number above 0 (got {penalty!r})")
+    return StuckCheck(every, share, retries, penalty)
 
 
 def _validate_rubric(rubric: object, base_dir: Path, problems: list) -> list:
@@ -949,11 +992,12 @@ def validate_reviewers(data: object, *, base_dir: Union[str, Path, None] = None,
     problems: list = []
     rubric: list = []
     reviewers: list = []
+    stuck_check = StuckCheck()
     if not isinstance(data, dict):
         problems.append(f"the top level must be a JSON object with 'rubric' and 'reviewers' (got {type(data).__name__})")
     else:
         for key in sorted(k for k in data if k not in _TOP_LEVEL_KEYS):
-            problems.append(f"unknown top-level key {key!r} (allowed: rubric, reviewers)")
+            problems.append(f"unknown top-level key {key!r} (allowed: rubric, reviewers, stuckCheck)")
         for required in ("rubric", "reviewers"):
             if required not in data:
                 problems.append(f"missing required key {required!r}")
@@ -961,10 +1005,11 @@ def validate_reviewers(data: object, *, base_dir: Union[str, Path, None] = None,
             rubric = _validate_rubric(data["rubric"], base, problems)
         if "reviewers" in data:
             reviewers = _validate_reviewers(data["reviewers"], base, problems)
+        stuck_check = _validate_stuck_check(data.get("stuckCheck", {}), problems)
         _check_cross_references(reviewers, rubric, problems)
     if problems:
         raise ConfigError(_format_problems(path, "is invalid", problems), problems)
-    return ReviewersConfig(rubric=tuple(rubric), reviewers=tuple(reviewers), path=path)
+    return ReviewersConfig(rubric=tuple(rubric), reviewers=tuple(reviewers), path=path, stuck_check=stuck_check)
 
 
 def _format_problems(path: str, what: str, problems: list) -> str:
@@ -1215,6 +1260,11 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
         )
     if config.path:
         lines.append(f"Reviewers file: {config.path}")
+    lines.append(
+        f"Stuck check (done by the harness's relay): a reply is stopped when {config.stuck_check.repeated_share:.0%} or more of its latest lines had "
+        f"already been written, looked at every {config.stuck_check.every_chars} characters; its model is then asked again "
+        f"up to {config.stuck_check.max_retry} time(s), with repeat_penalty {config.stuck_check.repeat_penalty:g}"
+    )
     lines.append(f"Rubric ({len(config.rubric)}):")
     for entry in config.rubric:
         lines.append(f"  - {entry.name} [{entry.level}, min average probability {entry.score:g}]")
@@ -1246,6 +1296,7 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
 
 
 __all__ = [
+    "StuckCheck",
     "SAMPLING_SETTINGS",
     "validate_sampling",
     "sampling_keys",

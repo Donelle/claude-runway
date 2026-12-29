@@ -19,6 +19,12 @@
       "definition": "A rule is changed in one of several places that implement the same logic (two branches, two call sites, a sibling function), so the copies now disagree for some input."
     }
   ],
+  "stuckCheck": {
+    "everyChars": 7500,
+    "repeatedShare": 0.5,
+    "maxRetry": 1,
+    "repeatPenalty": 1.05
+  },
   "reviewers": [
     {
       "name": "understand-1",
@@ -63,7 +69,6 @@
       "temperature": 1.0,
       "topK": 64,
       "topP": 0.95,
-      "repeatPenalty": 1.0,
       "reasoningEffort": "low"
     },
     {
@@ -158,7 +163,7 @@
         "history"
       ],
       "maxToolCalls": 100,
-      "contextShare": 0.6,
+      "contextShare": 0.8,
       "loadOnDemand": true,
       "contextLength": 65536,
       "temperature": 0.6,
@@ -190,15 +195,13 @@
       "temperature": 1,
       "reasoningEffort": "low",
       "topK": 64,
-      "topP": 0.95,
-      "repeatPenalty": 1.0
+      "topP": 0.95
     },
     "judge": {
       "model": "google/gemma-4-12b",
       "temperature": 1.0,
       "topK": 64,
       "topP": 0.95,
-      "repeatPenalty": 1.0,
       "contextLength": 132768,
       "reasoningEffort": "xhigh",
       "timeoutSeconds": 180,

@@ -22,6 +22,7 @@ REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(REPO_ROOT / "libs"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
+import openai_lib  # noqa: E402
 import verifier_reviewer_lib  # noqa: E402
 from codebase_reviewer_config_lib import Reviewer, ReviewersConfig  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
@@ -665,6 +666,20 @@ class OutputLimit(unittest.TestCase):
         self.assertEqual([v.status for v in result.verified], [UNCHECKED])
         self.assertIn("the context was full (20 of 20 output tokens thinking)", result.errors[0])
         self.assertNotIn("not JSON", result.errors[0])
+
+    def test_a_reply_the_stuck_check_stopped_leaves_its_finding_and_the_next_is_still_verified(self):
+        def answer(*args):
+            if len(stub.calls) == 1:
+                openai_lib._usage_state.cut_off = openai_lib.CutOff(None, stopped="60% of its latest lines had already been written")
+                return verdict("confirmed")[:40]
+            return verdict("confirmed")
+
+        stub = StubComplete(answer)
+        result = verify_findings(cfg(rv("v1", "model-a")), ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"])), object(),
+                                 [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
+        self.assertEqual([v.status for v in result.verified], [UNCHECKED, CONFIRMED])
+        self.assertEqual(len(result.errors), 1)
+        self.assertIn("no longer getting anywhere (60% of its latest lines had already been written)", result.errors[0])
 
     def test_a_whole_verdict_that_was_cut_after_it_still_counts(self):
         result, _ = self._verify(Reply.cut_off(verdict("confirmed")))

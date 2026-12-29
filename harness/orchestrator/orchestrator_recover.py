@@ -31,8 +31,8 @@ for _directory in (_HARNESS.parent / "libs", _HARNESS / "pi"):
         sys.path.insert(0, str(_directory))
 
 import openai_lib  # noqa: E402
-import pi_driver  # noqa: E402
-import relay  # noqa: E402
+import pi_driver  # type: ignore # noqa: E402
+import relay  # type: ignore # noqa: E402
 import reviewer_db_lib  # noqa: E402
 from classifier_reviewer_lib import _probability  # noqa: E402
 from codebase_reviewer_config_lib import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER, ConfigError, validate_reviewers  # noqa: E402

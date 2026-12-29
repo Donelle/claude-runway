@@ -24,6 +24,7 @@ REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(REPO_ROOT / "libs"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
+import openai_lib  # noqa: E402
 from codebase_reviewer_config_lib import Reviewer, ReviewersConfig, load_prompt  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
@@ -49,6 +50,7 @@ from reasoning_reviewer_lib import (  # noqa: E402
     _unquote_git_path,
     build_system_prompt,
     chunk_chars_for,
+    cut_off_text,
     old_code_for,
     old_code_index,
     chunk_diff,
@@ -1963,6 +1965,33 @@ class ACutOffReply(unittest.TestCase):
         self.assertEqual(result.finding_count, 0)
         self.assertEqual(len(result.errors), 1)
         self.assertIn("cut off at the output limit", result.errors[0])
+
+    def test_a_reply_stopped_for_going_in_circles_says_so_and_the_next_chunk_is_still_reviewed(self):
+        asked = []
+
+        def answer(kwargs):
+            asked.append(kwargs)
+            if len(asked) == 1:
+                return Reply(block(claim="written before it stopped"), "stoppedByStuckCheck", "length")
+            return block(file="b.py", claim="from the second chunk")
+
+        self.diff = file_diff("a.py", [["+" + "a" * 400]]) + file_diff("b.py", [["+" + "b" * 400]])
+        client = FakeOpenAIClient(answer)
+        result = run_reasoning_review(
+            cfg(rv(reply_format="lines")), ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a",))), client, self.diff,
+            self.root, 1, chunk_chars=600)
+        self.assertEqual(len(asked), 2)
+        self.assertTrue(any("no longer getting anywhere (it was repeating itself)" in e for e in result.errors), result.errors)
+        self.assertEqual(sorted(f.claim for g in result.groups for f in g.findings),
+                         ["from the second chunk", "written before it stopped"])
+        self.assertTrue(format_review(result).startswith("INCOMPLETE REVIEW"))
+
+    def test_why_a_reply_was_stopped_is_redacted_and_shortened_where_it_is_shown(self):
+        token = "ghp_" + "a1B2c3D4e5" * 3 + "abcdef"
+        said = cut_off_text("r", openai_lib.CutOff(None, stopped=f"60% repeated; bad input near '{token}' " + "x" * 400))
+        self.assertNotIn(token, said)
+        self.assertIn("[REDACTED-CREDENTIAL]", said)
+        self.assertTrue(said.endswith("...)"), said)
 
     def test_the_same_replies_that_ended_by_themselves_report_nothing(self):
         result, _ = self._run(cfg(rv(reply_format="lines")), block(claim="a finding"))

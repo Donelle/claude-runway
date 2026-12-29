@@ -942,6 +942,10 @@ class ConfigTests(unittest.TestCase):
 
     REVIEWER = {"name": "g", "model": "m1", "prompt": "p", "active": True, "type": ["reasoning"], "loadOnDemand": True, "contextLength": 8192}
 
+    def test_the_stuck_check_section_is_kept(self):
+        path = self.write({"reviewers": [self.REVIEWER], "stuckCheck": {"everyChars": 2000}})
+        self.assertEqual(d.reviewers_from_config(path)["stuckCheck"], {"everyChars": 2000})
+
     def test_stages_is_dropped_and_an_empty_rubric_is_added(self):
         path = self.write({"stages": ["reasoning"], "reviewers": [self.REVIEWER]})
         self.assertEqual(d.reviewers_from_config(path), {"rubric": [], "reviewers": [self.REVIEWER]})
@@ -1938,10 +1942,17 @@ class SessionTests(unittest.TestCase):
                          (f"http://127.0.0.1:{d.relay.DEFAULT_PORT}/caller/v1", relayed))  # so the record tells them apart
         self.assertEqual(container.relay_settings, {
             "upstream": "http://alice:s3cret@host.docker.internal:5555/v1", "port": d.relay.DEFAULT_PORT,
-            "record": f"{d.C_RESULTS}/{d.RELAY_RECORD}"})
+            "record": f"{d.C_RESULTS}/{d.RELAY_RECORD}",
+            "stuckCheck": {"everyChars": 7500, "repeatedShare": 0.5, "maxRetry": 1, "repeatPenalty": 1.05}})
         self.assertNotIn("s3cret", " ".join(container.command))
         self.assertEqual(container.server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_MACHINE_URL"],
                          "http://alice:s3cret@host.docker.internal:5555/v1")
+
+    def test_the_relay_is_told_the_stuck_check_the_reviewers_file_has(self):
+        container = self.container_for()
+        spec = self.spec()
+        d.run_session(dataclasses.replace(spec, reviewers={**spec.reviewers, "stuckCheck": {"everyChars": 2000}}), spawn=container)
+        self.assertEqual(container.relay_settings["stuckCheck"], {"everyChars": 2000, "repeatedShare": 0.5, "maxRetry": 1, "repeatPenalty": 1.05})
 
     def test_the_relays_record_and_the_reviewers_counts_come_back(self):
         record = "".join(json.dumps(entry) + "\n" for entry in (

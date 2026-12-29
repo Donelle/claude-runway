@@ -175,6 +175,12 @@ class CompleteOutputLimit(unittest.TestCase):
         self.assertEqual(reply, "")  # still returned like any reply: a caller that passed a limit has to ask
         self.assertEqual(cut, openai_lib.CutOff(500, 499, 20))
 
+    def test_a_reply_the_relay_stopped_for_going_in_circles_says_so_with_or_without_a_limit(self):
+        for limit in (500, None):
+            with self.subTest(limit=limit):
+                _, reply, cut = self._ask(Reply("half", "stoppedByStuckCheck", "length"), max_tokens=limit)
+                self.assertEqual((reply, cut.limit, cut.stopped), ("half", None, "it was repeating itself"))
+
     def test_a_server_that_does_not_break_out_thinking_gives_none_for_it(self):
         cut = self._ask(Reply.cut_off("half an answer"))[2]
         self.assertEqual((cut.limit, cut.thinking), (500, None))
