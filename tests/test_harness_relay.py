@@ -49,11 +49,14 @@ class _Stub(BaseHTTPRequestHandler):
         again = "then" in body and len(body.get("messages", [])) > 1  # the relay asking again
         if again:
             time.sleep(body.get("then_delay", 0))
+        pieces = body["then"] if again else body.get("events", body.get("pieces", ['{"ok": true}']))
         self.send_response(body.get("then_status" if again else "status", 200))
         self.send_header("Content-Type", "text/event-stream" if "events" in body else "application/json")
+        if body.get("stated_length"):  # a reply with its length stated, not chunked
+            self.send_header("Content-Length", str(sum(len(piece.encode("utf-8")) for piece in pieces)))
         self.end_headers()
         try:
-            for piece in body["then"] if again else body.get("events", body.get("pieces", ['{"ok": true}'])):
+            for piece in pieces:
                 self.wfile.write(piece.encode("utf-8"))
                 self.wfile.flush()
             if body.get("stays_open") and not again:  # a model still writing: only a hang-up ends it
@@ -537,6 +540,22 @@ class AJolt(unittest.TestCase):
     def test_the_generation_time_is_the_kept_replys_when_the_retry_fails(self):
         _status, body = self.send(self.relay_to((200, 0.5, 1)), self.looping(then=['{"error": "no"}'], then_status=400, then_delay=1))
         self.assertLess(json.loads(body)["stats"]["generation_time"], 0.9)
+
+    def test_a_stream_of_a_stated_length_is_passed_on_in_the_relays_own_framing(self):
+        fresh = [event({"content": f"a fresh line number {n}\n"}) for n in range(40)] + [event(finish="stop"), DONE]
+        for name, then in (("the retry is longer than the first reply", fresh), ("the retry is shorter", self.FINE)):
+            with self.subTest(name):
+                body = self.looping(stream=True, then=then, stated_length=True, stays_open=False)
+                status, reply = self.send(self.relay_to((200, 0.5, 1)), body, CALLER_PATH)
+                self.assertEqual(status, 200)
+                self.assertTrue(reply.endswith(then[-1]), reply[-80:])
+                self.assertIn(then[0].rstrip("\n"), reply)
+
+    def test_a_stopped_stream_of_a_stated_length_is_ended_whole_when_no_retry_is_left(self):
+        body = self.looping(stream=True, stated_length=True, stays_open=False)
+        _status, reply = self.send(self.relay_to((200, 0.5, 0)), body, CALLER_PATH)
+        self.assertTrue(reply.endswith(DONE), reply[-80:])
+        self.assertIn('"finish_reason": "length"', reply)
 
     def test_a_streamed_caller_that_was_given_part_of_a_tool_call_is_not_asked_again(self):
         call = event({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "review", "arguments": '{"ty'}}]})

@@ -315,13 +315,17 @@ class _Handler(BaseHTTPRequestHandler):
         except OSError as exc:
             raise _CallerGone from exc
 
-    def _send_head(self, reply: http.client.HTTPResponse) -> None:
+    def _send_head(self, reply: http.client.HTTPResponse, *, chunked: bool = False) -> None:
+        """Sends LM Studio's head. `chunked` sends the relay's own chunk framing in place of a stated length, for a reply
+        that is not LM Studio's alone: what a retry adds would not fit the length of the first reply."""
         try:
             self.send_response(reply.status)
             for key, value in reply.getheaders():
-                if key.lower() not in _ONE_CONNECTION and key.lower() not in ("server", "date"):
+                if key.lower() in _ONE_CONNECTION or key.lower() in ("server", "date"):
+                    continue
+                if not (chunked and key.lower() == "content-length"):
                     self.send_header(key, value)
-            if reply.chunked:
+            if reply.chunked or chunked:
                 self.send_header("Transfer-Encoding", "chunked")
             self.send_header("Connection", "close")
             self.end_headers()
@@ -520,10 +524,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         def give(data: bytes) -> None:
             parts.append(data)
-            self._send(b"%x\r\n%s\r\n" % (len(data), data) if reply.chunked else data)
+            self._send(b"%x\r\n%s\r\n" % (len(data), data))  # always chunked: see `_send_head`
 
         try:
-            self._send_head(reply)
+            self._send_head(reply, chunked=True)
             while True:
                 pieces, looks = _Pieces(), RepeatedLines(check.every_chars, check.repeated_share)
                 stopped = ""
@@ -578,9 +582,8 @@ class _Handler(BaseHTTPRequestHandler):
                         "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
                 give(f"\ndata: {json.dumps(last)}\n\ndata: [DONE]\n\n".encode("utf-8"))
             self._finish(number, reply.status, parts, False, None, whole=True, stopped=stopped)
-            if reply.chunked:
-                with contextlib.suppress(_CallerGone):
-                    self._send(b"0\r\n\r\n")
+            with contextlib.suppress(_CallerGone):
+                self._send(b"0\r\n\r\n")
         except _CallerGone as exc:
             self._finish(number, reply.status, parts, True, exc.__cause__)
         except (OSError, http.client.HTTPException) as exc:
