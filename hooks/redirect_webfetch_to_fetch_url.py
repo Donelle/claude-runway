@@ -409,7 +409,7 @@ def _deny_reason(url: str, prompt: str) -> str:
     Says plainly that this is claude-runway's own routing rule, not a block
     on this particular site: the earlier "unavailable for this URL by
     policy" wording read like a site-specific security policy, when the hook
-    actually denies every WebFetch while LM Studio is up.
+    actually denies every main-session WebFetch while LM Studio is up.
 
     The fallback covers ANY fetch_url failure, not just the auth/JS/cookie
     cases the earlier wording listed -- a 403 from a bot-blocking site, a

@@ -364,10 +364,6 @@ class DeniedUrlCache(unittest.TestCase):
             self.assertEqual(hook._failed_url_ttl(), hook._DEFAULT_FAILED_URL_TTL_SECONDS)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DenyReason(unittest.TestCase):
     def setUp(self):
         self.reason = hook._deny_reason("https://example.com/page", "what does it say")
@@ -378,8 +374,8 @@ class DenyReason(unittest.TestCase):
 
     def test_does_not_read_as_a_site_block(self):
         # The old "unavailable for this URL by policy" wording read like a
-        # site-specific block; the hook denies every WebFetch while LM
-        # Studio is up.
+        # site-specific block; the hook denies every main-session WebFetch
+        # while LM Studio is up.
         self.assertNotIn("by policy", self.reason)
         self.assertIn("not a block on this site", self.reason)
 
@@ -458,3 +454,7 @@ class MainRouting(unittest.TestCase):
         # `claude --agent <name>` puts agent_type on the main thread's calls.
         _code, out = self._run(agent_type="some-agent")
         self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+
+if __name__ == "__main__":
+    unittest.main()
