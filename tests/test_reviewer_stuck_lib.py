@@ -10,6 +10,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -184,6 +185,39 @@ class Watching(Files):
         self.feed(watch, "a")
         self.assertEqual(len(self.asked), 1)
 
+    def test_checks_that_give_no_answer_are_counted_with_the_last_reason(self):
+        watch = self.watch(["0.1", RuntimeError("down"), "no idea"])
+        for _ in range(3):
+            self.feed(watch)
+        note = watch._checker.unanswered_note()
+        self.assertIn("no answer 2 of 3 time(s)", note)
+        self.assertIn("it answered 'no idea', which is not a number", note)
+
+    def test_answered_checks_leave_no_note(self):
+        watch = self.watch(["0.1", "0.2"])
+        self.feed(watch)
+        self.feed(watch)
+        self.assertIsNone(watch._checker.unanswered_note())
+
+    def test_closing_does_not_wait_for_a_check_still_being_made(self):
+        release, ended = threading.Event(), threading.Event()
+
+        def ask(*args, **options):
+            release.wait(30)
+            ended.set()
+            return "0"
+
+        self.now = 0.0
+        checker = stuck.StuckChecker(self.config(intervalSeconds=1, minChars=1).stuck_check, object(), 8192, complete=ask,
+                                     clock=lambda: self.now)
+        self.addCleanup(release.set)
+        watch = checker.watch("the task")
+        self.now = 1.0
+        watch.feed("abc")
+        checker.close()
+        self.assertFalse(ended.is_set())
+        self.assertIsNone(checker.unanswered_note())
+
     def test_the_wrapped_call_is_watched(self):
         checker = stuck.StuckChecker(self.config().stuck_check, object(), 8192, complete=lambda *a, **k: "0")
         self.addCleanup(checker.close)
@@ -197,13 +231,22 @@ class Watching(Files):
         self.assertEqual(seen["max_tokens"], 4)
         self.assertTrue(callable(seen["watch"].feed))
 
+    def test_a_watched_requests_settings_say_so(self):
+        check = self.config().stuck_check
+        checker = stuck.StuckChecker(check, object(), 8192, complete=lambda *a, **k: "0")
+        self.addCleanup(checker.close)
+        self.assertIs(getattr(checker.watching(lambda *a, **k: ""), "stuck_check"), check)  # noqa: B009 -- an attribute of a function
+        reviewer = self.config().reviewers[0]
+        self.assertEqual(reviewer.settings_text(check), "stuckCheck: checker every 60s")
+        self.assertEqual(reviewer.settings_text(), "")
+
 
 class AReviewWithTheSection(Files):
-    def run_review(self, complete, studio=None, config=None, **overrides):
+    def run_review(self, complete, studio=None, config=None, diff=DIFF, **overrides):
         studio = studio or FakeLmStudio(loaded=["model-a"])
         state = orch.RunState(
             config=config or self.config(), loader=ModelLoader(BASE, http=studio), client=object(), repo_root=Path("."),
-            head="0" * 40, diff=DIFF, max_reviewers=1, complete=complete, recorder=NullRecorder(), **overrides)
+            head="0" * 40, diff=diff, max_reviewers=1, complete=complete, recorder=NullRecorder(), **overrides)
         return orch.run_orchestrated(state, orch.RulesPolicy("reasoning")), studio
 
     def test_the_checking_model_is_beside_the_reviewers_and_unloaded_after(self):
@@ -226,6 +269,44 @@ class AReviewWithTheSection(Files):
         text, _studio = self.run_review(complete)
         self.assertIn("INCOMPLETE REVIEW", text)
         self.assertIn("stopped because it was no longer getting anywhere (answered 0.90 and 0.95)", text)
+
+    def test_the_chunk_after_a_stopped_one_is_still_reviewed(self):
+        # Two files, each too long to share a request with the other.
+        first = DIFF.replace("+x = 1", "+x = 1  # " + "a" * 300)
+        diff = first + first.replace("a.py", "b.py")
+        asked = []
+
+        def complete(client, model, system, content, **options):
+            asked.append(content)
+            if len(asked) == 1:
+                openai_lib._usage_state.cut_off = openai_lib.CutOff(None, stopped="answered 0.90 and 0.95")
+                return ""
+            finding = {"file": "b.py", "line": 1, "severity": "low", "claim": "the second chunk was read", "quote": "x = 1"}
+            return json.dumps({"findings": [finding]})
+
+        text, _studio = self.run_review(complete, diff=diff, chunk_chars=500)
+        self.assertEqual(len(asked), 2)
+        self.assertIn("INCOMPLETE REVIEW", text)
+        self.assertIn("the second chunk was read", text)
+
+    def test_a_review_whose_checks_all_fail_says_so(self):
+        answered = threading.Event()
+
+        def complete(client, model, system, content, **options):
+            if model == "checker":
+                answered.set()
+                raise RuntimeError("HTTP 400")
+            watch = options["watch"]
+            watch.feed("x" * 10)
+            watch._checker.clock = lambda: watch._last + 100
+            watch.feed("x" * 10)
+            answered.wait(30)
+            watch._pending.result()
+            return json.dumps({"findings": []})
+
+        text, _studio = self.run_review(complete, config=self.config(minChars=1))
+        self.assertIn("the stuck check gave no answer 1 of 1 time(s)", text)
+        self.assertIn("RuntimeError: HTTP 400", text)
 
     def test_without_the_section_nothing_is_watched_or_loaded(self):
         data = self.data()

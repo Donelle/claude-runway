@@ -538,6 +538,10 @@ def _start_stuck_check(state: RunState, policy: Optional[Policy] = None) -> Opti
 
 def _end_stuck_check(state: RunState, checker: StuckChecker) -> None:
     checker.close()
+    # Read before the model is unloaded, which ends a check still running: that one is not a check that went unanswered.
+    note = checker.unanswered_note()
+    if note:
+        state.notes.append(note)
     try:
         state.loader.let_go(checker.check.checker.model)
     except ModelLoadError as exc:

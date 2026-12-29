@@ -594,7 +594,7 @@ class _Understander:
         message = self._about(room) + _cut(listing, max(room - 200, 0))
         with self.recorder.request(
             reviewer=self.reviewer.name, role=UNDERSTAND_ROLE, model=self.reviewer.model, subject=("group", "overview"),
-            prompt_chars=len(system) + len(message), reply_format=None, translator=None, prompt_hash=self._prompt_hash, settings=self.reviewer.settings_text(),
+            prompt_chars=len(system) + len(message), reply_format=None, translator=None, prompt_hash=self._prompt_hash, settings=self.reviewer.settings_text(getattr(self.complete, "stuck_check", None)),
         ) as req:
             where, request = "overview", (req.id or "")[:8]
             self.recorder.debug("system prompt", system, request=request, reviewer=self.reviewer.name, where=where)
@@ -652,7 +652,7 @@ class _Understander:
             sent = len(system) + len(message) + session.request_chars
             with self.recorder.request(
                 reviewer=self.reviewer.name, role=UNDERSTAND_ROLE, model=self.reviewer.model, subject=("group", f"{group.number}/{step}"),
-                prompt_chars=sent, reply_format=None, translator=None, prompt_hash=self._prompt_hash, settings=self.reviewer.settings_text(),
+                prompt_chars=sent, reply_format=None, translator=None, prompt_hash=self._prompt_hash, settings=self.reviewer.settings_text(getattr(self.complete, "stuck_check", None)),
             ) as req:
                 last = req
                 current["request"] = (req.id or "")[:8]

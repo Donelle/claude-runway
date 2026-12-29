@@ -524,14 +524,17 @@ class AWatchedReplyIsStreamed(unittest.TestCase):
         self.assertEqual((stream.read, stream.closed), (2, True))
         self.assertEqual(openai_lib.take_cut_off(), openai_lib.CutOff(None, stopped="going in circles"))
         self.assertEqual(openai_lib.take_failure(), (None, None))
+        self.assertEqual(openai_lib.take_usage()["stop_reason"], "stoppedByStuckCheck")
 
     def test_the_output_limit_is_still_reported(self):
         self.ask(Stream([_chunk(content="a", finish="length"), _usage(5, 30)]), max_tokens=30)
         self.assertEqual(openai_lib.take_cut_off(), openai_lib.CutOff(30, None, 30))
+        self.assertEqual(openai_lib.take_usage()["stop_reason"], "maxPredictedTokensReached")
 
     def test_a_reply_that_ended_for_length_short_of_the_limit_filled_the_context(self):
         self.ask(Stream([_chunk(content="a", finish="length"), _usage(5, 12)]), max_tokens=30)
         self.assertEqual(openai_lib.take_cut_off(), openai_lib.CutOff(None, None, 12))
+        self.assertEqual(openai_lib.take_usage()["stop_reason"], "contextLengthReached")
 
     def test_the_whole_requests_time_limit_holds_while_pieces_keep_coming(self):
         stream = Stream([_chunk(content="a"), _chunk(content="b")])
@@ -590,6 +593,27 @@ class TheRealSdksTimeoutWhileAStreamIsRead(unittest.TestCase):
         self.assertIsNone(openai_lib.complete(client, "m", "system", "user", watch=watch))
         self.assertEqual(watch.pieces, ["a"])
         self.assertEqual(openai_lib.take_failure(), ("timeout", None))
+
+    def test_an_error_sent_inside_the_stream_is_a_refused_request_with_the_servers_message(self):
+        class Refuses(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                error = {"error": {"message": "Model unloaded."}, "message": "Model unloaded."}
+                self.wfile.write(f"event: error\ndata: {json.dumps(error)}\n\n".encode())
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Refuses)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        client = openai_lib.build_openai_client(f"http://127.0.0.1:{server.server_address[1]}/v1", "key", 10)
+        self.assertIsNone(openai_lib.complete(client, "m", "system", "user", watch=Watch()))
+        self.assertEqual(openai_lib.take_failure(), ("bad_request", "Model unloaded."))
 
 
 if __name__ == "__main__":

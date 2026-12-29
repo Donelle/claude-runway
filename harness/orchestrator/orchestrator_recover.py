@@ -62,8 +62,9 @@ def _object(text: object) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _reply(body: object) -> dict:
-    """The reply a record's body holds. A streamed one is put together from its pieces."""
+def _reply(body: object) -> Optional[dict]:
+    """The reply a record's body holds. A streamed one is put together from its pieces; None for a stream LM Studio ended
+    with an error event, which it sends after answering 200."""
     whole = _object(body)
     pieces = [line[len("data:"):].strip() for line in body.splitlines() if line.startswith("data:")] if isinstance(body, str) else []
     if whole or not pieces:
@@ -74,6 +75,8 @@ def _reply(body: object) -> dict:
     usage = finish = None
     for line in pieces:
         piece = _object(line)
+        if "error" in piece:
+            return None
         usage = piece.get("usage") or usage
         choices = piece.get("choices")
         if not choices:
@@ -102,13 +105,15 @@ def _calls(message: dict) -> list:
 def _setup(asked_for: dict, tools_sent: bool) -> tuple:
     """The session's reviewer, and what its requests are recorded under, as its own stage passes it: a report groups times
     by these, so a request loaded here joins the ones the reviewer wrote itself."""
-    reviewer = validate_reviewers(copy.deepcopy(asked_for["reviewers"]), path="the session's reviewers").reviewers[0]
+    config = validate_reviewers(copy.deepcopy(asked_for["reviewers"]), path="the session's reviewers")
+    reviewer = config.reviewers[0]
     stage = asked_for["stage"]
+    check = None if stage == STAGE_CLASSIFIER else config.stuck_check
     reasoning = stage == STAGE_REASONING
     reply_format = reviewer.reply_format if reasoning else {STAGE_VERIFIER: "json", STAGE_CLASSIFIER: "probability"}.get(stage)
     return reviewer, {"reply_format": reply_format, "translator": reviewer.translator if reasoning else None,
                       "prompt_hash": prompt_hash_of(reviewer, tools_sent and stage != STAGE_CLASSIFIER),
-                      "settings": reviewer.settings_text()}
+                      "settings": reviewer.settings_text(check)}
 
 
 def _menus(bodies: list) -> list:
@@ -199,7 +204,8 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
         reply = _reply(answer.get("body")) if answer and answer["event"] == relay.REPLY and answer.get("status") == 200 else None
         if reply is None:
             gave_up = result.get("stopped_by") == "timeout" if answer is None else answer.get("caller_gave_up")
-            refused = answer is not None and answer.get("status") == 400
+            # A 200 with no reply to read is a stream that carried an error: the request was refused or dropped.
+            refused = answer is not None and answer["event"] == relay.REPLY and answer.get("status") in (200, 400)
             request.finish(None, failure_kind="bad_request" if refused else "timeout" if gave_up else None)
             continue
         choices = reply.get("choices") or [{}]

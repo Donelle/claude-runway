@@ -6,18 +6,20 @@ with one number, from 0 (clearly making progress) to 1 (clearly stuck). Two answ
 the reply (`openai_lib.complete`'s `watch`). Its system prompt and message are files.
 
 A check never stops or fails a review on its own account: one that fails, or whose answer is not a single number, counts as
-no answer.
+no answer. Those are counted, and `unanswered_note` says so, since a reply that was never checked looks like one that was.
 
 Standard library only, apart from the sibling libs. The model call is passed in, so tests run with stubs.
 """
 
 import re
+import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Optional, Sequence
 
 import openai_lib
 from codebase_reviewer_config_lib import StuckCheck, load_prompt
+from credential_redaction_lib import display_safe
 from reasoning_reviewer_lib import CHARS_PER_TOKEN_GUESS, REPLY_RESERVE_DIVISOR, output_limit_for
 
 # How the message's slots are filled: the passage a check looks at most closely, how much of the reviewed request's system
@@ -28,6 +30,8 @@ TOOL_ENTRIES = 40
 TOOL_ENTRY_CHARS = 200
 
 STOPS_IN_A_ROW = 2
+# How much of an answer that is not a number is quoted back.
+QUOTED_ANSWER_CHARS = 60
 
 _NUMBER = re.compile(r"(0(\.\d+)?|1(\.0+)?|\.\d+)")
 _THINKING = re.compile(r"(<think>.*?</think>|\[THINK\].*?\[/THINK\])", re.DOTALL)
@@ -77,6 +81,14 @@ def build_message(template: str, task: str, written: str, records: str, room: in
     }
     # One pass, so a slot name inside what was written is left as it is.
     return _SLOT.sub(lambda slot: filled.get(slot.group(1), slot.group(0)), template)
+
+
+def _no_answer_reason(reply: Optional[str]) -> str:
+    """Why a check whose request gave `reply` has no number. Reads this thread's failure reason."""
+    if reply is None:
+        kind, detail = openai_lib.take_failure()
+        return f"the request failed ({kind or 'unknown'})" + (f": {detail}" if detail else "")
+    return f"it answered {reply[:QUOTED_ANSWER_CHARS]!r}, which is not a number from 0 to 1"
 
 
 class _Watch:
@@ -137,6 +149,11 @@ class StuckChecker:
         with open(check.message_file, encoding="utf-8") as handle:
             self._template = handle.read()
         self._pool = ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix="stuck-check")
+        # Checks run on the pool's threads, several at a time.
+        self._lock = threading.Lock()
+        self._made = 0
+        self._unanswered = 0
+        self._why = ""
 
     def watch(self, system: str, history: Optional[Sequence[dict]] = None) -> _Watch:
         """What watches the reply to one request with this system prompt and tool conversation."""
@@ -148,6 +165,8 @@ class StuckChecker:
         def watched(client: object, model: str, system: str, content: str, **options: Any) -> Optional[str]:
             return complete(client, model, system, content, watch=self.watch(system, options.get("history")), **options)
 
+        # What a stage records its request under: the times of watched requests are not pooled with those of unwatched ones.
+        setattr(watched, "stuck_check", self.check)  # noqa: B010 -- Pyright refuses a plain assignment to a function
         return watched
 
     def submit(self, system: str, written: str, history: Sequence[dict]) -> Future:
@@ -155,6 +174,7 @@ class StuckChecker:
 
     def score(self, system: str, written: str, history: Sequence[dict]) -> Optional[float]:
         """One check of `written`: its number, or None for no answer. Never raises."""
+        number, why = None, ""
         try:
             checker = self.check.checker
             reply_room = self._context_tokens // REPLY_RESERVE_DIVISOR
@@ -166,10 +186,29 @@ class StuckChecker:
                 temperature=checker.temperature,
                 **checker.request_options(),
             )
-            return parse_score(reply)
-        except Exception:
-            return None
+            number = parse_score(reply)
+            if number is None:
+                why = _no_answer_reason(reply)
+        except Exception as exc:
+            why = f"{type(exc).__name__}: {exc}"
+        with self._lock:
+            self._made += 1
+            if number is None:
+                self._unanswered += 1
+                self._why = display_safe(why) or "unknown"
+        return number
+
+    def unanswered_note(self) -> Optional[str]:
+        """What the review says about checks that gave no answer, or None when every check that ended gave one."""
+        with self._lock:
+            if not self._unanswered:
+                return None
+            return (
+                f"the stuck check gave no answer {self._unanswered} of {self._made} time(s), so a reply going in circles may "
+                f"not have been stopped; the last time: {self._why}"
+            )
 
     def close(self) -> None:
-        """Waits for a check still being made, so its model is not unloaded under it."""
-        self._pool.shutdown(wait=True, cancel_futures=True)
+        """Ends the checking without waiting for a check still being made: its answer can no longer stop anything. Unloading
+        its model ends such a request at once, and a model that stays loaded just finishes it."""
+        self._pool.shutdown(wait=False, cancel_futures=True)

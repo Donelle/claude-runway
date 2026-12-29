@@ -25,6 +25,7 @@ sys.path.insert(0, str(REPO_ROOT / "libs"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
 import metrics_lib  # noqa: E402
+import openai_lib  # noqa: E402
 import reviewer_db_lib as db  # noqa: E402
 import reviewer_files_lib as files  # noqa: E402
 import reviewer_understand_lib as und  # noqa: E402
@@ -1005,6 +1006,24 @@ class AskingAgain(Temp):
         repo, model = self.written(relied_on=[Reply.cut_off(AS_TEXT)])
         self.run_stage(repo, model.client)
         self.assertEqual(len(model.requests("relied_on")), 1)
+
+
+class AStoppedReply(Temp):
+    def test_the_step_is_a_problem_saying_why_and_the_later_steps_are_still_asked(self):
+        repo = self.repo()
+        model = Model(good_script(repo.short))
+
+        def complete(client, served, system, content, **options):
+            reply = openai_lib.complete(client, served, system, content, **options)
+            if und._STEP_INSTRUCTIONS["before"] in system:
+                openai_lib._usage_state.cut_off = openai_lib.CutOff(None, stopped="answered 0.90 and 0.95")
+            return reply
+
+        review = self.run_stage(repo, model.client, complete=complete)
+        group = review.groups[0]
+        self.assertTrue(any("no longer getting anywhere (answered 0.90 and 0.95)" in p for p in group.problems), group.problems)
+        difference = group.differences[0]
+        self.assertEqual((difference.intended.status, difference.relied_on.status), ("STATED", "DEPENDENTS"))
 
 
 class OwnDatabases(Temp):

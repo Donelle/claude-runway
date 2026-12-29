@@ -137,7 +137,10 @@ def take_usage() -> Optional[dict]:
     `completion_tokens` is what the server says it generated; whether that includes a reasoning model's
     thinking depends on the server (LM Studio's does), and `reasoning_tokens` is filled only when the response
     breaks it out. The `stats` half exists only on LM Studio's native `/api/v0/chat/completions`; its
-    OpenAI-compatible `/v1` path returns an empty `stats`, so a client built on `/v1` gets the token counts only."""
+    OpenAI-compatible `/v1` path returns an empty `stats`, so a client built on `/v1` gets the token counts only.
+
+    A watched reply is streamed and carries no `stats`: `_stream_reply` fills the timing from its own clock and works out the
+    stop reason. Its `ttft_ms` includes any wait in the server's queue, and a reply closed early has no token counts."""
     usage = getattr(_usage_state, "usage", None)
     _usage_state.usage = None
     return usage
@@ -412,8 +415,9 @@ def _stream_reply(oai_client, arguments: dict, watch: ReplyWatch, limit_seconds:
     was not streamed has, so it is read by the same code, and why `watch` closed it ("" when it ran to its end). Closing the
     connection is what ends the request: nothing can be sent to a model while it is writing.
 
-    A streamed reply carries no `stats`, so the timing is measured here, and no stop reason: a reply that ended for length
-    short of `max_tokens` was stopped by a full context. The client's own timeout only limits each wait for the next piece, so
+    A streamed reply carries no `stats`, so the timing is measured here, and the stop reason is worked out: a reply `watch`
+    closed was stopped by the stuck check, one that ended for length at `max_tokens` by that limit, and one that ended for
+    length short of it by a full context. The client's own timeout only limits each wait for the next piece, so
     the request's time limit, `limit_seconds`, is checked here as well. Raises CompletionTimeout when it passes."""
     started = time.monotonic()
     stream = oai_client.chat.completions.create(**arguments, stream=True, stream_options={"include_usage": True})
@@ -459,8 +463,11 @@ def _stream_reply(oai_client, arguments: dict, watch: ReplyWatch, limit_seconds:
         stats["generation_time"] = ended - first
         if isinstance(written, int) and ended > first:
             stats["tokens_per_second"] = written / (ended - first)
-    if finish_reason == "length" and isinstance(written, int) and (max_tokens is None or written < max_tokens):
-        stats["stop_reason"] = "contextLengthReached"
+    if stopped:
+        stats["stop_reason"] = "stoppedByStuckCheck"
+    elif finish_reason == "length" and isinstance(written, int):
+        limited = max_tokens is not None and written >= max_tokens
+        stats["stop_reason"] = "maxPredictedTokensReached" if limited else "contextLengthReached"
     choice = SimpleNamespace(message=message, finish_reason=finish_reason)
     return SimpleNamespace(choices=[choice], usage=usage, stats=stats), stopped
 
@@ -556,7 +563,14 @@ def complete(
         # `status_code` the OpenAI SDK's status errors carry, because this
         # module never imports a client SDK. Everything else (connection
         # refused, a missing model's 404, ...) stays "other".
-        if getattr(e, "status_code", None) == 400:
+        #
+        # A streamed request has been answered 200 before LM Studio can refuse or
+        # drop it, so it says so in an error event inside the stream: the SDK
+        # raises that with the server's message as the body and no status. The
+        # same request not streamed is answered 400, so it is the same failure.
+        status = getattr(e, "status_code", None)
+        in_stream = watch is not None and status is None and getattr(e, "body", None) is not None
+        if status == 400 or in_stream:
             _failure_state.kind = "bad_request"
             _failure_state.detail = server_error_text(e)
         else:

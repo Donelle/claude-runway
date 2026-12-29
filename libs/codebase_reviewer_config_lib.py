@@ -255,14 +255,17 @@ class Reviewer:
         """The sampling settings this reviewer sets, by request argument name, in SAMPLING_SETTINGS order."""
         return {name: getattr(self, name) for _key, name in SAMPLING_SETTINGS if getattr(self, name) is not None}
 
-    def settings_text(self) -> str:
+    def settings_text(self, check: Optional["StuckCheck"] = None) -> str:
         """The settings that change this reviewer's requests besides its model and prompt, as a file spells them ("" with
-        none): recorded with each run so that a report does not pool the times of different settings."""
+        none): recorded with each run so that a report does not pool the times of different settings. `check` is the stuck
+        check watching the request, when one is: it streams the reply and runs beside it, so its times are its own."""
         sent = self.effort_sent()
         effort = {} if sent is None else {"thinking": False} if sent == NO_THINKING_EFFORT else {"reasoningEffort": sent}
         temperature = [f"temperature: {self.temperature:g}"] if self.temperature else []
         limit = [] if self.max_output_tokens is None else [f"maxOutputTokens: {self.max_output_tokens}"]
-        return ", ".join([*thinking_texts(effort), *temperature, *sampling_texts(sampling_keys(self.sampling())), *limit])
+        watched = [] if check is None else [f"stuckCheck: {check.checker.model} every {check.interval_seconds:g}s"]
+        parts = [*thinking_texts(effort), *temperature, *sampling_texts(sampling_keys(self.sampling())), *limit, *watched]
+        return ", ".join(parts)
 
     def request_options(self) -> dict:
         """What a request of this reviewer adds to the call: its timeout, its sampling settings and its `reasoning_effort`,
