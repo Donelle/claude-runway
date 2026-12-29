@@ -44,6 +44,7 @@ entry is deleted (one-shot skip) so the next call is denied again normally.
 """
 
 import datetime
+import json
 import os
 import sys
 import tempfile
@@ -363,10 +364,6 @@ class DeniedUrlCache(unittest.TestCase):
             self.assertEqual(hook._failed_url_ttl(), hook._DEFAULT_FAILED_URL_TTL_SECONDS)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class DenyReason(unittest.TestCase):
     def setUp(self):
         self.reason = hook._deny_reason("https://example.com/page", "what does it say")
@@ -377,8 +374,8 @@ class DenyReason(unittest.TestCase):
 
     def test_does_not_read_as_a_site_block(self):
         # The old "unavailable for this URL by policy" wording read like a
-        # site-specific block; the hook denies every WebFetch while LM
-        # Studio is up.
+        # site-specific block; the hook denies every main-session WebFetch
+        # while LM Studio is up.
         self.assertNotIn("by policy", self.reason)
         self.assertIn("not a block on this site", self.reason)
 
@@ -388,3 +385,76 @@ class DenyReason(unittest.TestCase):
         # to auth/JS cases, and must cover a caller with no fetch_url tool.
         self.assertIn("an error of any kind", self.reason)
         self.assertIn("fetch_url is not in your tool list", self.reason)
+
+
+class MainRouting(unittest.TestCase):
+    """main() end to end: which WebFetch calls are denied and which pass.
+
+    LM Studio is stubbed as reachable and the denied-URL cache is a temporary
+    file, so nothing touches the network or the real cache.db.
+    """
+
+    URL = "https://example.com/page"
+
+    def setUp(self):
+        tmp = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        tmp.close()
+        self.addCleanup(os.unlink, tmp.name)
+        cache = hook._DeniedUrlCache()
+
+        def _connect():
+            import sqlite3
+            conn = sqlite3.connect(tmp.name)
+            conn.execute(hook._DeniedUrlCache._TABLE_DDL)
+            return conn
+
+        cache._connect = _connect
+        self.cache = cache
+        for target, value in (
+            ("_lmstudio_reachable", lambda base_url: True),
+            ("_denied_url_cache", cache),
+        ):
+            patcher = mock.patch.object(hook, target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _run(self, **extra):
+        """Run main() on one WebFetch payload; return (exit code, stdout)."""
+        import io
+        payload = {"tool_name": "WebFetch", "tool_input": {"url": self.URL, "prompt": "p"}, **extra}
+        out = io.StringIO()
+        with mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))), \
+                mock.patch.object(sys, "stdout", out), \
+                self.assertRaises(SystemExit) as raised:
+            hook.main()
+        return raised.exception.code, out.getvalue()
+
+    def test_main_session_call_is_denied(self):
+        code, out = self._run()
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_main_session_retry_is_allowed(self):
+        self._run()
+        code, out = self._run()
+        self.assertEqual((code, out), (0, ""))
+
+    def test_subagent_call_is_allowed_on_the_first_try(self):
+        code, out = self._run(agent_id="af18318a5b751039b", agent_type="web-fetch")
+        self.assertEqual((code, out), (0, ""))
+
+    def test_subagent_call_records_no_denial(self):
+        # A recorded denial would let the main session's next call for the
+        # same URL through without a redirect.
+        self._run(agent_id="af18318a5b751039b", agent_type="web-fetch")
+        _code, out = self._run()
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_agent_type_without_agent_id_is_still_denied(self):
+        # `claude --agent <name>` puts agent_type on the main thread's calls.
+        _code, out = self._run(agent_type="some-agent")
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+
+if __name__ == "__main__":
+    unittest.main()
