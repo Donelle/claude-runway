@@ -376,8 +376,7 @@ nothing else.
 
 A baseline is what a config's pipeline did before, for a later run to be set beside: for each known defect of its change, in
 how many reviews the pipeline found it (counted by the judge), and for a clean change, how many findings it raised. It is
-`<config name>.baselines.json`, beside the config. **None is recorded yet.** Only `pipeline-mlx-01` of the configs is set up
-correctly; the others are still to be gone through.
+`<config name>.baselines.json`, beside the config. **None is recorded yet.**
 
 **Record** one from 3 runs. The shipped configs stay at `runs: 1`.
 
