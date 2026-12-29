@@ -11,13 +11,13 @@ It also stops a reply that goes in circles, when SETTINGS.json has a `stuckCheck
 while it is written: the reviewer asks for a whole one and learns nothing until the model has finished. So the relay asks
 LM Studio for the reply piece by piece, counts the lines it has already seen (`RepeatedLines`), and hangs up when they
 are too many. It then jolts the model, up to `maxRetry` times: it asks again, with what the model had written before it
-first repeated a line and a note (`JOLT_NOTE`) telling it to move on. The caller gets the reply of the last
+first repeated a line and a note (`JOLT_NOTE`) telling it to move on, and with `repeatPenalty` as its `repeat_penalty`. The caller gets the reply of the last
 attempt, so its work goes on. When every attempt goes in circles, or LM Studio will not take one, the caller gets what was
 written, saying why it ends there. A caller that asked for pieces itself (the calling model) gets the attempts in one
 stream.
 
 SETTINGS.json holds `upstream` (LM Studio's URL as the container sees it), `port`, `record` and optionally `stuckCheck`
-(`everyChars`, `repeatedShare` and `maxRetry`). It is a file, not
+(`everyChars`, `repeatedShare`, `maxRetry` and `repeatPenalty`). It is a file, not
 arguments, because the URL can carry a user name and password. The relay listens, then forks: the child serves, in its
 own process, and the parent becomes COMMAND, so the port is open before the command can use it.
 
@@ -115,6 +115,7 @@ class Check(NamedTuple):
     every_chars: int
     repeated_share: float
     max_retry: int = 0
+    repeat_penalty: Optional[float] = None  # None to leave the request's own
 
 
 class RepeatedLines:
@@ -452,11 +453,13 @@ class _Handler(BaseHTTPRequestHandler):
     def _jolt(self, number: int, attempt: int, request: dict, messages: list, kept: str, why: str,
               written: str) -> dict:
         """Records that a reply was stopped, and returns the request that asks for it again: the caller's, with the messages
-        so far, what the model had written before its first repeated line, and the note."""
+        so far, what the model had written before its first repeated line, and the note, and with the check's repeat penalty."""
         added = [{"role": "assistant", "content": kept}, {"role": "user", "content": JOLT_NOTE}]
         messages.extend(added)
-        self.server.record.add(event=RETRY, id=number, attempt=attempt, why=why, body=written, added=added)
-        return {**request, "messages": messages}
+        penalty = self.server.check.repeat_penalty
+        changed = {} if penalty is None else {"repeat_penalty": penalty}
+        self.server.record.add(event=RETRY, id=number, attempt=attempt, why=why, body=written, added=added, **changed)
+        return {**request, "messages": messages, **changed}
 
     def _collect(self, number: int, asked: _Asked, request: dict, gave_up: threading.Event, ask) -> None:
         """Reads a reply asked for in pieces, asks again while it goes in circles, and gives the caller one whole one."""
@@ -594,7 +597,8 @@ def main(argv: list) -> None:
         settings = json.load(handle)
     check = settings.get("stuckCheck")
     server = Relay(settings["upstream"], settings["record"], settings["port"],
-                   None if check is None else (check["everyChars"], check["repeatedShare"], check["maxRetry"]))
+                   None if check is None else (check["everyChars"], check["repeatedShare"], check["maxRetry"],
+                                                  check["repeatPenalty"]))
     command = argv[1:]
     if os.fork() == 0:
         # The command's standard output is the session's event stream, so nothing of the relay's may reach it.

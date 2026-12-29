@@ -1942,7 +1942,8 @@ class SessionTests(unittest.TestCase):
                          (f"http://127.0.0.1:{d.relay.DEFAULT_PORT}/caller/v1", relayed))  # so the record tells them apart
         self.assertEqual(container.relay_settings, {
             "upstream": "http://alice:s3cret@host.docker.internal:5555/v1", "port": d.relay.DEFAULT_PORT,
-            "record": f"{d.C_RESULTS}/{d.RELAY_RECORD}"})
+            "record": f"{d.C_RESULTS}/{d.RELAY_RECORD}",
+            "stuckCheck": {"everyChars": 7500, "repeatedShare": 0.5, "maxRetry": 1, "repeatPenalty": 1.05}})
         self.assertNotIn("s3cret", " ".join(container.command))
         self.assertEqual(container.server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_MACHINE_URL"],
                          "http://alice:s3cret@host.docker.internal:5555/v1")
@@ -1951,7 +1952,7 @@ class SessionTests(unittest.TestCase):
         container = self.container_for()
         spec = self.spec()
         d.run_session(dataclasses.replace(spec, reviewers={**spec.reviewers, "stuckCheck": {"everyChars": 2000}}), spawn=container)
-        self.assertEqual(container.relay_settings["stuckCheck"], {"everyChars": 2000, "repeatedShare": 0.5, "maxRetry": 1})
+        self.assertEqual(container.relay_settings["stuckCheck"], {"everyChars": 2000, "repeatedShare": 0.5, "maxRetry": 1, "repeatPenalty": 1.05})
 
     def test_the_relays_record_and_the_reviewers_counts_come_back(self):
         record = "".join(json.dumps(entry) + "\n" for entry in (

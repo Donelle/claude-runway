@@ -49,7 +49,7 @@ python tools/setup_project.py init /path/to/project --codebase-reviewer --review
 }
 ```
 
-The file may also have a `stuckCheck` section, which has the relay of a containerised review stop a reply that goes in circles: see [Stopping a reply that goes in circles](../harness/pi/README.md#stopping-a-reply-that-goes-in-circles).
+The relay of a containerised review stops a reply that goes in circles. The file may have a `stuckCheck` section to change that check's default settings: see [Stopping a reply that goes in circles](../harness/pi/README.md#stopping-a-reply-that-goes-in-circles).
 
 `rubric[]` entries:
 

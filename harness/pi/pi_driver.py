@@ -1283,10 +1283,11 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
     (config / "reviewers.json").write_text(json.dumps(in_container, indent=2), encoding="utf-8")
     # Pi and the reviewer are pointed at the relay, and the relay at LM Studio.
     (config / RELAY_SCRIPT).write_bytes((PI_DIR / RELAY_SCRIPT).read_bytes())
-    watched = {} if check is None else {"stuckCheck": {
-        "everyChars": check.every_chars, "repeatedShare": check.repeated_share, "maxRetry": check.max_retry}}
+    watched = {"everyChars": check.every_chars, "repeatedShare": check.repeated_share, "maxRetry": check.max_retry,
+               "repeatPenalty": check.repeat_penalty}
     (config / RELAY_SETTINGS).write_text(json.dumps(
-        {"upstream": lmstudio_url, "port": relay.DEFAULT_PORT, "record": f"{C_RESULTS}/{RELAY_RECORD}", **watched}, indent=2),
+        {"upstream": lmstudio_url, "port": relay.DEFAULT_PORT, "record": f"{C_RESULTS}/{RELAY_RECORD}",
+         "stuckCheck": watched}, indent=2),
         encoding="utf-8")
     relayed = relay.relay_url(lmstudio_url)
     (agent / "models.json").write_text(

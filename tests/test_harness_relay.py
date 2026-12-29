@@ -460,6 +460,15 @@ class AJolt(unittest.TestCase):
         self.assertEqual((answered["event"], answered["body"]), (relay.REPLY, body))
         self.assertNotIn("stopped", answered)
 
+    def test_only_the_request_that_asks_again_carries_the_checks_repeat_penalty(self):
+        self.send(self.relay_to((200, 0.5, 1, 1.05)), self.looping(then=self.FINE, repeat_penalty=1.2))
+        self.assertEqual([seen[1]["repeat_penalty"] for seen in self.stub.seen], [1.2, 1.05])
+        self.assertEqual(self.entries(3)[1]["repeat_penalty"], 1.05)
+
+    def test_a_streamed_callers_retry_carries_it_too(self):
+        self.send(self.relay_to((200, 0.5, 1, 1.05)), self.looping(stream=True, then=self.FINE), CALLER_PATH)
+        self.assertEqual([seen[1].get("repeat_penalty") for seen in self.stub.seen], [None, 1.05])
+
     def test_after_the_last_retry_what_was_written_is_returned_as_stopped(self):
         status, body = self.send(self.relay_to((200, 0.5, 2)), self.looping())
         reply = json.loads(body)
