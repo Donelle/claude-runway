@@ -539,11 +539,14 @@ class _Handler(BaseHTTPRequestHandler):
                 stopped = ""
                 try:
                     while not stopped and (line := asked.reply.readline()):
-                        text = pieces.take(line)
                         # From a later attempt neither an error nor half a line is passed on, and no event name, which
-                        # would only be an error's: what the caller has can still be ended as a stopped reply.
+                        # would only be an error's: what the caller has can still be ended as a stopped reply. Half a
+                        # line is not read either, so that it does not count as the end of the reply.
+                        if attempts and not line.endswith(b"\n"):
+                            break
+                        text = pieces.take(line)
                         if attempts:
-                            if pieces.error is not None or not line.endswith(b"\n"):
+                            if pieces.error is not None:
                                 break
                             if line.startswith(b"event:"):
                                 continue

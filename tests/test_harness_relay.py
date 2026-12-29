@@ -589,6 +589,14 @@ class AJolt(unittest.TestCase):
                 self.assertEqual(answered["event"], relay.REPLY)
                 self.assertIn(why, answered["stopped"])
 
+    def test_a_streamed_callers_retry_that_ends_in_half_a_line_is_ended_as_stopped(self):
+        half = [event({"content": "more"}), event(finish="stop").rstrip("\n")]  # the last line has no newline
+        _status, body = self.send(self.relay_to((200, 0.5, 1)), self.looping(stream=True, then=half), CALLER_PATH)
+        self.assertTrue(body.endswith(DONE), body[-80:])
+        self.assertIn('"finish_reason": "length"', body)
+        self.assertNotIn('"finish_reason": "stop"', body)  # the half line is not passed on, nor counted as the end
+        self.assertIn("broke off", self.entries(3)[-1]["stopped"])
+
     def test_the_generation_time_is_the_kept_replys_when_the_retry_fails(self):
         _status, body = self.send(self.relay_to((200, 0.5, 1)), self.looping(then=['{"error": "no"}'], then_status=400, then_delay=1))
         self.assertLess(json.loads(body)["stats"]["generation_time"], 0.9)
