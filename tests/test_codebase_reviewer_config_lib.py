@@ -79,16 +79,22 @@ class TheStuckCheckSection(unittest.TestCase):
 
     def test_an_empty_section_turns_it_on_with_the_defaults(self):
         check = self.config({}).stuck_check
-        self.assertEqual((check.every_chars, check.repeated_share), (7500, 0.5))
+        self.assertEqual((check.every_chars, check.repeated_share, check.max_retry), (7500, 0.5, 1))
 
     def test_both_settings_are_read_and_described(self):
         config = self.config({"everyChars": 2000, "repeatedShare": 0.75})
         self.assertEqual((config.stuck_check.every_chars, config.stuck_check.repeated_share), (2000, 0.75))
         self.assertIn("75% or more of its latest lines", describe_config(config))
 
+    def test_the_retries_are_read_and_none_is_allowed(self):
+        config = self.config({"maxRetry": 0})
+        self.assertEqual(config.stuck_check.max_retry, 0)
+        self.assertIn("asked again up to 0 time(s)", describe_config(config))
+
     def test_every_problem_is_named(self):
-        said = " | ".join(_problems({**_valid(), "stuckCheck": {"everyChars": 0, "repeatedShare": 2, "model": "m"}}))
-        for part in ("everyChars must be", "repeatedShare must be", "unknown key 'model'"):
+        said = " | ".join(_problems(
+            {**_valid(), "stuckCheck": {"everyChars": 0, "repeatedShare": 2, "maxRetry": -1, "model": "m"}}))
+        for part in ("everyChars must be", "repeatedShare must be", "maxRetry must be", "unknown key 'model'"):
             self.assertIn(part, said)
         self.assertIn("must be an object", " | ".join(_problems({**_valid(), "stuckCheck": True})))
 

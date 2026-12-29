@@ -21,7 +21,8 @@
   ],
   "stuckCheck": {
     "everyChars": 7500,
-    "repeatedShare": 0.5
+    "repeatedShare": 0.5,
+    "maxRetry": 1
   },
   "reviewers": [
     {
@@ -44,6 +45,30 @@
       "loadOnDemand": true,
       "contextLength": 131072,
       "temperature": 0.2
+    },
+    {
+      "name": "understand-2",
+      "model": "google/gemma-4-e4b",
+      "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
+      "active": true,
+      "type": [
+        "understand"
+      ],
+      "tools": [
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
+      ],
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 131072,
+      "temperature": 1.0,
+      "topK": 64,
+      "topP": 0.95,
+      "reasoningEffort": "low"
     },
     {
       "name": "reasoning-1",
@@ -87,6 +112,7 @@
       "temperature": 0.7,
       "topP": 0.95,
       "reasoningEffort": "low",
+      "repeatPenalty": 1.05,
       "tools": [
         "read_file",
         "grep",
@@ -137,7 +163,7 @@
         "history"
       ],
       "maxToolCalls": 100,
-      "contextShare": 0.6,
+      "contextShare": 0.8,
       "loadOnDemand": true,
       "contextLength": 65536,
       "temperature": 0.6,
@@ -169,15 +195,13 @@
       "temperature": 1,
       "reasoningEffort": "low",
       "topK": 64,
-      "topP": 0.95,
-      "repeatPenalty": 1.0
+      "topP": 0.95
     },
     "judge": {
       "model": "google/gemma-4-12b",
       "temperature": 1.0,
       "topK": 64,
       "topP": 0.95,
-      "repeatPenalty": 1.0,
       "contextLength": 132768,
       "reasoningEffort": "xhigh",
       "timeoutSeconds": 180,

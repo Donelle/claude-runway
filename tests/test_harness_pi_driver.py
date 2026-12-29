@@ -1951,7 +1951,7 @@ class SessionTests(unittest.TestCase):
         container = self.container_for()
         spec = self.spec()
         d.run_session(dataclasses.replace(spec, reviewers={**spec.reviewers, "stuckCheck": {"everyChars": 2000}}), spawn=container)
-        self.assertEqual(container.relay_settings["stuckCheck"], {"everyChars": 2000, "repeatedShare": 0.5})
+        self.assertEqual(container.relay_settings["stuckCheck"], {"everyChars": 2000, "repeatedShare": 0.5, "maxRetry": 1})
 
     def test_the_relays_record_and_the_reviewers_counts_come_back(self):
         record = "".join(json.dumps(entry) + "\n" for entry in (

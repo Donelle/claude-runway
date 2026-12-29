@@ -46,14 +46,15 @@ class _Stub(BaseHTTPRequestHandler):
                 if not self.connection.recv(1):
                     self.server.hung_up.set()
             return
-        self.send_response(body.get("status", 200))
+        again = "then" in body and len(body.get("messages", [])) > 1  # the relay asking again
+        self.send_response(body.get("then_status" if again else "status", 200))
         self.send_header("Content-Type", "text/event-stream" if "events" in body else "application/json")
         self.end_headers()
         try:
-            for piece in body.get("events", body.get("pieces", ['{"ok": true}'])):
+            for piece in body["then"] if again else body.get("events", body.get("pieces", ['{"ok": true}'])):
                 self.wfile.write(piece.encode("utf-8"))
                 self.wfile.flush()
-            if body.get("stays_open"):  # a model still writing: only a hang-up ends it
+            if body.get("stays_open") and not again:  # a model still writing: only a hang-up ends it
                 self.connection.settimeout(WAIT_SECONDS)
                 if not self.connection.recv(1):
                     self.server.hung_up.set()
@@ -298,11 +299,11 @@ class RepeatedLinesTests(unittest.TestCase):
                 return why
         return None
 
-    def test_two_blocks_of_repeated_lines_stop_it_whatever_size_the_pieces_are(self):
+    def test_a_block_of_repeated_lines_stops_it_whatever_size_the_pieces_are(self):
         for size in (1, 13, 10_000):
             with self.subTest(size=size):
-                # The first block is mostly new (each line\'s first time), so the second and third are the two that count.
-                self.assertIn("after 600 characters", self.stop(LOOP, size))
+                # The first block is mostly new (each line\'s first time), so the second is the first that counts.
+                self.assertIn("after 400 characters", self.stop(LOOP, size))
 
     def test_nothing_is_looked_at_before_a_whole_block_has_been_written(self):
         looks = relay.RepeatedLines(len(LOOP) + 1, 0.5)
@@ -313,13 +314,22 @@ class RepeatedLinesTests(unittest.TestCase):
         self.assertIsNone(self.stop("".join(f"a new line of reasoning number {n}\n" for n in range(100))))
         self.assertIsNone(self.stop("}\n  )\n- x\n" * 200))
 
-    def test_one_repetitive_block_between_others_does_not_stop_it(self):
+    def test_the_first_repetitive_block_stops_it_even_with_new_lines_after(self):
         def new(start):
             return "".join(f"a new line of reasoning number {n}\n" for n in range(start, start + 6))
 
         repeated = "the same line of reasoning again\n" * 6
         block = len(new(100))
-        self.assertIsNone(self.stop(new(100) + repeated + " " * (block - len(repeated)) + new(200) + new(300), every=block))
+        why = self.stop(new(100) + repeated + " " * (block - len(repeated)) + new(200) + new(300), every=block)
+        self.assertIn(f"after {block * 2} characters", why)
+
+
+    def test_what_is_kept_ends_at_the_first_repeated_line_even_from_a_block_that_passed(self):
+        new = "".join(f"a new line of reasoning number {n}\n" for n in range(8))
+        looks = relay.RepeatedLines(len(new), 0.5)
+        said_again = new.splitlines(keepends=True)[0]
+        self.assertIsNone(looks.feed(new[:len(new) // 2] + said_again + new[len(new) // 2:len(new) - len(said_again)]))
+        self.assertEqual(looks.kept, new[:len(new) // 2])
 
 
 class AWatchedReply(unittest.TestCase):
@@ -419,6 +429,71 @@ class AWatchedReply(unittest.TestCase):
 
         self.assertEqual(openai_lib.complete(WithEvents, "m", "system", "user"), LOOP)
         self.assertIn("had already been written", openai_lib.take_cut_off().stopped)
+
+
+class AJolt(unittest.TestCase):
+    """A reply that goes in circles is hung up on and asked for again."""
+
+    setUp, serve, send, entries = RelayTests.setUp, RelayTests.serve, RelayTests.send, RelayTests.entries
+    relay_to = AWatchedReply.relay_to
+
+    FINE = [event({"content": "fine"}), event(finish="stop"), event(usage={"completion_tokens": 1}), DONE]
+    # LOOP's three different lines: the fourth is the first it had written before.
+    KEPT = "".join(LOOP.splitlines(keepends=True)[:3])
+
+    def looping(self, **more) -> dict:
+        return {"messages": [{"role": "user", "content": "go"}], "events": [event({"content": LOOP})], "stays_open": True, **more}
+
+    def test_the_model_is_asked_again_with_its_work_and_the_note_and_the_new_reply_is_the_reply(self):
+        status, body = self.send(self.relay_to((200, 0.5, 1)), self.looping(then=self.FINE))
+        reply = json.loads(body)
+        choice = reply["choices"][0]
+        self.assertEqual((status, choice["finish_reason"], choice["message"]["content"]), (200, "stop", "fine"))
+        self.assertEqual(reply["stats"]["stop_reason"], "eosFound")
+        self.assertTrue(self.stub.hung_up.wait(WAIT_SECONDS))
+        self.assertEqual(self.stub.seen[1][1]["messages"], [
+            {"role": "user", "content": "go"}, {"role": "assistant", "content": self.KEPT},
+            {"role": "user", "content": relay.JOLT_NOTE}])
+        _asked, again, answered = self.entries(3)
+        self.assertEqual((again["event"], again["attempt"], again["added"][1]["content"]), (relay.RETRY, 1, relay.JOLT_NOTE))
+        self.assertIn(LOOP[:40], json.loads(again["body"])["choices"][0]["message"]["content"])
+        self.assertEqual((answered["event"], answered["body"]), (relay.REPLY, body))
+        self.assertNotIn("stopped", answered)
+
+    def test_after_the_last_retry_what_was_written_is_returned_as_stopped(self):
+        status, body = self.send(self.relay_to((200, 0.5, 2)), self.looping())
+        reply = json.loads(body)
+        self.assertEqual((status, reply["choices"][0]["finish_reason"]), (200, "length"))
+        self.assertIn("on attempt 3", reply["stats"]["stop_detail"])
+        self.assertEqual([len(seen[1]["messages"]) for seen in self.stub.seen], [1, 3, 5])
+        self.assertEqual(self.entries(4)[-1]["stopped"], reply["stats"]["stop_detail"])
+
+    def test_a_retry_lm_studio_refuses_gives_back_the_stopped_reply(self):
+        status, body = self.send(self.relay_to((200, 0.5, 1)), self.looping(then=['{"error": "no"}'], then_status=400))
+        reply = json.loads(body)
+        self.assertEqual((status, reply["choices"][0]["message"]["content"]), (200, LOOP))
+        self.assertIn("answered 400", reply["stats"]["stop_detail"])
+
+    def test_a_retry_that_fails_inside_its_stream_gives_back_the_stopped_reply(self):
+        error = f"data: {json.dumps({'error': {'message': 'The model has crashed.'}})}\n\n"
+        status, body = self.send(self.relay_to((200, 0.5, 1)), self.looping(then=[error]))
+        reply = json.loads(body)
+        self.assertEqual((status, reply["choices"][0]["message"]["content"]), (200, LOOP))
+        self.assertIn("The model has crashed.", reply["stats"]["stop_detail"])
+
+    def test_a_streamed_callers_new_reply_follows_in_the_same_stream(self):
+        status, body = self.send(self.relay_to((200, 0.5, 1)), self.looping(stream=True, then=self.FINE), CALLER_PATH)
+        self.assertEqual(status, 200)
+        self.assertTrue(body.endswith("".join(self.FINE)))
+        self.assertNotIn('"finish_reason": "length"', body)
+        self.assertNotIn("stopped", self.entries(3)[-1])
+
+    def test_a_streamed_caller_that_was_given_part_of_a_tool_call_is_not_asked_again(self):
+        call = event({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "review", "arguments": '{"ty'}}]})
+        body = self.looping(stream=True, then=self.FINE, events=[call, event({"content": LOOP})])
+        _status, reply = self.send(self.relay_to((200, 0.5, 1)), body, CALLER_PATH)
+        self.assertIn('"finish_reason": "length"', reply)
+        self.assertEqual(len(self.stub.seen), 1)
 
 
 class ReviewerCountsTests(unittest.TestCase):

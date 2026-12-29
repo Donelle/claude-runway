@@ -163,9 +163,10 @@ SAMPLING_SETTINGS = (
     ("topK", "top_k"), ("topP", "top_p"), ("repeatPenalty", "repeat_penalty"), ("presencePenalty", "presence_penalty"),
 )
 _TOP_LEVEL_KEYS = frozenset({"rubric", "reviewers", "stuckCheck"})
-_STUCK_CHECK_KEYS = frozenset({"everyChars", "repeatedShare"})
+_STUCK_CHECK_KEYS = frozenset({"everyChars", "repeatedShare", "maxRetry"})
 DEFAULT_CHECK_EVERY_CHARS = 7500
 DEFAULT_REPEATED_SHARE = 0.5
+DEFAULT_MAX_RETRY = 1
 
 
 class ConfigError(Exception):
@@ -271,8 +272,10 @@ class StuckCheck:
 
     # A reply is looked at each time this many more characters have been written ...
     every_chars: int = DEFAULT_CHECK_EVERY_CHARS
-    # ... and stopped when this share or more of the lines in two such blocks running had already been written.
+    # ... and stopped when this share or more of the lines in one such block had already been written.
     repeated_share: float = DEFAULT_REPEATED_SHARE
+    # A stopped reply's model is asked again this many times before the reply is given back as stopped. 0 asks once only.
+    max_retry: int = DEFAULT_MAX_RETRY
 
 
 @dataclass(frozen=True)
@@ -454,11 +457,14 @@ def _validate_stuck_check(section: object, problems: list) -> Optional[StuckChec
         problems.append(f"stuckCheck: unknown key {key!r} (allowed: {', '.join(sorted(_STUCK_CHECK_KEYS))})")
     every = section.get("everyChars", DEFAULT_CHECK_EVERY_CHARS)
     share = section.get("repeatedShare", DEFAULT_REPEATED_SHARE)
+    retries = section.get("maxRetry", DEFAULT_MAX_RETRY)
     if isinstance(every, bool) or not isinstance(every, int) or every < 1:
         problems.append(f"stuckCheck: everyChars must be a whole number of 1 or more (got {every!r})")
     if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
         problems.append(f"stuckCheck: repeatedShare must be a number above 0 and at most 1 (got {share!r})")
-    return StuckCheck(every, share)
+    if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
+        problems.append(f"stuckCheck: maxRetry must be a whole number of 0 or more (got {retries!r})")
+    return StuckCheck(every, share, retries)
 
 
 def _validate_rubric(rubric: object, base_dir: Path, problems: list) -> list:
@@ -1251,7 +1257,8 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
     if config.stuck_check is not None:
         lines.append(
             f"Stuck check: a reply is stopped when {config.stuck_check.repeated_share:.0%} or more of its latest lines had "
-            f"already been written, looked at every {config.stuck_check.every_chars} characters, two blocks running"
+            f"already been written, looked at every {config.stuck_check.every_chars} characters; its model is then asked again "
+            f"up to {config.stuck_check.max_retry} time(s)"
         )
     lines.append(f"Rubric ({len(config.rubric)}):")
     for entry in config.rubric:

@@ -10,11 +10,14 @@ it, so a line says whose call it is: the reviewer and the calling model can use 
 It also stops a reply that goes in circles, when SETTINGS.json has a `stuckCheck`. It is the one place that sees a reply
 while it is written: the reviewer asks for a whole one and learns nothing until the model has finished. So the relay asks
 LM Studio for the reply piece by piece, counts the lines it has already seen (`RepeatedLines`), and hangs up when they
-are too many. The caller still gets one whole reply, holding what was written and saying why it ends there. A caller that
-asked for pieces itself (the calling model) has its stream ended early.
+are too many. It then jolts the model, up to `maxRetry` times: it asks again, with what the model had written before it
+first repeated a line and a note (`JOLT_NOTE`) telling it to move on. The caller gets the reply of the last
+attempt, so its work goes on. When every attempt goes in circles, or LM Studio will not take one, the caller gets what was
+written, saying why it ends there. A caller that asked for pieces itself (the calling model) gets the attempts in one
+stream.
 
 SETTINGS.json holds `upstream` (LM Studio's URL as the container sees it), `port`, `record` and optionally `stuckCheck`
-(`everyChars` and `repeatedShare`). It is a file, not
+(`everyChars`, `repeatedShare` and `maxRetry`). It is a file, not
 arguments, because the URL can carry a user name and password. The relay listens, then forks: the child serves, in its
 own process, and the parent becomes COMMAND, so the port is open before the command can use it.
 
@@ -38,7 +41,7 @@ import threading
 import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Optional
+from typing import NamedTuple, Optional
 
 HOST = "127.0.0.1"
 # The port inside the container, which has its own network, so nothing else can hold it.
@@ -52,13 +55,17 @@ _WATCH_SECONDS = 0.2
 # The `stats.stop_reason` of a reply the relay stopped, which the reviewer reads; `stats.stop_detail` says why.
 STUCK_STOP_REASON = "stoppedByStuckCheck"
 # How a reply is judged. A line shorter than this once stripped (a brace, a bullet) says nothing about going in circles;
-# fewer lines than this in one look are too few to take a share of; and one bad look alone does not stop a reply.
-_SHORTEST_LINE, _FEWEST_LINES, _LOOKS_IN_A_ROW = 15, 5, 2
+# fewer lines than this in one look are too few to take a share of.
+_SHORTEST_LINE, _FEWEST_LINES = 15, 5
 _SHORTEST_TIMED_SECONDS = 0.1
 # What LM Studio calls the ways a reply ends by itself.
 _STOP_REASONS = {"stop": "eosFound", "tool_calls": "toolCalls"}
+# What a model that is asked again is told.
+JOLT_NOTE = ("You have started repeating yourself. Do not go over it again: "
+             "make your next tool call or give your answer now.")
 
-REQUEST, REPLY, NO_REPLY = "request", "reply", "no reply"
+# `retry` is the record's line for a reply that was stopped and asked for again.
+REQUEST, REPLY, NO_REPLY, RETRY = "request", "reply", "no reply", "retry"
 RECORD_FAILED = "relay: the record could not be written"
 
 
@@ -102,10 +109,18 @@ def reviewer_counts(record: str) -> dict:
     return {"requests": len(calls), "replies": replies}
 
 
+class Check(NamedTuple):
+    """A `stuckCheck`: when a reply is stopped, and how often its model is then asked again."""
+
+    every_chars: int
+    repeated_share: float
+    max_retry: int = 0
+
+
 class RepeatedLines:
     """Watches one reply's text for going in circles. The text is only collected until there are `every_chars` more of it;
-    then the lines that ended in that block are looked at, for the share the reply had already written. `repeated_share` or
-    more, two blocks running, is a reply to stop. It depends on nothing but lines being equal, so it reads any language."""
+    then the lines that ended in that block are looked at, for the share the reply had already written. The first block with
+    `repeated_share` or more stops the reply. It depends on nothing but lines being equal, so it reads any language."""
 
     def __init__(self, every_chars: int, repeated_share: float) -> None:
         self.every, self.share = every_chars, repeated_share
@@ -114,7 +129,10 @@ class RepeatedLines:
         self._looked = 0  # characters looked at
         self._unfinished = ""  # a line the last block broke off in
         self._seen: set = set()
-        self._bad = 0
+        self._passed: list = []  # the blocks looked at
+        # What was written before the first line it had written before, however early that was: None until there is one.
+        # A stopped reply's model is handed this back, so it is not handed the start of its own loop.
+        self.kept: Optional[str] = None
 
     def feed(self, piece: str) -> Optional[str]:
         """Takes the next piece and returns why the reply is to be stopped, or None to go on."""
@@ -132,17 +150,21 @@ class RepeatedLines:
 
     def _look(self, block: str) -> Optional[str]:
         self._looked += len(block)
-        lines = (self._unfinished + block).splitlines(keepends=True)
+        begun = self._unfinished
+        lines = (begun + block).splitlines(keepends=True)
         self._unfinished = lines.pop() if lines and lines[-1] == lines[-1].splitlines()[0] else ""
         repeats = []
-        for line in lines:
+        for at, line in enumerate(lines):
             key = line.strip()
             if len(key) >= _SHORTEST_LINE:
                 repeats.append(key in self._seen)
+                if self.kept is None and repeats[-1]:
+                    passed = "".join(self._passed)
+                    self.kept = passed[:len(passed) - len(begun)] + "".join(lines[:at])
                 self._seen.add(key)
+        self._passed.append(block)
         share = sum(repeats) / len(repeats) if len(repeats) >= _FEWEST_LINES else 0.0
-        self._bad = self._bad + 1 if share >= self.share else 0
-        if self._bad < _LOOKS_IN_A_ROW:
+        if share < self.share:
             return None
         return f"{share:.0%} of its latest lines had already been written, after {self._looked} characters"
 
@@ -260,6 +282,23 @@ class _CallerGone(Exception):
     """Writing to the caller failed: it has hung up."""
 
 
+class _Asked(NamedTuple):
+    """One time LM Studio was asked: its reply, the socket it comes on, what tells the watcher of the caller to stop, and
+    when the request was sent."""
+
+    reply: http.client.HTTPResponse
+    sock: socket.socket
+    done: threading.Event
+    sent: float
+
+    def is_events(self) -> bool:
+        return self.reply.status == 200 and (self.reply.getheader("Content-Type") or "").startswith("text/event-stream")
+
+    def hang_up(self) -> None:
+        with contextlib.suppress(OSError):
+            self.sock.shutdown(socket.SHUT_RDWR)
+
+
 class _Handler(BaseHTTPRequestHandler):
     server: "Relay"
     # 1.1, so that a chunked reply can be passed on chunked: a caller then sees one that LM Studio broke off as broken.
@@ -300,13 +339,12 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.dumps({**asked, "stream": True, "stream_options": {"include_usage": True}}).encode("utf-8")
         upstream = self.server.upstream
         connect = http.client.HTTPSConnection if upstream.scheme == "https" else http.client.HTTPConnection
-        # No timeout of its own: the caller has one, and when it gives up the watcher below hangs up here too.
-        connection = connect(upstream.hostname or "", upstream.port)
-        done, gave_up = threading.Event(), threading.Event()
+        gave_up = threading.Event()
+        opened: list = []  # (connection, done) of each time LM Studio was asked
         parts: list = []
         status: Optional[int] = None
 
-        def watch(sock: socket.socket) -> None:
+        def watch(sock: socket.socket, done: threading.Event) -> None:
             """Hangs up on LM Studio when the caller hangs up, so it stops generating as it would with no relay."""
             try:
                 while not done.is_set():
@@ -318,29 +356,36 @@ class _Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError):
                 return  # the connection closed under the watcher: the request is over
 
+        def ask(data: bytes) -> _Asked:
+            """Sends `data` to LM Studio as the caller's request, and watches the caller while it is answered."""
+            # No timeout of its own: the caller has one, and when it gives up the watcher hangs up here too.
+            connection, done = connect(upstream.hostname or "", upstream.port), threading.Event()
+            opened.append((connection, done))
+            sent = time.monotonic()
+            connection.request(self.command, path, data or None, headers)
+            sock = connection.sock
+            threading.Thread(target=watch, args=(sock, done), daemon=True).start()
+            return _Asked(connection.getresponse(), sock, done, sent)
+
         try:
-            headers = {key: value for key, value in self.headers.items() if key.lower() not in _ONE_CONNECTION}
+            # The body's length is left to `http.client`: it is not the caller's once the reply is asked for in pieces.
+            headers = {key: value for key, value in self.headers.items()
+                       if key.lower() not in _ONE_CONNECTION and key.lower() != "content-length"}
             headers["Accept-Encoding"] = "identity"  # a compressed reply could not be read in the record
-            if collect:  # the body is not the caller's any more, so its length is not either
-                headers = {key: value for key, value in headers.items() if key.lower() != "content-length"}
             if upstream.username is not None:
                 # A header name's case does not matter to the server, so the caller's is dropped however it is spelled.
                 headers = {key: value for key, value in headers.items() if key.lower() != "authorization"}
                 pair = f"{urllib.parse.unquote(upstream.username)}:{urllib.parse.unquote(upstream.password or '')}"
                 headers["Authorization"] = "Basic " + base64.b64encode(pair.encode("utf-8")).decode("ascii")
             path = self.path.removeprefix(CALLER_PREFIX) if self.path.startswith(CALLER_PREFIX + "/") else self.path
-            sent = time.monotonic()
-            connection.request(self.command, path, body or None, headers)
-            sock = connection.sock
-            threading.Thread(target=watch, args=(sock,), daemon=True).start()
-            reply = connection.getresponse()
+            first_ask = ask(body)
+            reply = first_ask.reply
             status, chunked = reply.status, reply.chunked
-            events = status == 200 and (reply.getheader("Content-Type") or "").startswith("text/event-stream")
-            if asked is not None and events:
+            if asked is not None and first_ask.is_events():
                 if collect:
-                    self._collect(number, reply, sock, asked, sent, done, gave_up)
+                    self._collect(number, first_ask, asked, gave_up, ask)
                 else:
-                    self._pass_on_watched(number, reply, sock, done)
+                    self._pass_on_watched(number, first_ask, asked, ask)
                 return
             # Neither chunked nor of a stated length: only the close ends it, so a hang-up of our own would look the same.
             ends_at_close = not chunked and reply.length is None
@@ -367,8 +412,9 @@ class _Handler(BaseHTTPRequestHandler):
                 with contextlib.suppress(OSError):
                     self.send_error(502, f"the relay could not get a reply from LM Studio ({type(exc).__name__})")
         finally:
-            done.set()
-            connection.close()
+            for connection, done in opened:
+                done.set()
+                connection.close()
 
     def _watched(self, body: bytes) -> Optional[dict]:
         """The request's body when its reply is one to watch: a chat completion, with a `stuckCheck`. Not one that asks for
@@ -382,29 +428,65 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         return asked if isinstance(asked, dict) and not asked.get("logprobs") else None
 
-    def _collect(self, number: int, reply: http.client.HTTPResponse, sock: socket.socket, asked: dict, sent: float,
-                 done: threading.Event, gave_up: threading.Event) -> None:
-        """Reads a reply asked for in pieces and gives the caller one whole one."""
-        pieces, looks = _Pieces(), RepeatedLines(*self.server.check)
+    def _read(self, asked: _Asked) -> "tuple[_Pieces, RepeatedLines, str, Optional[float]]":
+        """Reads a streamed reply to its end, or to where it goes in circles, and hangs up there. Returns what it added up
+        to, the watcher of its lines, why it was stopped ("" when it was not) and when its first piece came."""
+        check = self.server.check
+        pieces, looks = _Pieces(), RepeatedLines(check.every_chars, check.repeated_share)
         first: Optional[float] = None
         stopped = ""
         try:
-            while not stopped and pieces.error is None and (line := reply.readline()):
+            while not stopped and pieces.error is None and (line := asked.reply.readline()):
                 text = pieces.take(line)
                 if first is None and pieces.started:
                     first = time.monotonic()
                 if text:
                     stopped = looks.feed(text) or ""
         except (OSError, http.client.HTTPException):
-            pass  # a stream that broke off has no end, which is told below
-        done.set()  # our own hang-up is not the caller's
+            pass  # a stream that broke off has no end, which the caller of this tells
+        asked.done.set()  # our own hang-up is not the caller's
         if stopped:
-            with contextlib.suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)  # what ends the generation
+            asked.hang_up()  # what ends the generation
+        return pieces, looks, stopped, first
+
+    def _jolt(self, number: int, attempt: int, request: dict, messages: list, kept: str, why: str,
+              written: str) -> dict:
+        """Records that a reply was stopped, and returns the request that asks for it again: the caller's, with the messages
+        so far, what the model had written before its first repeated line, and the note."""
+        added = [{"role": "assistant", "content": kept}, {"role": "user", "content": JOLT_NOTE}]
+        messages.extend(added)
+        self.server.record.add(event=RETRY, id=number, attempt=attempt, why=why, body=written, added=added)
+        return {**request, "messages": messages}
+
+    def _collect(self, number: int, asked: _Asked, request: dict, gave_up: threading.Event, ask) -> None:
+        """Reads a reply asked for in pieces, asks again while it goes in circles, and gives the caller one whole one."""
+        pieces, looks, stopped, first = self._read(asked)
+        messages = list(request["messages"]) if isinstance(request.get("messages"), list) else None
+        attempts, given_up_on = 0, ""
+        while stopped and messages is not None and attempts < self.server.check.max_retry and not gave_up.is_set():
+            attempts += 1
+            written = json.dumps(pieces.reply(_stats(pieces, request, stopped, asked.sent, first, time.monotonic()), stopped))
+            again = self._jolt(number, attempts, request, messages, looks.kept, stopped, written)
+            try:
+                retried = ask(json.dumps({**again, "stream": True, "stream_options": {"include_usage": True}}).encode("utf-8"))
+                if not retried.is_events():
+                    given_up_on = f"LM Studio answered {retried.reply.status} when it was asked again"
+                    break
+                new = self._read(retried)
+            except (OSError, http.client.HTTPException) as exc:
+                given_up_on = f"it could not be asked again ({type(exc).__name__})"
+                break
+            ended = new[2] or new[0].done or new[0].finish is not None
+            if not gave_up.is_set() and (new[0].error is not None or not ended):
+                given_up_on = new[0].error or "its second reply broke off"
+                break
+            asked, (pieces, looks, stopped, first) = retried, new
+        if stopped and attempts:
+            stopped += f"; {given_up_on}" if given_up_on else f", on attempt {attempts + 1}"
         status = 400 if pieces.error is not None else 200
         whole = pieces.error is not None or bool(stopped) or pieces.done or pieces.finish is not None
         answer: dict = {"error": pieces.error} if pieces.error is not None else pieces.reply(
-            _stats(pieces, asked, stopped, sent, first, time.monotonic()), stopped)
+            _stats(pieces, request, stopped, asked.sent, first, time.monotonic()), stopped)
         data = json.dumps(answer).encode("utf-8")
         if gave_up.is_set() or not whole:
             self._finish(number, 200, [data], gave_up.is_set(), None)
@@ -421,13 +503,15 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
 
-    def _pass_on_watched(self, number: int, reply: http.client.HTTPResponse, sock: socket.socket,
-                         done: threading.Event) -> None:
-        """Passes a stream on line by line, and ends it early when its reply goes in circles. Raises what `_forward` expects
-        of a stream that breaks or a caller that has gone."""
-        pieces, looks = _Pieces(), RepeatedLines(*self.server.check)
+    def _pass_on_watched(self, number: int, asked: _Asked, request: dict, ask) -> None:
+        """Passes a stream on line by line. A reply that goes in circles is hung up on and asked for again, and the new one
+        follows in the same stream; with no attempt left, the stream is ended early. Raises what `_forward` expects of a
+        stream that breaks or a caller that has gone."""
+        reply = asked.reply
+        check = self.server.check
         parts: list = []
-        stopped = ""
+        messages = list(request["messages"]) if isinstance(request.get("messages"), list) else None
+        attempts, given_up_on = 0, ""
 
         def give(data: bytes) -> None:
             parts.append(data)
@@ -435,19 +519,41 @@ class _Handler(BaseHTTPRequestHandler):
 
         try:
             self._send_head(reply)
-            while not stopped and (line := reply.readline()):
-                give(line)
-                text = pieces.take(line)
-                stopped = (looks.feed(text) or "") if text else ""
+            while True:
+                pieces, looks = _Pieces(), RepeatedLines(check.every_chars, check.repeated_share)
+                stopped = ""
+                while not stopped and (line := asked.reply.readline()):
+                    give(line)
+                    text = pieces.take(line)
+                    stopped = (looks.feed(text) or "") if text else ""
+                if not stopped:
+                    if not pieces.done:
+                        raise http.client.IncompleteRead(b"")
+                    break
+                asked.done.set()
+                asked.hang_up()
+                # A tool call already passed on could not be taken back, and the next one would be added to it.
+                if messages is None or pieces.calls or attempts >= check.max_retry:
+                    break
+                attempts += 1
+                written = json.dumps(pieces.reply({}, stopped))
+                again = self._jolt(number, attempts, request, messages, looks.kept, stopped, written)
+                try:
+                    retried = ask(json.dumps(again).encode("utf-8"))
+                except (OSError, http.client.HTTPException) as exc:
+                    given_up_on = f"it could not be asked again ({type(exc).__name__})"
+                    break
+                if not retried.is_events():
+                    given_up_on = f"LM Studio answered {retried.reply.status} when it was asked again"
+                    break
+                asked = retried
+                give(b"\n")  # ends the event the hang-up came after
             if stopped:
-                done.set()
-                with contextlib.suppress(OSError):
-                    sock.shutdown(socket.SHUT_RDWR)
+                if attempts:
+                    stopped += f"; {given_up_on}" if given_up_on else f", on attempt {attempts + 1}"
                 last = {**pieces.head, "object": "chat.completion.chunk",
                         "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
                 give(f"\ndata: {json.dumps(last)}\n\ndata: [DONE]\n\n".encode("utf-8"))
-            elif not pieces.done:
-                raise http.client.IncompleteRead(b"")
             self._finish(number, reply.status, parts, False, None, whole=True, stopped=stopped)
             if reply.chunked:
                 with contextlib.suppress(_CallerGone):
@@ -474,7 +580,7 @@ class Relay(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, upstream: str, record: str, port: int = DEFAULT_PORT, check: Optional[tuple] = None) -> None:
-        self.check = check  # (every_chars, repeated_share) of a `stuckCheck`, or None to watch nothing
+        self.check = None if check is None else Check(*check)  # None to watch nothing
         self.upstream = urllib.parse.urlsplit(upstream)
         self.record = _Record(record)
         self.numbers = itertools.count(1)
@@ -488,7 +594,7 @@ def main(argv: list) -> None:
         settings = json.load(handle)
     check = settings.get("stuckCheck")
     server = Relay(settings["upstream"], settings["record"], settings["port"],
-                   None if check is None else (check["everyChars"], check["repeatedShare"]))
+                   None if check is None else (check["everyChars"], check["repeatedShare"], check["maxRetry"]))
     command = argv[1:]
     if os.fork() == 0:
         # The command's standard output is the session's event stream, so nothing of the relay's may reach it.
