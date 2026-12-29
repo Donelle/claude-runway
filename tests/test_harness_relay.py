@@ -597,6 +597,21 @@ class AJolt(unittest.TestCase):
         self.assertNotIn('"finish_reason": "stop"', body)  # the half line is not passed on, nor counted as the end
         self.assertIn("broke off", self.entries(3)[-1]["stopped"])
 
+    def test_a_streamed_caller_that_hangs_up_while_the_retry_is_waited_for_is_recorded_as_gone(self):
+        server = self.relay_to((200, 0.5, 1))
+        body = json.dumps(self.looping(stream=True, then=self.FINE, then_delay=3)).encode("utf-8")
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=WAIT_SECONDS) as caller:
+            caller.sendall(f"POST {CALLER_PATH} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+            end = time.monotonic() + WAIT_SECONDS
+            while len(self.stub.seen) < 2 and time.monotonic() < end:  # the retry is with LM Studio, which is slow to answer
+                time.sleep(0.02)
+            caller.settimeout(0.5)
+            with contextlib.suppress(TimeoutError):  # read all it was sent, so that the close is a plain one, not a reset
+                while caller.recv(65536):
+                    pass
+        gone = self.entries(3)[-1]
+        self.assertEqual((gone["event"], gone.get("caller_gave_up")), (relay.NO_REPLY, True))
+
     def test_the_generation_time_is_the_kept_replys_when_the_retry_fails(self):
         _status, body = self.send(self.relay_to((200, 0.5, 1)), self.looping(then=['{"error": "no"}'], then_status=400, then_delay=1))
         self.assertLess(json.loads(body)["stats"]["generation_time"], 0.9)

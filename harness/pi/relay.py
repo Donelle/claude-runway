@@ -584,6 +584,8 @@ class _Handler(BaseHTTPRequestHandler):
                     break
                 asked = retried
                 give(b"\n")  # ends the event the hang-up came after
+            if stopped and gave_up.is_set():  # the caller left while the last attempt was waited for: no reply was given
+                raise http.client.IncompleteRead(b"")
             if stopped:
                 if attempts:
                     stopped += f"; {given_up_on}" if given_up_on else f", on attempt {attempts + 1}"
