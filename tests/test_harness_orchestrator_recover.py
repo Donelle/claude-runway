@@ -105,26 +105,6 @@ class RecoverTests(unittest.TestCase):
         base, head = pi_driver.changesets.BASE_REF, pi_driver.changesets.HEAD_REF
         self.assertEqual(self.rows("SELECT repo, base_ref, head_ref, branch FROM runs"), [(pi_driver.C_REPO, base, head, head)])
 
-    def test_a_watched_sessions_requests_are_recorded_under_the_stuck_checks_settings(self):
-        folder = self.findings.parent
-        for name in ("system.md", "message.md"):
-            (folder / name).write_text("answer one number", encoding="utf-8")
-        doc = reviewers()
-        doc["stuckCheck"] = {"model": "checker", "promptFile": str(folder / "system.md"),
-                             "messageFile": str(folder / "message.md"), "loadOnDemand": False}
-        self.save(doc=doc)
-        self.recover()
-        self.assertEqual(self.rows("SELECT DISTINCT s.settings FROM requests r JOIN reviewer_setups s ON s.id = r.setup_id"),
-                         [("stuckCheck: checker every 60s",)])
-
-    def test_a_stream_that_carried_an_error_is_a_refused_request(self):
-        error = {"error": {"message": "Model unloaded."}, "message": "Model unloaded."}
-        record = [asked(1, 100.0, FIRST, stream=True),
-                  {"at": 130.0, "event": "reply", "id": 1, "status": 200, "body": f"event: error\ndata: {json.dumps(error)}\n\n"}]
-        self.save(record=record)
-        self.recover()
-        self.assertEqual(self.rows("SELECT outcome, reply_chars FROM requests"), [("refused", None)])
-
     def test_its_event_goes_to_the_harness_metrics_and_the_setting_is_put_back(self):
         self.save()
         elsewhere = str(self.database.parent / "mine.db")
@@ -331,27 +311,6 @@ class SameClassifierRowsTests(unittest.TestCase):
         mine = self.rows(query.format(own.run_id))
         self.assertEqual(self.rows(query.format(added[0].run_id)), mine)
         self.assertEqual([row[5] for row in mine], [0, 1])  # one probability read, one reply without any
-
-
-class AStreamedReplyIsPutTogether(unittest.TestCase):
-    def test_from_its_pieces(self):
-        chunks = [
-            {"choices": [{"delta": {"reasoning_content": "hm"}}]},
-            {"choices": [{"delta": {"content": "a"}}]},
-            {"choices": [{"delta": {"content": "b", "tool_calls": [
-                {"index": 0, "id": "c1", "function": {"name": "grep", "arguments": "{}"}}]}, "finish_reason": "stop"}]},
-            {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 4}},
-        ]
-        body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
-        reply = recovery._reply(body)
-        message = reply["choices"][0]["message"]
-        self.assertEqual(message["content"], "ab")
-        self.assertEqual(message["tool_calls"], [{"id": "c1", "function": {"name": "grep", "arguments": "{}"}}])
-        self.assertEqual(reply["usage"]["completion_tokens"], 4)
-
-    def test_a_whole_reply_is_read_as_it_is(self):
-        self.assertEqual(recovery._reply('{"choices": []}'), {"choices": []})
-        self.assertEqual(recovery._reply("not a reply"), {})
 
 
 if __name__ == "__main__":

@@ -666,7 +666,7 @@ def _verify_one(
             sent = len(system) + len(message) + (session.request_chars if session is not None else 0)
             with recorder.request(
                 reviewer=reviewer.name, role=STAGE_VERIFIER, model=reviewer.model, subject=("finding", index + 1),
-                prompt_chars=sent, reply_format="json", translator=None, prompt_hash=prompt_hash, settings=reviewer.settings_text(getattr(complete, "stuck_check", None)),
+                prompt_chars=sent, reply_format="json", translator=None, prompt_hash=prompt_hash, settings=reviewer.settings_text(),
             ) as req:
                 result.counts.requests += 1
                 reply = complete(

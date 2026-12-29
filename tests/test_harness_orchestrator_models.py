@@ -32,7 +32,6 @@ for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orche
 import fake_lmstudio_harness as fake  # noqa: E402
 import orchestrator_memory as memory  # noqa: E402
 import orchestrator_models as m  # noqa: E402
-from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 from fake_lmstudio_harness import CALLER, EXAMPLE_REVIEWERS, EXAMPLE_SIZES, URL, config, gib  # noqa: E402
 
 
@@ -1121,29 +1120,6 @@ class TheModelChecks(unittest.TestCase):
             driver.prepare(run.remaining())
         self.assertEqual(len(caught.exception.problems), 2)
         self.assertEqual(run.studio.loaded_ids(), set())
-
-
-class TheStuckChecksModelIsHeld(unittest.TestCase):
-    def test_it_is_loaded_once_stays_through_the_run_and_is_unloaded_at_the_end(self):
-        sizes = {"gemma": gib(2), "llama": gib(11), "deepseek": gib(10), "check": gib(3)}
-        run = Run(self, sizes=sizes)
-        data = fake.reviewers_data(EXAMPLE_REVIEWERS)
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        for name in ("system.md", "message.md"):
-            (Path(folder.name) / name).write_text("x", encoding="utf-8")
-        data["stuckCheck"] = {"model": "check", "promptFile": "system.md", "messageFile": "message.md", "loadOnDemand": True,
-                              "contextLength": 8192}
-        run.demand = memory.demand_from_config(validate_reviewers(data, base_dir=folder.name), CALLER)
-        run.inventory = memory.survey(run.demand, run.budget, memory.list_models(URL, run.studio), fake.estimator)
-        during = []
-        report = run.finish(lambda step: during.append("check" in run.studio.loaded))
-        self.assertEqual([during[0], all(during[1:])], [True, True])
-        self.assertEqual(report.left, {})
-        self.assertIn("check", report.unloaded)
-        self.assertNotIn("check", run.studio.loaded)
-        self.assertEqual(sum(1 for message in run.events if message.startswith("loading check")), 1)
-        run.safe()
 
 
 if __name__ == "__main__":

@@ -572,11 +572,6 @@ def _prompt_texts(doc: dict, caller_prompt: str, problems: list) -> list:
     """`(what it is, its text)` for every prompt a session of the config is given. A prompt file that cannot be read cannot
     be checked, so it is a problem."""
     found = [("testing.caller.promptFile", caller_prompt)]
-    for key in pi_driver.STUCK_CHECK_FILES if doc.get("stuckCheck") else ():
-        try:
-            found.append((f"stuckCheck: {key}", Path(doc["stuckCheck"][key]).read_text(encoding="utf-8", errors="replace")))
-        except OSError as exc:
-            problems.append(f"stuckCheck: {key} cannot be read ({type(exc).__name__}: {exc})")
     for entry in doc.get("reviewers", []):
         where = f"reviewer {entry.get('name')!r}"
         found.append((f"{where}: prompt", str(entry.get("prompt") or "")))

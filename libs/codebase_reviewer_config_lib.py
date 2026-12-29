@@ -163,17 +163,9 @@ SAMPLING_SETTINGS = (
     ("topK", "top_k"), ("topP", "top_p"), ("repeatPenalty", "repeat_penalty"), ("presencePenalty", "presence_penalty"),
 )
 _TOP_LEVEL_KEYS = frozenset({"rubric", "reviewers", "stuckCheck"})
-_STUCK_CHECK_KEYS = frozenset(
-    {
-        "model", "promptFile", "messageFile", "intervalSeconds", "minChars", "threshold", "loadOnDemand", "contextLength",
-        "temperature", "timeoutSeconds", "topK", "topP", "repeatPenalty", "presencePenalty", "thinking", "reasoningEffort",
-        "maxOutputTokens",
-    }
-)
-DEFAULT_CHECK_INTERVAL_SECONDS = 60
-DEFAULT_CHECK_MIN_CHARS = 4000
-# Where the shipped prompt's "clear recurring loop" begins.
-DEFAULT_CHECK_THRESHOLD = 0.71
+_STUCK_CHECK_KEYS = frozenset({"everyChars", "repeatedShare"})
+DEFAULT_CHECK_EVERY_CHARS = 7500
+DEFAULT_REPEATED_SHARE = 0.5
 
 
 class ConfigError(Exception):
@@ -255,17 +247,14 @@ class Reviewer:
         """The sampling settings this reviewer sets, by request argument name, in SAMPLING_SETTINGS order."""
         return {name: getattr(self, name) for _key, name in SAMPLING_SETTINGS if getattr(self, name) is not None}
 
-    def settings_text(self, check: Optional["StuckCheck"] = None) -> str:
+    def settings_text(self) -> str:
         """The settings that change this reviewer's requests besides its model and prompt, as a file spells them ("" with
-        none): recorded with each run so that a report does not pool the times of different settings. `check` is the stuck
-        check watching the request, when one is: it streams the reply and runs beside it, so its times are its own."""
+        none): recorded with each run so that a report does not pool the times of different settings."""
         sent = self.effort_sent()
         effort = {} if sent is None else {"thinking": False} if sent == NO_THINKING_EFFORT else {"reasoningEffort": sent}
         temperature = [f"temperature: {self.temperature:g}"] if self.temperature else []
         limit = [] if self.max_output_tokens is None else [f"maxOutputTokens: {self.max_output_tokens}"]
-        watched = [] if check is None else [f"stuckCheck: {check.checker.model} every {check.interval_seconds:g}s"]
-        parts = [*thinking_texts(effort), *temperature, *sampling_texts(sampling_keys(self.sampling())), *limit, *watched]
-        return ", ".join(parts)
+        return ", ".join([*thinking_texts(effort), *temperature, *sampling_texts(sampling_keys(self.sampling())), *limit])
 
     def request_options(self) -> dict:
         """What a request of this reviewer adds to the call: its timeout, its sampling settings and its `reasoning_effort`,
@@ -277,19 +266,13 @@ class Reviewer:
 
 @dataclass(frozen=True)
 class StuckCheck:
-    """The `stuckCheck` section: a second model that reads a reply while it is being written and has it stopped when it keeps
-    going over the same ground (`reviewer_stuck_lib`)."""
+    """The `stuckCheck` section: stop a reply that goes in circles. The relay in front of LM Studio does it
+    (`harness/pi/relay.py`); the reviewer only reads that a reply was stopped."""
 
-    # The checking model and how its requests are sent, held as a reviewer of no stage so that it is loaded, sized and asked
-    # the way a reviewer is. Its `prompt_file` is the system prompt.
-    checker: Reviewer
-    # Resolved path of the message sent with each check.
-    message_file: str
-    # How often a reply is looked at, and how much of it must have been written first.
-    interval_seconds: float = DEFAULT_CHECK_INTERVAL_SECONDS
-    min_chars: int = DEFAULT_CHECK_MIN_CHARS
-    # A reply is stopped when two answers in a row are at or above this.
-    threshold: float = DEFAULT_CHECK_THRESHOLD
+    # A reply is looked at each time this many more characters have been written ...
+    every_chars: int = DEFAULT_CHECK_EVERY_CHARS
+    # ... and stopped when this share or more of the lines in two such blocks running had already been written.
+    repeated_share: float = DEFAULT_REPEATED_SHARE
 
 
 @dataclass(frozen=True)
@@ -298,7 +281,6 @@ class ReviewersConfig:
     reviewers: tuple = ()
     # The file this was read from ("" when built from data directly).
     path: str = ""
-    # None, the default, is no check: requests are not streamed and are sent as they always were.
     stuck_check: Optional[StuckCheck] = None
 
     def active_reviewers(self, role: Optional[str] = None) -> list:
@@ -462,6 +444,21 @@ def _required_bool(raw: dict, key: str, where: str, problems: list) -> Optional[
 def _unknown_keys(entry: dict, allowed: frozenset, where: str, problems: list) -> None:
     for key in sorted(k for k in entry if k not in allowed):
         problems.append(f"{where}: unknown key {key!r} (allowed: {', '.join(sorted(allowed))})")
+
+
+def _validate_stuck_check(section: object, problems: list) -> Optional[StuckCheck]:
+    if not isinstance(section, dict):
+        problems.append(f"'stuckCheck' must be an object (got {type(section).__name__})")
+        return None
+    for key in sorted(k for k in section if k not in _STUCK_CHECK_KEYS):
+        problems.append(f"stuckCheck: unknown key {key!r} (allowed: {', '.join(sorted(_STUCK_CHECK_KEYS))})")
+    every = section.get("everyChars", DEFAULT_CHECK_EVERY_CHARS)
+    share = section.get("repeatedShare", DEFAULT_REPEATED_SHARE)
+    if isinstance(every, bool) or not isinstance(every, int) or every < 1:
+        problems.append(f"stuckCheck: everyChars must be a whole number of 1 or more (got {every!r})")
+    if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 < share <= 1:
+        problems.append(f"stuckCheck: repeatedShare must be a number above 0 and at most 1 (got {share!r})")
+    return StuckCheck(every, share)
 
 
 def _validate_rubric(rubric: object, base_dir: Path, problems: list) -> list:
@@ -883,65 +880,6 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
     return entries
 
 
-def _validate_stuck_check(raw: object, base_dir: Path, problems: list) -> Optional[StuckCheck]:
-    where = "stuckCheck"
-    if not isinstance(raw, dict):
-        problems.append(f"{where}: must be an object (got {type(raw).__name__})")
-        return None
-    found = len(problems)
-    _unknown_keys(raw, _STUCK_CHECK_KEYS, where, problems)
-    model = _required_string(raw, "model", where, problems)
-    files = {}
-    for key in ("promptFile", "messageFile"):
-        if key not in raw:
-            problems.append(f"{where}: {key!r} is required")
-        else:
-            files[key] = _readable_file(raw[key], base_dir, key, where, problems, require_text=True)
-    load_on_demand = _required_bool(raw, "loadOnDemand", where, problems)
-    whole: dict = {}
-    for key, default in (("contextLength", None), ("maxOutputTokens", None), ("minChars", DEFAULT_CHECK_MIN_CHARS)):
-        whole[key] = default
-        if key in raw:
-            whole[key] = _int_in_range(raw[key], 1)
-            if whole[key] is None:
-                problems.append(f"{where}: {key!r} must be a whole number of 1 or more (got {raw[key]!r})")
-    interval: Optional[float] = DEFAULT_CHECK_INTERVAL_SECONDS
-    if "intervalSeconds" in raw:
-        interval = _finite_number(raw["intervalSeconds"])
-        if interval is None or interval <= 0:
-            problems.append(f"{where}: 'intervalSeconds' must be a number above 0 (got {raw['intervalSeconds']!r})")
-    threshold: Optional[float] = DEFAULT_CHECK_THRESHOLD
-    if "threshold" in raw:
-        threshold = _probability(raw["threshold"])
-        if threshold is None:
-            problems.append(f"{where}: 'threshold' must be a number above 0 and at most 1 (got {raw['threshold']!r})")
-    temperature = validate_temperature(raw, where, problems)
-    _ok, timeout_seconds = _validate_timeout(raw, where, problems)
-    sampling = validate_sampling(raw, where, problems)
-    thinking = validate_thinking(raw, where, problems)
-    if len(problems) != found:
-        return None
-    # Each of these is None only with a problem recorded above.
-    assert model is not None and load_on_demand is not None and temperature is not None
-    assert sampling is not None and thinking is not None and interval is not None and threshold is not None
-    checker = Reviewer(
-        name="stuck check",
-        model=model.strip(),
-        prompt="",
-        prompt_file=files["promptFile"],
-        active=True,
-        roles=(),
-        load_on_demand=load_on_demand,
-        context_length=whole["contextLength"],
-        temperature=temperature,
-        timeout_seconds=timeout_seconds,
-        max_output_tokens=whole["maxOutputTokens"],
-        **sampling,
-        **thinking,
-    )
-    return StuckCheck(checker, files["messageFile"], interval, whole["minChars"], threshold)
-
-
 def _check_understand(entries: list, problems: list) -> None:
     """What the `understand` stage needs of its reviewers, found before any model is asked. The stage works by looking things up, so
     each reviewer has to have the tools to read and search; at most two are active, one to cover the other and give a second
@@ -1055,10 +993,8 @@ def validate_reviewers(data: object, *, base_dir: Union[str, Path, None] = None,
         if "reviewers" in data:
             reviewers = _validate_reviewers(data["reviewers"], base, problems)
         if "stuckCheck" in data:
-            stuck_check = _validate_stuck_check(data["stuckCheck"], base, problems)
-        # The checking model is loaded beside the reviewers', so one it shares with them is held to the same agreement.
-        checkers = [] if stuck_check is None else [stuck_check.checker]
-        _check_cross_references(reviewers + checkers, rubric, problems)
+            stuck_check = _validate_stuck_check(data["stuckCheck"], problems)
+        _check_cross_references(reviewers, rubric, problems)
     if problems:
         raise ConfigError(_format_problems(path, "is invalid", problems), problems)
     return ReviewersConfig(rubric=tuple(rubric), reviewers=tuple(reviewers), path=path, stuck_check=stuck_check)
@@ -1312,6 +1248,11 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
         )
     if config.path:
         lines.append(f"Reviewers file: {config.path}")
+    if config.stuck_check is not None:
+        lines.append(
+            f"Stuck check: a reply is stopped when {config.stuck_check.repeated_share:.0%} or more of its latest lines had "
+            f"already been written, looked at every {config.stuck_check.every_chars} characters, two blocks running"
+        )
     lines.append(f"Rubric ({len(config.rubric)}):")
     for entry in config.rubric:
         lines.append(f"  - {entry.name} [{entry.level}, min average probability {entry.score:g}]")
@@ -1339,20 +1280,11 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
         if r.timeout_seconds is not None:
             extras += f"; request timeout: {r.timeout_seconds:g}s"
         lines.append(f"  - {r.name}: {state}, {'/'.join(r.roles)}, model {r.model} ({load}); prompt: {_prompt_source(r)}{extras}")
-    check = config.stuck_check
-    if check is not None:
-        checker = check.checker
-        context = f", context {checker.context_length}" if checker.context_length else ""
-        load = f"loaded on demand{context}" if checker.load_on_demand else "must already be loaded"
-        lines.append(
-            f"Stuck check: model {checker.model} ({load}); every {check.interval_seconds:g}s once a reply has {check.min_chars} "
-            f"characters, stopped at {check.threshold:g} or more twice in a row; prompt: {checker.prompt_file}; "
-            f"message: {check.message_file}"
-        )
     return "\n".join(lines)
 
 
 __all__ = [
+    "StuckCheck",
     "SAMPLING_SETTINGS",
     "validate_sampling",
     "sampling_keys",
@@ -1378,10 +1310,6 @@ __all__ = [
     "RubricEntry",
     "Reviewer",
     "ReviewersConfig",
-    "StuckCheck",
-    "DEFAULT_CHECK_INTERVAL_SECONDS",
-    "DEFAULT_CHECK_MIN_CHARS",
-    "DEFAULT_CHECK_THRESHOLD",
     "ReviewerSettings",
     "read_settings",
     "read_request_timeout",

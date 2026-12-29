@@ -62,34 +62,6 @@ def _object(text: object) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _reply(body: object) -> Optional[dict]:
-    """The reply a record's body holds. A streamed one is put together from its pieces; None for a stream LM Studio ended
-    with an error event, which it sends after answering 200."""
-    whole = _object(body)
-    pieces = [line[len("data:"):].strip() for line in body.splitlines() if line.startswith("data:")] if isinstance(body, str) else []
-    if whole or not pieces:
-        return whole
-    content: list = []
-    thinking: dict = {}
-    calls: dict = {}
-    usage = finish = None
-    for line in pieces:
-        piece = _object(line)
-        if "error" in piece:
-            return None
-        usage = piece.get("usage") or usage
-        choices = piece.get("choices")
-        if not choices:
-            continue
-        finish = choices[0].get("finish_reason") or finish
-        delta = json.loads(json.dumps(choices[0].get("delta") or {}), object_hook=lambda fields: SimpleNamespace(**fields))
-        openai_lib._pieces_of(delta, thinking, content, calls)
-    tool_calls = [{"id": call["id"], "function": {"name": call["name"], "arguments": "".join(call["arguments"])}}
-                  for _index, call in sorted(calls.items())]
-    message = {"content": "".join(content), "tool_calls": tool_calls}
-    return {"choices": [{"message": message, "finish_reason": finish}], "usage": usage}
-
-
 def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
@@ -105,15 +77,13 @@ def _calls(message: dict) -> list:
 def _setup(asked_for: dict, tools_sent: bool) -> tuple:
     """The session's reviewer, and what its requests are recorded under, as its own stage passes it: a report groups times
     by these, so a request loaded here joins the ones the reviewer wrote itself."""
-    config = validate_reviewers(copy.deepcopy(asked_for["reviewers"]), path="the session's reviewers")
-    reviewer = config.reviewers[0]
+    reviewer = validate_reviewers(copy.deepcopy(asked_for["reviewers"]), path="the session's reviewers").reviewers[0]
     stage = asked_for["stage"]
-    check = None if stage == STAGE_CLASSIFIER else config.stuck_check
     reasoning = stage == STAGE_REASONING
     reply_format = reviewer.reply_format if reasoning else {STAGE_VERIFIER: "json", STAGE_CLASSIFIER: "probability"}.get(stage)
     return reviewer, {"reply_format": reply_format, "translator": reviewer.translator if reasoning else None,
                       "prompt_hash": prompt_hash_of(reviewer, tools_sent and stage != STAGE_CLASSIFIER),
-                      "settings": reviewer.settings_text(check)}
+                      "settings": reviewer.settings_text()}
 
 
 def _menus(bodies: list) -> list:
@@ -201,11 +171,10 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
         if offered or rounds:  # the request that had to answer is sent no tools
             request.tool_round(rounds, limit_hit=bool(rounds) and not offered)
         now[0] = ended if answer is None else answer["at"]
-        reply = _reply(answer.get("body")) if answer and answer["event"] == relay.REPLY and answer.get("status") == 200 else None
+        reply = _object(answer.get("body")) if answer and answer["event"] == relay.REPLY and answer.get("status") == 200 else None
         if reply is None:
             gave_up = result.get("stopped_by") == "timeout" if answer is None else answer.get("caller_gave_up")
-            # A 200 with no reply to read is a stream that carried an error: the request was refused or dropped.
-            refused = answer is not None and answer["event"] == relay.REPLY and answer.get("status") in (200, 400)
+            refused = answer is not None and answer.get("status") == 400
             request.finish(None, failure_kind="bad_request" if refused else "timeout" if gave_up else None)
             continue
         choices = reply.get("choices") or [{}]

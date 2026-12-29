@@ -49,7 +49,7 @@ python tools/setup_project.py init /path/to/project --codebase-reviewer --review
 }
 ```
 
-The file may also have a `stuckCheck` section, which has a second model watch each reply and stop one that goes in circles: see [Stopping a reply that goes in circles](#stopping-a-reply-that-goes-in-circles).
+The file may also have a `stuckCheck` section, which has the relay of a containerised review stop a reply that goes in circles: see [Stopping a reply that goes in circles](../harness/pi/README.md#stopping-a-reply-that-goes-in-circles).
 
 `rubric[]` entries:
 
@@ -91,7 +91,7 @@ Stages run in order: every reasoning reviewer, then every verifier, then every c
 
 - reviewers run in parallel up to `MAX_REVIEWERS`;
 - reviewers sharing a model are grouped, so a `loadOnDemand` model loads once per stage and stays loaded when the next stage uses it;
-- a `loadOnDemand` model's group runs alone (apart from the [checking model](#stopping-a-reply-that-goes-in-circles) of a `stuckCheck`, which is loaded before the first stage and stays beside every group until the run ends), so two on-demand models are never loaded at the same time just to fill slots (that is the machine `loadOnDemand` exists for), while the models that are already loaded share one pool first. A model kept for the next stage is unloaded first if another on-demand model has to load before then (and that group is skipped with an error if the unload fails), and groups are ordered so a model the next stage needs again goes last and can stay loaded.
+- a `loadOnDemand` model's group runs alone, so two on-demand models are never loaded at the same time just to fill slots (that is the machine `loadOnDemand` exists for), while the models that are already loaded share one pool first. A model kept for the next stage is unloaded first if another on-demand model has to load before then (and that group is skipped with an error if the unload fails), and groups are ordered so a model the next stage needs again goes last and can stay loaded.
 
 `list_reviewers` prints this plan for your file.
 
@@ -167,39 +167,6 @@ A reply stopped by the limit says so: the problem reads `the reply was cut off a
 *   **A reviewer with `tools`:** a reply the limit stopped is never read for tool calls, since its last call may be half written.
 
 The limit is not a time limit, and it is meant for a raised request timeout. A model that thinks without end is stopped by whichever comes first, the limit or the request timeout: the reviewer's `timeoutSeconds`, or else `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS`, whose default is 600 seconds. How long the limit takes depends on the model's speed: at about 80 to 100 tokens a second (DeepSeek-R1 7B on one Apple M5 Max with MLX) an 8192-token context allows a request of about 70 to 90 seconds, and at about 30 (Qwen 3.8 27B on the same machine) about 150 seconds. The default timeout is above those, so at those speeds the limit ends a looping request first. Where the timeout is shorter than the time the limit takes, the timeout ends it, and the problem reads `LM Studio request failed (timeout)`, not the output limit: the review is incomplete and the finding unchecked. Raising the timeout costs nothing when the model answers sooner. A request stopped because the context was full (LM Studio's `contextLengthReached`) is a different stop, reported as `the reply was cut off because the context was full (M of N output tokens thinking)`; each role treats it as it treats a reply stopped by the limit.
-
-### Stopping a reply that goes in circles
-
-A model can get stuck going over the same ground. A limit on time or output ends that late, and ends a slow reply that is still getting somewhere just the same. The optional `stuckCheck` section of the reviewers file has a second model read a reply while it is being written and stop it when it is no longer getting anywhere:
-
-```json
-"stuckCheck": {
-  "model": "<model id>",
-  "promptFile": "prompts/stuck-check.md",
-  "messageFile": "prompts/stuck-check-message.md",
-  "loadOnDemand": true,
-  "contextLength": 65536
-}
-```
-
-`model`, `promptFile` (the system prompt), `messageFile` and `loadOnDemand` are required. The paths resolve like a reviewer's `promptFile`. The rest is optional:
-
-| Key | Default | Meaning |
-|---|---|---|
-| `intervalSeconds` | 60 | how often a reply is looked at |
-| `minChars` | 4000 | how much of it must have been written first |
-| `threshold` | 0.71 | a reply is stopped when two answers in a row are at or above this |
-| `contextLength`, `temperature`, `topK`, `topP`, `repeatPenalty`, `presencePenalty`, `thinking`, `reasoningEffort`, `maxOutputTokens`, `timeoutSeconds` | | as for a reviewer |
-
-The answer must be one number from 0 (clearly making progress) to 1 (clearly stuck). The message file has four slots: `{{task_or_unknown}}` (the start of the reviewed request's system prompt), `{{recent_transcript}}` (the last 7,500 characters written, thinking included), `{{previous_transcript_or_unknown}}` (all that was written before them, without a gap) and `{{tool_records_or_unknown}}` (the tool calls and results before the reply). When that does not fit the checking model's context, the oldest part is left out. The prompt and message the live tests use are [stuck-check.md](../harness/live-tests/prompts/stuck-check.md) and [stuck-check-message.md](../harness/live-tests/prompts/stuck-check-message.md).
-
-With the section, every request of a reasoning, verifier or understand reviewer is streamed. A stopped reply is treated like one cut off at the output limit, with the problem `the reply was stopped because it was no longer getting anywhere (the stuck check answered ...)`, and the reviewer goes on to its next chunk or finding. A verifier that had already written a whole verdict keeps its vote, and only the request's recorded `stop_reason`, `stoppedByStuckCheck`, shows the stop. Without the section, requests are not streamed. A classifier's requests are never watched.
-
-The checking model is loaded before the first stage and stays loaded beside the reviewers' models, so the machine needs room for both. It may be a model the review uses anyway, when both are loaded the same way. One that must already be loaded and is not refuses the review; one that cannot be loaded leaves the review unwatched, with a warning. A check that fails, or whose answer is not a single number, never stops a reply or fails a review; the review ends with a warning that says how many checks gave no answer and why the last one did not. A review does not wait for a check still being made when its last reply ends. When the review loaded the checking model, unloading it ends that request; a model that was already loaded finishes it.
-
-A watched request is [recorded](#what-every-review-records) with the reviewer's own measurements, and its settings include `stuckCheck: <model> every <seconds>s`, so `review_report` does not pool its times with those of unwatched requests.
-
-Closing a streamed reply part-way made `google/gemma-4-e4b` crash in LM Studio about one time in eight (measured 2026-12-28, MLX): the next request then fails, and the one after works. `qwen/qwen3.8-27b` and `magistral-small-2509-mlx` had no crash in 32 stops each.
 
 ### Thinking
 
@@ -463,7 +430,7 @@ Choosing models by guesswork does not work once reviews take minutes, so every r
 - **Per saved understanding answer** (the understand stage): the row in `understanding_items` described in [Understanding a change](#understanding-a-change), with its text and citations.
 - **Per model load and unload:** start, end, the context length the model was loaded with, and the model's details from LM Studio (publisher, architecture, format, quantization, maximum context length). The context length is kept on each load, since the same model can be loaded with a different `contextLength` from one run to the next.
 - **The machine:** chip, memory, OS and the LM Studio build, once per run, so results from different machines are never pooled. When `CLAUDE_RUNWAY_LMSTUDIO_URL` points at LM Studio on another computer, the models ran there, so the run is filed under that host instead (its chip, memory and OS unknown to this machine), and `this_machine` leaves it out. The build comes from `lms version`, which prints a commit hash and no version number, so it is recorded as `lms CLI commit <hash>` (empty when `lms` is not installed).
-- **The reviewer setup:** the model, `replyFormat`, `translator` and a hash of the prompt text (with the reviewer's `tools`, `maxToolCalls` and `contextShare` when it has tools, so the same model with and without tools is two setups, with a `temperature` above 0, so two temperatures are two setups, with each of `topK`, `topP`, `repeatPenalty` and `presencePenalty` that is set, with the `reasoning_effort` that is sent, with a `maxOutputTokens` that is set, and with the stuck check that watches the request), so two setups are never mixed together. The settings that change a request (thinking, temperature, sampling, `maxOutputTokens` and the stuck check) are also kept as text, and `review_report` groups by them; it still pools setups that differ only in the prompt or the tools. The run and setup ids are the identifiers later tables (scoring, rubric signals, Copilot feedback, replay results) refer to.
+- **The reviewer setup:** the model, `replyFormat`, `translator` and a hash of the prompt text (with the reviewer's `tools`, `maxToolCalls` and `contextShare` when it has tools, so the same model with and without tools is two setups, with a `temperature` above 0, so two temperatures are two setups, with each of `topK`, `topP`, `repeatPenalty` and `presencePenalty` that is set, with the `reasoning_effort` that is sent, and with a `maxOutputTokens` that is set), so two setups are never mixed together. The settings that change a request (thinking, temperature, sampling and `maxOutputTokens`) are also kept as text, and `review_report` groups by them; it still pools setups that differ only in the prompt or the tools. The run and setup ids are the identifiers later tables (scoring, rubric signals, Copilot feedback, replay results) refer to.
 
 ### Timing and tokens
 
@@ -478,8 +445,6 @@ Each request records these, so a model's speed can be compared with another's:
 | `prompt_tokens`, `reply_tokens`, `reasoning_tokens` | Input and output token counts, and the part of the output spent thinking. | The response's `usage`. |
 
 The reviewer's completion client is built on LM Studio's native REST API (`/api/v0`), not the OpenAI-compatible `/v1`: both answer chat completions in the same shape, but only the native one fills in `stats` (checked live: on `/v1` it is an empty object). The model loader already needs that API, so no new requirement is added. A request whose response carries no `stats` (another server, or an older LM Studio) still records the latency and the token counts, and leaves the other timing columns empty. `generation_ms` is not comparable between runtimes: LM Studio's llama.cpp (GGUF) runtime counts the wait for the first token in it and its MLX runtime does not (checked live: a GGUF request showed 1543 ms to first token inside 14613 ms of generation and a 14628 ms latency; an MLX one showed 508 ms to first token beside 3063 ms of generation and a 3579 ms latency), so total time is `latency_ms` and generation speed is `inter_token_ms`. `ttft_ms` and `inter_token_ms` are LM Studio's own measurements, so they leave out the time a request waited for a free slot, which is what the measured `latency_ms` includes; a latency well above the generation time means requests are queueing (see `MAX_REVIEWERS` and LM Studio's Max Concurrent Predictions).
-
-**A watched request** (a [`stuckCheck`](#stopping-a-reply-that-goes-in-circles) section) is streamed, and LM Studio sends no `stats` with a streamed reply. The reviewer fills `ttft_ms`, `generation_ms` and `tokens_per_second` from its own clock, so `ttft_ms` includes any wait in LM Studio's queue, and works out `stop_reason`: `stoppedByStuckCheck`, `maxPredictedTokensReached` or `contextLengthReached`, and nothing for a reply that ended by itself. A reply that was stopped has no token counts.
 
 **Comparing models: what is comparable.** The numbers depend on the runtime LM Studio uses for a model, not on the model itself: GGUF models run on its llama.cpp runtime and MLX models on its MLX runtime, and the `stats` are produced by whichever one served the request. Across the two runtimes seen so far:
 
@@ -520,7 +485,7 @@ A request in the file is identified by the first eight characters of its id in t
 | Question | View | Shows |
 |---|---|---|
 | Which model combination suits my machine? | `review_times` | Per combination (`reasoning:a+b\|verifier:c`, followed by the settings of any reviewer that sets one), the median review wall time over its finished reviews and how its middle review splits into model loading, each stage and everything else, fastest first, with the number of reviews behind each. |
-| How long does model X take? | `response_times` (`model` to pick one) | Per model, role and settings (thinking, temperature, sampling, `maxOutputTokens` and the stuck check), the median, p90 and maximum response time of answered requests, how many timed out or failed, and the medians (p90 for the first two) of latency, time to first token and time between tokens in milliseconds, with the input and output token counts. |
+| How long does model X take? | `response_times` (`model` to pick one) | Per model, role and settings (thinking, temperature, sampling and `maxOutputTokens`), the median, p90 and maximum response time of answered requests, how many timed out or failed, and the medians (p90 for the first two) of latency, time to first token and time between tokens in milliseconds, with the input and output token counts. |
 | I want a review under N minutes | `under_target` (`target_minutes`) | The combinations with a recorded review inside the target, and how many of their reviews that is out of how many it has. |
 
 A stage's time in `review_times` is its wall time minus the model loads and unloads inside it, so load, reasoning and verifying add up to the review rather than counting a load twice. The split is that of one real review, the middle one (the lower median when the count is even), so its parts add up to its own wall time, which it shows; medians of each part taken on their own would not add up to anything. Only finished runs are used: an `incomplete` run returned quickly because it did not do the work, so it is left out of every review-time view. A median over two reviews says little: read the review count beside every figure.

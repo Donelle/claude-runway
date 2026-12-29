@@ -23,8 +23,6 @@ The rules this module enforces, and why:
   - A model that this loader loaded stays loaded across `acquire` calls until
     `release` or `release_all`, so a caller that holds it between two stages
     loads it once.
-  - A model that is `keep`t is not unloaded by either until `let_go`: it is
-    needed beside every other model of a run.
 
 An optional `observer` (the run recorder of `reviewer_db_lib`) is told how long each load and unload
 took and what LM Studio reports about the model. It is told on a best-effort basis: whatever it does
@@ -107,7 +105,6 @@ class ModelLoader:
         self.observer = observer
         # model id -> the instance id of the load THIS loader performed.
         self._owned: dict = {}
-        self._kept: set = set()
 
     # -- inspection ---------------------------------------------------------
 
@@ -223,10 +220,9 @@ class ModelLoader:
     def release(self, model: str) -> bool:
         """Unloads `model` if and only if this loader loaded it. Returns True
         when an unload request succeeded, False when there was nothing of ours
-        to unload (never an error: not ours means leave it alone), and for a model
-        that is kept."""
+        to unload (never an error: not ours means leave it alone)."""
         instance = self._owned.get(model)
-        if instance is None or model in self._kept:
+        if instance is None:
             return False
         url = f"{self._root}/api/v1/models/unload"
         started = time.time()
@@ -240,15 +236,6 @@ class ModelLoader:
         self._tell("model_unloaded", model, started, time.time(), True, None)
         del self._owned[model]
         return True
-
-    def keep(self, model: str) -> None:
-        """Holds `model` through every `release` and `release_all` until `let_go`."""
-        self._kept.add(model)
-
-    def let_go(self, model: str) -> bool:
-        """Ends `keep` and releases `model` (`release`'s answer and errors)."""
-        self._kept.discard(model)
-        return self.release(model)
 
     def release_all(self) -> list:
         """Unloads everything this loader loaded. Tries every model even if one

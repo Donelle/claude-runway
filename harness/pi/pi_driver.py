@@ -570,10 +570,6 @@ def reviewers_file(model: str, context_length: int, load_on_demand: bool) -> dic
     }
 
 
-# The files the `stuckCheck` section of a reviewers file names.
-STUCK_CHECK_FILES = ("promptFile", "messageFile")
-
-
 def _within(path: Path, folder: Path) -> bool:
     """Whether `path` is `folder` or inside it (both resolved by the caller)."""
     return path == folder or folder in path.parents
@@ -657,20 +653,8 @@ def reviewers_from_config(path: Path, review_type: str = STAGE_REASONING) -> dic
                 entry["promptFile"] = str(source)
         entries.append(entry)
     reviewers = {"rubric": rubric, "reviewers": entries}
-    check = data.get("stuckCheck")
-    if check is not None:
-        if isinstance(check, dict):
-            check = dict(check)
-            for key in STUCK_CHECK_FILES:
-                raw = check.get(key)
-                if isinstance(raw, str) and raw.strip():
-                    source = Path(os.path.expanduser(raw.strip()))
-                    source = (source if source.is_absolute() else folder / source).resolve()
-                    problem = prompt_file_problem(source, Path.home(), (REPO_ROOT,))
-                    if problem:
-                        raise ValueError(f"{path}: stuckCheck: {key} {source} {problem}")
-                    check[key] = str(source)
-        reviewers["stuckCheck"] = check
+    if "stuckCheck" in data:
+        reviewers["stuckCheck"] = data["stuckCheck"]
     try:
         validate_reviewers(reviewers, path=str(path))
     except ConfigError as exc:
@@ -1209,28 +1193,24 @@ def copy_prompt_files(reviewers: dict, config_dir: Path, checkouts: tuple) -> di
         raise SessionError(str(exc)) from exc
     copied = copy.deepcopy(reviewers)
     entries = copied.get("reviewers")
-    named = [(reviewer, "promptFile", f"prompts/{number}.md")
-             for number, reviewer in enumerate(entries if isinstance(entries, list) else []) if isinstance(reviewer, dict)]
-    check = copied.get("stuckCheck")
-    if isinstance(check, dict):
-        named += [(check, key, f"prompts/stuck-check-{key}.md") for key in STUCK_CHECK_FILES]
-    for owner, key, name in named:  # relative: the server resolves it against the reviewers file's own folder
-        if key not in owner:
+    for number, reviewer in enumerate(entries if isinstance(entries, list) else []):
+        if not isinstance(reviewer, dict) or "promptFile" not in reviewer:
             continue
-        source = Path(os.path.expanduser(str(owner[key])))
+        source = Path(os.path.expanduser(str(reviewer["promptFile"])))
         if not source.is_absolute():
-            raise SessionError(f"{key} {str(source)!r} is relative: a session needs an absolute path (reviewers_from_config "
+            raise SessionError(f"promptFile {str(source)!r} is relative: a session needs an absolute path (reviewers_from_config "
                                "makes one from a config's own folder)")
         problem = prompt_file_problem(source, Path.home(), checkouts)
         if problem:
-            raise SessionError(f"{key} {source} {problem}")
+            raise SessionError(f"promptFile {source} {problem}")
+        name = f"prompts/{number}.md"  # relative: the server resolves it against the reviewers file's own folder
         target = config_dir / name
         target.parent.mkdir(exist_ok=True)
         try:
             target.write_bytes(source.read_bytes())
         except OSError as exc:
-            raise SessionError(f"cannot copy {key} {source}: {exc}") from exc
-        owner[key] = name
+            raise SessionError(f"cannot copy promptFile {source}: {exc}") from exc
+        reviewer["promptFile"] = name
     return copied
 
 
@@ -1295,7 +1275,7 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
     in_container = copy_prompt_files(reviewers, config, (REPO_ROOT,))
     try:
         # The server's own validator, on the file as it will see it, so a problem is found before a container starts.
-        validate_reviewers(in_container, base_dir=config, path="the session's reviewers")
+        check = validate_reviewers(in_container, base_dir=config, path="the session's reviewers").stuck_check
     except ConfigError as exc:
         raise SessionError(str(exc)) from exc
     if not has_active(in_container, review_type):
@@ -1303,8 +1283,9 @@ def prepare_scratch(scratch: Path, cache: Path, change: changesets.Change, model
     (config / "reviewers.json").write_text(json.dumps(in_container, indent=2), encoding="utf-8")
     # Pi and the reviewer are pointed at the relay, and the relay at LM Studio.
     (config / RELAY_SCRIPT).write_bytes((PI_DIR / RELAY_SCRIPT).read_bytes())
+    watched = {} if check is None else {"stuckCheck": {"everyChars": check.every_chars, "repeatedShare": check.repeated_share}}
     (config / RELAY_SETTINGS).write_text(json.dumps(
-        {"upstream": lmstudio_url, "port": relay.DEFAULT_PORT, "record": f"{C_RESULTS}/{RELAY_RECORD}"}, indent=2),
+        {"upstream": lmstudio_url, "port": relay.DEFAULT_PORT, "record": f"{C_RESULTS}/{RELAY_RECORD}", **watched}, indent=2),
         encoding="utf-8")
     relayed = relay.relay_url(lmstudio_url)
     (agent / "models.json").write_text(

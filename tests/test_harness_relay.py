@@ -15,10 +15,13 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 
 PI_DIR = Path(__file__).resolve().parents[1] / "harness" / "pi"
 sys.path.insert(0, str(PI_DIR))
+sys.path.insert(0, str(PI_DIR.parents[1] / "libs"))
 
+import openai_lib  # noqa: E402
 import relay  # noqa: E402
 
 WAIT_SECONDS = 10
@@ -44,11 +47,20 @@ class _Stub(BaseHTTPRequestHandler):
                     self.server.hung_up.set()
             return
         self.send_response(body.get("status", 200))
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", "text/event-stream" if "events" in body else "application/json")
         self.end_headers()
-        for piece in body.get("pieces", ['{"ok": true}']):
-            self.wfile.write(piece.encode("utf-8"))
-            self.wfile.flush()
+        try:
+            for piece in body.get("events", body.get("pieces", ['{"ok": true}'])):
+                self.wfile.write(piece.encode("utf-8"))
+                self.wfile.flush()
+            if body.get("stays_open"):  # a model still writing: only a hang-up ends it
+                self.connection.settimeout(WAIT_SECONDS)
+                if not self.connection.recv(1):
+                    self.server.hung_up.set()
+        except ConnectionError:  # the hang-up came while this was still writing, or reset the connection
+            self.server.hung_up.set()
+        except TimeoutError:
+            pass  # nobody hung up, which the test sees
 
     def do_GET(self) -> None:
         self.send_response(200)
@@ -268,6 +280,147 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(relay.reviewer_counts(record.read_text(encoding="utf-8")), {"requests": 1, "replies": 1})
 
 
+def event(delta: Optional[dict] = None, finish: Optional[str] = None, **more) -> str:
+    """One event of a streamed reply, as LM Studio writes it."""
+    choices = [] if delta is None and finish is None else [{"index": 0, "delta": delta or {}, "finish_reason": finish}]
+    return f"data: {json.dumps({'id': 'x', 'model': 'm', 'choices': choices, **more})}\n\n"
+
+
+DONE = "data: [DONE]\n\n"
+LOOP = "".join(f"the same line of reasoning number {n % 3}\n" for n in range(60))
+
+
+class RepeatedLinesTests(unittest.TestCase):
+    def stop(self, text: str, size: int = 7, every: int = 200, share: float = 0.5) -> Optional[str]:
+        looks = relay.RepeatedLines(every, share)
+        for at in range(0, len(text), size):
+            if why := looks.feed(text[at:at + size]):
+                return why
+        return None
+
+    def test_two_blocks_of_repeated_lines_stop_it_whatever_size_the_pieces_are(self):
+        for size in (1, 13, 10_000):
+            with self.subTest(size=size):
+                # The first block is mostly new (each line\'s first time), so the second and third are the two that count.
+                self.assertIn("after 600 characters", self.stop(LOOP, size))
+
+    def test_nothing_is_looked_at_before_a_whole_block_has_been_written(self):
+        looks = relay.RepeatedLines(len(LOOP) + 1, 0.5)
+        self.assertIsNone(looks.feed(LOOP))
+        self.assertEqual(looks._looked, 0)
+
+    def test_new_lines_and_short_repeated_lines_are_not_a_loop(self):
+        self.assertIsNone(self.stop("".join(f"a new line of reasoning number {n}\n" for n in range(100))))
+        self.assertIsNone(self.stop("}\n  )\n- x\n" * 200))
+
+    def test_one_repetitive_block_between_others_does_not_stop_it(self):
+        def new(start):
+            return "".join(f"a new line of reasoning number {n}\n" for n in range(start, start + 6))
+
+        repeated = "the same line of reasoning again\n" * 6
+        block = len(new(100))
+        self.assertIsNone(self.stop(new(100) + repeated + " " * (block - len(repeated)) + new(200) + new(300), every=block))
+
+
+class AWatchedReply(unittest.TestCase):
+    setUp, serve, send, entries = RelayTests.setUp, RelayTests.serve, RelayTests.send, RelayTests.entries
+
+    def relay_to(self, check: Optional[tuple] = (200, 0.5)):
+        url = f"http://127.0.0.1:{self.stub.server_address[1]}/v1"
+        return self.serve(relay.Relay(url, str(self.record), 0, check))
+
+    def test_it_is_asked_for_in_pieces_and_given_to_the_caller_whole(self):
+        events = [event({"role": "assistant", "reasoning_content": "hm "}), event({"reasoning_content": "yes"}),
+                  event({"content": "done"}),
+                  event({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "grep", "arguments": '{"a'}}]}),
+                  event({"tool_calls": [{"index": 0, "function": {"arguments": '": 1}'}}]}), event(finish="tool_calls"),
+                  event(usage={"prompt_tokens": 3, "completion_tokens": 9}), DONE]
+        status, body = self.send(self.relay_to(), {"events": events})
+        reply = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertEqual(reply["choices"][0]["message"], {
+            "role": "assistant", "content": "done", "reasoning_content": "hm yes",
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "grep", "arguments": '{"a": 1}'}}]})
+        self.assertEqual((reply["choices"][0]["finish_reason"], reply["usage"]["completion_tokens"]), ("tool_calls", 9))
+        self.assertEqual(reply["stats"]["stop_reason"], "toolCalls")
+        self.assertIn("time_to_first_token", reply["stats"])
+        sent = self.stub.seen[0][1]
+        self.assertEqual((sent["stream"], sent["stream_options"]), (True, {"include_usage": True}))
+        asked, answered = self.entries(2)
+        self.assertNotIn("stream", json.loads(asked["body"]))  # the record has what the caller sent ...
+        self.assertEqual(answered["body"], body)  # ... and what it was given
+
+    def test_a_reply_that_is_only_a_tool_call_has_a_first_token_time_and_no_speed_from_too_little_time(self):
+        events = [event({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "grep", "arguments": "{}"}}]}),
+                  event(finish="tool_calls"), event(usage={"completion_tokens": 9}), DONE]
+        _status, body = self.send(self.relay_to(), {"events": events})
+        stats = json.loads(body)["stats"]
+        self.assertIn("time_to_first_token", stats)
+        self.assertNotIn("tokens_per_second", stats)
+
+    def test_a_loop_is_stopped_lm_studio_hung_up_on_and_what_was_written_returned(self):
+        events = [event({"content": LOOP}), event({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "grep"}}]})]
+        status, body = self.send(self.relay_to(), {"events": events, "stays_open": True})
+        reply = json.loads(body)
+        choice = reply["choices"][0]
+        self.assertEqual((status, choice["finish_reason"], choice["message"]["content"]), (200, "length", LOOP))
+        self.assertNotIn("tool_calls", choice["message"])
+        self.assertEqual(reply["stats"]["stop_reason"], relay.STUCK_STOP_REASON)
+        self.assertIn("had already been written", reply["stats"]["stop_detail"])
+        self.assertTrue(self.stub.hung_up.wait(WAIT_SECONDS))
+        answered = self.entries(2)[1]
+        self.assertEqual((answered["event"], answered["stopped"]), (relay.REPLY, reply["stats"]["stop_detail"]))
+
+    def test_an_error_sent_inside_the_stream_is_a_refused_request(self):
+        error = {"error": {"message": "Model unloaded."}, "message": "Model unloaded."}
+        status, body = self.send(self.relay_to(), {"events": [f"event: error\ndata: {json.dumps(error)}\n\n"]})
+        self.assertEqual((status, json.loads(body)), (400, {"error": "Model unloaded."}))
+        self.assertEqual(self.entries(2)[1]["status"], 400)
+
+    def test_a_stream_that_breaks_off_is_no_reply(self):
+        status, _body = self.send(self.relay_to(), {"events": [event({"content": "half"})]})
+        self.assertEqual(status, 502)
+        answered = self.entries(2)[1]
+        self.assertEqual((answered["event"], answered["caller_gave_up"]), (relay.NO_REPLY, False))
+        self.assertIn("half", answered["body"])
+
+    def test_a_request_for_probabilities_and_one_with_no_check_are_sent_as_they_are(self):
+        for check, body in ((( 200, 0.5), {"logprobs": True}), (None, {})):
+            with self.subTest(check=check):
+                self.stub.seen.clear()
+                self.assertEqual(self.send(self.relay_to(check), body), (200, '{"ok": true}'))
+                self.assertEqual(self.stub.seen[0][1], body)
+
+    def test_a_stream_the_caller_asked_for_is_passed_on_as_it_is(self):
+        events = [event({"content": "fine"}), event(finish="stop"), DONE]
+        self.assertEqual(self.send(self.relay_to(), {"stream": True, "events": events}, CALLER_PATH), (200, "".join(events)))
+
+    def test_a_looping_stream_the_caller_asked_for_is_ended_early(self):
+        events = [event({"content": LOOP})]
+        status, body = self.send(self.relay_to(), {"stream": True, "events": events, "stays_open": True}, CALLER_PATH)
+        self.assertEqual(status, 200)
+        self.assertTrue(body.startswith(events[0].rstrip("\n")))
+        self.assertTrue(body.endswith(DONE))
+        self.assertIn('"finish_reason": "length"', body)
+        self.assertTrue(self.stub.hung_up.wait(WAIT_SECONDS))
+        self.assertIn("had already been written", self.entries(2)[1]["stopped"])
+
+    def test_the_reviewer_reads_that_its_reply_was_stopped(self):
+        server = self.relay_to()
+        client = openai_lib.build_openai_client(f"http://127.0.0.1:{server.server_address[1]}/api/v0", "key", WAIT_SECONDS)
+        extra = {"events": [event({"content": LOOP})], "stays_open": True}
+
+        class WithEvents:
+            class chat:
+                class completions:
+                    @staticmethod
+                    def create(**arguments):
+                        return client.chat.completions.create(**arguments, extra_body=extra)
+
+        self.assertEqual(openai_lib.complete(WithEvents, "m", "system", "user"), LOOP)
+        self.assertIn("had already been written", openai_lib.take_cut_off().stopped)
+
+
 class ReviewerCountsTests(unittest.TestCase):
     def counts(self, *entries, tail: str = "") -> dict:
         return relay.reviewer_counts("".join(json.dumps(entry) + "\n" for entry in entries) + tail)
@@ -292,20 +445,6 @@ class ReviewerCountsTests(unittest.TestCase):
 
     def test_an_empty_record_is_no_requests(self):
         self.assertEqual(relay.reviewer_counts(""), {"requests": 0, "replies": 0})
-
-
-class TheChecksOfAWatchedReply(unittest.TestCase):
-    @staticmethod
-    def record(*bodies) -> str:
-        return "\n".join(json.dumps({"event": relay.REQUEST, "id": number, "path": "/api/v0/chat/completions",
-                                     "body": json.dumps(body)}) for number, body in enumerate(bodies, start=1))
-
-    def test_beside_streamed_requests_the_ones_not_streamed_are_not_the_reviewers(self):
-        calls = relay.reviewer_calls(self.record({"stream": True, "model": "a"}, {"model": "checker"}))
-        self.assertEqual([request["id"] for request, _answer in calls], [1])
-
-    def test_with_nothing_streamed_every_request_is(self):
-        self.assertEqual(len(relay.reviewer_calls(self.record({"model": "a"}, {"model": "a"}))), 2)
 
 
 if __name__ == "__main__":

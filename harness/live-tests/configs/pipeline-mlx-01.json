@@ -20,16 +20,8 @@
     }
   ],
   "stuckCheck": {
-    "model": "gemma-4-12b-coder-fable5-composer2.5",
-    "promptFile": "../prompts/stuck-check.md",
-    "messageFile": "../prompts/stuck-check-message.md",
-    "intervalSeconds": 60,
-    "minChars": 4000,
-    "threshold": 0.71,
-    "loadOnDemand": true,
-    "contextLength": 65536,
-    "thinking": false,
-    "maxOutputTokens": 32
+    "everyChars": 7500,
+    "repeatedShare": 0.5
   },
   "reviewers": [
     {
@@ -52,31 +44,6 @@
       "loadOnDemand": true,
       "contextLength": 131072,
       "temperature": 0.2
-    },
-    {
-      "name": "understand-2",
-      "model": "google/gemma-4-e4b",
-      "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
-      "active": true,
-      "type": [
-        "understand"
-      ],
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
-      "contextShare": 0.6,
-      "loadOnDemand": true,
-      "contextLength": 131072,
-      "temperature": 1.0,
-      "topK": 64,
-      "topP": 0.95,
-      "repeatPenalty": 1.0,
-      "reasoningEffort": "low"
     },
     {
       "name": "reasoning-1",

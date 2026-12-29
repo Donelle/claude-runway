@@ -70,6 +70,29 @@ def _problems(data, **kwargs) -> list:
     return ctx.exception.problems
 
 
+class TheStuckCheckSection(unittest.TestCase):
+    def config(self, section):
+        return validate_reviewers({**_valid(), "stuckCheck": section})
+
+    def test_it_is_off_without_the_section(self):
+        self.assertIsNone(validate_reviewers(_valid()).stuck_check)
+
+    def test_an_empty_section_turns_it_on_with_the_defaults(self):
+        check = self.config({}).stuck_check
+        self.assertEqual((check.every_chars, check.repeated_share), (7500, 0.5))
+
+    def test_both_settings_are_read_and_described(self):
+        config = self.config({"everyChars": 2000, "repeatedShare": 0.75})
+        self.assertEqual((config.stuck_check.every_chars, config.stuck_check.repeated_share), (2000, 0.75))
+        self.assertIn("75% or more of its latest lines", describe_config(config))
+
+    def test_every_problem_is_named(self):
+        said = " | ".join(_problems({**_valid(), "stuckCheck": {"everyChars": 0, "repeatedShare": 2, "model": "m"}}))
+        for part in ("everyChars must be", "repeatedShare must be", "unknown key 'model'"):
+            self.assertIn(part, said)
+        self.assertIn("must be an object", " | ".join(_problems({**_valid(), "stuckCheck": True})))
+
+
 class FixedVocabularies(unittest.TestCase):
     def test_levels_are_low_moderate_high_in_that_order(self):
         self.assertEqual(LEVELS, ("low", "moderate", "high"))

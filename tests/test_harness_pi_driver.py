@@ -942,6 +942,10 @@ class ConfigTests(unittest.TestCase):
 
     REVIEWER = {"name": "g", "model": "m1", "prompt": "p", "active": True, "type": ["reasoning"], "loadOnDemand": True, "contextLength": 8192}
 
+    def test_the_stuck_check_section_is_kept(self):
+        path = self.write({"reviewers": [self.REVIEWER], "stuckCheck": {"everyChars": 2000}})
+        self.assertEqual(d.reviewers_from_config(path)["stuckCheck"], {"everyChars": 2000})
+
     def test_stages_is_dropped_and_an_empty_rubric_is_added(self):
         path = self.write({"stages": ["reasoning"], "reviewers": [self.REVIEWER]})
         self.assertEqual(d.reviewers_from_config(path), {"rubric": [], "reviewers": [self.REVIEWER]})
@@ -1943,6 +1947,12 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(container.server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_MACHINE_URL"],
                          "http://alice:s3cret@host.docker.internal:5555/v1")
 
+    def test_the_relay_is_told_the_stuck_check_the_reviewers_file_has(self):
+        container = self.container_for()
+        spec = self.spec()
+        d.run_session(dataclasses.replace(spec, reviewers={**spec.reviewers, "stuckCheck": {"everyChars": 2000}}), spawn=container)
+        self.assertEqual(container.relay_settings["stuckCheck"], {"everyChars": 2000, "repeatedShare": 0.5})
+
     def test_the_relays_record_and_the_reviewers_counts_come_back(self):
         record = "".join(json.dumps(entry) + "\n" for entry in (
             {"event": "request", "id": 1, "path": "/caller/v1/chat/completions"},
@@ -2590,33 +2600,6 @@ class ContextAndUnderstandingTests(SessionTests):
         expected = d.ExpectedCall("verifier", HEAD, d.C_FINDINGS_FILE, context_file=d.C_CONTEXT_FILE,
                                   understanding_file=d.C_UNDERSTANDING_FILE)
         self.assertEqual(expected.mismatches({"type": "verifier", "params": params}), [])
-
-
-class StuckCheckFiles(PromptFileTests):
-    def data(self, prompt: str, message: str) -> dict:
-        return {"reviewers": [reviewer()], "stuckCheck": {"model": "m", "promptFile": prompt, "messageFile": message,
-                                                          "loadOnDemand": True}}
-
-    def test_the_configs_two_files_are_read_and_copied_into_the_container(self):
-        prompt = self.file("harness/live-tests/prompts/s.md", "Number only.")
-        message = self.file("harness/live-tests/prompts/m.md", "{{recent_transcript}}")
-        config = self.file("harness/live-tests/configs/c.json", json.dumps(self.data("../prompts/s.md", "../prompts/m.md")))
-        with mock.patch.object(d, "REPO_ROOT", self.root):
-            converted = d.reviewers_from_config(config)
-        self.assertEqual((converted["stuckCheck"]["promptFile"], converted["stuckCheck"]["messageFile"]),
-                         (str(prompt), str(message)))
-        config_dir = self.folder / "config"
-        config_dir.mkdir()
-        after = d.copy_prompt_files(converted, config_dir, (self.root,))["stuckCheck"]
-        self.assertEqual((config_dir / after["promptFile"]).read_text(encoding="utf-8"), "Number only.")
-        self.assertEqual((config_dir / after["messageFile"]).read_text(encoding="utf-8"), "{{recent_transcript}}")
-
-    def test_a_message_file_from_a_refused_folder_is_refused(self):
-        self.file("harness/live-tests/prompts/s.md")
-        self.file("harness/live-tests/logs/old.md")
-        config = self.file("harness/live-tests/configs/c.json", json.dumps(self.data("../prompts/s.md", "../logs/old.md")))
-        with mock.patch.object(d, "REPO_ROOT", self.root), self.assertRaisesRegex(ValueError, "messageFile .* not under"):
-            d.reviewers_from_config(config)
 
 
 if __name__ == "__main__":
