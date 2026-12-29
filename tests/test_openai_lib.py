@@ -8,12 +8,14 @@ failure reasons, the timeout translation, and the layering guarantees (what impo
 
 import ast
 import asyncio
+import json
 import os
 import subprocess
 import sys
 import threading
 import types
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -436,6 +438,158 @@ class ReviewersDoNotImportCompression(unittest.TestCase):
             ))
         self.assertIn(("timeout", None), seen)
         self.assertIn("timed out", out)
+
+
+def _chunk(content=None, thinking=None, field="reasoning_content", calls=None, finish=None, usage=None):
+    """One piece of a streamed reply, shaped like the SDK's: the thinking field is one the SDK does not know."""
+    delta = types.SimpleNamespace(content=content, tool_calls=calls, model_extra={field: thinking} if thinking else {})
+    if thinking:
+        setattr(delta, field, thinking)
+    return types.SimpleNamespace(choices=[types.SimpleNamespace(delta=delta, finish_reason=finish)], usage=usage)
+
+
+def _usage(prompt, completion):
+    counts = types.SimpleNamespace(prompt_tokens=prompt, completion_tokens=completion, completion_tokens_details=None)
+    return types.SimpleNamespace(choices=[], usage=counts)
+
+
+def _call_part(index, call_id=None, name=None, arguments=None):
+    return types.SimpleNamespace(index=index, id=call_id, function=types.SimpleNamespace(name=name, arguments=arguments))
+
+
+class Stream:
+    def __init__(self, chunks):
+        self.chunks, self.read, self.closed = chunks, 0, False
+
+    def __iter__(self):
+        for chunk in self.chunks:
+            self.read += 1
+            yield chunk
+
+    def close(self):
+        self.closed = True
+
+
+class Watch:
+    def __init__(self, stop_at=None, why="going in circles"):
+        self.pieces, self.stop_at, self.why = [], stop_at, why
+
+    def feed(self, piece):
+        self.pieces.append(piece)
+        return self.why if len(self.pieces) == self.stop_at else None
+
+
+class AWatchedReplyIsStreamed(unittest.TestCase):
+    def ask(self, stream, watch=None, **options):
+        client = RecordingClient(stream)
+        reply = openai_lib.complete(client, "m", "system", "user", watch=watch or Watch(), **options)
+        return client, reply
+
+    def test_an_unwatched_request_is_not_streamed(self):
+        client = RecordingClient()
+        openai_lib.complete(client, "m", "system", "user")
+        self.assertNotIn("stream", client.calls[0])
+        self.assertNotIn("stream_options", client.calls[0])
+
+    def test_the_pieces_are_read_like_a_whole_reply(self):
+        stream = Stream([
+            _chunk(thinking="hm "), _chunk(thinking="yes"), _chunk(content="all "), _chunk(content="done"),
+            _chunk(calls=[_call_part(0, "c1", "grep", '{"pat')]), _chunk(calls=[_call_part(0, arguments='tern": "x"}')]),
+            _chunk(finish="tool_calls"), _usage(11, 22),
+        ])
+        watch = Watch()
+        client, reply = self.ask(stream, watch, tools=[{"type": "function"}])
+        self.assertEqual(client.calls[0]["stream"], True)
+        self.assertEqual(client.calls[0]["stream_options"], {"include_usage": True})
+        self.assertEqual(reply, "all done")
+        self.assertEqual(openai_lib.take_thinking(), openai_lib.Thinking("reasoning_content", "hm yes"))
+        self.assertEqual(openai_lib.take_tool_calls(), (openai_lib.ToolCall("c1", "grep", '{"pattern": "x"}'),))
+        usage = openai_lib.take_usage()
+        self.assertEqual((usage["prompt_tokens"], usage["completion_tokens"]), (11, 22))
+        self.assertIsNotNone(usage["ttft_ms"])
+        self.assertIsNone(openai_lib.take_cut_off())
+        self.assertTrue(stream.closed)
+        # The watch sees the thinking, the answer and the tool call's arguments, in the order they came.
+        self.assertEqual("".join(watch.pieces), 'hm yesall done{"pattern": "x"}')
+
+    def test_thinking_under_either_field_is_read(self):
+        _client, reply = self.ask(Stream([_chunk(thinking="t", field="reasoning"), _chunk(content="a", finish="stop")]))
+        self.assertEqual(reply, "a")
+        self.assertEqual(openai_lib.take_thinking(), openai_lib.Thinking("reasoning", "t"))
+
+    def test_the_watch_stops_the_reply_and_closes_the_connection(self):
+        stream = Stream([_chunk(content="a"), _chunk(content="b"), _chunk(content="c")])
+        _client, reply = self.ask(stream, Watch(stop_at=2))
+        self.assertEqual(reply, "ab")
+        self.assertEqual((stream.read, stream.closed), (2, True))
+        self.assertEqual(openai_lib.take_cut_off(), openai_lib.CutOff(None, stopped="going in circles"))
+        self.assertEqual(openai_lib.take_failure(), (None, None))
+
+    def test_the_output_limit_is_still_reported(self):
+        self.ask(Stream([_chunk(content="a", finish="length"), _usage(5, 30)]), max_tokens=30)
+        self.assertEqual(openai_lib.take_cut_off(), openai_lib.CutOff(30, None, 30))
+
+    def test_a_reply_that_ended_for_length_short_of_the_limit_filled_the_context(self):
+        self.ask(Stream([_chunk(content="a", finish="length"), _usage(5, 12)]), max_tokens=30)
+        self.assertEqual(openai_lib.take_cut_off(), openai_lib.CutOff(None, None, 12))
+
+    def test_the_whole_requests_time_limit_holds_while_pieces_keep_coming(self):
+        stream = Stream([_chunk(content="a"), _chunk(content="b")])
+        with mock.patch.object(openai_lib.time, "monotonic", side_effect=[0.0, 1.0, 1.0, 9.0, 9.0]):
+            client = RecordingClient(stream)
+            reply = openai_lib.complete(client, "m", "system", "user", watch=Watch(), timeout=5)
+        self.assertIsNone(reply)
+        self.assertEqual(openai_lib.take_failure(), ("timeout", None))
+        self.assertTrue(stream.closed)
+
+    def test_a_timeout_raised_while_reading_is_a_timeout(self):
+        class Timeout(Exception):
+            pass
+
+        class Broken(Stream):
+            def __iter__(self):
+                raise Timeout("read timed out")
+                yield
+
+        inner = types.SimpleNamespace(create=lambda **kwargs: Broken([]))
+        completions = openai_lib._Completions(inner, KeyError, (Timeout,))
+        client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=completions))
+        self.assertIsNone(openai_lib.complete(client, "m", "system", "user", watch=Watch()))
+        self.assertEqual(openai_lib.take_failure(), ("timeout", None))
+
+
+class TheRealSdksTimeoutWhileAStreamIsRead(unittest.TestCase):
+    """Against the installed `openai` SDK and a server on this machine that stops part-way through a reply."""
+
+    def test_a_reply_that_stops_arriving_is_a_timeout(self):
+        release = threading.Event()
+
+        class Stalls(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                piece = {"id": "1", "object": "chat.completion.chunk", "created": 0, "model": "m",
+                         "choices": [{"index": 0, "delta": {"content": "a"}, "finish_reason": None}]}
+                self.wfile.write(f"data: {json.dumps(piece)}\n\n".encode())
+                self.wfile.flush()
+                release.wait(10)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Stalls)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(release.set)
+        client = openai_lib.build_openai_client(f"http://127.0.0.1:{server.server_address[1]}/v1", "key", 0.5)
+        watch = Watch()
+        self.assertIsNone(openai_lib.complete(client, "m", "system", "user", watch=watch))
+        self.assertEqual(watch.pieces, ["a"])
+        self.assertEqual(openai_lib.take_failure(), ("timeout", None))
 
 
 if __name__ == "__main__":

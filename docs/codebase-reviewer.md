@@ -166,6 +166,37 @@ A reply stopped by the limit says so: the problem reads `the reply was cut off a
 
 The limit is not a time limit, and it is meant for a raised request timeout. A model that thinks without end is stopped by whichever comes first, the limit or the request timeout: the reviewer's `timeoutSeconds`, or else `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS`, whose default is 600 seconds. How long the limit takes depends on the model's speed: at about 80 to 100 tokens a second (DeepSeek-R1 7B on one Apple M5 Max with MLX) an 8192-token context allows a request of about 70 to 90 seconds, and at about 30 (Qwen 3.8 27B on the same machine) about 150 seconds. The default timeout is above those, so at those speeds the limit ends a looping request first. Where the timeout is shorter than the time the limit takes, the timeout ends it, and the problem reads `LM Studio request failed (timeout)`, not the output limit: the review is incomplete and the finding unchecked. Raising the timeout costs nothing when the model answers sooner. A request stopped because the context was full (LM Studio's `contextLengthReached`) is a different stop, reported as `the reply was cut off because the context was full (M of N output tokens thinking)`; each role treats it as it treats a reply stopped by the limit.
 
+### Stopping a reply that goes in circles
+
+A model can get stuck going over the same ground. A limit on time or output ends that late, and ends a slow reply that is still getting somewhere just the same. The optional `stuckCheck` section of the reviewers file has a second model read a reply while it is being written and stop it when it is no longer getting anywhere:
+
+```json
+"stuckCheck": {
+  "model": "<model id>",
+  "promptFile": "prompts/stuck-check.md",
+  "messageFile": "prompts/stuck-check-message.md",
+  "loadOnDemand": true,
+  "contextLength": 65536
+}
+```
+
+`model`, `promptFile` (the system prompt), `messageFile` and `loadOnDemand` are required. The paths resolve like a reviewer's `promptFile`. The rest is optional:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `intervalSeconds` | 60 | how often a reply is looked at |
+| `minChars` | 4000 | how much of it must have been written first |
+| `threshold` | 0.71 | a reply is stopped when two answers in a row are at or above this |
+| `contextLength`, `temperature`, `topK`, `topP`, `repeatPenalty`, `presencePenalty`, `thinking`, `reasoningEffort`, `maxOutputTokens`, `timeoutSeconds` | | as for a reviewer |
+
+The answer must be one number from 0 (clearly making progress) to 1 (clearly stuck). The message file has four slots: `{{task_or_unknown}}` (the start of the reviewed request's system prompt), `{{recent_transcript}}` (the last 7,500 characters written, thinking included), `{{previous_transcript_or_unknown}}` (all that was written before them, without a gap) and `{{tool_records_or_unknown}}` (the tool calls and results before the reply). When that does not fit the checking model's context, the oldest part is left out. The prompt and message the live tests use are [stuck-check.md](../harness/live-tests/prompts/stuck-check.md) and [stuck-check-message.md](../harness/live-tests/prompts/stuck-check-message.md).
+
+With the section, every request of a reasoning, verifier or understand reviewer is streamed. A stopped reply is treated like one cut off at the output limit, with the problem `the reply was stopped because it was no longer getting anywhere (the stuck check answered ...)`, and the reviewer goes on to its next chunk or finding. Without the section, requests are not streamed. A classifier's requests are never watched.
+
+The checking model is loaded before the first stage and stays loaded beside the reviewers' models, so the machine needs room for both. It may be a model the review uses anyway, when both are loaded the same way. One that must already be loaded and is not refuses the review; one that cannot be loaded leaves the review unwatched, with a warning. A check that fails, or whose answer is not a single number, never stops a reply or fails a review.
+
+Closing a streamed reply part-way made `google/gemma-4-e4b` crash in LM Studio about one time in eight (measured 2026-12-28, MLX): the next request then fails, and the one after works. `qwen/qwen3.8-27b` and `magistral-small-2509-mlx` had no crash in 32 stops each.
+
 ### Thinking
 
 A thinking model can spend its whole context thinking and return no review. `thinking: false` or a lower `reasoningEffort` is how to turn that down.

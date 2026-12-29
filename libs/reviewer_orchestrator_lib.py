@@ -36,6 +36,9 @@ The rules policy then skips them, and the loop counts them as done where a step 
 `ground` and `verify`, and `classifier` only `classify`. `results_of` turns a finished run into the structured results the server
 saves when it is asked to.
 
+With a `stuckCheck` in the reviewers file, the checking model is loaded before the first step and kept beside whatever the
+steps load, and every reply of a reviewer is watched while it is written (`reviewer_stuck_lib`).
+
 Standard library only, apart from the sibling libs. The model clients are passed in, so tests run with stubs.
 """
 
@@ -60,11 +63,13 @@ from reasoning_reviewer_lib import (
     Finding,
     ReasoningReview,
     ReviewError,
+    context_tokens_for,
     format_review,
     old_code_for,
     old_code_index,
     run_reasoning_review,
 )
+import openai_lib
 import verifier_reviewer_lib
 from reviewer_db_lib import NULL_RECORDER
 from reviewer_files_lib import (
@@ -76,6 +81,7 @@ from reviewer_files_lib import (
     understanding_section,
     verifier_section,
 )
+from reviewer_stuck_lib import StuckChecker
 from reviewer_tools_lib import ToolExecutor
 from reviewer_understand_lib import (
     UnderstandingReview,
@@ -500,6 +506,44 @@ def _check_tool_support(state: RunState, policy: Optional[Policy] = None) -> Non
         raise ConfigError("\n".join(errors), errors)
 
 
+def _start_stuck_check(state: RunState, policy: Optional[Policy] = None) -> Optional[StuckChecker]:
+    """Loads the checking model and makes every reply of this run's reviewers watched. None, and nothing changed, without a
+    `stuckCheck` or for a run that asks no reviewer for a reply. A checking model that must already be loaded and is not
+    refuses the run, like a reviewer's; one that cannot be loaded leaves the run unchecked, with a note saying so."""
+    check = state.config.stuck_check
+    roles = _run_roles(state, policy)
+    watched = [role for role in _TOOL_STEP_ROLES.values() if roles is None or role in roles]
+    if check is None or not any(state.config.active_reviewers(role) for role in watched):
+        return None
+    checker = check.checker
+    try:
+        state.loader.acquire(checker.model, load_on_demand=checker.load_on_demand, context_length=checker.context_length)
+    except ModelLoadError as exc:
+        if not checker.load_on_demand:
+            raise
+        state.notes.append(f"the stuck check did not run, so no reply was watched: {exc}")
+        return None
+    state.loader.keep(checker.model)
+    try:
+        started = StuckChecker(
+            check, state.client, context_tokens_for(checker, state.loader),
+            complete=state.complete, workers=state.max_reviewers,
+        )
+    except BaseException:
+        state.loader.let_go(checker.model)
+        raise
+    state.complete = started.watching(state.complete or openai_lib.complete)
+    return started
+
+
+def _end_stuck_check(state: RunState, checker: StuckChecker) -> None:
+    checker.close()
+    try:
+        state.loader.let_go(checker.check.checker.model)
+    except ModelLoadError as exc:
+        state.notes.append(str(exc))
+
+
 def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
     _check_tool_support(state, policy)
     _check_thinking_support(state, policy)
@@ -529,6 +573,19 @@ def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
         roles += (STAGE_REASONING,)
     for role in roles:
         preflight_models(state.config, state.loader, (role,))
+    checker = _start_stuck_check(state, policy)
+    try:
+        _run_steps(state, policy, max_steps)
+    finally:
+        if checker is not None:
+            _end_stuck_check(state, checker)
+    finish(state, Action(FINISH))
+    assert state.result is not None
+    return state.result
+
+
+def _run_steps(state: RunState, policy: Policy, max_steps: int) -> None:
+    """Asks the policy for actions and runs them until it says `finish`, one is refused, or the cap is hit."""
     steps = 0
     while True:
         action = policy.next_action(state)
@@ -547,9 +604,6 @@ def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
         _STEP_FUNCTIONS[action.name](state, action)
         state.done.append(action.name)
         steps += 1
-    finish(state, Action(FINISH))
-    assert state.result is not None
-    return state.result
 
 
 def run_orchestrated(state: RunState, policy: Policy, *, max_steps: int = MAX_STEPS) -> str:

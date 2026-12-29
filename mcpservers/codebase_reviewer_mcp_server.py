@@ -82,8 +82,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from mcp.server.mcpserver import MCPServer
 
-from codebase_reviewer_config_lib import (MACHINE_URL_ENV_VAR, ConfigError, advisories, describe_config, load_reviewers_file,
-                                          read_request_timeout, read_settings, reasoning_support_warnings)
+from codebase_reviewer_config_lib import (MACHINE_URL_ENV_VAR, ConfigError, ReviewersConfig, advisories, describe_config,
+                                          load_reviewers_file, read_request_timeout, read_settings, reasoning_support_warnings)
 from lmstudio_client import DEFAULT_BASE_URL, LMStudioClient, build_client
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError, reviewer_api_url
 from reasoning_reviewer_lib import ReviewError, split_diff
@@ -153,7 +153,7 @@ def list_reviewers(check_models: bool = False) -> str:
     if notes:
         sections.append("Advisories:\n" + "\n".join(f"- {note}" for note in notes))
     if check_models:
-        sections.append(_describe_loaded_models(stages))
+        sections.append(_describe_loaded_models(stages, config))
     return "\n\n".join(sections)
 
 
@@ -686,7 +686,7 @@ def review_report(view: str = "review_times", model: str = "", target_minutes: f
         return f"Error: {exc}"
 
 
-def _describe_loaded_models(stages: list) -> str:
+def _describe_loaded_models(stages: list, config: ReviewersConfig) -> str:
     try:
         loaded = ModelLoader(lmstudio_base_url()).loaded_model_ids()
     except ModelLoadError as exc:
@@ -696,6 +696,9 @@ def _describe_loaded_models(stages: list) -> str:
         for group in stage.resident:
             if group.model not in loaded and group.model not in missing:
                 missing.append(group.model)
+    check = config.stuck_check
+    if check is not None and not check.checker.load_on_demand and check.checker.model not in loaded | set(missing):
+        missing.append(check.checker.model)
     if not missing:
         return "Model check: every model that must already be loaded is loaded."
     names = ", ".join(repr(m) for m in missing)

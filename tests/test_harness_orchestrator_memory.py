@@ -10,6 +10,7 @@ Stdlib-only (unittest, no pytest).
 
 import subprocess
 import sys
+import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
@@ -465,6 +466,35 @@ class TheSurvey(unittest.TestCase):
         reviewers = [(f"r{n}", f"m{n}", "reasoning") for n in range(11)]
         studio = fake.FakeLMStudio({CALLER: 1, **{f"m{n}": 1 for n in range(11)}})
         self.assertIn("11 models", "\n".join(self.refusal(studio, reviewers=reviewers)))
+
+
+class TheStuckChecksModel(unittest.TestCase):
+    def config(self, model: str):
+        data = fake.reviewers_data([("general", "llama", "reasoning"), ("classifier", "llama", "classifier")])
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        for name in ("system.md", "message.md"):
+            (Path(folder.name) / name).write_text("x", encoding="utf-8")
+        data["stuckCheck"] = {"model": model, "promptFile": "system.md", "messageFile": "message.md", "loadOnDemand": True,
+                              "contextLength": 65536}
+        return validate_reviewers(data, base_dir=folder.name)
+
+    def test_one_of_its_own_is_needed_beside_every_stage(self):
+        demand = m.demand_from_config(self.config("deepseek"), CALLER)
+        self.assertEqual(demand.checker, "deepseek")
+        self.assertEqual(demand.needs["deepseek"].roles, (m.CHECKER,))
+        self.assertEqual(demand.needs["deepseek"].context, 65536)
+        self.assertTrue(all("deepseek" not in stage.models for stage in demand.stages))
+
+    def test_the_calling_model_may_be_the_one(self):
+        demand = m.demand_from_config(self.config(CALLER), CALLER)
+        self.assertEqual(demand.needs[CALLER].roles, (m.CALLER, m.CHECKER))
+        self.assertEqual(demand.needs[CALLER].context, 65536)
+
+    def test_a_run_that_writes_no_reply_needs_none(self):
+        demand = m.demand_from_config(self.config("deepseek"), CALLER, roles=("classifier",))
+        self.assertEqual(demand.checker, "")
+        self.assertNotIn("deepseek", demand.needs)
 
 
 if __name__ == "__main__":

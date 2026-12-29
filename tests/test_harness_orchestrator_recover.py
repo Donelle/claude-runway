@@ -313,5 +313,26 @@ class SameClassifierRowsTests(unittest.TestCase):
         self.assertEqual([row[5] for row in mine], [0, 1])  # one probability read, one reply without any
 
 
+class AStreamedReplyIsPutTogether(unittest.TestCase):
+    def test_from_its_pieces(self):
+        chunks = [
+            {"choices": [{"delta": {"reasoning_content": "hm"}}]},
+            {"choices": [{"delta": {"content": "a"}}]},
+            {"choices": [{"delta": {"content": "b", "tool_calls": [
+                {"index": 0, "id": "c1", "function": {"name": "grep", "arguments": "{}"}}]}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": {"prompt_tokens": 3, "completion_tokens": 4}},
+        ]
+        body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+        reply = recovery._reply(body)
+        message = reply["choices"][0]["message"]
+        self.assertEqual(message["content"], "ab")
+        self.assertEqual(message["tool_calls"], [{"id": "c1", "function": {"name": "grep", "arguments": "{}"}}])
+        self.assertEqual(reply["usage"]["completion_tokens"], 4)
+
+    def test_a_whole_reply_is_read_as_it_is(self):
+        self.assertEqual(recovery._reply('{"choices": []}'), {"choices": []})
+        self.assertEqual(recovery._reply("not a reply"), {})
+
+
 if __name__ == "__main__":
     unittest.main()

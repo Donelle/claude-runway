@@ -41,7 +41,7 @@ load a model that takes the memory the run needs, and a run is then refused.
 
 ## A config
 
-A config is one JSON file in `configs/`. It holds a reviewers file (`reviewers`, `rubric`), `stages` and `testing`. This is
+A config is one JSON file in `configs/`. It holds a reviewers file (`reviewers`, `rubric` and the optional `stuckCheck`), `stages` and `testing`. This is
 an example with one reviewer of each kind and one rubric entry:
 
 ```json
@@ -153,6 +153,7 @@ an example with one reviewer of each kind and one rubric entry:
   and the other lookup tools; they need a model that reports `tool_use`), `contextShare` (the share of the reviewer's context kept for what its tool
   calls return, 0.25 if left out), `temperature`, `topK`, `topP`, `repeatPenalty`, `presencePenalty`, `thinking`, `reasoningEffort`, `maxOutputTokens` (the most one request may generate; the run report lists it for each reviewer that sets one, classifiers aside) and `timeoutSeconds` (the limit of one model request). A `promptFile` is relative to the config's folder, and the Pi driver refuses one it will not copy into a
   container; a `translator` and a `definitionFile` are refused.
+- **`stuckCheck`** (optional) is the reviewers file's own [stuck check](../../docs/codebase-reviewer.md#stopping-a-reply-that-goes-in-circles). Its `promptFile` and `messageFile` are held to the rules of a reviewer's `promptFile`. Every session but a classifier's is given it, and its model is loaded for the whole run, like the calling model.
 - **`rubric`** holds the entries a classifier checks a finding against: `name`, `level`, `score` (the average probability a
   finding needs to match) and `definition`. **Only a classifier session is given it**; a reasoning or verifier session gets an
   empty one, because its entries describe the defects. A classifier with an empty rubric is refused.

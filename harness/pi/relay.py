@@ -60,7 +60,10 @@ def reviewer_calls(record: str) -> list:
 
     A chat completion whose path does not start with `CALLER_PREFIX` is the reviewer's, on whichever of LM Studio's APIs
     it was made. A session runs one reviewer, so every reviewer call is that reviewer's. A line that is not whole (the
-    container was killed while it was written) is skipped."""
+    container was killed while it was written) is skipped.
+
+    A reviewer whose replies are watched (`stuckCheck`) streams all its requests, and the checks of them, which are not
+    streamed, are then left out."""
     asked: dict = {}
     answers: dict = {}
     for line in record.splitlines():
@@ -75,7 +78,15 @@ def reviewer_calls(record: str) -> list:
                 answers[number] = entry
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
-    return [(request, answers.get(number)) for number, request in asked.items()]
+    streamed = {number for number, request in asked.items() if _streamed(request)}
+    return [(request, answers.get(number)) for number, request in asked.items() if not streamed or number in streamed]
+
+
+def _streamed(request: dict) -> bool:
+    try:
+        return json.loads(request["body"]).get("stream") is True
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def reviewer_counts(record: str) -> dict:

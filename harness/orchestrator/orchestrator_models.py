@@ -239,7 +239,7 @@ def model_checker(base_url: str, http: memory.Http = memory.urllib_http, ask: Ca
     a problem, or None."""
 
     def check(model: str, need: memory.ModelNeed) -> Optional[str]:
-        thinks = {memory.CALLER, STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER} & set(need.roles)
+        thinks = {memory.CALLER, memory.CHECKER, STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER} & set(need.roles)
         limit = THINKING_PROBE_TOKENS if thinks else PROBE_TOKENS
         for effort in dict.fromkeys(effort for _role, effort in need.efforts) or (None,):
             problem = check_ends_turn(base_url, model, limit, http, effort)
@@ -424,11 +424,11 @@ class ModelDriver:
             raise Stopped("a stop was asked for")
 
     def _advance(self, stages: list) -> Ready:
-        caller = self._demand.caller
         for _ in range(MAX_PASSES):
             self._check_stop()
             self._reconcile()
-            self._ensure_caller()
+            for model in self._held_models():
+                self._ensure(model)
             work = [stage - set(self._unavailable) for stage in stages]
             needed = frozenset().union(*work)
             # A model with nothing left to do goes at once. It is never needed again, so this cannot cause a reload.
@@ -439,7 +439,7 @@ class ModelDriver:
             if first is None:
                 return self._ready(needed)
             fits = self._fits()
-            outside = set(self._others) | self._stuck | {caller}  # loaded whatever the plan does
+            outside = set(self._others) | self._stuck | set(self._held_models())  # loaded whatever the plan does
             to_plan = [stage - outside for stage in work]
             too_big = sorted(model for model in frozenset().union(*to_plan) - self._loadable_resident()
                              if not fits(frozenset({model})))
@@ -458,7 +458,7 @@ class ModelDriver:
         raise DriverError("the model plan stopped making progress")
 
     def _ready(self, needed: frozenset) -> Ready:
-        loadable = needed - set(self._others) - self._stuck - {self._demand.caller} - set(self._unavailable)
+        loadable = needed - set(self._others) - self._stuck - set(self._held_models()) - set(self._unavailable)
         return Ready(self._usable(), dict(self._unavailable), self._fits()(loadable))
 
     def _apply(self, phase: planner.Phase) -> None:
@@ -483,20 +483,20 @@ class ModelDriver:
 
     def _loadable_resident(self) -> frozenset:
         """What this run loaded that the plan may unload."""
-        return frozenset(model for model in self._ours if model != self._demand.caller and model not in self._stuck)
+        held = self._held_models()
+        return frozenset(model for model in self._ours if model not in held and model not in self._stuck)
 
     def _held_bytes(self) -> int:
         """The memory taken by what the plan cannot unload."""
-        caller = self._demand.caller
+        always = self._held_models()
         held = sum(self._other_bytes[model] for model in self._others)
-        held += sum(self._need_bytes[model] for model in self._stuck if model != caller)
-        if caller in self._ours:
-            held += self._need_bytes[caller]
+        held += sum(self._need_bytes[model] for model in self._stuck if model not in always)
+        held += sum(self._need_bytes[model] for model in always if model in self._ours)
         return held
 
     def _fits(self) -> planner.Fits:
         if self._budget.bytes is None:
-            if self._stuck - {self._demand.caller}:
+            if self._stuck - set(self._held_models()):
                 # One reviewer model at a time, and one that would not unload is that one.
                 return lambda models: not models
             return planner.one_at_a_time_fits(self._bad)
@@ -571,8 +571,8 @@ class ModelDriver:
         need = self._demand.needs.get(model)
         if need is not None and need.context and info.loaded_context and info.loaded_context < need.context:
             problem = f"it is loaded with {info.loaded_context} tokens of context, but the run needs {need.context}"
-            if model == self._demand.caller:
-                raise DriverError(f"the calling model {model} cannot be used: {problem}")
+            if model in self._held_models():
+                raise DriverError(f"{self._held_name(model)} cannot be used: {problem}")
             self._give_up(model, problem)
 
     def _give_up(self, model: str, reason: str) -> None:
@@ -582,8 +582,16 @@ class ModelDriver:
 
     # -- loading and unloading ----------------------------------------------------
 
-    def _ensure_caller(self) -> None:
-        caller = self._demand.caller
+    def _held_models(self) -> tuple:
+        """The models held for the whole run: the calling model and, when there is one of its own, the checking model."""
+        checker = self._demand.checker
+        return (self._demand.caller, checker) if checker and checker != self._demand.caller else (self._demand.caller,)
+
+    def _held_name(self, model: str) -> str:
+        return f"the calling model {model}" if model == self._demand.caller else f"the stuck check's model {model}"
+
+    def _ensure(self, caller: str) -> None:
+        """Loads one of the models held for the whole run, when it is not loaded."""
         if caller in self._ours or caller in self._others:
             return
         if self._budget.bytes is not None:
@@ -593,18 +601,18 @@ class ModelDriver:
                     break
                 self._unload(model)
             if self._held_bytes() + need > self._budget.bytes:
-                raise DriverError(f"the calling model {caller} ({memory.gib(need)}) no longer fits beside what is loaded "
+                raise DriverError(f"{self._held_name(caller)} ({memory.gib(need)}) no longer fits beside what is loaded "
                                   f"({memory.gib(self._held_bytes())}) within the budget of {memory.gib(self._budget.bytes)}")
         self._load(caller)
 
     def _load(self, model: str) -> None:
         """Loads `model`. When LM Studio refuses, unloads what else the run can and tries once more. When it does not answer
-        at all, does not ask again. When that is the end of it, gives up on the model, or on the run when it is the calling
-        model."""
+        at all, does not ask again. When that is the end of it, gives up on the model, or on the run when it is one held for
+        the whole run."""
         failure = self._load_once(model)
         if failure is None:
             return
-        is_caller = model == self._demand.caller
+        is_caller = model in self._held_models()
         if failure.unanswered:
             self._abandon(model, failure)
             return
@@ -627,8 +635,8 @@ class ModelDriver:
     def _abandon(self, model: str, failure: _Failure) -> None:
         """`model` will not be asked for again: its reviewers cannot run, and without the calling model nothing can."""
         why = f"{failure.why}. {_NOT_ASKED_AGAIN}" if failure.unanswered else failure.why
-        if model == self._demand.caller:
-            raise DriverError(f"cannot load the calling model {model}: {why}")
+        if model in self._held_models():
+            raise DriverError(f"cannot load {self._held_name(model)}: {why}")
         self._give_up(model, f"could not load: {why}")
 
     def _load_once(self, model: str) -> Optional[_Failure]:

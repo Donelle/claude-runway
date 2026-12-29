@@ -62,6 +62,31 @@ def _object(text: object) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _reply(body: object) -> dict:
+    """The reply a record's body holds. A streamed one is put together from its pieces."""
+    whole = _object(body)
+    pieces = [line[len("data:"):].strip() for line in body.splitlines() if line.startswith("data:")] if isinstance(body, str) else []
+    if whole or not pieces:
+        return whole
+    content: list = []
+    thinking: dict = {}
+    calls: dict = {}
+    usage = finish = None
+    for line in pieces:
+        piece = _object(line)
+        usage = piece.get("usage") or usage
+        choices = piece.get("choices")
+        if not choices:
+            continue
+        finish = choices[0].get("finish_reason") or finish
+        delta = json.loads(json.dumps(choices[0].get("delta") or {}), object_hook=lambda fields: SimpleNamespace(**fields))
+        openai_lib._pieces_of(delta, thinking, content, calls)
+    tool_calls = [{"id": call["id"], "function": {"name": call["name"], "arguments": "".join(call["arguments"])}}
+                  for _index, call in sorted(calls.items())]
+    message = {"content": "".join(content), "tool_calls": tool_calls}
+    return {"choices": [{"message": message, "finish_reason": finish}], "usage": usage}
+
+
 def _text(value: object) -> str:
     return value if isinstance(value, str) else ""
 
@@ -171,7 +196,7 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
         if offered or rounds:  # the request that had to answer is sent no tools
             request.tool_round(rounds, limit_hit=bool(rounds) and not offered)
         now[0] = ended if answer is None else answer["at"]
-        reply = _object(answer.get("body")) if answer and answer["event"] == relay.REPLY and answer.get("status") == 200 else None
+        reply = _reply(answer.get("body")) if answer and answer["event"] == relay.REPLY and answer.get("status") == 200 else None
         if reply is None:
             gave_up = result.get("stopped_by") == "timeout" if answer is None else answer.get("caller_gave_up")
             refused = answer is not None and answer.get("status") == 400

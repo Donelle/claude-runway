@@ -185,5 +185,19 @@ class Release(unittest.TestCase):
         self.assertEqual(len(fake.posts("/unload")), 2)
 
 
+class AKeptModelIsNotUnloaded(unittest.TestCase):
+    def test_neither_release_nor_release_all_unloads_it_until_it_is_let_go(self):
+        studio = FakeLmStudio()
+        loader = ModelLoader("http://localhost:1234/v1", http=studio)
+        loader.acquire("checker", load_on_demand=True)
+        loader.acquire("reviewer", load_on_demand=True)
+        loader.keep("checker")
+        self.assertFalse(loader.release("checker"))
+        self.assertEqual(loader.release_all(), [])
+        self.assertEqual(sorted(studio.loaded), ["checker"])
+        self.assertTrue(loader.let_go("checker"))
+        self.assertEqual(sorted(studio.loaded), [])
+
+
 if __name__ == "__main__":
     unittest.main()

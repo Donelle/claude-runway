@@ -2592,5 +2592,32 @@ class ContextAndUnderstandingTests(SessionTests):
         self.assertEqual(expected.mismatches({"type": "verifier", "params": params}), [])
 
 
+class StuckCheckFiles(PromptFileTests):
+    def data(self, prompt: str, message: str) -> dict:
+        return {"reviewers": [reviewer()], "stuckCheck": {"model": "m", "promptFile": prompt, "messageFile": message,
+                                                          "loadOnDemand": True}}
+
+    def test_the_configs_two_files_are_read_and_copied_into_the_container(self):
+        prompt = self.file("harness/live-tests/prompts/s.md", "Number only.")
+        message = self.file("harness/live-tests/prompts/m.md", "{{recent_transcript}}")
+        config = self.file("harness/live-tests/configs/c.json", json.dumps(self.data("../prompts/s.md", "../prompts/m.md")))
+        with mock.patch.object(d, "REPO_ROOT", self.root):
+            converted = d.reviewers_from_config(config)
+        self.assertEqual((converted["stuckCheck"]["promptFile"], converted["stuckCheck"]["messageFile"]),
+                         (str(prompt), str(message)))
+        config_dir = self.folder / "config"
+        config_dir.mkdir()
+        after = d.copy_prompt_files(converted, config_dir, (self.root,))["stuckCheck"]
+        self.assertEqual((config_dir / after["promptFile"]).read_text(encoding="utf-8"), "Number only.")
+        self.assertEqual((config_dir / after["messageFile"]).read_text(encoding="utf-8"), "{{recent_transcript}}")
+
+    def test_a_message_file_from_a_refused_folder_is_refused(self):
+        self.file("harness/live-tests/prompts/s.md")
+        self.file("harness/live-tests/logs/old.md")
+        config = self.file("harness/live-tests/configs/c.json", json.dumps(self.data("../prompts/s.md", "../logs/old.md")))
+        with mock.patch.object(d, "REPO_ROOT", self.root), self.assertRaisesRegex(ValueError, "messageFile .* not under"):
+            d.reviewers_from_config(config)
+
+
 if __name__ == "__main__":
     unittest.main()

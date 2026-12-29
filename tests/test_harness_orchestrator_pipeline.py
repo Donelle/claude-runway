@@ -1302,5 +1302,19 @@ class TheUnderstandStage(Base):
             self.run_it(doc(UNDERSTAND, ("v1", "verifier")), supplied=lambda review: supplied_findings("x = 1"))
 
 
+class ASessionWithAStuckCheck(Base):
+    def test_every_session_that_writes_a_reply_is_given_the_section_not_loaded_on_demand(self):
+        for name in ("system.md", "message.md"):
+            (self.root / name).write_text("x", encoding="utf-8")
+        section = {"model": "m-check", "promptFile": str(self.root / "system.md"), "messageFile": str(self.root / "message.md"),
+                   "loadOnDemand": True}
+        reviewers = {**copy.deepcopy(ALL_STAGES), "stuckCheck": section}
+        self.sessions.review = lambda request: RunResult(review_type=request.stage, stopped_by="completed")
+        self.run_it(reviewers)
+        given = {request.stage: request.reviewers.get("stuckCheck") for request in self.sessions.requests}
+        self.assertEqual(given["reasoning"], {**section, "loadOnDemand": False})
+        self.assertIsNone(given.get("classifier"))
+
+
 if __name__ == "__main__":
     unittest.main()

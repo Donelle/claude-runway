@@ -294,5 +294,19 @@ class ReviewerCountsTests(unittest.TestCase):
         self.assertEqual(relay.reviewer_counts(""), {"requests": 0, "replies": 0})
 
 
+class TheChecksOfAWatchedReply(unittest.TestCase):
+    @staticmethod
+    def record(*bodies) -> str:
+        return "\n".join(json.dumps({"event": relay.REQUEST, "id": number, "path": "/api/v0/chat/completions",
+                                     "body": json.dumps(body)}) for number, body in enumerate(bodies, start=1))
+
+    def test_beside_streamed_requests_the_ones_not_streamed_are_not_the_reviewers(self):
+        calls = relay.reviewer_calls(self.record({"stream": True, "model": "a"}, {"model": "checker"}))
+        self.assertEqual([request["id"] for request, _answer in calls], [1])
+
+    def test_with_nothing_streamed_every_request_is(self):
+        self.assertEqual(len(relay.reviewer_calls(self.record({"model": "a"}, {"model": "a"}))), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -94,7 +94,7 @@ from verifier_reviewer_lib import flatten  # noqa: E402
 FINDINGS = HERE / "findings"
 EXPECTED_FILE = "expected.json"
 BASELINES_SUFFIX = ".baselines.json"
-REVIEWER_KEYS = ("reviewers", "rubric")
+REVIEWER_KEYS = ("reviewers", "rubric", "stuckCheck")
 CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge", "sessionTimeoutSeconds")
 SAMPLING_KEYS = tuple(key for key, _name in SAMPLING_SETTINGS)
@@ -572,6 +572,11 @@ def _prompt_texts(doc: dict, caller_prompt: str, problems: list) -> list:
     """`(what it is, its text)` for every prompt a session of the config is given. A prompt file that cannot be read cannot
     be checked, so it is a problem."""
     found = [("testing.caller.promptFile", caller_prompt)]
+    for key in pi_driver.STUCK_CHECK_FILES if doc.get("stuckCheck") else ():
+        try:
+            found.append((f"stuckCheck: {key}", Path(doc["stuckCheck"][key]).read_text(encoding="utf-8", errors="replace")))
+        except OSError as exc:
+            problems.append(f"stuckCheck: {key} cannot be read ({type(exc).__name__}: {exc})")
     for entry in doc.get("reviewers", []):
         where = f"reviewer {entry.get('name')!r}"
         found.append((f"{where}: prompt", str(entry.get("prompt") or "")))

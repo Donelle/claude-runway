@@ -19,6 +19,18 @@
       "definition": "A rule is changed in one of several places that implement the same logic (two branches, two call sites, a sibling function), so the copies now disagree for some input."
     }
   ],
+  "stuckCheck": {
+    "model": "gemma-4-12b-coder-fable5-composer2.5",
+    "promptFile": "../prompts/stuck-check.md",
+    "messageFile": "../prompts/stuck-check-message.md",
+    "intervalSeconds": 60,
+    "minChars": 4000,
+    "threshold": 0.71,
+    "loadOnDemand": true,
+    "contextLength": 65536,
+    "thinking": false,
+    "maxOutputTokens": 32
+  },
   "reviewers": [
     {
       "name": "understand-1",

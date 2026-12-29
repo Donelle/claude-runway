@@ -825,6 +825,8 @@ def output_limit_for(context_tokens: int, prompt_chars: int, most: Optional[int]
 
 def cut_off_text(reviewer: str, cut: openai_lib.CutOff) -> str:
     """The problem for a reply stopped early; `cut` is `openai_lib.take_cut_off()`'s answer."""
+    if cut.stopped:
+        return f"reviewer {reviewer!r}: the reply was stopped because it was no longer getting anywhere ({cut.stopped})"
     if cut.limit is not None:
         spent = f" ({cut.thinking} of them thinking)" if cut.thinking is not None else ""
         return f"reviewer {reviewer!r}: the reply was cut off at the output limit of {cut.limit} tokens{spent}"

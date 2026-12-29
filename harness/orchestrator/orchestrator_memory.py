@@ -38,7 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "libs") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "libs"))
 
-from codebase_reviewer_config_lib import ROLES, ReviewersConfig  # noqa: E402
+from codebase_reviewer_config_lib import ROLES, STAGE_CLASSIFIER, ReviewersConfig  # noqa: E402
 from credential_redaction_lib import display_safe  # noqa: E402
 from lmstudio_model_loader_lib import rest_root  # noqa: E402
 from reviewer_db_lib import lmstudio_host  # noqa: E402
@@ -49,6 +49,7 @@ import orchestrator_planner as planner  # noqa: E402
 GIB = 1024 ** 3
 
 CALLER = "caller"  # the role of the model Pi calls the review tool with
+CHECKER = "stuck check"  # the role of the model that watches the replies being written (`stuckCheck`)
 # The context the calling model is loaded with when a config gives none (`testing.caller.contextLength`). It is the
 # driver's own default for Pi's model entry (`pi_driver.DEFAULT_CONTEXT_LENGTH`; a test keeps the two equal, without this
 # module importing the driver).
@@ -195,6 +196,7 @@ class Demand:
     caller: str
     needs: Mapping[str, ModelNeed]  # by model id, the calling model first
     stages: tuple  # the StageNeeds, in the order they must run; a stage nobody is active in is not listed
+    checker: str = ""  # the model that watches the replies, held for the whole run like the calling model; "" for none
 
 
 def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLES,
@@ -229,13 +231,24 @@ def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLE
         stages.append(StageNeed(stage.role, tuple(reviewers)))
     if not stages:
         raise ValueError(f"no reviewer is active in the stage(s) {', '.join(roles)}")
+    checker = ""
+    # A classifier writes no reply to watch, so a run of that stage alone needs no checking model.
+    if config.stuck_check is not None and any(stage.role != STAGE_CLASSIFIER for stage in stages):
+        watcher = config.stuck_check.checker
+        checker = watcher.model
+        uses.setdefault(checker, []).append(CHECKER)
+        efforts.setdefault(checker, []).append((CHECKER, watcher.effort_sent()))
+        if watcher.context_length is not None:
+            contexts.setdefault(checker, []).append(watcher.context_length)
+        if checker != caller:
+            on_demand.setdefault(checker, watcher.load_on_demand)
     needs = {
         # The largest context any use asks for: one loaded copy serves them all.
         model: ModelNeed(model, tuple(model_roles), on_demand[model], max(contexts.get(model, []), default=None),
                          tuple(efforts[model]))
         for model, model_roles in uses.items()
     }
-    return Demand(caller, needs, tuple(stages))
+    return Demand(caller, needs, tuple(stages), checker)
 
 
 # ---------------------------------------------------------------------------
@@ -434,6 +447,7 @@ def resolve_budget(option_gib: Optional[float], env: Mapping[str, str], base_url
 # ---------------------------------------------------------------------------
 
 PINNED_CALLER = "calling model"
+PINNED_CHECKER = "stuck check"
 PINNED_LOADED = "loaded before the run"
 PINNED_REQUIRED = "loadOnDemand is false"
 
@@ -464,6 +478,8 @@ class Inventory:
             return PINNED_REQUIRED
         if info is not None and info.loaded:
             return PINNED_LOADED
+        if model == self.demand.checker:
+            return PINNED_CHECKER
         return None
 
     def loadable(self) -> frozenset:
@@ -474,9 +490,9 @@ class Inventory:
         """`{model: bytes}` of what the budget must hold throughout: everything loaded before the run, and the calling
         model, which the run loads when it is not."""
         held = {model: estimate.bytes for model, estimate in self.loaded_estimates.items()}
-        caller = self.demand.caller
-        if caller not in held and caller in self.need_estimates:
-            held[caller] = self.need_estimates[caller].bytes
+        for model in (self.demand.caller, self.demand.checker):
+            if model and model not in held and model in self.need_estimates:
+                held[model] = self.need_estimates[model].bytes
         return held
 
     def fits(self) -> planner.Fits:

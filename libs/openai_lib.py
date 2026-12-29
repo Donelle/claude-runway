@@ -18,12 +18,18 @@ Two halves, both importable without `openai` installed:
   - `build_openai_client`, which builds the bounded client. It imports
     `openai` inside the function, so importing this module never needs the SDK
     (a Qdrant-only install has none); only building a client does.
+
+A reply is normally read once it has ended. `complete` given a `watch` streams it instead, so that it can be read while
+it is being written and stopped (`_stream_reply`).
 """
 
+import importlib
 import math
 import threading
+import time
 from dataclasses import dataclass
-from typing import Any, Optional, Sequence, Tuple
+from types import SimpleNamespace
+from typing import Any, Optional, Protocol, Sequence, Tuple
 
 
 # Every client built here is BOUNDED: a finite timeout and no retries. A
@@ -314,16 +320,17 @@ def server_error_text(exc: BaseException) -> Optional[str]:
 class CutOff:
     """A reply that was stopped before the model finished. `limit` is the `max_tokens` that stopped it, or None when the
     context was full first. `thinking` is how many of its tokens were thinking and `output` how many it generated in all, each
-    None when the server did not say."""
+    None when the server did not say. `stopped` is why the caller's `watch` closed the reply, "" when a limit ended it."""
 
     limit: Optional[int]
     thinking: Optional[int] = None
     output: Optional[int] = None
+    stopped: str = ""
 
 
 def take_cut_off() -> Optional[CutOff]:
-    """Return and clear why this thread's last complete() reply was stopped early (its output limit, or a full context), else
-    None.
+    """Return and clear why this thread's last complete() reply was stopped early (its output limit, a full context, or the
+    caller's `watch`), else None.
 
     A reply stopped this way is returned like any other, and may be empty (a reasoning model that never finished
     thinking) or half an answer, so a caller has to ask."""
@@ -365,6 +372,99 @@ def _setting_args(top_k, top_p, repeat_penalty, presence_penalty, reasoning_effo
     return {**args, "extra_body": extra} if extra else args
 
 
+class ReplyWatch(Protocol):
+    """Reads a reply while it is being written. `feed` is given each new piece (thinking, answer and tool call arguments, in the
+    order they came) and returns why the reply is to be stopped, or None to go on. It must not raise."""
+
+    def feed(self, piece: str) -> Optional[str]: ...
+
+
+def _pieces_of(delta, thinking: dict, content: list, calls: dict) -> str:
+    """Adds one streamed delta to what has been collected and returns its text. The thinking of a delta is read from the same
+    places as a whole reply's (`_thinking_from`)."""
+    found = []
+    text = getattr(delta, "content", None)
+    if isinstance(text, str) and text:
+        content.append(text)
+        found.append(text)
+    named = [(field, getattr(delta, field, None)) for field in THINKING_FIELDS]
+    extra = getattr(delta, "model_extra", None)
+    seen = set()
+    for field, text in [*named, *(extra.items() if isinstance(extra, dict) else ())]:
+        if field not in seen and isinstance(text, str) and text:
+            seen.add(field)
+            thinking.setdefault(field, []).append(text)
+            found.append(text)
+    for part in getattr(delta, "tool_calls", None) or ():
+        call = calls.setdefault(getattr(part, "index", None) or 0, {"id": None, "name": None, "arguments": []})
+        function = getattr(part, "function", None)
+        call["id"] = call["id"] or getattr(part, "id", None)
+        call["name"] = call["name"] or getattr(function, "name", None)
+        arguments = getattr(function, "arguments", None)
+        if isinstance(arguments, str) and arguments:
+            call["arguments"].append(arguments)
+            found.append(arguments)
+    return "".join(found)
+
+
+def _stream_reply(oai_client, arguments: dict, watch: ReplyWatch, limit_seconds: Optional[float], max_tokens: Optional[int]):
+    """Sends the request streamed and puts the pieces together into `(response, stopped)`: a response of the shape a reply that
+    was not streamed has, so it is read by the same code, and why `watch` closed it ("" when it ran to its end). Closing the
+    connection is what ends the request: nothing can be sent to a model while it is writing.
+
+    A streamed reply carries no `stats`, so the timing is measured here, and no stop reason: a reply that ended for length
+    short of `max_tokens` was stopped by a full context. The client's own timeout only limits each wait for the next piece, so
+    the request's time limit, `limit_seconds`, is checked here as well. Raises CompletionTimeout when it passes."""
+    started = time.monotonic()
+    stream = oai_client.chat.completions.create(**arguments, stream=True, stream_options={"include_usage": True})
+    content: list = []
+    thinking: dict = {}
+    calls: dict = {}
+    finish_reason = usage = first = None
+    stopped = ""
+    try:
+        for chunk in stream:
+            if limit_seconds is not None and time.monotonic() - started > limit_seconds:
+                raise CompletionTimeout(f"the reply was not finished after {limit_seconds:g} seconds")
+            usage = getattr(chunk, "usage", None) or usage
+            choices = getattr(chunk, "choices", None)
+            if not choices:
+                continue
+            finish_reason = getattr(choices[0], "finish_reason", None) or finish_reason
+            piece = _pieces_of(getattr(choices[0], "delta", None), thinking, content, calls)
+            if not piece:
+                continue
+            if first is None:
+                first = time.monotonic()
+            stopped = watch.feed(piece) or ""
+            if stopped:
+                break
+    finally:
+        close = getattr(stream, "close", None)
+        if close is not None:
+            close()
+    ended = time.monotonic()
+    message = SimpleNamespace(
+        content="".join(content),
+        model_extra={field: "".join(pieces) for field, pieces in thinking.items()},
+        tool_calls=[
+            SimpleNamespace(id=call["id"], function=SimpleNamespace(name=call["name"], arguments="".join(call["arguments"])))
+            for _index, call in sorted(calls.items())
+        ],
+    )
+    written = getattr(usage, "completion_tokens", None)
+    stats: dict = {}
+    if first is not None:
+        stats["time_to_first_token"] = first - started
+        stats["generation_time"] = ended - first
+        if isinstance(written, int) and ended > first:
+            stats["tokens_per_second"] = written / (ended - first)
+    if finish_reason == "length" and isinstance(written, int) and (max_tokens is None or written < max_tokens):
+        stats["stop_reason"] = "contextLengthReached"
+    choice = SimpleNamespace(message=message, finish_reason=finish_reason)
+    return SimpleNamespace(choices=[choice], usage=usage, stats=stats), stopped
+
+
 def complete(
     oai_client,
     model: str,
@@ -381,6 +481,7 @@ def complete(
     repeat_penalty: Optional[float] = None,
     presence_penalty: Optional[float] = None,
     reasoning_effort: Optional[str] = None,
+    watch: Optional[ReplyWatch] = None,
 ) -> Optional[str]:
     """Returns the completion text, or None if the request failed for any reason
     (connection error, model not found, timeout, HTTP 400, etc.) -- callers must
@@ -410,7 +511,10 @@ def complete(
     (the assistant's tool calls and the tool results that answer them), in OpenAI message form, for the next request of a
     tool conversation.
 
-    `timeout` is this request's own time limit in seconds; left out, the client's timeout applies."""
+    `timeout` is this request's own time limit in seconds; left out, the client's timeout applies.
+
+    `watch` streams the reply and lets it stop the request while it is being written (`_stream_reply`); what had been written
+    is returned, and take_cut_off() says why it stopped. Left out, the request is not streamed."""
     _failure_state.kind = None
     _failure_state.detail = None
     _usage_state.usage = None
@@ -420,20 +524,28 @@ def complete(
     limit = {} if max_tokens is None else {"max_tokens": max_tokens}
     offered = {"tools": list(tools)} if tools else {}
     timed = {} if timeout is None else {"timeout": timeout}
+    arguments = dict(
+        model=model,
+        messages=[
+            {"role": "system", "content": system},
+            {"role": "user", "content": content},
+            *(history or ()),
+        ],
+        temperature=temperature,
+        **_setting_args(top_k, top_p, repeat_penalty, presence_penalty, reasoning_effort),
+        **limit,
+        **offered,
+        **timed,
+    )
+    stopped = ""
     try:
-        response = oai_client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": content},
-                *(history or ()),
-            ],
-            temperature=temperature,
-            **_setting_args(top_k, top_p, repeat_penalty, presence_penalty, reasoning_effort),
-            **limit,
-            **offered,
-            **timed,
-        )
+        if watch is None:
+            response = oai_client.chat.completions.create(**arguments)
+        else:
+            limit_seconds = timeout if timeout is not None else getattr(oai_client, "timeout", None)
+            if not isinstance(limit_seconds, (int, float)):
+                limit_seconds = None
+            response, stopped = _stream_reply(oai_client, arguments, watch, limit_seconds, max_tokens)
     except CompletionTimeout:
         _failure_state.kind = "timeout"
         return None
@@ -455,7 +567,11 @@ def complete(
     if offered:
         _tool_state.calls = _tool_calls_from(response)
     _tool_state.thinking = _thinking_from(response)
-    _usage_state.cut_off = _cut_off_from(response, max_tokens, usage)
+    if stopped:
+        counts = usage or {}
+        _usage_state.cut_off = CutOff(None, counts.get("reasoning_tokens"), counts.get("completion_tokens"), stopped)
+    else:
+        _usage_state.cut_off = _cut_off_from(response, max_tokens, usage)
     return response.choices[0].message.content or ""
 
 
@@ -540,14 +656,34 @@ def probability_from(response) -> Tuple[Optional[float], Optional[str], Optional
     return yes / (yes + no), None, None
 
 
+class _Stream:
+    """A streamed reply whose timeouts, raised while it is read, become CompletionTimeout like any other request's."""
+
+    def __init__(self, inner, timeout_errors: tuple):
+        self._inner = inner
+        self._timeout_errors = timeout_errors
+
+    def __iter__(self):
+        try:
+            yield from self._inner
+        except self._timeout_errors as e:
+            raise CompletionTimeout(str(e)) from e
+
+    def close(self):
+        self._inner.close()
+
+
 class _Completions:
-    def __init__(self, inner, timeout_error: "type[BaseException]"):
+    def __init__(self, inner, timeout_error: "type[BaseException]", read_errors: tuple = ()):
         self._inner = inner
         self._timeout_error = timeout_error
+        # What reading a streamed reply raises on a timeout, besides the above: the SDK lets its HTTP library's error through.
+        self._read_errors = read_errors
 
     def create(self, *args, **kwargs):
         try:
-            return self._inner.create(*args, **kwargs)
+            made = self._inner.create(*args, **kwargs)
+            return _Stream(made, (self._timeout_error, *self._read_errors)) if kwargs.get("stream") else made
         except self._timeout_error as e:
             # The SDK's timeout error subclasses its connection error; only the
             # timeout becomes CompletionTimeout, everything else passes through
@@ -556,8 +692,8 @@ class _Completions:
 
 
 class _Chat:
-    def __init__(self, inner, timeout_error: "type[BaseException]"):
-        self.completions = _Completions(inner.completions, timeout_error)
+    def __init__(self, inner, timeout_error: "type[BaseException]", read_errors: tuple = ()):
+        self.completions = _Completions(inner.completions, timeout_error, read_errors)
 
 
 class OpenAIClient:
@@ -565,9 +701,9 @@ class OpenAIClient:
     on a timeout. Every other attribute (`timeout`, `max_retries`, `models`,
     ...) is the wrapped client's own."""
 
-    def __init__(self, inner: Any, timeout_error: "type[BaseException]"):
+    def __init__(self, inner: Any, timeout_error: "type[BaseException]", read_errors: tuple = ()):
         self._inner = inner
-        self.chat = _Chat(inner.chat, timeout_error)
+        self.chat = _Chat(inner.chat, timeout_error, read_errors)
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
@@ -587,4 +723,17 @@ def build_openai_client(base_url: str, api_key: str, timeout: float) -> OpenAICl
     return OpenAIClient(
         OpenAI(base_url=base_url, api_key=api_key, timeout=timeout, max_retries=CLIENT_MAX_RETRIES),
         APITimeoutError,
+        _read_timeouts(),
     )
+
+
+def _read_timeouts() -> tuple:
+    """The timeout errors of the HTTP libraries an `openai` SDK may be built on: it lets theirs through while a streamed
+    reply is read. Which one it uses depends on its version, so every one that is installed is taken."""
+    found = []
+    for name in ("httpx2", "httpx"):
+        try:
+            found.append(importlib.import_module(name).TimeoutException)
+        except ImportError:
+            pass
+    return tuple(found)

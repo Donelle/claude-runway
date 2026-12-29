@@ -570,6 +570,10 @@ def reviewers_file(model: str, context_length: int, load_on_demand: bool) -> dic
     }
 
 
+# The files the `stuckCheck` section of a reviewers file names.
+STUCK_CHECK_FILES = ("promptFile", "messageFile")
+
+
 def _within(path: Path, folder: Path) -> bool:
     """Whether `path` is `folder` or inside it (both resolved by the caller)."""
     return path == folder or folder in path.parents
@@ -653,6 +657,20 @@ def reviewers_from_config(path: Path, review_type: str = STAGE_REASONING) -> dic
                 entry["promptFile"] = str(source)
         entries.append(entry)
     reviewers = {"rubric": rubric, "reviewers": entries}
+    check = data.get("stuckCheck")
+    if check is not None:
+        if isinstance(check, dict):
+            check = dict(check)
+            for key in STUCK_CHECK_FILES:
+                raw = check.get(key)
+                if isinstance(raw, str) and raw.strip():
+                    source = Path(os.path.expanduser(raw.strip()))
+                    source = (source if source.is_absolute() else folder / source).resolve()
+                    problem = prompt_file_problem(source, Path.home(), (REPO_ROOT,))
+                    if problem:
+                        raise ValueError(f"{path}: stuckCheck: {key} {source} {problem}")
+                    check[key] = str(source)
+        reviewers["stuckCheck"] = check
     try:
         validate_reviewers(reviewers, path=str(path))
     except ConfigError as exc:
@@ -1191,24 +1209,28 @@ def copy_prompt_files(reviewers: dict, config_dir: Path, checkouts: tuple) -> di
         raise SessionError(str(exc)) from exc
     copied = copy.deepcopy(reviewers)
     entries = copied.get("reviewers")
-    for number, reviewer in enumerate(entries if isinstance(entries, list) else []):
-        if not isinstance(reviewer, dict) or "promptFile" not in reviewer:
+    named = [(reviewer, "promptFile", f"prompts/{number}.md")
+             for number, reviewer in enumerate(entries if isinstance(entries, list) else []) if isinstance(reviewer, dict)]
+    check = copied.get("stuckCheck")
+    if isinstance(check, dict):
+        named += [(check, key, f"prompts/stuck-check-{key}.md") for key in STUCK_CHECK_FILES]
+    for owner, key, name in named:  # relative: the server resolves it against the reviewers file's own folder
+        if key not in owner:
             continue
-        source = Path(os.path.expanduser(str(reviewer["promptFile"])))
+        source = Path(os.path.expanduser(str(owner[key])))
         if not source.is_absolute():
-            raise SessionError(f"promptFile {str(source)!r} is relative: a session needs an absolute path (reviewers_from_config "
+            raise SessionError(f"{key} {str(source)!r} is relative: a session needs an absolute path (reviewers_from_config "
                                "makes one from a config's own folder)")
         problem = prompt_file_problem(source, Path.home(), checkouts)
         if problem:
-            raise SessionError(f"promptFile {source} {problem}")
-        name = f"prompts/{number}.md"  # relative: the server resolves it against the reviewers file's own folder
+            raise SessionError(f"{key} {source} {problem}")
         target = config_dir / name
         target.parent.mkdir(exist_ok=True)
         try:
             target.write_bytes(source.read_bytes())
         except OSError as exc:
-            raise SessionError(f"cannot copy promptFile {source}: {exc}") from exc
-        reviewer["promptFile"] = name
+            raise SessionError(f"cannot copy {key} {source}: {exc}") from exc
+        owner[key] = name
     return copied
 
 
