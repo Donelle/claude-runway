@@ -329,7 +329,7 @@ passed keeps none.
 
 **What was sent to LM Studio.** Every session also has `<stage>-<position>-<reviewer>.requests.jsonl` beside its file:
 one line for each request the calling model or the reviewer sent, and one for its reply, or for why none came (with what
-had arrived by then), written as each happens by the relay the session's container runs ([harness/pi](../pi/README.md)).
+had arrived by then), and a `retry` line for each reply that was stopped for going in circles and asked for again, written as each happens by the relay the session's container runs ([harness/pi](../pi/README.md)).
 It is there for a session that was killed. It holds whole prompts and replies, the reviewed code among them, and is as
 large as they are. A line whose `path` starts with `/caller/` is the calling model's, and every
 other chat completion the reviewer's.

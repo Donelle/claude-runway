@@ -47,6 +47,8 @@ class _Stub(BaseHTTPRequestHandler):
                     self.server.hung_up.set()
             return
         again = "then" in body and len(body.get("messages", [])) > 1  # the relay asking again
+        if again:
+            time.sleep(body.get("then_delay", 0))
         self.send_response(body.get("then_status" if again else "status", 200))
         self.send_header("Content-Type", "text/event-stream" if "events" in body else "application/json")
         self.end_headers()
@@ -405,6 +407,22 @@ class AWatchedReply(unittest.TestCase):
         events = [event({"content": "fine"}), event(finish="stop"), DONE]
         self.assertEqual(self.send(self.relay_to(), {"stream": True, "events": events}, CALLER_PATH), (200, "".join(events)))
 
+    def test_a_stream_that_is_only_an_error_and_an_end_is_passed_on_whole(self):
+        events = [event({"content": "half"}), f"data: {json.dumps({'error': {'message': 'no'}})}\n\n"]
+        self.assertEqual(self.send(self.relay_to(), {"stream": True, "events": events}, CALLER_PATH), (200, "".join(events)))
+        self.assertEqual(self.entries(2)[1]["event"], relay.REPLY)
+
+    def test_a_streamed_caller_that_hangs_up_on_a_watched_reply_is_recorded_as_gone(self):
+        server = self.relay_to()
+        body = json.dumps({"stream": True, "events": [event({"content": "half"})], "stays_open": True}).encode("utf-8")
+        with socket.create_connection(("127.0.0.1", server.server_address[1]), timeout=WAIT_SECONDS) as caller:
+            caller.sendall(f"POST {CALLER_PATH} HTTP/1.1\r\nHost: x\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
+            seen = b""
+            while b"half" not in seen:
+                seen += caller.recv(4096)
+        gone = self.entries(2)[1]
+        self.assertEqual((gone["event"], gone["caller_gave_up"]), (relay.NO_REPLY, True))
+
     def test_a_looping_stream_the_caller_asked_for_is_ended_early(self):
         events = [event({"content": LOOP})]
         status, body = self.send(self.relay_to(), {"stream": True, "events": events, "stays_open": True}, CALLER_PATH)
@@ -496,6 +514,29 @@ class AJolt(unittest.TestCase):
         self.assertTrue(body.endswith("".join(self.FINE)))
         self.assertNotIn('"finish_reason": "length"', body)
         self.assertNotIn("stopped", self.entries(3)[-1])
+
+    def test_a_streamed_callers_retry_that_fails_ends_the_stream_as_stopped(self):
+        error = f"data: {json.dumps({'error': {'message': 'The model has crashed.'}})}\n\n"
+        for name, then, why in (("an error", [error], "The model has crashed."),
+                                ("an error before the end", [f"event: error\n{error}", DONE], "The model has crashed."),
+                                ("a stream that breaks off", [event({"content": "more"}), 'data: {"half'], "broke off")):
+            with self.subTest(name):
+                self.record.unlink(missing_ok=True)
+                status, body = self.send(self.relay_to((200, 0.5, 1)), self.looping(stream=True, then=then), CALLER_PATH)
+                self.assertEqual(status, 200)
+                sent = [line for line in body.splitlines() if line.startswith("data: {")]
+                for line in sent:
+                    self.assertNotIn("error", json.loads(line[len("data: "):]))  # every event is whole
+                self.assertNotIn("event:", body)
+                self.assertEqual(json.loads(sent[-1][len("data: "):])["choices"][0]["finish_reason"], "length")
+                self.assertTrue(body.endswith(DONE))
+                answered = self.entries(3)[-1]
+                self.assertEqual(answered["event"], relay.REPLY)
+                self.assertIn(why, answered["stopped"])
+
+    def test_the_generation_time_is_the_kept_replys_when_the_retry_fails(self):
+        _status, body = self.send(self.relay_to((200, 0.5, 1)), self.looping(then=['{"error": "no"}'], then_status=400, then_delay=1))
+        self.assertLess(json.loads(body)["stats"]["generation_time"], 0.9)
 
     def test_a_streamed_caller_that_was_given_part_of_a_tool_call_is_not_asked_again(self):
         call = event({"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "review", "arguments": '{"ty'}}]})

@@ -1016,12 +1016,12 @@ class AStoppedReply(Temp):
         def complete(client, served, system, content, **options):
             reply = openai_lib.complete(client, served, system, content, **options)
             if und._STEP_INSTRUCTIONS["before"] in system:
-                openai_lib._usage_state.cut_off = openai_lib.CutOff(None, stopped="answered 0.90 and 0.95")
+                openai_lib._usage_state.cut_off = openai_lib.CutOff(None, stopped="60% of its latest lines had already been written")
             return reply
 
         review = self.run_stage(repo, model.client, complete=complete)
         group = review.groups[0]
-        self.assertTrue(any("no longer getting anywhere (answered 0.90 and 0.95)" in p for p in group.problems), group.problems)
+        self.assertTrue(any("no longer getting anywhere (60% of its latest lines had already been written)" in p for p in group.problems), group.problems)
         difference = group.differences[0]
         self.assertEqual((difference.intended.status, difference.relied_on.status), ("STATED", "DEPENDENTS"))
 

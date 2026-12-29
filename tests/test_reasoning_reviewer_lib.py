@@ -24,6 +24,7 @@ REPO_ROOT = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, str(REPO_ROOT / "libs"))
 sys.path.insert(0, str(REPO_ROOT / "tests"))
 
+import openai_lib  # noqa: E402
 from codebase_reviewer_config_lib import Reviewer, ReviewersConfig, load_prompt  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from fake_oai_client import FakeOpenAIClient, Reply  # noqa: E402
@@ -49,6 +50,7 @@ from reasoning_reviewer_lib import (  # noqa: E402
     _unquote_git_path,
     build_system_prompt,
     chunk_chars_for,
+    cut_off_text,
     old_code_for,
     old_code_index,
     chunk_diff,
@@ -1983,6 +1985,13 @@ class ACutOffReply(unittest.TestCase):
         self.assertEqual(sorted(f.claim for g in result.groups for f in g.findings),
                          ["from the second chunk", "written before it stopped"])
         self.assertTrue(format_review(result).startswith("INCOMPLETE REVIEW"))
+
+    def test_why_a_reply_was_stopped_is_redacted_and_shortened_where_it_is_shown(self):
+        token = "ghp_" + "a1B2c3D4e5" * 3 + "abcdef"
+        said = cut_off_text("r", openai_lib.CutOff(None, stopped=f"60% repeated; bad input near '{token}' " + "x" * 400))
+        self.assertNotIn(token, said)
+        self.assertIn("[REDACTED-CREDENTIAL]", said)
+        self.assertTrue(said.endswith("...)"), said)
 
     def test_the_same_replies_that_ended_by_themselves_report_nothing(self):
         result, _ = self._run(cfg(rv(reply_format="lines")), block(claim="a finding"))

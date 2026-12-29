@@ -78,11 +78,11 @@ class TheStuckCheckSection(unittest.TestCase):
         check = validate_reviewers(_valid()).stuck_check
         self.assertEqual((check.every_chars, check.repeated_share, check.max_retry, check.repeat_penalty), (7500, 0.5, 1, 1.05))
 
-    def test_an_empty_section_turns_it_on_with_the_defaults(self):
+    def test_an_empty_section_keeps_the_defaults(self):
         check = self.config({}).stuck_check
         self.assertEqual((check.every_chars, check.repeated_share, check.max_retry, check.repeat_penalty), (7500, 0.5, 1, 1.05))
 
-    def test_both_settings_are_read_and_described(self):
+    def test_a_key_replaces_its_default_and_is_described(self):
         config = self.config({"everyChars": 2000, "repeatedShare": 0.75})
         self.assertEqual((config.stuck_check.every_chars, config.stuck_check.repeated_share), (2000, 0.75))
         self.assertIn("75% or more of its latest lines", describe_config(config))

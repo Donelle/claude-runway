@@ -128,6 +128,9 @@ def take_usage() -> Optional[dict]:
                             the measured latency for a total and `inter_token_ms` for the speed of generation
       stop_reason           `stats.stop_reason` ("eosFound", "maxPredictedTokensReached", ...)
 
+    Behind the harness's relay, a reply it watched carries the relay's own measurements in `stats` in place of LM
+    Studio's (harness/pi/README.md): the first token's wait includes LM Studio's queue.
+
     `completion_tokens` is what the server says it generated; whether that includes a reasoning model's
     thinking depends on the server (LM Studio's does), and `reasoning_tokens` is filled only when the response
     breaks it out. The `stats` half exists only on LM Studio's native `/api/v0/chat/completions`; its
@@ -314,7 +317,8 @@ def server_error_text(exc: BaseException) -> Optional[str]:
 class CutOff:
     """A reply that was stopped before the model finished. `limit` is the `max_tokens` that stopped it, or None when the
     context was full first. `thinking` is how many of its tokens were thinking and `output` how many it generated in all, each
-    None when the server did not say. `stopped` is why a reply was stopped for going in circles, "" when a limit ended it."""
+    None when the server did not say. `stopped` is why a reply was stopped for going in circles, "" when a limit ended it,
+    as the server sent it: redact it before showing it (credential_redaction_lib.display_safe)."""
 
     limit: Optional[int]
     thinking: Optional[int] = None
@@ -347,7 +351,8 @@ def _cut_off_from(response, max_tokens: Optional[int], usage: Optional[dict]) ->
         if stop_reason == "stoppedByStuckCheck":
             stats = getattr(response, "stats", None)
             detail = stats.get("stop_detail") if isinstance(stats, dict) else None
-            return CutOff(None, thinking, output, str(detail or "it was repeating itself")[:200])
+            # The server's words, which can hold an error of LM Studio's: whoever shows them redacts and shortens them.
+            return CutOff(None, thinking, output, str(detail or "it was repeating itself"))
         if stop_reason == "contextLengthReached":
             return CutOff(None, thinking, output)
         if max_tokens is None:

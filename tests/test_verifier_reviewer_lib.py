@@ -670,7 +670,7 @@ class OutputLimit(unittest.TestCase):
     def test_a_reply_the_stuck_check_stopped_leaves_its_finding_and_the_next_is_still_verified(self):
         def answer(*args):
             if len(stub.calls) == 1:
-                openai_lib._usage_state.cut_off = openai_lib.CutOff(None, stopped="answered 0.90 and 0.95")
+                openai_lib._usage_state.cut_off = openai_lib.CutOff(None, stopped="60% of its latest lines had already been written")
                 return verdict("confirmed")[:40]
             return verdict("confirmed")
 
@@ -679,7 +679,7 @@ class OutputLimit(unittest.TestCase):
                                  [fnd(), fnd(claim="another")], reader(self.FILES), 1, complete=stub)
         self.assertEqual([v.status for v in result.verified], [UNCHECKED, CONFIRMED])
         self.assertEqual(len(result.errors), 1)
-        self.assertIn("no longer getting anywhere (answered 0.90 and 0.95)", result.errors[0])
+        self.assertIn("no longer getting anywhere (60% of its latest lines had already been written)", result.errors[0])
 
     def test_a_whole_verdict_that_was_cut_after_it_still_counts(self):
         result, _ = self._verify(Reply.cut_off(verdict("confirmed")))

@@ -1261,7 +1261,7 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
     if config.path:
         lines.append(f"Reviewers file: {config.path}")
     lines.append(
-        f"Stuck check: a reply is stopped when {config.stuck_check.repeated_share:.0%} or more of its latest lines had "
+        f"Stuck check (done by the harness's relay): a reply is stopped when {config.stuck_check.repeated_share:.0%} or more of its latest lines had "
         f"already been written, looked at every {config.stuck_check.every_chars} characters; its model is then asked again "
         f"up to {config.stuck_check.max_retry} time(s), with repeat_penalty {config.stuck_check.repeat_penalty:g}"
     )

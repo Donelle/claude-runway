@@ -7,7 +7,7 @@ answered is known even for a session that was killed, whose reviewer never saved
 Pi's URL on the relay starts its path with `CALLER_PREFIX`, which the relay takes off before forwarding. The record keeps
 it, so a line says whose call it is: the reviewer and the calling model can use the same endpoint of LM Studio.
 
-It also stops a reply that goes in circles, when SETTINGS.json has a `stuckCheck`. It is the one place that sees a reply
+It also stops a reply that goes in circles, as SETTINGS.json's `stuckCheck` says (the Pi driver always writes one). It is the one place that sees a reply
 while it is written: the reviewer asks for a whole one and learns nothing until the model has finished. So the relay asks
 LM Studio for the reply piece by piece, counts the lines it has already seen (`RepeatedLines`), and hangs up when they
 are too many. It then jolts the model, up to `maxRetry` times: it asks again, with what the model had written before it
@@ -386,7 +386,7 @@ class _Handler(BaseHTTPRequestHandler):
                 if collect:
                     self._collect(number, first_ask, asked, gave_up, ask)
                 else:
-                    self._pass_on_watched(number, first_ask, asked, ask)
+                    self._pass_on_watched(number, first_ask, asked, gave_up, ask)
                 return
             # Neither chunked nor of a stated length: only the close ends it, so a hang-up of our own would look the same.
             ends_at_close = not chunked and reply.length is None
@@ -429,9 +429,9 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         return asked if isinstance(asked, dict) and not asked.get("logprobs") else None
 
-    def _read(self, asked: _Asked) -> "tuple[_Pieces, RepeatedLines, str, Optional[float]]":
+    def _read(self, asked: _Asked) -> "tuple[_Pieces, RepeatedLines, str, Optional[float], float]":
         """Reads a streamed reply to its end, or to where it goes in circles, and hangs up there. Returns what it added up
-        to, the watcher of its lines, why it was stopped ("" when it was not) and when its first piece came."""
+        to, the watcher of its lines, why it was stopped ("" when it was not), when its first piece came and when it ended."""
         check = self.server.check
         pieces, looks = _Pieces(), RepeatedLines(check.every_chars, check.repeated_share)
         first: Optional[float] = None
@@ -448,7 +448,7 @@ class _Handler(BaseHTTPRequestHandler):
         asked.done.set()  # our own hang-up is not the caller's
         if stopped:
             asked.hang_up()  # what ends the generation
-        return pieces, looks, stopped, first
+        return pieces, looks, stopped, first, time.monotonic()
 
     def _jolt(self, number: int, attempt: int, request: dict, messages: list, kept: str, why: str,
               written: str) -> dict:
@@ -463,12 +463,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _collect(self, number: int, asked: _Asked, request: dict, gave_up: threading.Event, ask) -> None:
         """Reads a reply asked for in pieces, asks again while it goes in circles, and gives the caller one whole one."""
-        pieces, looks, stopped, first = self._read(asked)
+        pieces, looks, stopped, first, ended = self._read(asked)
         messages = list(request["messages"]) if isinstance(request.get("messages"), list) else None
         attempts, given_up_on = 0, ""
         while stopped and messages is not None and attempts < self.server.check.max_retry and not gave_up.is_set():
             attempts += 1
-            written = json.dumps(pieces.reply(_stats(pieces, request, stopped, asked.sent, first, time.monotonic()), stopped))
+            written = json.dumps(pieces.reply(_stats(pieces, request, stopped, asked.sent, first, ended), stopped))
             again = self._jolt(number, attempts, request, messages, looks.kept, stopped, written)
             try:
                 retried = ask(json.dumps({**again, "stream": True, "stream_options": {"include_usage": True}}).encode("utf-8"))
@@ -479,17 +479,17 @@ class _Handler(BaseHTTPRequestHandler):
             except (OSError, http.client.HTTPException) as exc:
                 given_up_on = f"it could not be asked again ({type(exc).__name__})"
                 break
-            ended = new[2] or new[0].done or new[0].finish is not None
-            if not gave_up.is_set() and (new[0].error is not None or not ended):
+            finished = new[2] or new[0].done or new[0].finish is not None
+            if not gave_up.is_set() and (new[0].error is not None or not finished):
                 given_up_on = new[0].error or "its second reply broke off"
                 break
-            asked, (pieces, looks, stopped, first) = retried, new
+            asked, (pieces, looks, stopped, first, ended) = retried, new
         if stopped and attempts:
             stopped += f"; {given_up_on}" if given_up_on else f", on attempt {attempts + 1}"
         status = 400 if pieces.error is not None else 200
         whole = pieces.error is not None or bool(stopped) or pieces.done or pieces.finish is not None
         answer: dict = {"error": pieces.error} if pieces.error is not None else pieces.reply(
-            _stats(pieces, request, stopped, asked.sent, first, time.monotonic()), stopped)
+            _stats(pieces, request, stopped, asked.sent, first, ended), stopped)
         data = json.dumps(answer).encode("utf-8")
         if gave_up.is_set() or not whole:
             self._finish(number, 200, [data], gave_up.is_set(), None)
@@ -506,15 +506,17 @@ class _Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
 
-    def _pass_on_watched(self, number: int, asked: _Asked, request: dict, ask) -> None:
+    def _pass_on_watched(self, number: int, asked: _Asked, request: dict, gave_up: threading.Event, ask) -> None:
         """Passes a stream on line by line. A reply that goes in circles is hung up on and asked for again, and the new one
-        follows in the same stream; with no attempt left, the stream is ended early. Raises what `_forward` expects of a
-        stream that breaks or a caller that has gone."""
+        follows in the same stream; with no attempt left, or a new one that fails, the stream is ended early. Raises what
+        `_forward` expects of a first stream that breaks or a caller that has gone."""
         reply = asked.reply
         check = self.server.check
         parts: list = []
         messages = list(request["messages"]) if isinstance(request.get("messages"), list) else None
         attempts, given_up_on = 0, ""
+        why = ""  # why the attempt before this one was stopped
+        head: dict = {}  # the stream's id and model, for the event that ends it early
 
         def give(data: bytes) -> None:
             parts.append(data)
@@ -525,20 +527,38 @@ class _Handler(BaseHTTPRequestHandler):
             while True:
                 pieces, looks = _Pieces(), RepeatedLines(check.every_chars, check.repeated_share)
                 stopped = ""
-                while not stopped and (line := asked.reply.readline()):
-                    give(line)
-                    text = pieces.take(line)
-                    stopped = (looks.feed(text) or "") if text else ""
+                try:
+                    while not stopped and (line := asked.reply.readline()):
+                        text = pieces.take(line)
+                        # From a later attempt neither an error nor half a line is passed on, and no event name, which
+                        # would only be an error's: what the caller has can still be ended as a stopped reply.
+                        if attempts:
+                            if pieces.error is not None or not line.endswith(b"\n"):
+                                break
+                            if line.startswith(b"event:"):
+                                continue
+                        give(line)
+                        stopped = (looks.feed(text) or "") if text else ""
+                except (OSError, http.client.HTTPException):
+                    if not attempts:
+                        raise
+                head = {**pieces.head, **head}
                 if not stopped:
-                    if not pieces.done:
+                    ended = pieces.done or pieces.finish is not None
+                    if attempts and not gave_up.is_set() and (pieces.error is not None or not ended):
+                        stopped, given_up_on = why, pieces.error or "its second reply broke off"
+                    elif not ended and pieces.error is None:
                         raise http.client.IncompleteRead(b"")
                     break
                 asked.done.set()
                 asked.hang_up()
+                if gave_up.is_set():
+                    raise http.client.IncompleteRead(b"")
                 # A tool call already passed on could not be taken back, and the next one would be added to it.
                 if messages is None or pieces.calls or attempts >= check.max_retry:
                     break
                 attempts += 1
+                why = stopped
                 written = json.dumps(pieces.reply({}, stopped))
                 again = self._jolt(number, attempts, request, messages, looks.kept, stopped, written)
                 try:
@@ -554,7 +574,7 @@ class _Handler(BaseHTTPRequestHandler):
             if stopped:
                 if attempts:
                     stopped += f"; {given_up_on}" if given_up_on else f", on attempt {attempts + 1}"
-                last = {**pieces.head, "object": "chat.completion.chunk",
+                last = {**head, "object": "chat.completion.chunk",
                         "choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}
                 give(f"\ndata: {json.dumps(last)}\n\ndata: [DONE]\n\n".encode("utf-8"))
             self._finish(number, reply.status, parts, False, None, whole=True, stopped=stopped)
@@ -564,7 +584,7 @@ class _Handler(BaseHTTPRequestHandler):
         except _CallerGone as exc:
             self._finish(number, reply.status, parts, True, exc.__cause__)
         except (OSError, http.client.HTTPException) as exc:
-            self._finish(number, reply.status, parts, False, exc)
+            self._finish(number, reply.status, parts, gave_up.is_set(), exc)
 
     def _finish(self, number: int, status: Optional[int], parts: list, gave_up: bool, error: Optional[BaseException],
                 *, whole: bool = False, stopped: str = "") -> None:

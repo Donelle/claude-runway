@@ -118,7 +118,7 @@ def response_times(conn: sqlite3.Connection, *, model: Optional[str] = None, thi
     timed out or failed, and the timing and size figures of the answered ones, in milliseconds and tokens:
 
       latency_ms     submission to the final token, measured by the reviewer (includes any wait in LM Studio's queue)
-      ttft_ms        time to first token, as LM Studio reports it
+      ttft_ms        time to first token, from the reply's stats (the harness relay's own for a reply it watched)
       inter_token_ms average time between tokens, from LM Studio's tokens per second
       prompt_tokens, reply_tokens   what LM Studio counted (the reply count includes a reasoning model's thinking)
 

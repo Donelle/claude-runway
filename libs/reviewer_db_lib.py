@@ -34,8 +34,8 @@ saved nothing, so that the model was asked again, is marked (`requests.asked_aga
 gets the understand stage's metrics, per model: numbers only.
 Per stage: start and end. Per request: start and end, reviewer, model, role, what it was about, prompt
 and reply size in characters, prompt and reply tokens, the latency (submission to the final token, measured
-here), the time to first token and the average time between tokens (both from LM Studio's own stats, in
-milliseconds), and whether it was answered, timed out, refused (HTTP 400) or failed. Per model load and unload: start, end,
+here), the time to first token and the average time between tokens (both from the reply's `stats`: LM Studio's own, or the
+harness relay's for a reply it watched; in milliseconds), and whether it was answered, timed out, refused (HTTP 400) or failed. Per model load and unload: start, end,
 the context length it was loaded with, and the model's details from LM Studio (the `models` row is the model as first
 seen; the context length is a setting of each load, so it is kept on the load).
 
