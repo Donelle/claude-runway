@@ -40,7 +40,7 @@ Claude Code starts a new Python process for each hook event, as registered in th
 | Hook (in `hooks/`) | Event | Job |
 |---|---|---|
 | `compress_output.py` | `PostToolUse` | Compresses large tool output, and logs savings events when tracking is on |
-| `redirect_webfetch_to_fetch_url.py` | `PreToolUse` on `WebFetch` | Sends Claude to `fetch_url` while LM Studio is reachable |
+| `redirect_webfetch_to_fetch_url.py` | `PreToolUse` on `WebFetch` | Sends the main session to `fetch_url` while LM Studio is reachable; subagent calls pass |
 | `record_session_id.py` | `SessionStart`, `SessionEnd` | Writes and removes the session's marker file |
 | `session_end_savings.py` | `SessionEnd` | Rolls the session's savings events into `savings.db` |
 | `session_end_pr_rounds.py` | `SessionEnd` | When opted in, starts a detached worker that records pull-request review rounds |

@@ -40,6 +40,8 @@ Script: `hooks/redirect_webfetch_to_fetch_url.py`. Event: `PreToolUse`. Matcher:
 
 It denies `WebFetch` and tells Claude to call `fetch_url`, while LM Studio is reachable and a model can be chosen. It keeps a SHA-256 digest of each denied URL in `cache.db`, and lets one retry of that URL through within the time limit.
 
+It never denies a call made inside a subagent (the event carries `agent_id`). The hook cannot see a subagent's tools, and the built-in `web-fetch` agent has only `WebFetch`, so a denial leaves it with no way to read the page. Only the main session is redirected.
+
 Libraries: `local_compress_lib`, `cache_db`.
 
 Environment: `CLAUDE_RUNWAY_LMSTUDIO_URL`, `CLAUDE_RUNWAY_LMSTUDIO_MODEL`, `CLAUDE_RUNWAY_WEBFETCH_FAILED_URL_TTL`, `CLAUDE_RUNWAY_CACHE_DB`, `HOOK_DEBUG_LOG`.
