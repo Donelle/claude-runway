@@ -7,7 +7,8 @@ answered is known even for a session that was killed, whose reviewer never saved
 Pi's URL on the relay starts its path with `CALLER_PREFIX`, which the relay takes off before forwarding. The record keeps
 it, so a line says whose call it is: the reviewer and the calling model can use the same endpoint of LM Studio.
 
-It also stops a reply that goes in circles, as SETTINGS.json's `stuckCheck` says (the Pi driver always writes one). It is the one place that sees a reply
+It also stops a reply that goes in circles, always: SETTINGS.json's optional `stuckCheck` changes the settings, and a key it
+leaves out has its default (`DEFAULT_CHECK`). It is the one place that sees a reply
 while it is written: the reviewer asks for a whole one and learns nothing until the model has finished. So the relay asks
 LM Studio for the reply piece by piece, counts the lines it has already seen (`RepeatedLines`), and hangs up when they
 are too many. It then jolts the model, up to `maxRetry` times: it asks again, with what the model had written before it
@@ -17,7 +18,7 @@ written, saying why it ends there. A caller that asked for pieces itself (the ca
 stream.
 
 SETTINGS.json holds `upstream` (LM Studio's URL as the container sees it), `port`, `record` and optionally `stuckCheck`
-(`everyChars`, `repeatedShare`, `maxRetry` and `repeatPenalty`). It is a file, not
+(`everyChars`, `repeatedShare`, `maxRetry` and `repeatPenalty`, each optional). It is a file, not
 arguments, because the URL can carry a user name and password. The relay listens, then forks: the child serves, in its
 own process, and the parent becomes COMMAND, so the port is open before the command can use it.
 
@@ -61,6 +62,11 @@ _SHORTEST_TIMED_SECONDS = 0.1
 # What LM Studio calls the ways a reply ends by itself.
 _STOP_REASONS = {"stop": "eosFound", "tool_calls": "toolCalls"}
 # What a model that is asked again is told.
+# What a key of SETTINGS.json's `stuckCheck` is when it leaves the key out: the check is always on. These are the values of
+# `StuckCheck` in `libs/codebase_reviewer_config_lib.py`, which this standard-library-only file cannot import; a test keeps
+# the two the same.
+DEFAULT_CHECK = {"everyChars": 7500, "repeatedShare": 0.5, "maxRetry": 1, "repeatPenalty": 1.05}
+
 JOLT_NOTE = ("You have started repeating yourself. Do not go over it again: "
              "make your next tool call or give your answer now.")
 
@@ -606,11 +612,17 @@ class Relay(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, upstream: str, record: str, port: int = DEFAULT_PORT, check: Optional[tuple] = None) -> None:
-        self.check = None if check is None else Check(*check)  # None to watch nothing
+        self.check = None if check is None else Check(*check)  # None to watch nothing: only for a caller that builds a Relay itself, `main` always watches
         self.upstream = urllib.parse.urlsplit(upstream)
         self.record = _Record(record)
         self.numbers = itertools.count(1)
         super().__init__((HOST, port), _Handler)
+
+
+def check_from(settings: dict) -> tuple:
+    """The check of SETTINGS.json: always on, with the default for each key its `stuckCheck` leaves out or has none at all."""
+    check = {**DEFAULT_CHECK, **(settings.get("stuckCheck") or {})}
+    return check["everyChars"], check["repeatedShare"], check["maxRetry"], check["repeatPenalty"]
 
 
 def main(argv: list) -> None:
@@ -618,10 +630,7 @@ def main(argv: list) -> None:
         raise SystemExit("usage: relay.py SETTINGS.json COMMAND...")
     with open(argv[0], encoding="utf-8") as handle:
         settings = json.load(handle)
-    check = settings.get("stuckCheck")
-    server = Relay(settings["upstream"], settings["record"], settings["port"],
-                   None if check is None else (check["everyChars"], check["repeatedShare"], check["maxRetry"],
-                                                  check["repeatPenalty"]))
+    server = Relay(settings["upstream"], settings["record"], settings["port"], check_from(settings))
     command = argv[1:]
     if os.fork() == 0:
         # The command's standard output is the session's event stream, so nothing of the relay's may reach it.

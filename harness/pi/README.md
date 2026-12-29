@@ -93,7 +93,7 @@ Pi and the reviewer do not call LM Studio directly. The container starts `relay.
 
 ## Stopping a reply that goes in circles
 
-A model can get stuck going over the same ground. A limit on time or output ends that late, and ends a slow reply that is still getting somewhere just the same. A reviewer asks for a whole reply and learns nothing until the model has finished, so the relay does the watching. It asks LM Studio for the reply in pieces, and hangs up when too many of the reply's lines are ones it had already written. The check is always on; a `stuckCheck` section in the reviewers file changes its settings.
+A model can get stuck going over the same ground. A limit on time or output ends that late, and ends a slow reply that is still getting somewhere just the same. A reviewer asks for a whole reply and learns nothing until the model has finished, so the relay does the watching. It asks LM Studio for the reply in pieces, and hangs up when too many of the reply's lines are ones it had already written. The check is always on; a `stuckCheck` section in the reviewers file changes its settings, and `relay.py` itself uses the default for any key its settings file leaves out.
 
 ```json
 "stuckCheck": { "everyChars": 7500, "repeatedShare": 0.5, "maxRetry": 1, "repeatPenalty": 1.05 }

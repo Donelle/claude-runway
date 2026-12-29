@@ -23,6 +23,7 @@ sys.path.insert(0, str(PI_DIR.parents[1] / "libs"))
 
 import openai_lib  # noqa: E402
 import relay  # noqa: E402
+from codebase_reviewer_config_lib import StuckCheck  # noqa: E402
 
 WAIT_SECONDS = 10
 REVIEWER_PATH, CALLER_PATH = "/api/v0/chat/completions", "/caller/v1/chat/completions"
@@ -284,6 +285,57 @@ class LauncherTests(unittest.TestCase):
                                   capture_output=True, text=True, timeout=60, start_new_session=True)
             self.assertEqual((done.returncode, done.stdout), (3, '{"ok": true}\n'), done.stderr)
             self.assertEqual(relay.reviewer_counts(record.read_text(encoding="utf-8")), {"requests": 1, "replies": 1})
+
+
+class TheCheckIsAlwaysOn(unittest.TestCase):
+    """SETTINGS.json's `stuckCheck` is optional, and so is each of its keys."""
+
+    DEFAULTS = (7500, 0.5, 1, 1.05)
+
+    def test_a_missing_section_and_an_empty_one_are_the_defaults(self):
+        for name, settings in (("missing", {}), ("null", {"stuckCheck": None}), ("empty", {"stuckCheck": {}})):
+            with self.subTest(name):
+                self.assertEqual(relay.check_from(settings), self.DEFAULTS)
+
+    def test_a_key_replaces_its_default_and_the_others_keep_theirs(self):
+        self.assertEqual(relay.check_from({"stuckCheck": {"everyChars": 2000}}), (2000, 0.5, 1, 1.05))
+        self.assertEqual(relay.check_from({"stuckCheck": {"maxRetry": 0, "repeatPenalty": 1.2}}), (7500, 0.5, 0, 1.2))
+
+    def test_the_defaults_are_the_ones_the_reviewers_file_has(self):
+        wanted = StuckCheck()
+        self.assertEqual(relay.DEFAULT_CHECK, {"everyChars": wanted.every_chars, "repeatedShare": wanted.repeated_share,
+                                               "maxRetry": wanted.max_retry, "repeatPenalty": wanted.repeat_penalty})
+
+    def test_a_relay_started_with_no_section_stops_a_looping_reply_and_asks_again(self):
+        with tempfile.TemporaryDirectory() as folder:
+            free = socket.socket()
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+            free.close()
+            stub = Stub()
+            threading.Thread(target=stub.serve_forever, daemon=True).start()
+            self.addCleanup(stub.server_close)
+            self.addCleanup(stub.shutdown)
+            settings, record = Path(folder) / "relay.json", Path(folder) / "requests.jsonl"
+            settings.write_text(json.dumps({"upstream": f"http://127.0.0.1:{stub.server_address[1]}/v1", "port": port,
+                                            "record": str(record)}), encoding="utf-8")
+            looping = "".join(f"the same line of reasoning number {n % 3}\n" for n in range(400))  # past the default block
+            body = json.dumps({"messages": [{"role": "user", "content": "go"}], "events": [event({"content": looping})],
+                               "stays_open": True})
+            command = ("import http.client, os, signal, sys\n"
+                       f"c = http.client.HTTPConnection('127.0.0.1', {port}, timeout={WAIT_SECONDS})\n"
+                       f"c.request('POST', '{REVIEWER_PATH}', {body!r})\n"
+                       "print(c.getresponse().read().decode())\n"
+                       "sys.stdout.flush()\n"
+                       "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                       "os.killpg(0, signal.SIGTERM)\n"
+                       "sys.exit(3)\n")
+            done = subprocess.run([sys.executable, str(PI_DIR / "relay.py"), str(settings), sys.executable, "-c", command],
+                                  capture_output=True, text=True, timeout=60, start_new_session=True)
+            self.assertEqual(done.returncode, 3, done.stderr)
+            stats = json.loads(done.stdout)["stats"]
+            self.assertEqual(stats["stop_reason"], relay.STUCK_STOP_REASON)
+            self.assertIn("on attempt 2", stats["stop_detail"])  # asked once more, as the default maxRetry says
 
 
 def event(delta: Optional[dict] = None, finish: Optional[str] = None, **more) -> str:
