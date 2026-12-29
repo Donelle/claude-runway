@@ -207,24 +207,56 @@ def _bar(name: str, limit: float, got: float) -> dict:
     return {"bar": name, "limit": limit, "got": got, "passed": got >= limit if name.startswith("min_") else got <= limit}
 
 
+def baselines_path(config_path: Path) -> Path:
+    """Where a config's baselines file is: beside it, named after it."""
+    return Path(config_path).with_name(Path(config_path).stem + BASELINES_SUFFIX)
+
+
+def read_baselines(path: Path) -> tuple:
+    """`(data, "")` of a baselines file of a measured live run, or `(None, why it cannot be compared with)`."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        # The config's own file is the usual one; a file named by hand is checked for before this.
+        return None, "the config has no baselines file"
+    except (OSError, ValueError) as exc:
+        return None, f"{path.name} cannot be read ({type(exc).__name__}: {exc})"
+    if not isinstance(data, dict) or data.get("runType") != "live":
+        return None, f"{path.name} is not for a live run"
+    if not _measured(data.get("measured")):
+        return None, f"{path.name} has no measured date (it says {data.get('measured')!r})"
+    return data, ""
+
+
+def measured_on_other(path: Path, data: Mapping, changes: Sequence) -> str:
+    """Why the file's numbers are not about `changes`, the ones this run reviewed: "" when they are, commit for commit and
+    defect for defect."""
+    try:
+        counted_on = changesets.parse_change_set(data.get("metadata"))
+    except changesets.ChangeSetError as exc:
+        return f"{path.name}: {exc}"
+    theirs, ours = {c.change_id: c for c in counted_on}, {c.change_id: c for c in changes}
+    if set(theirs) != set(ours):
+        return f"its numbers were counted on {', '.join(sorted(theirs))}, and this run scored {', '.join(sorted(ours))}"
+    if theirs != ours:
+        return "its commits or defects differ from the change list's, so its numbers were counted differently"
+    return ""
+
+
 def compare_baselines(config_path: Path, status: str, changes: Sequence, before: dict, after: Optional[dict]) -> dict:
     """The bars of the config's baselines file against this run's totals, or why they are not compared. Bars apply to
     what stands after verification when a verifier ran, else to before it. They are compared only for a complete run of
     exactly the changes, with exactly the defects, that the file's bars were counted on, and a bar on clean changes only
     when one of those changes is clean. A missed bar is only
     reported: it does not change how the run ended."""
-    path = config_path.with_name(config_path.stem + BASELINES_SUFFIX)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return _not_compared("the config has no baselines file")
-    except (OSError, ValueError) as exc:
-        return _not_compared(f"{path.name} cannot be read ({type(exc).__name__}: {exc})")
-    if not isinstance(data, dict) or data.get("runType") != "live":
-        return _not_compared(f"{path.name} is not for a live run")
-    if not _measured(data.get("measured")):
-        return _not_compared(f"{path.name} has no measured date (it says {data.get('measured')!r})")
+    path = baselines_path(config_path)
+    data, why = read_baselines(path)
+    if data is None:
+        return _not_compared(why)
     expect = data.get("expect")
+    if expect is None and data.get("defects"):
+        # Which defects were found is not known here: only a judge says it.
+        return _not_compared(f"{path.name} counts the known defects found, which `orchestrate.py judge` compares")
     if not isinstance(expect, dict) or not expect:
         return _not_compared(f"{path.name} has no bars")
     if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in expect.values()):
@@ -233,16 +265,9 @@ def compare_baselines(config_path: Path, status: str, changes: Sequence, before:
     if unknown:
         # A key no live run reads would never be applied, and the run would pass without anything saying so.
         return _not_compared(f"{path.name}: 'expect' has {unknown}, which is not a live bar (they are {sorted(BARS)})")
-    try:
-        counted_on = changesets.parse_change_set(data.get("metadata"))
-    except changesets.ChangeSetError as exc:
-        return _not_compared(f"{path.name}: {exc}")
-    theirs, ours = {c.change_id: c for c in counted_on}, {c.change_id: c for c in changes}
-    if set(theirs) != set(ours):
-        return _not_compared(f"its bars were counted on {', '.join(sorted(theirs))}, and this run scored "
-                             f"{', '.join(sorted(ours))}")
-    if theirs != ours:
-        return _not_compared("its commits or defects differ from the change list's, so its bars were counted differently")
+    other = measured_on_other(path, data, changes)
+    if other:
+        return _not_compared(other)
     if status != control.COMPLETE:
         return _not_compared(f"the run is {status}, not complete")
     if "max_clean_false_positives" in expect and not any(change.clean for change in changes):

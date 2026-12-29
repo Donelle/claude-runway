@@ -7,7 +7,8 @@
                                                        [--timeout S] [--no-understand]
     .venv/bin/python harness/live-tests/orchestrate.py stop                  # from another terminal
     .venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M]
-                                                       [--allow-same-model] [--timeout S]
+                                                       [--allow-same-model] [--timeout S] [--baselines FILE]
+    .venv/bin/python harness/live-tests/orchestrate.py record <run folder or its name>
 
 (.venv/Scripts/python.exe on Windows.)
 
@@ -35,12 +36,19 @@
             `testing.judge.model`; `--judge-model` replaces it. A model that is one of the run's reviewers is
             refused unless `--allow-same-model` (the calling model is not: it writes no finding). It unloads what it loaded. The run's own report is not changed. A judge result already
             in the folder is replaced, and a line says which model made it. Ctrl+C or `stop` stops it: nothing is
-            written and the model is unloaded. HOWEVER IT ENDS, its last line starts `judge ended`, which is what a watcher of the output
+            written and the model is unloaded. A run with no finding needs no model: every known defect was missed. The defects
+            found are then set beside the config's baselines file, or the one `--baselines` names (a copy of a config with
+            another model or prompt is compared with the original's). HOWEVER IT ENDS, its last line starts `judge ended`, which is what a watcher of the output
             waits for (an argument the parser refuses stops it before that).
+
+  record    writes the config's baselines file from a finished run: how often each known defect was found (from the judge's
+            result, so run `judge` first), or for a clean change the findings raised on it. Loads no model. Refused for a run
+            that is not complete, or where whether a defect was found is not known.
 
 EXIT CODE of `run`: 0 complete; 1 incomplete (a failed check of a run with no reasoning stage included); 2 could not
 start (nothing ran); 3 stopped. `list` gives 0 when it could list. `precheck` gives 0 when a run could start, else 2.
-`judge` gives 0 when every finding was judged, 1 when some could not be, 2 when it could not start, 3 when it was stopped.
+`judge` gives 0 when every finding was judged, 1 when some could not be, 2 when it could not start, 3 when it was stopped. A difference from the
+baseline does not change it. `record` gives 0 when it wrote the file, else 2.
 `stop` gives 0 when no run is active or the stopped one ended with nothing left, else 1; 2 means it could not do its
 job. For a judge it gives 0 once the judge has ended (the judge's own output says whether its model was unloaded).
 
@@ -49,7 +57,9 @@ A development tool, not product code; `tests/test_harness_orchestrator_cli.py` c
 """
 
 import argparse
+import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -57,6 +67,7 @@ import threading
 import time
 import traceback
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence
 
@@ -68,6 +79,7 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi",
         sys.path.insert(0, str(_directory))
 
 import change_set_lib as changesets  # noqa: E402
+import orchestrator_baselines as baselines  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
 import orchestrator_judge as judging  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
@@ -558,9 +570,35 @@ def _run_folder(setup: Setup, given: str) -> Path:
     raise CannotRun(f"there is no run folder {given!r}: give its path, or its name under {setup.logs_dir}")
 
 
+def _ask_judge(setup: Setup, folder: Path, model: str, settings: configs.JudgeSettings, seconds: float,
+               build: Callable) -> dict:
+    """`build(ask)` with the judge model loaded, which is unloaded again however it ends."""
+    if model not in setup.listed():
+        raise CannotRun(f"the judge model {model} is not downloaded (LM Studio does not list it)")
+    loader = ModelLoader(setup.lmstudio_url, http=setup.http)
+    setup.out(f"loading the judge model {model}. `stop` or Ctrl+C ends it")
+    try:
+        loader.acquire(model, load_on_demand=True, context_length=settings.context_length)
+    except ModelLoadError as exc:
+        raise CannotRun(f"the judge model could not be loaded: {exc}") from exc
+    try:
+        return build(setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens,
+                                       settings.temperature, _with_effort(settings.sampling, settings.effort)))
+    finally:
+        # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
+        try:
+            if loader.release(model):
+                setup.out(f"unloaded {model}")
+        except ModelLoadError as exc:
+            setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(exc, 600)}")
+        control.clear_stop_request(folder)
+
+
 def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow_same: bool,
-                  timeout: Optional[int] = None) -> int:
+                  timeout: Optional[int] = None, baselines_file: Optional[str] = None) -> int:
     folder = _run_folder(setup, given)
+    if baselines_file and not os.path.isfile(baselines_file):  # it was named, so "not compared" at the end would be too late
+        raise CannotRun(f"there is no baselines file {baselines_file!r}")
     try:
         report = judging.read_report(folder)
     except judging.NotJudgeable as exc:
@@ -576,39 +614,31 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
     if problem and not allow_same:
         raise CannotRun(problem)
     change_set = changesets.load_change_set(setup.change_list)
-    if not judging.rows_for(report, settings.findings):
-        raise CannotRun("the run's report lists no finding, so there is nothing to judge")
+
+    def build(ask: Callable[[str, str], str]) -> dict:
+        return judging.build(report, change_set, model, ask, settings.prompt, settings.prompt_file,
+                             stop=lambda: control.stop_requested(folder), temperature=settings.temperature,
+                             sampling=settings.sampling, thinking=settings.thinking, expected=settings.findings)
+
+    def no_one_to_ask(_system: str, _content: str) -> str:
+        raise judging.AskFailed("the judge was not loaded")
+
     try:
         with control.MachineLock(setup.lock_path) as lock:  # no run is active, so none is using the memory or the models
             # Named, so that `stop` can ask it to stop. A request left in the folder (by a stopped run, or an earlier judge)
             # is cleared first, or it would stop this one at once.
             control.clear_stop_request(folder)
             lock.name_run(folder, control.JUDGE_KIND)
-            if model not in setup.listed():
-                raise CannotRun(f"the judge model {model} is not downloaded (LM Studio does not list it)")
-            loader = ModelLoader(setup.lmstudio_url, http=setup.http)
-            setup.out(f"loading the judge model {model}. `stop` or Ctrl+C ends it")
-            try:
-                loader.acquire(model, load_on_demand=True, context_length=settings.context_length)
-            except ModelLoadError as exc:
-                raise CannotRun(f"the judge model could not be loaded: {exc}") from exc
-            try:
+            if judging.rows_for(report, settings.findings):
                 # The command line's, else the config's, else the command's own limit for one request.
                 seconds = timeout or settings.timeout_seconds or judging.REQUEST_TIMEOUT_SECONDS
-                asker = setup.judge_asker(setup.lmstudio_url, model, seconds, settings.context_length, settings.max_reply_tokens,
-                                          settings.temperature, _with_effort(settings.sampling, settings.effort))
-                result = judging.build(report, change_set, model, asker, settings.prompt, settings.prompt_file,
-                                       stop=lambda: control.stop_requested(folder), temperature=settings.temperature,
-                                       sampling=settings.sampling, thinking=settings.thinking,
-                                       expected=settings.findings)
-            finally:
-                # The loader unloads only a model it loaded itself: one that was loaded already is used and left loaded.
-                try:
-                    if loader.release(model):
-                        setup.out(f"unloaded {model}")
-                except ModelLoadError as exc:
-                    setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(exc, 600)}")
-                control.clear_stop_request(folder)
+                result = _ask_judge(setup, folder, model, settings, seconds, build)
+            else:
+                # Still a result, and one a comparison most needs: a pipeline that raised nothing found nothing.
+                setup.out("the run's report lists no finding to judge, so no judge model is loaded")
+                result = build(no_one_to_ask)
+            against = Path(baselines_file) if baselines_file else reports.baselines_path(Path(report["run"]["config_path"]))
+            result["baselines"] = baselines.compare(against, report, result, change_set)
             # Still holding the lock: another judge of this folder cannot start between the two files, and `stop` cannot say
             # the judge ended before they are there.
             earlier = judging.earlier_model(folder)
@@ -624,8 +654,69 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
     setup.out(f"defects: {judging.defects_text(result['defects'], result['expected'] is not None)}")
     if result["rubric"] is not None:
         setup.out(f"the rubric: {judging.rubric_counts_text(result['rubric'])}")
+    for line in baselines.lines(result["baselines"]):
+        setup.out(f"baselines: {line}")
     setup.out(f"judge: {markdown}")
     return EXIT_OK if not found["not_judged"] else EXIT_NOT_CLEAN
+
+
+# ---------------------------------------------------------------------------
+# record
+# ---------------------------------------------------------------------------
+
+
+def _builds(setup: Setup, names: Sequence[str]) -> dict:
+    """Which build of each model this machine has, as `lms ls --json` lists it now (`"safetensors 4bit, mlx-community"`); "unknown"
+    for one it does not say, as for every model when LM Studio is on another machine."""
+    entries: dict = {}
+    lms = None if memory.lmstudio_host(setup.lmstudio_url) else setup.which("lms")
+    done = setup.run_command([lms, "ls", "--json"], memory.LIST_TIMEOUT_SECONDS) if lms else None
+    if done is not None and done.returncode == 0:
+        try:
+            entries = {entry["modelKey"]: entry for entry in json.loads(done.stdout)}
+        except (ValueError, KeyError, TypeError):
+            pass  # the counts are still worth recording
+    found = {}
+    for name in sorted(set(names)):
+        entry = entries.get(name, {})
+        quantization = entry.get("quantization")
+        if isinstance(quantization, dict):
+            quantization = quantization.get("name")
+        build = " ".join(str(part) for part in (entry.get("format"), quantization) if part)
+        found[name] = ", ".join(part for part in (build, str(entry.get("publisher") or "")) if part) or "unknown"
+    return found
+
+
+def command_record(setup: Setup, given: str) -> int:
+    folder = _run_folder(setup, given)
+    try:
+        report = judging.read_report(folder)
+    except judging.NotJudgeable as exc:
+        raise CannotRun(str(exc)) from exc
+    judged = folder / judging.JUDGE_JSON
+    change_set = changesets.load_change_set(setup.change_list)
+    entries = json.loads(Path(setup.change_list or changesets.CHANGE_SET_PATH).read_text(encoding="utf-8"))["changes"]
+    path = reports.baselines_path(Path(report["run"]["config_path"]))
+    try:
+        result = json.loads(judged.read_text(encoding="utf-8")) if judged.exists() else None
+        names = [*(row["model"] for row in report["reviewers"]), report["run"]["caller"], *([result["model"]] if result else [])]
+        builds = _builds(setup, names)
+        data = baselines.record(
+            report, result, change_set, entries, measured=date.fromtimestamp(report["run"]["ended"]).isoformat(),
+            machine=f"{setup.system or platform.system()} {setup.machine or platform.machine()}", builds=builds)
+    except baselines.NotRecordable as exc:
+        raise CannotRun(f"not recorded: {exc}") from exc
+    except (OSError, KeyError, TypeError) as exc:
+        raise CannotRun(f"not recorded: the run's report or judge result cannot be read ({type(exc).__name__}: {exc})") from exc
+    replaced = path.exists()
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
+    unknown = [name for name, build in builds.items() if build == "unknown"]
+    if unknown:
+        setup.out(f"no build is known for {', '.join(unknown)}")
+    setup.out(f"baselines: recorded in {path}" + (" (the earlier one is replaced)" if replaced else ""))
+    return EXIT_OK
 
 
 # ---------------------------------------------------------------------------
@@ -717,6 +808,11 @@ def build_parser() -> argparse.ArgumentParser:
     judge.add_argument("--timeout", type=_from_one,
                        help="seconds one request may take (default: the config's testing.judge.timeoutSeconds, else "
                             f"{judging.REQUEST_TIMEOUT_SECONDS})")
+    judge.add_argument("--baselines", metavar="FILE",
+                       help="the baselines file to compare with, such as that of the config this one is a copy of (default: the "
+                            "config's own, beside it)")
+    record = commands.add_parser("record", help="write the config's baselines file from a finished, judged run")
+    record.add_argument("run", help="the run's folder, or its name under logs/")
     return parser
 
 
@@ -744,7 +840,9 @@ def _command(args: argparse.Namespace, setup: Setup) -> int:
             return command_stop(setup)
         if args.command == "judge":
             return command_judge(setup, args.run, judge_model=args.judge_model, allow_same=args.allow_same_model,
-                                 timeout=args.timeout)
+                                 timeout=args.timeout, baselines_file=args.baselines)
+        if args.command == "record":
+            return command_record(setup, args.run)
         return command_run(setup, args.config, only_plan=args.plan_only, memory_gb=args.memory_gb, timeout=args.timeout,
                            runs=args.runs, understand=not args.no_understand)
     except CannotRun as exc:
