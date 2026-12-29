@@ -356,6 +356,8 @@ several roles (a reasoning reviewer that is also the classifier, say) is one loa
   single review would, but no review is complete until the last stage.
 - **A reviewer's model that cannot fit** beside the models that stay refuses the run before anything is loaded, with the
   figures and the ways out.
+- **A calling model that does not report `tool_use`** in LM Studio's model list (or lists no `capabilities`) refuses the run
+  before anything is loaded, because the calling model has to call the `review` tool.
 - **More than 10 models for the plan to load and unload** are refused, because the search is exact and grows quickly with
   that number. Models that stay loaded do not count towards it.
 

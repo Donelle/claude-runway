@@ -217,8 +217,16 @@ class ListingModels(unittest.TestCase):
         studio = fake.FakeLMStudio({"a": 10, "b": 20})
         studio.load_by_hand("b", 4096)
         listed = m.list_models(URL, studio)
-        self.assertEqual(listed["a"], m.ModelInfo("a", "llm", False, None, 10))
-        self.assertEqual(listed["b"], m.ModelInfo("b", "llm", True, 4096, 20))
+        self.assertEqual(listed["a"], m.ModelInfo("a", "llm", False, None, 10, ("tool_use",)))
+        self.assertEqual(listed["b"], m.ModelInfo("b", "llm", True, 4096, 20, ("tool_use",)))
+
+    def test_capabilities_are_kept_and_an_entry_without_any_has_none(self):
+        studio = fake.FakeLMStudio({"a": 10, "b": 20, "c": 30})
+        studio.capabilities.update({"b": ["tool_use", "vision"], "c": None})
+        listed = m.list_models(URL, studio)
+        self.assertEqual(listed["a"].capabilities, ("tool_use",))
+        self.assertEqual(listed["b"].capabilities, ("tool_use", "vision"))
+        self.assertEqual(listed["c"].capabilities, ())
 
     def test_without_the_sizes_endpoint_sizes_are_unknown(self):
         def http(method, url, body, timeout):
@@ -386,6 +394,33 @@ class TheSurvey(unittest.TestCase):
         with self.assertRaises(m.PlanRefused) as caught:
             self.survey(*args, **kwargs)
         return caught.exception.problems
+
+    def test_a_caller_that_reports_tool_use_is_not_refused_for_it(self):
+        studio = fake.FakeLMStudio(EXAMPLE_SIZES)
+        self.assertEqual(studio.capabilities, {})  # the fake lists tool_use unless told otherwise
+        self.survey(studio)
+
+    def test_a_caller_that_does_not_report_tool_use_is_refused_by_name_and_nothing_is_loaded(self):
+        for capabilities in ([], ["vision"], None):  # none listed, others listed, no `capabilities` key at all
+            with self.subTest(capabilities=capabilities):
+                studio = fake.FakeLMStudio(EXAMPLE_SIZES)
+                studio.capabilities[CALLER] = capabilities
+                problems = self.refusal(studio)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("testing.caller.model", problems[0])
+                self.assertIn(repr(CALLER), problems[0])
+                self.assertIn("tool_use", problems[0])
+                self.assertEqual(studio.history, [])
+
+    def test_a_caller_that_is_not_downloaded_has_only_its_not_downloaded_problem(self):
+        studio = fake.FakeLMStudio({name: size for name, size in EXAMPLE_SIZES.items() if name != CALLER})
+        problems = [problem for problem in self.refusal(studio) if CALLER in problem]
+        self.assertEqual(problems, [f"{CALLER} is not downloaded (LM Studio does not list it)"])
+
+    def test_only_the_caller_needs_tool_use_here(self):
+        studio = fake.FakeLMStudio(EXAMPLE_SIZES)
+        studio.capabilities.update({"llama": [], "deepseek": None})  # reviewers' own rule is the review tool's business
+        self.survey(studio)
 
     def test_what_is_pinned_and_what_the_plan_may_load(self):
         studio = fake.FakeLMStudio({**EXAMPLE_SIZES, "embedder": gib(0.1)})

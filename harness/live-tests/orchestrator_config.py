@@ -722,8 +722,8 @@ def remembering(estimator: Callable) -> Callable:
 
 def model_problems(test: LiveTest, listed: Mapping, budget: memory.Budget, estimator: Callable) -> list:
     """Why this machine cannot run `test` as things stand: a model that is not downloaded or does not fit in the budget,
-    or one already loaded (or required to be) in a way that will not do. Empty when it can. It loads nothing. `listed` is
-    `orchestrator_memory.list_models`'s answer."""
+    one already loaded (or required to be) in a way that will not do, or a calling model that does not report `tool_use`.
+    Empty when it can. It loads nothing. `listed` is `orchestrator_memory.list_models`'s answer."""
     try:
         memory.survey(test.demand(), budget, listed, estimator)
     except memory.PlanRefused as exc:
