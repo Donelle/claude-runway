@@ -180,7 +180,7 @@ or that the review tool would refuse; or anything the review tool's own validato
 on the machine: a model that is not downloaded or does not fit the memory budget, or one already loaded with too little
 context, or a `caller.model` that LM Studio does not list as reporting `tool_use` (the calling model has to call the `review`
 tool; the message names `testing.caller.model` and the model; a model with no `capabilities` listed counts as not reporting
-it, as for a reviewer with `tools`). `run` refuses the same before it loads anything. It loads nothing.
+it, as for a reviewer with `tools`). `list` loads nothing. `run` refuses the same before it loads anything.
 
 **To add a test**, put a config in `configs/`, name it as [The configs that ship](#the-configs-that-ship) says (to test a new change, see "Adding a change" in [the harness README](../README.md)).
 **To try other models**, copy a config, change the model ids to ones `lms ls` shows, and run it. A model's id is what LM

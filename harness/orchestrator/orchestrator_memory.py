@@ -505,8 +505,9 @@ def survey(demand: Demand, budget: Budget, listed: Mapping[str, ModelInfo], esti
         if model == demand.caller and TOOL_USE_CAPABILITY not in info.capabilities:
             # The calling model has to call the `review` tool. One that does not report tool_use sometimes answers with a
             # made-up tool result instead, and the run fails minutes in: the reviewers' own rule, applied to the caller.
-            problems.append(f"testing.caller.model {model!r} does not report '{TOOL_USE_CAPABILITY}' in LM Studio, so it "
-                            "cannot call the review tool: choose a model that reports it")
+            problems.append(f"the calling model {model!r} (testing.caller.model, or --caller of plan_check.py) does not "
+                            f"report '{TOOL_USE_CAPABILITY}' in LM Studio, so it cannot call the review tool: choose a model "
+                            "that reports it")
         if not need.load_on_demand and not info.loaded:
             problems.append(f"{model} is not loaded, and its reviewer has loadOnDemand false: load it first")
         if info.loaded and need.context and info.loaded_context and info.loaded_context < need.context:
