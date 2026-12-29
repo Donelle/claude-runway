@@ -43,6 +43,13 @@ pinned) -- see _lmstudio_reachable's docstring: denying WebFetch
 and then having fetch_url fail too for that reason breaks this exact same
 design goal just as badly as LM Studio being fully down.
 
+Calls made inside a subagent (the payload carries `agent_id`) are always
+allowed through, with no redirect and nothing recorded in the denied-URL
+cache. The hook cannot see a subagent's tool list, and the built-in
+`web-fetch` agent has only WebFetch, so a redirect leaves it with no way to
+read the page. A subagent that does have `fetch_url` is therefore not steered
+to the local model; only the main session is.
+
 KNOWN LIMITATION (now addressed): this can't tell in advance whether a URL
 needs auth, JavaScript rendering, or session/cookie handling -- cases where
 fetch_url's plain unauthenticated GET will fail and WebFetch is actually
@@ -408,10 +415,10 @@ def _deny_reason(url: str, prompt: str) -> str:
     cases the earlier wording listed -- a 403 from a bot-blocking site, a
     timeout or an empty extraction leaves Claude with nothing either, and
     the one-shot retry skip in main() allows WebFetch through regardless of
-    why fetch_url failed. It also covers a caller that has no fetch_url
-    tool at all (a subagent with a restricted tool list), which otherwise
-    has no way forward except retrying WebFetch, and the verbatim-text case
-    fetch_url's own docstring already sends back to WebFetch.
+    why fetch_url failed. It also covers a main-session caller that has no
+    fetch_url tool at all (a subagent never reaches this message: main()
+    allows its calls), and the verbatim-text case fetch_url's own docstring
+    already sends back to WebFetch.
     """
     return (
         "claude-runway routes web fetches through the local model while LM Studio is "
@@ -450,6 +457,16 @@ def main():
 
     if payload.get("tool_name") != "WebFetch":
         _allow()  # matcher should already restrict this, but double-check
+
+    # A call made inside a subagent is never redirected. The hook cannot see a
+    # subagent's tool list, and the built-in `web-fetch` agent has WebFetch and
+    # nothing else: redirecting it sends it to a tool it does not have, and it
+    # gave up instead of making the retry the denial allows. `agent_id` is in
+    # the payload only for a call made inside a subagent (checked with
+    # HOOK_DEBUG_LOG on a real `web-fetch` run); `agent_type` is not used,
+    # because the main thread has it too under `claude --agent`.
+    if payload.get("agent_id"):
+        _allow()
 
     tool_input = payload.get("tool_input") or {}
     url = tool_input.get("url", "")
