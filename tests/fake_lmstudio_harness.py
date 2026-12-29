@@ -47,6 +47,8 @@ class FakeLMStudio:
         self.load_faults: dict = {}  # model -> a list, one entry used per attempt: see `_load`
         self.unload_faults: set = set()  # models whose unload fails
         self.finish_reasons: dict = {}  # model -> what a chat request's finish_reason is (default "stop")
+        # model -> the `capabilities` its listing carries, or None for a listing with no such key. Default: ["tool_use"].
+        self.capabilities: dict = {}
         self.before_request = lambda method, url, body: None
         self.after_load = lambda model: None
         self._instances = itertools.count(1)
@@ -103,6 +105,9 @@ class FakeLMStudio:
         entry = {"id": model, "type": "llm", "state": "loaded" if model in self.loaded else "not-loaded"}
         if model in self.loaded:
             entry["loaded_context_length"] = self.loaded[model]["context"]
+        capabilities = self.capabilities.get(model, ["tool_use"])
+        if capabilities is not None:
+            entry["capabilities"] = list(capabilities)
         return entry
 
     def _load(self, body: dict) -> dict:

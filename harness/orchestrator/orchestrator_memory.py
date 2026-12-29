@@ -38,7 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT / "libs") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "libs"))
 
-from codebase_reviewer_config_lib import ROLES, ReviewersConfig  # noqa: E402
+from codebase_reviewer_config_lib import ROLES, TOOL_USE_CAPABILITY, ReviewersConfig  # noqa: E402
 from credential_redaction_lib import display_safe  # noqa: E402
 from lmstudio_model_loader_lib import rest_root  # noqa: E402
 from reviewer_db_lib import lmstudio_host  # noqa: E402
@@ -250,6 +250,9 @@ class ModelInfo:
     loaded: bool
     loaded_context: Optional[int]  # None when it is not loaded, or LM Studio does not say
     size_bytes: Optional[int]  # the file's size; None when LM Studio does not say
+    # What LM Studio's `/api/v0/models` entry lists under `capabilities` (for example "tool_use"); empty when the entry has
+    # none, which the caller check reads as "does not report tool_use", the same as the reviewers' rule.
+    capabilities: tuple = ()
 
 
 def _positive_int(value: object) -> Optional[int]:
@@ -288,10 +291,12 @@ def list_models(base_url: str, http: Http = urllib_http) -> dict:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             continue
         loaded = entry.get("state") == "loaded"
+        capabilities = entry.get("capabilities")
         models[entry["id"]] = ModelInfo(
             id=entry["id"], type=str(entry.get("type") or ""), loaded=loaded,
             loaded_context=_positive_int(entry.get("loaded_context_length")) if loaded else None,
-            size_bytes=sizes.get(entry["id"]))
+            size_bytes=sizes.get(entry["id"]),
+            capabilities=tuple(c for c in capabilities if isinstance(c, str)) if isinstance(capabilities, list) else ())
     return models
 
 
@@ -497,6 +502,11 @@ def survey(demand: Demand, budget: Budget, listed: Mapping[str, ModelInfo], esti
         if info is None:
             problems.append(f"{model} is not downloaded (LM Studio does not list it)")
             continue
+        if model == demand.caller and TOOL_USE_CAPABILITY not in info.capabilities:
+            # The calling model has to call the `review` tool. One that does not report tool_use sometimes answers with a
+            # made-up tool result instead, and the run fails minutes in: the reviewers' own rule, applied to the caller.
+            problems.append(f"testing.caller.model {model!r} does not report '{TOOL_USE_CAPABILITY}' in LM Studio, so it "
+                            "cannot call the review tool: choose a model that reports it")
         if not need.load_on_demand and not info.loaded:
             problems.append(f"{model} is not loaded, and its reviewer has loadOnDemand false: load it first")
         if info.loaded and need.context and info.loaded_context and info.loaded_context < need.context:

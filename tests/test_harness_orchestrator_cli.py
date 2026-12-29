@@ -892,6 +892,20 @@ class CouldNotStartTests(Base):
     def test_a_refused_plan(self):
         self.assert_nothing_ran(self.run_command("run", "three", "--memory-gb", "13"), "refused", "does not fit")
 
+    def test_a_calling_model_without_tool_use_is_refused_by_name_before_anything_loads(self):
+        for capabilities in ([], None):  # none listed, and no `capabilities` key at all
+            with self.subTest(capabilities=capabilities):
+                self.lm.capabilities["gemma"] = capabilities
+                self.said.clear()
+                self.assert_nothing_ran(self.run_config(), "refused", "testing.caller.model 'gemma'", "tool_use")
+                self.said.clear()
+                self.assert_nothing_ran(self.run_command("run", "three", "--plan-only", "--memory-gb", "64"),
+                                        "testing.caller.model 'gemma'")
+
+    def test_a_calling_model_that_reports_tool_use_is_not_refused(self):
+        self.lm.capabilities["gemma"] = ["tool_use"]
+        self.assertEqual(self.run_command("run", "three", "--plan-only", "--memory-gb", "64"), 0, self.text())
+
     def test_a_budget_or_timeout_that_is_no_use(self):
         self.assert_nothing_ran(self.run_command("run", "three", "--memory-gb", "-1"), "--memory-gb")
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
@@ -936,10 +950,29 @@ class ListTests(Base):
         self.assertIn("1 of 3 config(s) runnable", text)
         self.assertEqual((self.lm.requested, self.docker.commands), ([], []))
 
+    def test_a_calling_model_without_tool_use_is_not_runnable_and_the_line_names_it(self):
+        self.config("other-caller", testing={"caller": {"model": "llama"}})
+        self.lm.capabilities["gemma"] = []
+        self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB": "64"}), 0)
+        text = self.text()
+        self.assertIn("not runnable  three", text)
+        self.assertIn("testing.caller.model 'gemma' does not report 'tool_use'", text)
+        self.assertIn("runnable      other-caller", text)  # its caller still reports it
+        self.assertIn("1 of 2 config(s) runnable", text)
+        self.assertEqual((self.lm.requested, self.docker.commands), ([], []))
+
+    def test_a_calling_model_that_is_not_downloaded_gets_only_that_problem(self):
+        self.config("gone", testing={"caller": {"model": "nobody"}})
+        self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB": "64"}), 0)
+        text = self.text()
+        self.assertIn("nobody is not downloaded", text)
+        self.assertNotIn("testing.caller.model 'nobody'", text)
+
     def test_without_lm_studio_it_says_the_models_were_not_checked(self):
         def down(*request):
             raise OSError("refused")
 
+        self.lm.capabilities["gemma"] = []  # nothing can be asked, so this is never looked at
         self.assertEqual(self.run_command("list", http=down), 0)
         self.assertIn("model checks skipped", self.text())
         self.assertIn("runnable      three (models not checked)", self.text())
