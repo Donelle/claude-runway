@@ -373,6 +373,13 @@ def _arguments(text: str) -> "tuple[Optional[dict], Optional[str]]":
     return value, None
 
 
+def _resendable(text: str) -> str:
+    """A call's arguments as the conversation sends them back: the model's own text when it is a JSON object, else `{}`. LM
+    Studio answers a request that carries any other text with HTTP 500, which loses the whole conversation; the model is still
+    told what was wrong, by the result of the call."""
+    return text if text.strip() and _arguments(text)[0] is not None else "{}"
+
+
 class NativeToolSession:
     """The loop's state for ONE finding or chunk: the conversation so far, the calls made and what they cost the budget."""
 
@@ -498,7 +505,8 @@ class NativeToolSession:
                 "content": reply or None,
                 **({thinking.field: thinking.text} if thinking else {}),
                 "tool_calls": [
-                    {"id": call.id, "type": "function", "function": {"name": call.name, "arguments": call.arguments}} for call in calls
+                    {"id": call.id, "type": "function", "function": {"name": call.name, "arguments": _resendable(call.arguments)}}
+                    for call in calls
                 ],
             }
         )
