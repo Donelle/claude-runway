@@ -88,7 +88,7 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
    - the config names a judge (step 1's `list` line for it ends in `judge: <model>`; a `NOT DOWNLOADED` mark means the command cannot use it: skip and say so);
    - the config has a reasoning stage;
    - the run ended `0` or `1`, so there is a report (not `2` or `3`);
-   - the report lists at least one finding (otherwise the command says there is nothing to judge: report that, it is not an error).
+   - the report lists at least one finding (otherwise there is nothing for the judge to read: report that, it is not an error).
 
    **A. Start it in the background** (`run_in_background`), passing the run folder's NAME under `logs/`, which is the last part of the report's path (for example `20261219-180035-pipeline-mlx-02`), never the whole path: an unquoted Windows path loses its backslashes in bash, and a path with a space becomes two arguments:
    ```bash
