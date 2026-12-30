@@ -1768,6 +1768,43 @@ class BaselinesCommandTests(JudgeBase):
         self.assertIn("are not the ones the run was judged on (F2 of change-02): run `judge` again", self.text())
         self.assertFalse(self.baselines_file().exists())
 
+    def test_a_defect_added_after_a_judge_that_expected_only_some_is_not_recorded(self):
+        # The judge is shown every known defect of a change, expected or not, so the count of F1 is not the same measurement
+        # once the change has another one.
+        folder = self.full_run(findings=[{"key": "change-02", "defects": ["F1"]}])
+        self.replies = dict(self.FOUND)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.judged(folder)["expected"], {"change-02": ["F1"]})
+        listed = json.loads(self.change_list.read_text(encoding="utf-8"))
+        extra = dict(listed["changes"][0]["defects"][0], id="F2", claim="another bug")
+        listed["changes"][0]["defects"].append(extra)
+        edited = self.root / "edited_set.json"
+        edited.write_text(json.dumps(listed), encoding="utf-8")
+        self.assertEqual(self.record(folder, change_list=edited), 2)
+        self.assertIn("are not the ones the run was judged on (what the judge read of change-02): run `judge` again", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
+    def test_a_change_of_what_the_judge_reads_of_a_defect_but_not_its_claim_is_not_recorded(self):
+        folder = self.full_run()
+        self.replies = dict(self.FOUND)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        listed = json.loads(self.change_list.read_text(encoding="utf-8"))
+        listed["changes"][0]["defects"][0]["message"] = "a different message of the fix"
+        edited = self.root / "edited_set.json"
+        edited.write_text(json.dumps(listed), encoding="utf-8")
+        self.assertEqual(self.record(folder, change_list=edited), 2)
+        self.assertIn("(what the judge read of change-02): run `judge` again", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
+    def test_a_judge_result_that_does_not_say_what_the_judge_read_is_not_recorded(self):
+        folder = self.full_run()
+        self.replies = dict(self.FOUND)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.edit(folder / "judge.json", lambda data: data.pop("shown"))
+        self.assertEqual(self.record(folder), 2)
+        self.assertIn("does not say what it read of the known defects: run `judge` again", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
     def test_a_run_of_commits_the_change_list_no_longer_has_is_neither_recorded_nor_compared(self):
         folder = self.recorded()
         kept = self.baselines_file().read_bytes()

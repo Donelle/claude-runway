@@ -389,7 +389,7 @@ at `runs: 1`.
 ```
 
 `record` refuses a run that is not complete, a change with known defects that was not judged, a run where whether a
-defect was found is not known, a run whose known defects the change list has since changed (judge it again), a clean change counted in a run that lost a reviewer (its count may be short), and a run whose commits the change list no longer has (or whose report names none). The sample is small: a difference of one review may be chance.
+defect was found is not known, a run whose known defects, or what the judge read of them (the fixing commit's message, its lines and any deleted file it brought back), the change list has since changed, even those the config does not expect (judge it again; so is a judge result saved before it kept what the judge read), a clean change counted in a run that lost a reviewer (its count may be short), and a run whose commits the change list no longer has (or whose report names none). The sample is small: a difference of one review may be chance.
 
 **Compare.** Every `judge` compares, and prints both counts for each defect, or for a clean change the findings on it beside
 the limit, and the models of both runs (`judge.json` and `judge.md` hold the same). A worse result does not change the exit

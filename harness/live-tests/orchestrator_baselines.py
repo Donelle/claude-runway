@@ -19,7 +19,7 @@ Standard library only, apart from the harness's own modules.
 """
 
 from pathlib import Path
-from typing import Mapping, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 import orchestrator_report as reports  # first: it puts `harness/orchestrator/`, where the next one is, on sys.path
 import orchestrator_control as control  # isort: skip  # pyright: ignore[reportMissingImports]
@@ -163,23 +163,30 @@ def lines(compared: Mapping) -> list:
 # ---------------------------------------------------------------------------
 
 
-def _judged_other_defects(result: Mapping, reviewed: Sequence) -> str:
+def _judged_other_defects(result: Mapping, reviewed: Sequence, shown: Callable) -> str:
     """What differs between the defects `result` was judged on and the change list's now, for the changes reviewed; "" when
-    nothing does. The defects the judge was told of are copied into the file from the change list, so they must be the same."""
+    nothing does. The defects the judge was told of are copied into the file from the change list, so they must be the same.
+    The judge is shown every known defect of a change, expected or not, so `result["shown"]` (a hash of what it read, for
+    each change it judged findings of) is compared with `shown(change)`, the same hash of the change list now."""
     now = {(defect.id, defect.claim, change.change_id) for change in reviewed for defect in change.defects}
     judged = {(defect["id"], defect["claim"], defect["change"]) for defect in result["defects"]}
     differing = judged - now
     if not isinstance(result["expected"], dict):  # every known defect was expected, so each must have been judged
         differing |= now - judged
-    return ", ".join(sorted({f"{name} of {change}" for name, _claim, change in differing}))
+    named = {change for _name, _claim, change in differing}
+    read = result["shown"]
+    other = {change.change_id for change in reviewed if change.change_id in read and read[change.change_id] != shown(change)}
+    return ", ".join(sorted({f"{name} of {change}" for name, _claim, change in differing})
+                     + sorted(f"what the judge read of {change}" for change in other - named))
 
 
 def record(report: Mapping, result: Optional[Mapping], changes: Sequence, entries: Sequence, *, measured: str, machine: str,
-           builds: Mapping) -> dict:
+           builds: Mapping, shown: Callable) -> dict:
     """The contents of a baselines file for a finished run. `result` is the judge's (None when the run has none: a run of clean
     changes only needs none). `entries` are the change list's own entries, as its file holds them; those of the changes the run
     reviewed are copied, so that a list that changes later is noticed. `builds` says which build of each model this machine
-    has: an id can be another build on another machine. Raises `NotRecordable`."""
+    has: an id can be another build on another machine. `shown(change)` is what the judge reads of a change's known defects, as a
+    hash (`orchestrator_judge.shown_to_judge`). Raises `NotRecordable`."""
     status, runs = report["run"].get("status"), report["run"]["runs"]
     if status != control.COMPLETE:
         raise NotRecordable(f"the run is {status}, not complete")
@@ -195,7 +202,9 @@ def record(report: Mapping, result: Optional[Mapping], changes: Sequence, entrie
         "model": models_text(report), "builds": dict(builds),
         "metadata": {"changes": [entry for entry in entries if entry["id"] in report["run"]["changes"]]}}
     if result is not None and result["defects"]:
-        changed = _judged_other_defects(result, reviewed)
+        if "shown" not in result:
+            raise NotRecordable("the judge's result does not say what it read of the known defects: run `judge` again")
+        changed = _judged_other_defects(result, reviewed, shown)
         if changed:
             raise NotRecordable(f"the change list's known defects are not the ones the run was judged on ({changed}): run `judge` again")
         unknown = [defect["id"] for defect in result["defects"] if defect["not_known"]]

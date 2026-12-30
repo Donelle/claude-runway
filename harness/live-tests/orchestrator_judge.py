@@ -191,6 +191,13 @@ def rows_for(report: Mapping, expected: object = None) -> list:
 # ---------------------------------------------------------------------------
 
 
+def shown_to_judge(change: changesets.Change) -> str:
+    """A hash of what the judge reads of `change`'s known defects (`defects_known`). The result keeps it for each change it
+    judged findings of: the judge is shown every defect of a change, not only the expected ones, so a baseline is the same
+    measurement only while this text is the same."""
+    return hashlib.sha256(defects_known(change).encode("utf-8")).hexdigest()
+
+
 def defects_known(change: changesets.Change) -> str:
     """The known defects of `change` as the judge reads them. Nothing of the rubric."""
     lines: list = []
@@ -403,10 +410,12 @@ def build(report: Mapping, changes: Sequence, model: str, ask: Callable[[str, st
     rows = rows_for(report, expected)
     compared = compare(rows, judge(rows, changes, ask, system, stop), changes)
     listed = expected_defects(expected)
+    by_id = {change.change_id: change for change in changes}
+    shown = {key: shown_to_judge(by_id[key]) for key in sorted({row["change"] for row in rows}) if key in by_id}
     return {"model": model, "temperature": temperature, "sampling": sampling_keys(sampling or {}), "thinking": dict(thinking or {}), "prompt": {"file": prompt_file, "sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()},
             "run": report["run"]["folder"], "config": report["run"]["config"], "counts": counts(compared),
             "expected": expected if expected is None or expected in ("all", "None") else listed,
-            "defects": defects_found(report, compared, changes, expected),
+            "defects": defects_found(report, compared, changes, expected), "shown": shown,
             "rubric": rubric_counts(compared) if STAGE_CLASSIFIER in report["run"]["stages"] else None, "findings": compared}
 
 

@@ -707,7 +707,8 @@ def command_record(setup: Setup, given: str) -> int:
         builds = _builds(setup, names)
         data = baselines.record(
             report, result, change_set, entries, measured=date.fromtimestamp(report["run"]["ended"]).isoformat(),
-            machine=f"{setup.system or platform.system()} {setup.machine or platform.machine()}", builds=builds)
+            machine=f"{setup.system or platform.system()} {setup.machine or platform.machine()}", builds=builds,
+            shown=judging.shown_to_judge)
     except baselines.NotRecordable as exc:
         raise CannotRun(f"not recorded: {exc}") from exc
     except (OSError, KeyError, TypeError) as exc:
