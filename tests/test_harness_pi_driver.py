@@ -2557,7 +2557,7 @@ class ContextAndUnderstandingTests(SessionTests):
 
     def test_an_understanding_file_the_review_tool_could_not_read_is_refused_by_its_own_name(self):
         bad = self.extra_file("seen.json", {"groups": "none"})
-        with self.assertRaisesRegex(d.SessionError, re.escape(str(bad))):
+        with self.assertRaisesRegex(d.SessionError, re.escape(repr(str(bad)))):  # the reader shows a path with `repr`
             d.run_session(self.spec(understanding_file=bad), spawn=FakeContainer([]))
 
     def test_a_context_file_with_keys_or_values_it_does_not_have_is_refused(self):
@@ -2571,7 +2571,7 @@ class ContextAndUnderstandingTests(SessionTests):
         for name, data in cases.items():
             with self.subTest(name=name):
                 bad = self.extra_file("about.json", data)
-                with self.assertRaisesRegex(d.SessionError, re.escape(str(bad))) as raised:
+                with self.assertRaisesRegex(d.SessionError, re.escape(repr(str(bad)))) as raised:  # the reader shows a path with `repr`
                     d.run_session(self.spec(context_file=bad), spawn=FakeContainer([]))
                 self.assertNotIn("the answer", str(raised.exception))
 
