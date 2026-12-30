@@ -19,7 +19,8 @@
             repositories into `logs/changes/` when missing; a `run` needs only its own). It names models a
             killed run may have left. It removes and unloads nothing.
   run       the precheck again, then the test, with a line for each event and a report in the run's folder under
-            `logs/`. `--runs` replaces the config's `testing.runs`. `--plan-only` only shows the model load plan: it needs
+            `logs/`. `--runs` replaces the config's `testing.runs`; the reviews run one after another, each through all the
+            stages before the next starts. `--plan-only` only shows the model load plan: it needs
             LM Studio and nothing else, and creates nothing. The limit of one session, in seconds, is the config's
             `testing.sessionTimeoutSeconds`, else `--timeout`, else `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS` (600
             when unset). It is printed first, with a warning for each reviewer whose `timeoutSeconds` is not shorter. Ctrl+C
@@ -540,7 +541,7 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
         lock.name_run(folder)
         setup.out(f"run folder: {folder}")
         setup.out(f"{len(reviews)} review(s) of {', '.join(test.changes)}; stages: {', '.join(test.stages)}; "
-                  f"{preview[1].loads} planned load(s). `stop` or Ctrl+C ends it")
+                  f"{preview[1].loads} planned load(s) for the model checks and the first review. `stop` or Ctrl+C ends it")
         stop = threading.Event()
         tell = control.Progress(setup.out)
         started = time.time()

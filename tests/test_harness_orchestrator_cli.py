@@ -477,7 +477,7 @@ class CompleteRunTests(Base):
 
 
 class NotCleanRunTests(Base):
-    def test_a_failed_reviewer_is_incomplete_and_never_counted_as_nothing_found(self):
+    def test_a_failed_reviewer_is_reported_and_never_counted_as_nothing_found(self):
         def during(spec, stop):
             if spec.reviewers["reviewers"][0]["name"] == "second":
                 return pi_driver.RunResult(stopped_by="timeout", record=record, relay_counts={"requests": 6, "replies": 5})
@@ -486,7 +486,7 @@ class NotCleanRunTests(Base):
             {"at": 100.0 + number, "event": "request", "id": number, "path": "/api/v0/chat/completions", "body": "{}"},
             {"at": 100.5 + number, "event": "reply", "id": number, "status": 200 if number < 5 else 500, "body": "{}"}))
         self.sessions.during = during
-        self.assertEqual(self.run_config(), 1, self.text())
+        self.assertEqual(self.run_config(), 0, self.text())
         report = self.report()
         (added,) = report["database"]["recovered"]
         self.assertEqual((added["reviewer"], added["requests"]), ("second", 6))

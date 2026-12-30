@@ -131,13 +131,13 @@ class TheWorkedExample(unittest.TestCase):
                 run.finish()
                 self.assertEqual(run.studio.loads()[1:], [model for phase in plan.phases for model in phase.load])
 
-    def test_with_room_for_all_each_model_is_loaded_once_and_it_says_everything_fits(self):
+    def test_with_room_for_all_each_model_is_loaded_once(self):
         run = Run(self, budget=32)
         with run.driver() as driver:
             remaining = run.remaining()
             driver.prepare(remaining)
             self.assertEqual(run.studio.loaded_ids(), {"gemma", "llama", "deepseek"})
-            self.assertTrue(driver.next_ready(remaining).all_fit)
+            driver.next_ready(remaining)
             run.work(driver, remaining)
         self.assertEqual(run.studio.loads(), ["gemma", "deepseek", "llama"])
         run.safe()

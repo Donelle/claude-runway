@@ -64,8 +64,8 @@ def work_by_phase(inventory: memory.Inventory, plan: planner.Plan) -> list:
     return [sorted(work) for work in sets]
 
 
-def _runs(inventory: memory.Inventory, work: list, reviews: int) -> list:
-    """One line for each stage in `work`: the models checked, or the review sessions run."""
+def _runs(inventory: memory.Inventory, work: list) -> list:
+    """One line for each stage in `work`: the models checked, or the sessions one review runs."""
     lines = []
     for index in sorted({stage for stage, _model in work}):
         models_here = {model for stage, model in work if stage == index}
@@ -75,7 +75,7 @@ def _runs(inventory: memory.Inventory, work: list, reviews: int) -> list:
         stage = inventory.demand.stages[index - 1]
         reviewers = [(name, model) for name, model in stage.reviewers if model in models_here]
         named = ", ".join(f"{name} on {model}" for name, model in reviewers)
-        lines.append(f"       runs: {len(reviewers) * reviews} {stage.role} session(s): {named}")
+        lines.append(f"       runs: {len(reviewers)} {stage.role} session(s): {named}")
     return lines
 
 
@@ -98,21 +98,23 @@ def describe_preview(inventory: memory.Inventory, stage_names: list, plan: plann
     if others:
         lines.append("loaded now and not used by the run (counted against the budget, never unloaded):")
         lines.extend(f"  {model}: {memory.gib(estimate.bytes)} ({estimate.source})" for model, estimate in others.items())
-    lines += ["", "plan (the models it loads and unloads; the calling model and others that stay are not part of it):"]
+    lines += ["", "plan (the models it loads and unloads, and the sessions of one review; the calling model and others that stay "
+              "are not part of it):"]
     before, *during = work_by_phase(inventory, plan)
     if not plan.phases:
         # With any load at all, `before` is empty: the checks need every loadable model, so work starts with the first one.
         lines.append("  nothing to load: every model it needs stays loaded")
-        lines.extend(_runs(inventory, before, reviews))
+        lines.extend(_runs(inventory, before))
     for number, (phase, work) in enumerate(zip(plan.phases, during, strict=True), start=1):
         changes = ([f"unload {_listed(phase.unload)}"] if phase.unload else []) + [f"load {', '.join(phase.load)}"]
         lines.append(f"  {number}. before {stage_names[phase.stage]}: {'; '.join(changes)}")
-        lines.extend(_runs(inventory, work, reviews))
-    lines.append(f"{plan.loads} load(s), {memory.gib(plan.bytes_loaded)} loaded in all")
+        lines.extend(_runs(inventory, work))
+    lines.append(f"{plan.loads} load(s), {memory.gib(plan.bytes_loaded)} loaded in all, for the model checks and the first review")
     if plan.all_fit:
-        lines.append("everything fits at once: one review can be finished before the next starts")
+        lines.append("everything fits at once: each review runs through all its stages before the next review starts")
     else:
-        lines.append("not everything fits at once: each stage runs for every review before the next stage starts")
+        lines.append("not everything fits at once: each review runs through all its stages before the next review starts, "
+                     "and the models its stages need are loaded again for each review")
     sessions = ", ".join(f"{stage.role} {len(stage.reviewers) * reviews}" for stage in demand.stages)
     lines.append(f"sessions for {reviews} review(s): {sessions}")
     return "\n".join(lines)

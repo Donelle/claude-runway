@@ -360,6 +360,14 @@ class CombiningVerifiers(unittest.TestCase):
                 with self.assertRaises(combine.VerifierMismatch):
                     combine.combine_verification([first, second])
 
+    def test_dropping_the_verification_passes_the_first_verifiers_findings_on_unchecked(self):
+        first = usable("verifier", verifier("v1", self.FINDINGS[:2], {0: CONFIRMED}), "v1")
+        second = usable("verifier", verifier("v2", self.FINDINGS[:1], {}), "v2")
+        verified, ungrounded = combine.drop_verification([first, second], "they differ")
+        self.assertEqual([(item.finding.claim, item.status, item.note) for item in verified],
+                         [(claim.claim, UNCHECKED, "they differ") for claim in self.FINDINGS[:2]])
+        self.assertEqual(ungrounded, [])
+
     def test_no_usable_verifier_is_an_error_of_the_caller(self):
         with self.assertRaises(ValueError):
             combine.combine_verification([])
@@ -422,23 +430,28 @@ class GroundingWithNoVerifier(unittest.TestCase):
 
 
 class WhetherAStageIsComplete(unittest.TestCase):
-    def test_problems_make_it_incomplete_and_warnings_do_not(self):
+    def test_neither_problems_nor_warnings_make_it_incomplete(self):
         warned = usable("verifier", verifier("v", warnings=["some over the limit"]), "v")
         problems, warnings = combine.stage_notes([warned, warned])
         self.assertEqual((problems, warnings), ((), ("some over the limit",)))
         self.assertTrue(combine.StageResult("verifier", combine.COMBINED, (warned,), problems, warnings).complete)
-        self.assertFalse(combine.StageResult("verifier", combine.COMBINED, (warned,), ("one unread",)).complete)
+        self.assertTrue(combine.StageResult("verifier", combine.COMBINED, (warned,), ("one unread",)).complete)
 
-    def test_a_failed_reviewer_makes_it_incomplete_and_is_named(self):
+    def test_a_failed_reviewer_is_named_and_does_not_make_the_stage_incomplete(self):
         failed = combine.SessionVerdict("v1", combine.FAILED, "timed out")
         problems, _ = combine.stage_notes([failed])
         self.assertEqual(problems, ("reviewer 'v1': timed out",))
-        self.assertFalse(combine.StageResult("verifier", combine.COMBINED, (failed,), problems).complete)
+        self.assertTrue(combine.StageResult("verifier", combine.COMBINED, (failed,), problems).complete)
+
+    def test_a_stage_with_only_failed_reviewers_is_incomplete(self):
+        failed = combine.SessionVerdict("v1", combine.FAILED, "timed out")
+        problems, _ = combine.stage_notes([failed])
+        self.assertFalse(combine.StageResult("verifier", combine.NO_USABLE_REVIEWER, (failed,), problems).complete)
 
     def test_each_outcome(self):
         for outcome_name, complete in (
             (combine.COMBINED, True), (combine.NOTHING_TO_CHECK, True), (combine.NO_USABLE_REVIEWER, False),
-            (combine.MISMATCH, False), (combine.DEPENDENCY_FAILED, False), (combine.NOT_RUN, False),
+            (combine.MISMATCH, True), (combine.DEPENDENCY_FAILED, False), (combine.NOT_RUN, False),
         ):
             with self.subTest(outcome_name):
                 self.assertEqual(combine.StageResult("verifier", outcome_name).complete, complete)

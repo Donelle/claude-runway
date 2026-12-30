@@ -934,7 +934,8 @@ def render(report: dict) -> str:
     lines += ["", "## Models",
               f"- Budget: {memory.gib(budget['bytes']) if budget['bytes'] is not None else 'none'} "
               f"({one_line(budget['source'])})",
-              f"- Planned: {loads['planned']['loads']} load(s), {memory.gib(loads['planned']['bytes_loaded'])}"]
+              f"- Planned, for the model checks and the first review: {loads['planned']['loads']} load(s), "
+              f"{memory.gib(loads['planned']['bytes_loaded'])}"]
     lines += [f"  - before {phase['before']}: unload {', '.join(phase['unload']) or 'nothing'}; load "
               f"{', '.join(phase['load'])}" for phase in loads["planned"]["phases"]]
     lines.append("- What happened: " + ("; ".join(one_line(f"{e['event']} {e['model']}") for e in loads["actual"])
