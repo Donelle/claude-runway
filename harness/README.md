@@ -139,13 +139,14 @@ key              now    card         change
 temperature      0.2    1.0          yes
 topK             64     20           yes
 topP             0.95   0.95         unchanged
-reasoningEffort  low    low (valid)  unchanged
+reasoningEffort  low    xhigh is the card's default; low is only listed as supported  unchanged (see the caution)
 repeatPenalty    unset  1.0          yes (the card's value is the neutral one)
 presencePenalty  unset  0.0          yes (the card's value is the neutral one)
-maxOutputTokens  unset  262,144 / 131,072, as large as the reviewer's whole context (132,768), so it would lower nothing
+maxOutputTokens  unset (not sent)  262,144 / 131,072; 262,144 is above the reviewer's context (132,768) and 131,072 just under it, so either would lower the limit little or not at all
 
 Not set: min_p (no reviewer key), preserve_thinking (no reviewer key).
 Caution: the engine decides whether presencePenalty has an effect (it changed nothing on three MLX models on 2026-12-27).
+Caution, from the card: "In multi-turn agentic tasks, lower reasoning effort does not always reduce overall task completion time. Although it may produce faster per-turn responses, it can also lead to insufficient analysis, more failures, and repeated retries, which may increase total latency and token consumption." This reviewer calls tools at low.
 Change the config?
 ```
 
