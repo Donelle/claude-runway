@@ -24,6 +24,8 @@ from typing import Mapping, Optional, Sequence
 import orchestrator_report as reports  # first: it puts `harness/orchestrator/`, where the next one is, on sys.path
 import orchestrator_control as control  # isort: skip  # pyright: ignore[reportMissingImports]
 
+PARTIAL_WHY = reports.PARTIAL_WHY
+
 # What of a judge's result decides how it reads a finding, and so has to be the same for two counts to be compared.
 _JUDGE_KEYS = ("model", "temperature", "sampling", "thinking")
 
@@ -96,6 +98,8 @@ def _clean(path: Path, data: Mapping, report: Mapping) -> tuple:
     totals = report["totals"]["after"] if report["totals"]["after"] is not None else report["totals"]["before"]
     if totals is None or not totals["scored"]:
         return None, "this run has no count of the findings on a clean change"
+    if totals["partial"]:
+        return None, f"the count of the findings on a clean change may be short: {PARTIAL_WHY}"
     found = totals["clean_false_positives_max"]
     return {"found": found, "limit": limit, "met": found <= limit}, ""
 
@@ -159,6 +163,17 @@ def lines(compared: Mapping) -> list:
 # ---------------------------------------------------------------------------
 
 
+def _judged_other_defects(result: Mapping, reviewed: Sequence) -> str:
+    """What differs between the defects `result` was judged on and the change list's now, for the changes reviewed; "" when
+    nothing does. The defects the judge was told of are copied into the file from the change list, so they must be the same."""
+    now = {(defect.id, defect.claim, change.change_id) for change in reviewed for defect in change.defects}
+    judged = {(defect["id"], defect["claim"], defect["change"]) for defect in result["defects"]}
+    differing = judged - now
+    if not isinstance(result["expected"], dict):  # every known defect was expected, so each must have been judged
+        differing |= now - judged
+    return ", ".join(sorted({f"{name} of {change}" for name, _claim, change in differing}))
+
+
 def record(report: Mapping, result: Optional[Mapping], changes: Sequence, entries: Sequence, *, measured: str, machine: str,
            builds: Mapping) -> dict:
     """The contents of a baselines file for a finished run. `result` is the judge's (None when the run has none: a run of clean
@@ -180,6 +195,9 @@ def record(report: Mapping, result: Optional[Mapping], changes: Sequence, entrie
         "model": models_text(report), "builds": dict(builds),
         "metadata": {"changes": [entry for entry in entries if entry["id"] in report["run"]["changes"]]}}
     if result is not None and result["defects"]:
+        changed = _judged_other_defects(result, reviewed)
+        if changed:
+            raise NotRecordable(f"the change list's known defects are not the ones the run was judged on ({changed}): run `judge` again")
         unknown = [defect["id"] for defect in result["defects"] if defect["not_known"]]
         if unknown:
             raise NotRecordable(f"whether {', '.join(unknown)} was found is not known for every review")
@@ -188,6 +206,8 @@ def record(report: Mapping, result: Optional[Mapping], changes: Sequence, entrie
         data["defects"] = {defect["id"]: {"found": defect["found"], "reviews": defect["reviews"]} for defect in result["defects"]}
     totals = report["totals"]["after"] if report["totals"]["after"] is not None else report["totals"]["before"]
     if any(change.clean for change in reviewed) and totals is not None and totals["scored"]:
+        if totals["partial"]:
+            raise NotRecordable(f"the count of the findings on a clean change may be short: {PARTIAL_WHY}")
         data["expect"] = {"max_clean_false_positives": totals["clean_false_positives_max"]}
     if "defects" not in data and "expect" not in data:
         raise NotRecordable("it counted no known defect and no finding on a clean change, so there is nothing to record")

@@ -532,7 +532,8 @@ class _Pipeline:
         if state.index + 1 == len(self.stages):
             state.results[state.index] = done
             state.index += 1
-            self.tell(f"{state.review.key}: {stage} combined")
+            said = "combined" if outcome == combining.COMBINED else f"{outcome}, none of their decisions used"
+            self.tell(f"{state.review.key}: {stage} {said}")
             return
         self._pass_on(state, done)
 

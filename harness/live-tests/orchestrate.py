@@ -631,13 +631,15 @@ def command_judge(setup: Setup, given: str, *, judge_model: Optional[str], allow
             # is cleared first, or it would stop this one at once.
             control.clear_stop_request(folder)
             lock.name_run(folder, control.JUDGE_KIND)
-            if judging.rows_for(report, settings.findings):
+            clean = {change.change_id for change in change_set if change.clean}
+            # A finding on a clean change is not asked about, so only one on another change needs the model.
+            if any(row["change"] not in clean for row in judging.rows_for(report, settings.findings)):
                 # The command line's, else the config's, else the command's own limit for one request.
                 seconds = timeout or settings.timeout_seconds or judging.REQUEST_TIMEOUT_SECONDS
                 result = _ask_judge(setup, folder, model, settings, seconds, build)
             else:
                 # Still a result, and one a comparison most needs: a pipeline that raised nothing found nothing.
-                setup.out("the run's report lists no finding to judge, so no judge model is loaded")
+                setup.out("the run's report lists no finding on a change with known defects to judge, so no judge model is loaded")
                 result = build(no_one_to_ask)
             against = Path(baselines_file) if baselines_file else reports.baselines_path(Path(report["run"]["config_path"]))
             result["baselines"] = baselines.compare(against, report, result, change_set)

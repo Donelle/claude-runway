@@ -77,6 +77,7 @@ class PlanCheck(unittest.TestCase):
         self.assertIn("1. before model checks: load deepseek, llama", self.text)
         self.assertIn("2 load(s)", self.text)
         self.assertIn("everything fits at once: each review runs through all its stages before the next review starts", self.text)
+        self.assertIn("a model with nothing left to do in a review is unloaded and loaded again for the next one", self.text)
 
     def shown_plan(self) -> str:
         """The preview's plan: from its heading to the count of loads."""

@@ -600,6 +600,21 @@ class WhatEndsEarly(Base):
         self.assertEqual(len(review.classification), 1)
         self.assertIn("classifier", self.sessions.stages_run())
 
+    def test_verifiers_that_disagree_in_the_last_stage_are_not_announced_as_combined(self):
+        reviewers = doc(("r1", "reasoning"), ("v1", "verifier"), ("v2", "verifier"))
+
+        def before(request, stop):
+            if request.reviewer == "v2":
+                result = self.sessions.review(request)
+                result.results[0]["verifier"]["findings"][0]["line_start"] = 3
+                result.results[0]["verifier"]["findings"][0]["line_end"] = 3
+                return result
+
+        outcome = self.run_it(reviewers, world=ONE_FINDING, before=before)
+        self.assertEqual(self.outcomes(outcome.reviews[0])[-1], combine.MISMATCH)
+        self.assertTrue(any(f"verifier {combine.MISMATCH}, none of their decisions used" in line for line in self.events), self.events)
+        self.assertFalse(any(line.endswith("verifier combined") for line in self.events), self.events)
+
 
 class NothingToPassOn(Base):
     def check(self, world, expected, reviewers=ALL_STAGES, **over):

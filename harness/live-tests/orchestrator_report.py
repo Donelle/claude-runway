@@ -115,6 +115,10 @@ def _raised(findings: Sequence, change: changesets.Change, partial: bool) -> dic
             "clean_false_positives": changesets.clean_findings(claims, change)}
 
 
+# Said wherever a count that is "partial" is not used: the run is complete, but a stage that fed it lost something.
+PARTIAL_WHY = "a reviewer was lost or reported a problem in a stage that fed it, so findings may be missing"
+
+
 def _lost_something(stage: combining.StageResult) -> bool:
     """Whether a stage lost a reviewer or had a problem reported, so what it passed on may be short."""
     return bool(stage.problems) or any(verdict.status != combining.USABLE for verdict in stage.reviewers)
@@ -293,6 +297,9 @@ def compare_baselines(config_path: Path, status: str, changes: Sequence, before:
         return _not_compared("the run raises no findings and has no verifier stage, so nothing is counted")
     if not on["scored"]:
         return _not_compared(f"there is no count {measured_on}: {on['why']}")
+    if on["partial"]:
+        # A run that lost a reviewer is complete, but its counts may be short, so a bar on them would pass for a result.
+        return _not_compared(f"the count {measured_on} may be short: {PARTIAL_WHY}")
     bars = [_bar(name, expect[name], on[figure]) for name, figure in BARS.items() if name in expect]
     return {"compared": True, "measured": str(data["measured"]), "model": str(data.get("model", "")), "on": measured_on,
             "bars": bars, "passed": all(bar["passed"] for bar in bars)}
@@ -389,6 +396,24 @@ def _repeat_check(test: LiveTest, listed: Sequence[dict]) -> dict:
     return _check(REPEATS, differ, f"{len(compared)} average(s) compared over {test.runs} runs")
 
 
+def _stage_errors(item: Mapping) -> list:
+    """What went wrong in a review of a run with no reasoning stage. A stage is complete with one usable reviewer, so the
+    review's `complete` does not say that every reviewer worked: a failed reviewer, a problem and verifiers that disagree
+    are all errors of the code under test here, whatever the review went on to pass."""
+    result = item["result"]
+    if result is None:
+        return [f"{item['key']}: it did not run"]
+    problems = [f"{item['key']}: the review is not complete"] if not result["complete"] else []
+    for stage in result["stages"]:
+        name = stage["stage"]
+        problems += [f"{item['key']}: {name}: {problem}" for problem in stage["problems"]]
+        problems += [f"{item['key']}: {name}: reviewer {verdict['reviewer']!r}: {verdict['status']}: {verdict['reason']}"
+                     for verdict in stage["reviewers"] if verdict["status"] != combining.USABLE]
+        if stage["outcome"] == combining.MISMATCH:
+            problems.append(f"{item['key']}: {name}: the verifiers' lists of grounded findings differ")
+    return problems
+
+
 def code_checks(test: LiveTest, status: str, listed: Sequence[dict]) -> list:
     """The checks of a run with no reasoning stage, as `{"check", "passed", "detail"}`; none for any other run.
     `passed` is None when it was not checked. `listed` is the report's reviews."""
@@ -400,8 +425,7 @@ def code_checks(test: LiveTest, status: str, listed: Sequence[dict]) -> list:
     never_ran = {control.STOPPED: "the run was stopped", control.COULD_NOT_START: "the run could not start"}
     if status in never_ran:
         return [_not_checked(name, never_ran[status]) for name in names]
-    checks = [_check(NO_STAGE_ERRORS, [f"{item['key']}: it did not" for item in listed
-                                       if item["result"] is None or not item["result"]["complete"]])]
+    checks = [_check(NO_STAGE_ERRORS, [problem for item in listed for problem in _stage_errors(item)])]
     if QUOTES in names:
         expected = sum(len(test.must_drop.get(item["change"], ())) for item in listed)
         checks.append(_check(QUOTES, _quote_problems(test, listed),

@@ -430,7 +430,7 @@ class ModelDriver:
             self._ensure_caller()
             work = [stage - set(self._unavailable) for stage in stages]
             needed = frozenset().union(*work)
-            # A model with nothing left to do goes at once. It is never needed again, so this cannot cause a reload.
+            # A model with nothing left to do in this review goes at once. The next review may need it again and load it then.
             for model in sorted(self._loadable_resident() - needed):
                 self._unload(model)
             first = next((index for index, stage in enumerate(work) if stage), None)

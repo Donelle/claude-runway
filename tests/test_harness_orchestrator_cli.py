@@ -1707,6 +1707,67 @@ class BaselinesCommandTests(JudgeBase):
         data = json.loads(self.baselines_file().read_text(encoding="utf-8"))
         self.assertEqual(data["expect"], {"max_clean_false_positives": 1})
 
+    def test_each_reason_a_clean_change_is_not_compared(self):
+        clean = {"change_list": self.clean_list()}
+        folder = self.clean_run()
+        self.assertEqual(self.record(folder, **clean), 0, self.text())
+        path, report = self.baselines_file(), folder / "report.json"
+        kept, kept_report = path.read_bytes(), report.read_bytes()
+        cases = [
+            ("holds no limit on the findings on a clean change", path, lambda data: data["expect"].pop("max_clean_false_positives")),
+            ("this run has no count of the findings on a clean change", report,
+             lambda data: data["totals"].update(after={"scored": False, "why": "short"}, before={"scored": False, "why": "short"})),
+            ("may be short", report, lambda data: data["totals"]["after"].update(partial=True)),
+        ]
+        for why, file, change in cases:
+            with self.subTest(why=why):
+                path.write_bytes(kept)
+                report.write_bytes(kept_report)
+                self.edit(file, change)
+                self.said.clear()
+                self.assertEqual(self.judge(folder, **clean), 0, self.text())
+                self.assertFalse(self.judged(folder)["baselines"]["compared"])
+                self.assertIn(why, self.judged(folder)["baselines"]["why"])
+
+    def test_a_run_whose_changes_the_expectation_leaves_out_has_nothing_to_compare(self):
+        # `testing.judge.findings` cannot name a change the run did not review, so the judge's result is edited to.
+        clean = {"change_list": self.clean_list()}
+        folder = self.clean_run()
+        self.assertEqual(self.record(folder, **clean), 0, self.text())
+        self.assertEqual(self.judge(folder, **clean), 0, self.text())
+        result = self.judged(folder)
+        result["expected"] = {"change-09": []}
+        report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        got = orchestrate.baselines.compare(self.baselines_file(), report, result, changesets.load_change_set(clean["change_list"]))
+        self.assertFalse(got["compared"])
+        self.assertIn("no change the run reviewed is covered", got["why"])
+
+    def test_a_clean_change_counted_in_a_run_that_lost_a_reviewer_is_not_recorded(self):
+        folder = self.clean_run()
+        self.edit(folder / "report.json", lambda data: data["totals"]["after"].update(partial=True))
+        self.assertEqual(self.record(folder, change_list=self.clean_list()), 2)
+        self.assertIn("not recorded: the count of the findings on a clean change may be short", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
+    def test_a_judge_of_findings_on_a_clean_change_alone_loads_no_model(self):
+        folder = self.clean_run()
+        self.lm.history.clear()
+        self.assertEqual(self.judge(folder, change_list=self.clean_list()), 0, self.text())
+        self.assertNotIn(("load", "judge", CONTEXT), self.lm.history)
+
+    def test_a_change_list_whose_defects_changed_since_the_judge_is_not_recorded(self):
+        folder = self.full_run()
+        self.replies = dict(self.FOUND)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        listed = json.loads(self.change_list.read_text(encoding="utf-8"))
+        extra = dict(listed["changes"][0]["defects"][0], id="F2", claim="another bug")
+        listed["changes"][0]["defects"].append(extra)
+        edited = self.root / "edited_set.json"
+        edited.write_text(json.dumps(listed), encoding="utf-8")
+        self.assertEqual(self.record(folder, change_list=edited), 2)
+        self.assertIn("are not the ones the run was judged on (F2 of change-02): run `judge` again", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
     def test_a_run_of_commits_the_change_list_no_longer_has_is_neither_recorded_nor_compared(self):
         folder = self.recorded()
         kept = self.baselines_file().read_bytes()

@@ -32,7 +32,7 @@ A `<config-name>` is a config's file name without `.json`. Several are recorded 
    1. **Say what will be recorded against.** Run `git status --short harness/live-tests/configs/<name>.json # --porcelain`. If it has uncommitted changes, say so: the baseline describes the file as it is now, so the two belong in one commit.
    2. **Pre-check.** Run-harness step 3.
    3. **Run it 3 times.** Run-harness steps 4 to 7, adding `--runs 3` (or the number the person gave). The shipped configs stay at `runs: 1`; do not edit them for this.
-   4. **Stop here for this config unless the run is `complete`.** The `the run is <status>` line says it. `record` refuses any other run, so do not judge it: say which reviewer failed or what else was reported, and go on to the next config.
+   4. **Stop here for this config unless the run is `complete`.** The `the run is <status>` line says it. `record` refuses any other run, so do not judge it: say which reviewer failed or what else was reported, and go on to the next config. A `complete` run can still have lost a reviewer: `record` then refuses the count of findings on a clean change (it may be short), and the `baselines:` lines say so. Report that and go on to the next config.
    5. **Judge it.** Run-harness step 8, A to C, with these differences:
       - Judge even when the report lists no finding, which step 8 skips: the command loads no model, and every known defect counts as missed, or as not known where a review gave no result.
       - In the report of the judge's answers, also give what the `baselines:` lines say: both counts for each defect (for a clean change, its findings beside the limit) and the models of both runs, or why they were not compared.

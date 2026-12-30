@@ -111,7 +111,8 @@ def describe_preview(inventory: memory.Inventory, stage_names: list, plan: plann
         lines.extend(_runs(inventory, work))
     lines.append(f"{plan.loads} load(s), {memory.gib(plan.bytes_loaded)} loaded in all, for the model checks and the first review")
     if plan.all_fit:
-        lines.append("everything fits at once: each review runs through all its stages before the next review starts")
+        lines.append("everything fits at once: each review runs through all its stages before the next review starts, "
+                     "and a model with nothing left to do in a review is unloaded and loaded again for the next one")
     else:
         lines.append("not everything fits at once: each review runs through all its stages before the next review starts, "
                      "and the models its stages need are loaded again for each review")
