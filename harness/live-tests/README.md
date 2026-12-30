@@ -378,7 +378,8 @@ A baseline is what a config's pipeline did before, for a later run to be set bes
 how many reviews the pipeline found it (counted by the judge), and for a clean change, how many findings it raised. It is
 `<config name>.baselines.json`, beside the config. **None is recorded yet.**
 
-**Record** one from 3 runs. The shipped configs stay at `runs: 1`.
+**Record** one from 3 runs; in Claude Code, `/cr-gh-run-baseline` does this for the configs you choose. The shipped configs stay
+at `runs: 1`.
 
 ```bash
 .venv/bin/python harness/live-tests/orchestrate.py run <config> --runs 3
