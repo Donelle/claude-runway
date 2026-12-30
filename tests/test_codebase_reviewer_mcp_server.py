@@ -835,11 +835,12 @@ def _feature_repo(root: Path) -> Path:
         subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=env)
 
     git("init", "-q", "-b", "main")
-    (repo / "app.py").write_text("print('one')\nprint('two')\n", encoding="utf-8")
+    # `newline="\n"`: on Windows `write_text` would write `\r\n`, and the lines the reviewer is shown would end in `\r`.
+    (repo / "app.py").write_text("print('one')\nprint('two')\n", encoding="utf-8", newline="\n")
     git("add", ".")
     git("commit", "-q", "-m", "base")
     git("checkout", "-q", "-b", "feature")
-    (repo / "app.py").write_text("print('one')\nos.system(cmd)\n", encoding="utf-8")
+    (repo / "app.py").write_text("print('one')\nos.system(cmd)\n", encoding="utf-8", newline="\n")
     git("commit", "-q", "-am", "change")
     return repo
 
@@ -1120,9 +1121,12 @@ class AContextFile(ServerRunWithStubbedModels):
         (home / "context.json").write_text(json.dumps({"desc": 1}), encoding="utf-8")
         with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
             out = self.review("reasoning", {"context_file": "~/context.json"}, reviewers=self.finder, loaded=())
-        self.assertIn(str(home / "context.json"), out)
-        self.assertNotIn(str(home), self.runs()[-1]["error"])
-        self.assertEqual(self.kept_files_naming(str(home).encode()), [])
+        self.assertIn(repr(str(home / "context.json")), out)  # the message shows the path with `repr`, which doubles a Windows path's backslashes
+        # Not a search for the plain `str(home)`: a path that leaked would be recorded with `repr`, which doubles a Windows
+        # path's backslashes, so that search could never find it there.
+        error = self.runs()[-1]["error"]
+        self.assertTrue(error.startswith("context_file '<path withheld>' "), error)
+        self.assertEqual(self.kept_files_naming(b"context.json"), [])
 
     def test_with_supplied_findings_it_is_checked_and_reported_as_not_shown(self):
         findings = self.findings_file([REAL])

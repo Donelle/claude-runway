@@ -365,9 +365,11 @@ under `~/.claude/skills/`, not guaranteed to exist on whichever machine is runni
    git fetch origin main && git reset --hard origin/main
    ```
 
-2. Read `README.md` in full — this repo has no `CLAUDE.md`, so README is the doc entry
-   point (its table of contents links the docs that cover the domain knowledge a
-   `CLAUDE.md`'s "Technical Documentation" table would otherwise point at). The
+2. Read `README.md` in full — it is the doc entry point that is always there (its table
+   of contents links the docs that cover the domain knowledge). `CLAUDE.md` is
+   gitignored, so a fresh clone or worktree has none; when the checkout has one, it is
+   already loaded as project instructions: follow it, and its gates take precedence over
+   the commands in this skill. The
    per-file table is in `docs/files.md`: look up the rows a ticket touches instead of
    reading all of it.
 3. Note the top-level solution structure (`libs/`, `tools/`, `hooks/`, `tests/`, `skills/`,
@@ -394,9 +396,9 @@ under `~/.claude/skills/`, not guaranteed to exist on whichever machine is runni
    current for anything you diff against it later (e.g. Step 18's `git diff --stat origin/main`
    when writing the validate artifact).
 7. Fetch the issue: `gh issue view <N> -R Donelle/claude-runway --json
-   number,title,body,labels,assignees,state,url` (no `issueType` field: `gh` 2.74.1 has
-   none, so `--json` fails with "Unknown JSON field" — Step 9 reads the type through the
-   REST API instead). If state is CLOSED, report
+   number,title,body,labels,assignees,state,url` (leave `issueType` out: older `gh`
+   versions have no such field, so `--json` fails with "Unknown JSON field" — Step 9 reads
+   the type through the REST API instead, which works on every version). If state is CLOSED, report
    BLOCKED — don't reopen work on a closed ticket autonomously. If the issue is a spike,
    report BLOCKED too: read its type with `gh api repos/Donelle/claude-runway/issues/<N>
    --jq '.type.name // empty'`; a type of `Spike`, or an empty type with a title starting
@@ -440,9 +442,9 @@ under `~/.claude/skills/`, not guaranteed to exist on whichever machine is runni
      authenticated user — this is what `@me` resolves to):
      `gh issue edit <N> -R Donelle/claude-runway --add-assignee @me`
 9. Set the issue type if it has none (bug label → Bug, enhancement label → Feature,
-   neither → Task). `gh issue edit` has no `--type` flag and `gh issue view --json` has no
-   type field in `gh` 2.74.1 (confirmed live: `unknown flag: --type`), so use the REST
-   API, which works on every `gh` version. First read the current type (empty output means
+   neither → Task). Older `gh` versions have no `gh issue edit --type` flag and no
+   `issueType` field in `gh issue view --json` (they fail with `unknown flag: --type` and "Unknown JSON field"), so
+   use the REST API, which works on every `gh` version. First read the current type (empty output means
    none is set):
    `gh api repos/Donelle/claude-runway/issues/<N> --jq '.type.name // empty'`
    Only if that printed nothing, set it (prints the new type name on success):
@@ -526,7 +528,7 @@ under `~/.claude/skills/`, not guaranteed to exist on whichever machine is runni
     pyright` from inside the venv itself:
     ```
     $PYTHON -m unittest discover -s tests
-    $PYTHON -m ruff check libs tools hooks tests
+    $PYTHON -m ruff check libs tools mcpservers hooks tests
     $PYTHON -m pyright --pythonpath "$PYTHON"
     ```
     If you cannot get all three clean after reasonable effort, report FAILED with what's

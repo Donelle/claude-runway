@@ -7,7 +7,7 @@ description: "Create a pull request for this repo and post research/plan/validat
 
 Create a pull request for claude-runway and document the work against its GitHub issue — the GitHub-issue equivalent of `/my-post-pr`. GitHub has no direct analog to "attach a file to a ticket," so the RPIV-style artifacts (research/plan/validate) get posted as comments on the issue instead of attached as files, which is the closest native equivalent and keeps the trail visible on the issue itself.
 
-Project-scoped to this repo: hardcodes `Donelle/claude-runway`, README.md as the doc entry point (no `CLAUDE.md` here), and the `.venv`-based test command — no Azure DevOps branching, since this repo is GitHub-only.
+Project-scoped to this repo: hardcodes `Donelle/claude-runway`, README.md as the doc entry point (always there; follow a `CLAUDE.md` when the checkout has one), and the `.venv`-based test command — no Azure DevOps branching, since this repo is GitHub-only.
 
 ## Usage
 ```
