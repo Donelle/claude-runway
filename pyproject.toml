@@ -61,7 +61,7 @@ requires-python = ">=3.12"
 dependencies = [
     "mcp[cli]>=2.0.0",
     "qdrant-client",
-    "fastembed",
+    "fastembed<0.10.1",
     "pydantic_settings",
     "openai",
     "requests",
