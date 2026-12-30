@@ -66,7 +66,8 @@ class PlanCheck(unittest.TestCase):
         for part in ("budget: 21.00 GiB (--memory-gb)", "calling model: gemma", "lms estimate, LOW confidence",
                      "stays loaded: calling model", "reasoning, classifier; context 8192",
                      "1. before model checks: load deepseek", "unload deepseek; load llama",
-                     "4 load(s), 43.42 GiB loaded in all", "not everything fits at once",
+                     "4 load(s), 43.42 GiB loaded in all, for the model checks and the first review", "not everything fits at once",
+                     "each review runs through all its stages before the next review starts",
                      "sessions for 6 review(s): reasoning 12, verifier 6, classifier 6", "preview only: nothing was loaded"):
             self.assertIn(part, self.text)
         self.assertEqual((self.studio.history, self.studio.chats), ([], []))
@@ -75,7 +76,8 @@ class PlanCheck(unittest.TestCase):
         self.assertEqual(self.run_it("--memory-gb", "32"), 0, self.text)
         self.assertIn("1. before model checks: load deepseek, llama", self.text)
         self.assertIn("2 load(s)", self.text)
-        self.assertIn("everything fits at once", self.text)
+        self.assertIn("everything fits at once: each review runs through all its stages before the next review starts", self.text)
+        self.assertIn("a model with nothing left to do in a review is unloaded and loaded again for the next one", self.text)
 
     def shown_plan(self) -> str:
         """The preview's plan: from its heading to the count of loads."""
@@ -92,11 +94,11 @@ class PlanCheck(unittest.TestCase):
             "  2. before model checks: unload deepseek; load llama",
             "       runs: model checks of llama",
             # No load is made for reasoning, and the calling model's own reviewer is not in the plan: both still show.
-            "       runs: 12 reasoning session(s): general on gemma, second on llama",
+            "       runs: 2 reasoning session(s): general on gemma, second on llama",
             "  3. before verifier: unload llama; load deepseek",
-            "       runs: 6 verifier session(s): verifier on deepseek",
+            "       runs: 1 verifier session(s): verifier on deepseek",
             "  4. before classifier: unload deepseek; load llama",
-            "       runs: 6 classifier session(s): classifier on llama"]))
+            "       runs: 1 classifier session(s): classifier on llama"]))
 
     def test_when_everything_fits_the_one_set_runs_all_the_work(self):
         self.assertEqual(self.run_it("--memory-gb", "32"), 0, self.text)
@@ -135,8 +137,8 @@ class PlanCheck(unittest.TestCase):
         self.studio = fake.FakeLMStudio({CALLER: gib(1), "alpha": gib(1), "beta": gib(1)})
         self.write_reviewers([("a", "alpha", "reasoning"), ("a2", "alpha", "reasoning"), ("b", "beta", "reasoning")])
         self.assertEqual(self.run_it("--memory-gb", "2", "--reviews", "3"), 0, self.text)
-        self.assertIn("6 reasoning session(s): a on alpha, a2 on alpha", self.text)
-        self.assertIn("3 reasoning session(s): b on beta", self.text)
+        self.assertIn("2 reasoning session(s): a on alpha, a2 on alpha", self.text)
+        self.assertIn("1 reasoning session(s): b on beta", self.text)
 
     def test_every_piece_of_work_is_shown_exactly_once_and_in_stage_order(self):
         rng = random.Random(223)

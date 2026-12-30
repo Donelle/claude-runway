@@ -9,6 +9,9 @@
 # supported path in mcp>=2.0.0 (the older module path was removed there).
 mcp[cli]>=2.0.0
 qdrant-client
+# fastembed 0.10.1 is the first release that allows tokenizers 1.x, whose API differs from
+# tokenizers 0.x (tests/test_qdrant_embeddings.py builds a tokenizer with the 0.x API).
+# 0.10.0 and earlier require tokenizers<1.0.
 fastembed<0.10.1
 pydantic_settings
 

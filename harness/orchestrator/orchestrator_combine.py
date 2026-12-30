@@ -61,7 +61,7 @@ STOPPED = "stopped"  # ended because the run was told to stop: neither a result 
 COMBINED = "combined"
 NOTHING_TO_CHECK = "nothing to check"  # skipped: nothing was left to pass to it
 NO_USABLE_REVIEWER = "no usable reviewer"
-MISMATCH = "verifiers disagree on the findings"  # their grounded lists differ, so nothing was combined
+MISMATCH = "verifiers disagree on the findings"  # their grounded lists differ: their decisions are dropped, and the findings go on unchecked
 DEPENDENCY_FAILED = "skipped: an earlier stage has no result"
 NOT_RUN = "not run"  # the run was stopped, or ended early, before this stage could be combined
 
@@ -69,7 +69,7 @@ NOT_RUN = "not run"  # the run was stopped, or ended early, before this stage co
 _SECTIONS = {STAGE_UNDERSTAND: "understanding"}
 
 # A stage with one of these leaves the review without a result it was asked for.
-INCOMPLETE_OUTCOMES = frozenset({NO_USABLE_REVIEWER, MISMATCH, DEPENDENCY_FAILED, NOT_RUN})
+INCOMPLETE_OUTCOMES = frozenset({NO_USABLE_REVIEWER, DEPENDENCY_FAILED, NOT_RUN})
 
 
 class VerifierMismatch(Exception):
@@ -92,7 +92,8 @@ class SessionVerdict:
 @dataclass(frozen=True)
 class StageResult:
     """One stage of one review: how it ended, what became of each reviewer (in the review tool's order) and what they
-    reported. `problems` make a review incomplete; `warnings` do not, which is the review tool's own rule."""
+    reported. `problems` and `warnings` are said in the report and do not make the stage incomplete: it is complete
+    when at least one reviewer was usable."""
 
     stage: str
     outcome: str
@@ -103,8 +104,10 @@ class StageResult:
 
     @property
     def complete(self) -> bool:
-        return not (self.outcome in INCOMPLETE_OUTCOMES or self.problems
-                    or any(verdict.status != USABLE for verdict in self.reviewers))
+        """A stage is complete when it has a result to pass on (see `INCOMPLETE_OUTCOMES`), which takes at least one
+        usable reviewer. A reviewer that failed, or reported a problem, is named in `problems` and does not make
+        the stage incomplete: the usable reviewers' results are what it passed on."""
+        return self.outcome not in INCOMPLETE_OUTCOMES
 
 
 # ---------------------------------------------------------------------------
@@ -375,6 +378,20 @@ def combine_verification(usable: Sequence[SessionVerdict]) -> tuple:
             else:
                 note = "no verifier gave a usable answer"
         verified.append(Verified(finding, status, decisions, note))
+    ungrounded = [Ungrounded(finding_from_dict(item["finding"]), item["reason"]) for item in first.get("ungrounded", [])]
+    return verified, ungrounded
+
+
+def drop_verification(usable: Sequence[SessionVerdict], why: str) -> tuple:
+    """`(verified, ungrounded)` for verifiers whose lists differ (`VerifierMismatch`): none of their decisions is used, so
+    every finding the first usable verifier grounded goes on as unchecked, with `why` as its note.
+
+    AI Notes: taking the first verifier's list was a choice made without the verifiers' agreement on it. If it needs
+    revisiting, ground the reasoning stage's findings again here with the file reader (`ground_unverified`, which the
+    pipeline already uses for a run with no verifier stage; it needs `reader_for`) and pass those on as unchecked, so
+    no verifier's list decides what the classifier is given."""
+    first = _section_of(usable[0])
+    verified = [Verified(finding_from_dict(item), UNCHECKED, note=why) for item in first["findings"]]
     ungrounded = [Ungrounded(finding_from_dict(item["finding"]), item["reason"]) for item in first.get("ungrounded", [])]
     return verified, ungrounded
 

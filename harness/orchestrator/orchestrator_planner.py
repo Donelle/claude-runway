@@ -26,10 +26,11 @@ WHY SUCH A NARROW STEP LOSES NOTHING. Take any valid schedule and change it with
 What is left is exactly the search's step. (b) and (c) need the rule to be monotone. `tests/test_harness_orchestrator_planner.py`
 checks the result against a search that takes none of these shortcuts.
 
-WHEN EVERYTHING FITS AT ONCE the plan is a single phase that loads it all (`all_fit`), and the caller is free to finish one
-review at a time. Otherwise the caller runs one stage for every review before the next. That loads no more than the best
-plan for ONE review: any schedule takes at least one review through all its stages, so it cannot load less than the best
-plan for one, and running every review's work inside that plan's phases loads exactly that much. (The tests check this too.)
+WHEN EVERYTHING FITS AT ONCE the plan is a single phase that loads it all (`all_fit`). The plan is for one pass through the
+stages, which is one review: the harness's pipeline runs each review through all its stages before the next, and asks for
+a plan again for each. Running one stage for every review before the next would load no more than this plan (any schedule
+takes at least one review through all its stages, so it cannot load less than the best plan for one), and the harness does
+not do that, so that each review is whole before the next starts.
 
 Standard library only.
 """

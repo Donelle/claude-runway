@@ -163,15 +163,12 @@ class Sessions:
 
 
 class Driver:
-    """A fake model driver. It says every model that still has work is ready (`all_fit`), or one model of the earliest
-    stage with work (`one_at_a_time`). `all_fit=False` alone is a driver that has several models ready without
-    everything fitting."""
+    """A fake model driver. It says every model that still has work is ready, or one model of the earliest stage with
+    work (`one_at_a_time`)."""
 
-    def __init__(self, sessions=None, one_at_a_time=False, unavailable=None, prepare_error=None, ready_errors=None,
-                 all_fit=None):
+    def __init__(self, sessions=None, one_at_a_time=False, unavailable=None, prepare_error=None, ready_errors=None):
         self.sessions = sessions
         self.one_at_a_time = one_at_a_time
-        self.all_fit = not one_at_a_time if all_fit is None else all_fit
         self.unavailable = unavailable or {}
         self.prepare_error = prepare_error
         self.ready_errors = ready_errors or {}  # call number (from 1) -> what that call raises
@@ -195,7 +192,7 @@ class Driver:
         ready = set().union(*wanted) if wanted else set()
         if self.one_at_a_time:
             ready = set(sorted(next((stage for stage in wanted if stage), set()))[:1])
-        return models.Ready(frozenset(ready), dict(self.unavailable), self.all_fit)
+        return models.Ready(frozenset(ready), dict(self.unavailable))
 
 
 class Base(unittest.TestCase):
@@ -506,11 +503,12 @@ class WhatEndsEarly(Base):
         self.assertEqual((outcome.status, self.outcomes(outcome.reviews[0])), ("complete", ["combined"] * 3))
         self.safe()
 
-    def test_a_failed_reviewer_lets_the_others_carry_on_and_marks_the_run_incomplete(self):
+    def test_a_failed_reviewer_lets_the_others_carry_on_and_the_run_is_complete(self):
         reviewers = doc(("r1", "reasoning"), ("r2", "reasoning"), ("v1", "verifier"))
         outcome = self.run_it(reviewers, world=ONE_FINDING, before=fails("r2"))
         [review] = outcome.reviews
-        self.assertEqual((outcome.status, self.outcomes(review)), ("incomplete", ["combined", "combined"]))
+        self.assertEqual((outcome.status, self.outcomes(review)), ("complete", ["combined", "combined"]))
+        self.assertIn("r2", review.stage("reasoning").problems[0])
         self.assertEqual([v.status for v in review.stage("reasoning").reviewers], ["usable", "failed"])
         self.assertIn("reviewer 'r2'", review.stage("reasoning").problems[0])
         self.assertEqual([item.status for item in review.verification], ["confirmed"])
@@ -529,13 +527,13 @@ class WhatEndsEarly(Base):
         [review] = self.run_it(reviewers, world=world, before=before).reviews
         self.assertEqual([item.claim for item in review.findings], ["kept"])
 
-    def test_a_usable_reviewer_that_reported_a_problem_marks_the_run_incomplete(self):
+    def test_a_usable_reviewer_that_reported_a_problem_leaves_the_run_complete(self):
         reviewers = doc(("r1", "reasoning"), ("v1", "verifier"), ("v2", "verifier"))
         world = World(findings={"m-r1": [raised("one", "x = 1"), raised("two", "y = 2", line=2)]},
                       verdicts={("m-v2", "two"): "garbage"})
         outcome = self.run_it(reviewers, world=world)
         [review] = outcome.reviews
-        self.assertEqual(outcome.status, "incomplete")
+        self.assertEqual(outcome.status, "complete")
         self.assertEqual([v.status for v in review.stage("verifier").reviewers], ["usable", "usable"])
         self.assertTrue(review.stage("verifier").problems)
         self.assertEqual([item.status for item in review.verification], ["confirmed", "confirmed"])
@@ -583,7 +581,7 @@ class WhatEndsEarly(Base):
         self.assertIn("each entry of the rubric once", review.stage("classifier").problems[0])
         self.assertIsNone(review.classification)
 
-    def test_verifiers_that_list_different_findings_combine_nothing(self):
+    def test_verifiers_that_list_different_findings_are_dropped_and_the_findings_go_on_unchecked(self):
         reviewers = doc(("r1", "reasoning"), ("v1", "verifier"), ("v2", "verifier"), ("c1", "classifier"))
 
         def before(request, stop):
@@ -595,11 +593,27 @@ class WhatEndsEarly(Base):
 
         outcome = self.run_it(reviewers, world=ONE_FINDING, before=before)
         [review] = outcome.reviews
-        self.assertEqual(outcome.status, "incomplete")
-        self.assertEqual(self.outcomes(review), ["combined", combine.MISMATCH, combine.DEPENDENCY_FAILED])
+        self.assertEqual(outcome.status, "complete")
+        self.assertEqual(self.outcomes(review), ["combined", combine.MISMATCH, "combined"])
         self.assertIn("'v2'", review.stage("verifier").error)
-        self.assertIsNone(review.verification)
-        self.assertNotIn("classifier", self.sessions.stages_run())
+        self.assertEqual([item.status for item in review.verification], ["unchecked"])
+        self.assertEqual(len(review.classification), 1)
+        self.assertIn("classifier", self.sessions.stages_run())
+
+    def test_verifiers_that_disagree_in_the_last_stage_are_not_announced_as_combined(self):
+        reviewers = doc(("r1", "reasoning"), ("v1", "verifier"), ("v2", "verifier"))
+
+        def before(request, stop):
+            if request.reviewer == "v2":
+                result = self.sessions.review(request)
+                result.results[0]["verifier"]["findings"][0]["line_start"] = 3
+                result.results[0]["verifier"]["findings"][0]["line_end"] = 3
+                return result
+
+        outcome = self.run_it(reviewers, world=ONE_FINDING, before=before)
+        self.assertEqual(self.outcomes(outcome.reviews[0])[-1], combine.MISMATCH)
+        self.assertTrue(any(f"verifier {combine.MISMATCH}, none of their decisions used" in line for line in self.events), self.events)
+        self.assertFalse(any(line.endswith("verifier combined") for line in self.events), self.events)
 
 
 class NothingToPassOn(Base):
@@ -641,10 +655,10 @@ class NothingToPassOn(Base):
                             reader_for=lambda review: lambda path: FILE_TEXT)
         self.assertEqual((review.verification, len(review.ungrounded)), ((), 1))
 
-    def test_an_earlier_incomplete_mark_stays(self):
+    def test_a_failed_reviewer_does_not_stop_a_later_stage_from_having_nothing_to_check(self):
         reviewers = doc(("r1", "reasoning"), ("r2", "reasoning"), ("v1", "verifier"))
         outcome = self.run_it(reviewers, world=World(), before=fails("r2"))
-        self.assertEqual(outcome.status, "incomplete")
+        self.assertEqual(outcome.status, "complete")
         self.assertEqual(self.outcomes(outcome.reviews[0]), ["combined", combine.NOTHING_TO_CHECK])
 
 
@@ -666,28 +680,32 @@ class TheOrderOfSessions(Base):
         self.safe()
         return self.sessions.started()
 
-    def test_when_everything_fits_one_review_is_finished_before_the_next(self):
-        self.assertEqual(self.order(Driver()), [
-            ("a", "r1"), ("a", "r2"), ("a", "v1"), ("b", "r1"), ("b", "r2"), ("b", "v1")])
+    def test_each_review_is_finished_before_the_next_starts(self):
+        for driver in (Driver(), Driver(one_at_a_time=True)):
+            with self.subTest(one_at_a_time=driver.one_at_a_time):
+                self.setUp()
+                self.assertEqual(self.order(driver), [
+                    ("a", "r1"), ("a", "r2"), ("a", "v1"), ("b", "r1"), ("b", "r2"), ("b", "v1")])
 
-    def test_else_each_stage_runs_for_every_review_before_the_next(self):
-        self.assertEqual(self.order(Driver(one_at_a_time=True)), [
-            ("a", "r1"), ("b", "r1"), ("a", "r2"), ("b", "r2"), ("a", "v1"), ("b", "v1")])
-
-    def test_several_ready_without_everything_fitting_still_goes_stage_by_stage(self):
-        self.assertEqual(self.order(Driver(all_fit=False)), [
-            ("a", "r1"), ("a", "r2"), ("b", "r1"), ("b", "r2"), ("a", "v1"), ("b", "v1")])
-
-    def test_one_at_a_time_the_driver_is_asked_before_every_session(self):
+    def test_the_driver_is_asked_before_every_session(self):
         self.order(Driver())
         self.assertEqual(len(self.driver.calls), 6)
 
-    def test_what_the_driver_is_told_is_what_is_left(self):
+    def test_what_the_driver_is_told_is_what_the_review_being_run_has_left(self):
         self.order(Driver(one_at_a_time=True))
         self.assertEqual(self.driver.prepared, [{"m-r1", "m-r2"}, {"m-v1"}])
         self.assertEqual(self.driver.calls[0], self.driver.prepared)
-        self.assertEqual(self.driver.calls[2], [{"m-r2"}, {"m-v1"}])  # both reviews are done with m-r1
+        self.assertEqual(self.driver.calls[1], [{"m-r2"}, {"m-v1"}])
+        # `a` is done with m-r1 and m-r2, and `b` is not counted: it starts when `a` is over
+        self.assertEqual(self.driver.calls[2], [set(), {"m-v1"}])
+        self.assertEqual(self.driver.calls[3], self.driver.prepared)  # `b` starts from the beginning
         self.assertEqual(self.driver.calls[-1], [set(), {"m-v1"}])
+
+    def test_a_review_that_ends_early_lets_the_next_one_start(self):
+        outcome = self.run_it(TWO_AND_ONE, reviews=("a", "b"), world=World())
+        self.assertEqual([self.outcomes(review) for review in outcome.reviews],
+                         [["combined", combine.NOTHING_TO_CHECK]] * 2)
+        self.assertEqual(self.sessions.started(), [("a", "r1"), ("a", "r2"), ("b", "r1"), ("b", "r2")])
 
     def test_skipped_work_leaves_what_the_driver_is_told(self):
         self.run_it(TWO_AND_ONE, world=World())
@@ -859,7 +877,7 @@ class AModelThatCannotBeHad(Base):
         reviewers = doc(("r1", "reasoning"), ("r2", "reasoning"), ("v1", "verifier"))
         outcome = self.run_it(reviewers, reviews=("a", "b"), world=ONE_FINDING,
                               driver=Driver(unavailable={"m-r2": "could not load: no room"}))
-        self.assertEqual(outcome.status, "incomplete")
+        self.assertEqual(outcome.status, "complete")
         self.assertEqual(self.sessions.started(), [("a", "r1"), ("a", "v1"), ("b", "r1"), ("b", "v1")])
         for review in outcome.reviews:
             self.assertEqual(self.outcomes(review), ["combined", "combined"])
@@ -896,7 +914,7 @@ class ErrorsThatEndTheRun(Base):
     def test_a_driver_that_makes_nothing_ready_is_not_asked_for_ever(self):
         class Nothing(Driver):
             def next_ready(self, remaining):
-                return models.Ready(frozenset(), {}, True)
+                return models.Ready(frozenset(), {})
 
         with self.assertRaises(pipeline.PipelineError):
             self.run_it(ALL_STAGES, driver=Nothing())
@@ -1155,13 +1173,15 @@ class WithTheRealModelDriver(Base):
         self.assertEqual(studio.loaded_ids(), set())
         return outcome, studio, loads_at_session
 
-    def test_a_whole_run_loads_each_model_when_its_work_is_next(self):
+    def test_a_whole_run_loads_each_model_when_the_review_being_run_needs_it(self):
         world = World(findings={"gemma": [raised("x is wrong", "x = 1")]})
         outcome, studio, _ = self.go(world)
         self.assertEqual(outcome.status, "complete")
-        self.assertEqual(studio.loads(), ["gemma", "deepseek", "llama", "deepseek", "llama"])
+        # The checks load `deepseek` and `llama`, and end holding `llama`, which review `a` reasons with. It then loads
+        # `deepseek` to verify and `llama` to classify. Review `b` starts with `llama` still loaded, and loads the same two.
+        self.assertEqual(studio.loads(), ["gemma", "deepseek", "llama", "deepseek", "llama", "deepseek", "llama"])
         self.assertEqual(self.sessions.stages_run(),
-                         ["reasoning"] * 4 + ["verifier"] * 2 + ["classifier"] * 2)
+                         ["reasoning"] * 2 + ["verifier", "classifier"] + ["reasoning"] * 2 + ["verifier", "classifier"])
 
     def test_no_model_is_loaded_for_a_skipped_stage(self):
         outcome, studio, loads_at_session = self.go(World())
@@ -1246,7 +1266,7 @@ class TheUnderstandStage(Base):
         self.assertEqual([a.answer for a in (entry.now, *entry.now.also)], ["it prints y", "y is printed"])
         self.assertEqual(outcome.status, "complete")
 
-    def test_one_of_two_failing_leaves_the_others_answers_and_the_review_incomplete(self):
+    def test_one_of_two_failing_leaves_the_others_answers_and_the_review_complete(self):
         both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"), ("v1", "verifier"),
                    ("c1", "classifier"))
         outcome = self.run_it(both, world=ONE_FINDING, before=self.understanding_by_reviewer(
@@ -1254,7 +1274,7 @@ class TheUnderstandStage(Base):
         review = outcome.reviews[0]
         self.assertEqual(review.stage("understand").outcome, combine.COMBINED)
         self.assertEqual(review.understanding["reviewers"], ["u1", "u2"])
-        self.assertEqual(outcome.status, "incomplete")
+        self.assertEqual(outcome.status, "complete")
 
     def test_the_merge_is_the_review_tools_for_the_same_answers(self):
         """The tool merges the reviews it holds in memory; the pipeline judges and reads what the sessions saved first."""

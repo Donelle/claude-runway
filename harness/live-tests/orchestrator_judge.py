@@ -16,7 +16,8 @@ file) or that the verifiers rejected, so the result says when the pipeline threw
 WHAT COMES OUT, for each finding: THE FIX'S REASON (it states a known defect), A DIFFERENT REASON ON A CHANGED LINE (it states
 none, though it names a line the fix changed), UNRELATED (neither), or NOT JUDGED. A finding on a clean change is a FALSE ALARM
 without asking: there is no known defect to state. "Unrelated" is not "wrong": the code may hold a defect nobody has listed.
-For each known defect, the result then says in how many reviews a finding that the pipeline kept stated it.
+For each known defect, the result then says in how many reviews a finding that the pipeline kept stated it. The command sets
+those counts beside a recorded baseline (`orchestrator_baselines.py`), and the result then holds that under `baselines`.
 
 THE RUBRIC. When the run had a classifier, its answer for each finding is set beside the judge's, so a person can see where the
 two disagree on whether the finding is a defect: the rubric's entries are kinds of defect and the judge's are known defects, so their
@@ -45,6 +46,7 @@ for _directory in (REPO_ROOT / "libs", HERE, HERE / "libs"):
         sys.path.insert(0, str(_directory))
 
 import change_set_lib as changesets  # noqa: E402
+import orchestrator_baselines as baselines  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
 from codebase_reviewer_config_lib import sampling_keys, sampling_texts, thinking_texts  # noqa: E402
 from verifier_reviewer_lib import REJECTED  # noqa: E402
@@ -171,7 +173,7 @@ def expected_defects(expected: object) -> Optional[dict]:
     """What `testing.judge.findings` says, as `{change: [defect ids]}`: None for none or for `"all"`, which stands for every
     change and defect and so restricts nothing. `expected` is the config's own value (`"all"`, or pairs of a change and its
     defect ids) or already such a mapping."""
-    if expected is None or expected == "all":
+    if expected is None or expected in ("all", "None"):  # "None": nothing is expected, so there is no defect to restrict
         return None
     return {change: list(ids) for change, ids in (expected.items() if isinstance(expected, Mapping) else expected)}
 
@@ -187,6 +189,13 @@ def rows_for(report: Mapping, expected: object = None) -> list:
 # ---------------------------------------------------------------------------
 # Asking the judge
 # ---------------------------------------------------------------------------
+
+
+def shown_to_judge(change: changesets.Change) -> str:
+    """A hash of what the judge reads of `change`'s known defects (`defects_known`). The result keeps it for each change it
+    judged findings of: the judge is shown every defect of a change, not only the expected ones, so a baseline is the same
+    measurement only while this text is the same."""
+    return hashlib.sha256(defects_known(change).encode("utf-8")).hexdigest()
 
 
 def defects_known(change: changesets.Change) -> str:
@@ -363,6 +372,8 @@ def readings_text(found: Mapping) -> str:
 def defects_text(defects: Sequence, expected: bool = False) -> str:
     """How many known defects (`expected` ones, when the config listed them) were found in at least one review, and why the
     others were not."""
+    if expected and not defects:
+        return "no defect is expected"
     seen = [defect for defect in defects if defect["found"]]
     others = [defect for defect in defects if not defect["found"]]
     lost = [defect for defect in others if defect["thrown_away"]]
@@ -399,10 +410,12 @@ def build(report: Mapping, changes: Sequence, model: str, ask: Callable[[str, st
     rows = rows_for(report, expected)
     compared = compare(rows, judge(rows, changes, ask, system, stop), changes)
     listed = expected_defects(expected)
+    by_id = {change.change_id: change for change in changes}
+    shown = {key: shown_to_judge(by_id[key]) for key in sorted({row["change"] for row in rows}) if key in by_id}
     return {"model": model, "temperature": temperature, "sampling": sampling_keys(sampling or {}), "thinking": dict(thinking or {}), "prompt": {"file": prompt_file, "sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()},
             "run": report["run"]["folder"], "config": report["run"]["config"], "counts": counts(compared),
-            "expected": expected if expected is None or expected == "all" else listed,
-            "defects": defects_found(report, compared, changes, expected),
+            "expected": expected if expected is None or expected in ("all", "None") else listed,
+            "defects": defects_found(report, compared, changes, expected), "shown": shown,
             "rubric": rubric_counts(compared) if STAGE_CLASSIFIER in report["run"]["stages"] else None, "findings": compared}
 
 
@@ -462,6 +475,8 @@ def render(result: Mapping) -> str:
              "| Defect | Change | Reviews | Found | Thrown away | Missed | Not known | What was wrong |", "|---|---|---|---|---|---|---|---|"]
     lines += ["| " + " | ".join([defect["id"], defect["change"], *(str(defect[key]) for key in (
         "reviews", "found", "thrown_away", "missed", "not_known")), _cell(defect["claim"], 240)]) + " |" for defect in result["defects"]]
+    if result.get("baselines"):
+        lines += ["", "## Against the baseline", *(f"- {_cell(line, 800)}" for line in baselines.lines(result["baselines"]))]
     lines += _listed("Thrown away by the pipeline, though they give the fix's reason", [row for row in findings if row["lost"]],
                      lambda row: f"{row['outcome']}; judge {_cell(_judge_with_reason(row), 300)}")
     lines += _listed("A different reason on a line the fix changed", [row for row in findings if row["reading"] == DIFFERENT_REASON],

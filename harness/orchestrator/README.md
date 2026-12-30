@@ -44,8 +44,9 @@ a whole stage is accepted**, because that is how stages are selected, so the cal
 - **Each session** gets a reviewers file with that one reviewer as written, but `loadOnDemand: false` (the model driver
   loads the models, so the review tool in the container only checks), and the rubric. A verifier or classifier session
   also gets its stage's findings file, and a reasoning or verifier session the understanding file when there is one.
-- **Order.** When every model fits at once, one review is finished before the next; otherwise one stage runs for every
-  review before the next stage.
+- **Order.** One review at a time, in the order given: a review goes through all its stages before the next one starts.
+  The model driver is asked for the models of the review being run only, so a model that the review is done with is
+  unloaded and the next review loads it again, even when every model would fit at once.
 - **Several at once** (`max_running`). The model driver is only asked while no session is running, because it may unload
   a model. With one at a time it is asked before every session. With more, a free slot is filled until a model runs out
   of work in a stage or a session fails; the running sessions then finish and the driver plans again. More than 4 prints
@@ -85,10 +86,11 @@ No session is retried.
 | What happened | Later stages | Run |
 | :-- | :-- | :-- |
 | Every reviewer usable, no problems | run | complete |
-| A reviewer failed, or its model could not be had, and others are usable | run on the usable results | incomplete |
+| A reviewer failed, or its model could not be had, and others of its stage are usable | run on the usable results | complete; the report names the failed reviewer |
 | The only understand reviewer failed, or both did | run, without its answers | incomplete |
-| A usable reviewer reported a problem (an unread reply, say) | run | incomplete |
-| No usable reviewer, or the verifiers' lists of grounded findings differ | skipped | incomplete |
+| A usable reviewer reported a problem (an unread reply, say) | run | complete; the report names the problem |
+| No usable reviewer | skipped | incomplete |
+| The verifiers' lists of grounded findings differ | run; none of the verifiers' decisions is used, and the findings go on as unchecked | complete; the report names the difference |
 | Nothing to pass on: no findings, all ungrounded, or all rejected | skipped as "nothing to check" | unchanged |
 
 Warnings alone do not make a run incomplete. A verifier with nothing grounded has no entry in its results and is not a
@@ -351,9 +353,10 @@ several roles (a reasoning reviewer that is also the classifier, say) is one loa
 - **Only models the run loaded are ever unloaded.** That includes the calling model, which is unloaded at the end if the
   run loaded it. The calling model need not be loaded beforehand, even when a reviewer that uses it says
   `loadOnDemand: false`: the run loads it.
-- **If every other model fits beside those**, each is loaded once, and one review can be finished before the next starts.
-- **If not**, each stage runs for every review before the next stage starts. That loads no more than the best plan for a
-  single review would, but no review is complete until the last stage.
+- **If every other model fits beside those**, the plan is one phase that loads them all.
+- **If not**, the plan loads and unloads them stage by stage. Either way the plan is for one review: the pipeline runs
+  each review through all its stages before the next, so a run of several reviews loads again for each of them, and a
+  review that has finished is complete whatever becomes of the next.
 - **A reviewer's model that cannot fit** beside the models that stay refuses the run before anything is loaded, with the
   figures and the ways out.
 - **A calling model that does not report `tool_use`** in LM Studio's model list (or lists no `capabilities`) refuses the run

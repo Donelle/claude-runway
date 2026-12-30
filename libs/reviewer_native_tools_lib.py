@@ -82,6 +82,25 @@ MAX_ANSWER_CALLS = len(QUESTIONS) * MAX_REFUSALS
 MAX_DIFFERENCE_ANSWER_CALLS = MAX_DIFFERENCES * MAX_REFUSALS + MAX_REFUSALS
 
 _TOOL_DEFINITIONS = {
+    "review": {
+        "type": "function",
+        "function": {
+            "name": "review",
+            "description": (
+                "Runs a local-model review of a change on LM Studio, server-side: only the findings enter your context. "
+                "type: understand (what the change does), reasoning (all findings), verifier (findings confirmed or rejected), "
+                "classifier (findings graded by the rubric). params: repo_path, base_ref, ...; {} lists a type's keys. Takes minutes."
+            ),
+            "parameters": {
+                "type": "object", 
+                "properties": {
+                    "type": {"type": "string", "description": "The type of review to perform : understand, reasoning, verifier, or classifier."},
+                    "params": {"type": "object", "description": "That type's arguments: repo_path, base_ref, ... Optional: leave it out, or pass {}, to get the type's keys."}
+                },
+                "required": ["type"]
+            },
+        },
+    },
     "read_file": {
         "type": "function",
         "function": {
@@ -373,6 +392,13 @@ def _arguments(text: str) -> "tuple[Optional[dict], Optional[str]]":
     return value, None
 
 
+def _resendable(text: str) -> str:
+    """A call's arguments as the conversation sends them back: the model's own text when it is a JSON object, else `{}`. LM
+    Studio answers a request that carries any other text with HTTP 500, which loses the whole conversation; the model is still
+    told what was wrong, by the result of the call."""
+    return text if text.strip() and _arguments(text)[0] is not None else "{}"
+
+
 class NativeToolSession:
     """The loop's state for ONE finding or chunk: the conversation so far, the calls made and what they cost the budget."""
 
@@ -498,7 +524,8 @@ class NativeToolSession:
                 "content": reply or None,
                 **({thinking.field: thinking.text} if thinking else {}),
                 "tool_calls": [
-                    {"id": call.id, "type": "function", "function": {"name": call.name, "arguments": call.arguments}} for call in calls
+                    {"id": call.id, "type": "function", "function": {"name": call.name, "arguments": _resendable(call.arguments)}}
+                    for call in calls
                 ],
             }
         )
