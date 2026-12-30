@@ -1,5 +1,6 @@
 {
   "stages": [
+    "understand",
     "reasoning",
     "verifier",
     "classifier"
@@ -26,8 +27,53 @@
   ],
   "reviewers": [
     {
-      "temperature": 0.2,
-      "name": "reasoning",
+      "name": "understand-1",
+      "model": "openai/gpt-oss-20b",
+      "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
+      "active": true,
+      "type": [
+        "understand"
+      ],
+      "tools": [
+        "review",
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
+      ],
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 131072,
+      "temperature": 0.2
+    },
+    {
+      "name": "understand-2",
+      "model": "qwen/qwen3.5-9b",
+      "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
+      "active": true,
+      "type": [
+        "understand"
+      ],
+      "tools": [
+        "review",
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
+      ],
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 131072,
+      "temperature": 0.1,
+      "topK": 20,
+      "topP": 0.95
+    },
+    {
+      "name": "reasoning-1",
       "model": "qwen/qwen3.8-27b",
       "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
       "promptFile": "../prompts/reasoning-qwen3.md",
@@ -35,10 +81,43 @@
       "type": [
         "reasoning"
       ],
+      "maxToolCalls": 100,
+      "temperature": 0.2,
+      "topK": 64,
+      "topP": 0.95,
+      "reasoningEffort": "low",
       "loadOnDemand": true,
       "contextLength": 132768,
       "contextShare": 0.4,
       "tools": [
+        "review",
+        "read_file",
+        "grep",
+        "list_changes",
+        "compare",
+        "find_mentions",
+        "history"
+      ]
+    },
+    {
+      "name": "reasoning-2",
+      "model": "meta/muse-glimmer-1.5",
+      "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
+      "promptFile": "../prompts/reasoning-muse-glimmer.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 128000,
+      "contextShare": 0.4,
+      "maxToolCalls": 100,
+      "temperature": 1,
+      "topK": 64,
+      "topP": 0.95,
+      "reasoningEffort": "low",
+      "tools": [
+        "review",
         "read_file",
         "grep",
         "list_changes",
@@ -49,17 +128,22 @@
     },
     {
       "name": "verifier-1",
-      "model": "qwen3-4b-instruct-2507-mlx",
+      "model": "prism-ml/bonsai-27b",
       "promptFile": "../prompts/verifier-base.md",
       "active": true,
       "type": [
         "verifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 16384,
-      "temperature": 0.2,
-      "contextShare": 0.4,
+      "contextLength": 65536,
+      "temperature": 0.7,
+      "timeoutSeconds": 360,
+      "contextShare": 0.6,
+      "maxToolCalls": 100,
+      "topK": 20,
+      "topP": 0.95,
       "tools": [
+        "review",
         "read_file",
         "grep",
         "list_changes",
@@ -70,24 +154,29 @@
     },
     {
       "name": "verifier-2",
-      "model": "gemma-4-12b-coder-fable5-composer2.5",
+      "model": "mellum2.1-12b-a2.5b-thinking",
       "promptFile": "../prompts/verifier-base.md",
       "active": true,
       "type": [
         "verifier"
       ],
-      "loadOnDemand": true,
-      "contextLength": 16384,
-      "temperature": 0.2,
-      "contextShare": 0.4,
       "tools": [
+        "review",
         "read_file",
         "grep",
         "list_changes",
         "compare",
         "find_mentions",
         "history"
-      ]
+      ],
+      "maxToolCalls": 100,
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 65536,
+      "temperature": 0.8,
+      "topK": 100,
+      "topP": 0.95,
+      "timeoutSeconds": 360
     },
     {
       "name": "classifier",
@@ -98,7 +187,7 @@
         "classifier"
       ],
       "loadOnDemand": true,
-      "contextLength": 16384
+      "contextLength": 36384
     }
   ],
   "testing": {
@@ -106,15 +195,20 @@
       "change-05"
     ],
     "runs": 1,
+    "maxRunning": 2,
+    "sessionTimeoutSeconds": 900,
     "caller": {
-      "model": "gemma-4-12b-coder-fable5-composer2.5",
-      "promptFile": "../prompts/caller-gemma-4.md",
-      "temperature": 0.1
+      "model": "qwen3-4b-instruct-2507-mlx",
+      "promptFile": "../prompts/caller-qwen3.md",
+      "temperature": 0
     },
     "judge": {
       "model": "google/gemma-4-12b",
-      "contextLength": 16384,
-      "timeoutSeconds": 90,
+      "temperature": 1.0,
+      "topK": 64,
+      "topP": 0.95,
+      "contextLength": 132768,
+      "timeoutSeconds": 180,
       "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [
         {

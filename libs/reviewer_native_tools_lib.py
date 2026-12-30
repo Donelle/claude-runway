@@ -82,6 +82,25 @@ MAX_ANSWER_CALLS = len(QUESTIONS) * MAX_REFUSALS
 MAX_DIFFERENCE_ANSWER_CALLS = MAX_DIFFERENCES * MAX_REFUSALS + MAX_REFUSALS
 
 _TOOL_DEFINITIONS = {
+    "review": {
+        "type": "function",
+        "function": {
+            "name": "review",
+            "description": (
+                "Runs a local-model review of a change on LM Studio, server-side: only the findings enter your context. "
+                "type: understand (what the change does), reasoning (all findings), verifier (findings confirmed or rejected), "
+                "classifier (findings graded by the rubric). params: repo_path, base_ref, ...; {} lists a type's keys. Takes minutes."
+            ),
+            "parameters": {
+                "type": "object", 
+                "properties": {
+                    "type": {"type": "string", "description": "The type of review to perform : understand, reasoning, verifier, or classifier."},
+                    "params": {"type": "object", "description": "That type's arguments: repo_path, base_ref, ... Optional: leave it out, or pass {}, to get the type's keys."}
+                },
+                "required": ["type"]
+            },
+        },
+    },
     "read_file": {
         "type": "function",
         "function": {
