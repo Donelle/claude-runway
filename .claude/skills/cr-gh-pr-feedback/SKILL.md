@@ -7,7 +7,7 @@ description: "Handle the review feedback on this repo's GitHub pull requests: a 
 
 > A shareable, repo-agnostic version of this skill ships as `/cr-pr-feedback` (`skills/cr-pr-feedback/SKILL.md`, installed by `init --install-skills`). This one stays as this repo's own.
 
-Work the review feedback on a claude-runway pull request. This is a project-scoped extraction of `/my-pr-review-feedback`: GitHub only, no `CLAUDE.md` read (this repo has none), hardcoded `Donelle/claude-runway`. The `@copilot` tagging rule was *not* kept as-is — see [Replying to Feedback](#replying-to-feedback): never tag `@copilot` in a reply, full stop, based on confirmed repeat failures on this repo's own PRs (see the incident log below).
+Work the review feedback on a claude-runway pull request. This is a project-scoped extraction of `/my-pr-review-feedback`: GitHub only, it reads no `CLAUDE.md` itself (one in the checkout is already loaded as project instructions), hardcoded `Donelle/claude-runway`. The `@copilot` tagging rule was *not* kept as-is — see [Replying to Feedback](#replying-to-feedback): never tag `@copilot` in a reply, full stop, based on confirmed repeat failures on this repo's own PRs (see the incident log below).
 
 The work is split in two. The **read-and-verify half** (fetch, categorize, separate human from bot, and reproduce every claim in a throwaway copy) runs in the `pr-feedback` agent (`.claude/agents/pr-feedback.md`): read-only, Opus 5.5, high effort, so the reproductions do not fill this conversation. The **acting half** stays here, in the main session, where the user can be asked: fixes, commits, pushes, replies and resolving threads.
 
