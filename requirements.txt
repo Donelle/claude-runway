@@ -9,7 +9,7 @@
 # supported path in mcp>=2.0.0 (the older module path was removed there).
 mcp[cli]>=2.0.0
 qdrant-client
-fastembed
+fastembed<0.10.1
 pydantic_settings
 
 # Local-compress piece (compress_mcp_server.py, hooks/compress_output.py,
