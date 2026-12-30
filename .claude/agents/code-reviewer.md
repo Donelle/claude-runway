@@ -13,7 +13,7 @@ The skill that started you has already found the ticket, checked it against the 
 ## What you are given
 
 - The **alignment brief**: what the change must do (the acceptance items as a checklist), the deviations the plan records, and any contradiction found.
-- The **ticket** body (and, for a ticket that is part of a parent, the parent's decisions) and the **plan**, or the words "no plan on file".
+- The **ticket** body (and, for a ticket that is part of a parent, the parent's decisions) and the **plan**, or the words "no plan on file". If you are given neither a plan nor those words, the plan is not part of this review: do not report it as missing.
 - The `BASE` commit and the commands for getting the change, and the list of **untracked files** to read.
 
 If the ticket, the `BASE` or the commands are missing, reply `BLOCKED: <what is missing>` and stop. Do not review from memory or from the branch name.
