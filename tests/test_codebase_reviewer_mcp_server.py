@@ -1122,8 +1122,11 @@ class AContextFile(ServerRunWithStubbedModels):
         with mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home)}):
             out = self.review("reasoning", {"context_file": "~/context.json"}, reviewers=self.finder, loaded=())
         self.assertIn(repr(str(home / "context.json")), out)  # the message shows the path with `repr`, which doubles a Windows path's backslashes
-        self.assertNotIn(str(home), self.runs()[-1]["error"])
-        self.assertEqual(self.kept_files_naming(str(home).encode()), [])
+        # Not a search for the plain `str(home)`: a path that leaked would be recorded with `repr`, which doubles a Windows
+        # path's backslashes, so that search could never find it there.
+        error = self.runs()[-1]["error"]
+        self.assertTrue(error.startswith("context_file '<path withheld>' "), error)
+        self.assertEqual(self.kept_files_naming(b"context.json"), [])
 
     def test_with_supplied_findings_it_is_checked_and_reported_as_not_shown(self):
         findings = self.findings_file([REAL])
