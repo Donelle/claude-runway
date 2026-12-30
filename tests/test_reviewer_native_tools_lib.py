@@ -299,6 +299,14 @@ class SessionUnit(unittest.TestCase):
         self.assertIn("must be a JSON object", contents[1])
         self.assertEqual(executor.calls, [("grep", {})])  # an empty text is no arguments, and the executor says what is missing
 
+    def test_arguments_that_are_not_a_json_object_are_sent_back_as_an_empty_one_and_a_usable_text_as_written(self):
+        # LM Studio answers a request carrying such a text with HTTP 500, so the conversation must not send it back.
+        session, req = native.NativeToolSession(reviewer(), StubExecutor(), 10_000), FakeReq()
+        texts = ["{not json", "[1]", "", "  ", '{"pattern":  "x"}']
+        session.read("", [openai_lib.ToolCall(f"c{number}", "grep", text) for number, text in enumerate(texts)], req)
+        sent = session.extras()["history"][0]["tool_calls"]
+        self.assertEqual([call_["function"]["arguments"] for call_ in sent], ["{}", "{}", "{}", "{}", '{"pattern":  "x"}'])
+
     def test_the_executors_own_error_reaches_the_model_as_an_error(self):
         executor = StubExecutor({"read_file": ToolResult("no such file", error=True)})
         session, req = native.NativeToolSession(reviewer(), executor, 10_000), FakeReq()

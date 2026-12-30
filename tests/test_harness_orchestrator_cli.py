@@ -9,6 +9,7 @@ in the review tool's shape. No network, Docker or LM Studio.
 import contextlib
 import io
 import json
+import shutil
 import signal
 import subprocess
 import sys
@@ -476,7 +477,7 @@ class CompleteRunTests(Base):
 
 
 class NotCleanRunTests(Base):
-    def test_a_failed_reviewer_is_incomplete_and_never_counted_as_nothing_found(self):
+    def test_a_failed_reviewer_is_reported_and_never_counted_as_nothing_found(self):
         def during(spec, stop):
             if spec.reviewers["reviewers"][0]["name"] == "second":
                 return pi_driver.RunResult(stopped_by="timeout", record=record, relay_counts={"requests": 6, "replies": 5})
@@ -485,7 +486,7 @@ class NotCleanRunTests(Base):
             {"at": 100.0 + number, "event": "request", "id": number, "path": "/api/v0/chat/completions", "body": "{}"},
             {"at": 100.5 + number, "event": "reply", "id": number, "status": 200 if number < 5 else 500, "body": "{}"}))
         self.sessions.during = during
-        self.assertEqual(self.run_config(), 1, self.text())
+        self.assertEqual(self.run_config(), 0, self.text())
         report = self.report()
         (added,) = report["database"]["recovered"]
         self.assertEqual((added["reviewer"], added["requests"]), ("second", 6))
@@ -1084,8 +1085,8 @@ class StopCommandTests(Base):
         self.assertEqual(self.docker.commands, [])
 
 
-class JudgeCommandTests(Base):
-    """`orchestrate.py judge`: the judge is loaded for its own step after a finished full-pipeline run, and unloaded."""
+class JudgeBase(Base):
+    """A finished run and a fake judge for it."""
 
     def setUp(self):
         super().setUp()
@@ -1129,6 +1130,10 @@ class JudgeCommandTests(Base):
 
     def judged(self, folder):
         return json.loads((folder / "judge.json").read_text(encoding="utf-8"))
+
+
+class JudgeCommandTests(JudgeBase):
+    """`orchestrate.py judge`: the judge is loaded for its own step after a finished full-pipeline run, and unloaded."""
 
     def test_the_config_names_the_model_which_is_loaded_for_the_step_and_unloaded_after_it(self):
         folder = self.full_run()
@@ -1523,6 +1528,312 @@ class JudgeCommandTests(Base):
 
 CONTEXT = 4096  # what the judge tests' configs give as `testing.judge.contextLength`
 REPLY_TOKENS = 777  # what a test gives as `testing.judge.maxReplyTokens`, which the configs of these tests leave out
+
+
+class BaselinesCommandTests(JudgeBase):
+    """`record` writes a config's baselines file from a judged run, and `judge` sets a later run beside it."""
+
+    FOUND = {"the real bug": "MATCH: F1\nREASON: it is the inverted test"}
+
+    def lms(self, command, timeout):
+        listed = [{"modelKey": "gemma", "format": "safetensors", "quantization": {"name": "4bit"}, "publisher": "google"}]
+        return subprocess.CompletedProcess(command, 0, json.dumps(listed), "")
+
+    def record(self, folder, **over):
+        return self.run_command("record", str(folder), which=lambda name: "/bin/lms", run_command=self.lms, **over)
+
+    def baselines_file(self, name="three"):
+        return self.root / "configs" / f"{name}.baselines.json"
+
+    def recorded(self):
+        folder = self.full_run()
+        self.replies = dict(self.FOUND)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.record(folder), 0, self.text())
+        self.said.clear()
+        return folder
+
+    def edit(self, path, change):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        change(data)
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_record_writes_what_the_judge_counted_with_the_judge_and_the_builds(self):
+        self.recorded()
+        data = json.loads(self.baselines_file().read_text(encoding="utf-8"))
+        self.assertEqual(data["defects"], {"F1": {"found": 1, "reviews": 1}})
+        self.assertEqual((data["runType"], data["runs"], data["machine"]), ("live", 1, "Darwin arm64"))
+        self.assertEqual([entry["id"] for entry in data["metadata"]["changes"]], ["change-02"])
+        self.assertEqual(sorted(data["judge"]), ["model", "promptSha256", "sampling", "temperature", "thinking"])
+        self.assertEqual(data["builds"]["gemma"], "safetensors 4bit, google")
+        self.assertEqual(data["builds"]["llama"], "unknown")
+        self.assertNotIn("expect", data)  # no clean change was reviewed, so there is no bar on one
+
+    def test_judge_gives_both_counts_and_both_runs_models_and_a_lower_one_is_not_a_fault(self):
+        folder = self.recorded()
+        self.replies = {}
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertIn("F1 (change-02): found in 0 of 1 review(s); baseline 1 of 1", self.text())
+        self.assertIn("models of this run: ", self.text())
+        self.assertIn("models of the baseline: ", self.text())
+        self.assertEqual(self.judged(folder)["baselines"]["defects"][0]["found"], 0)
+        self.assertIn("## Against the baseline", (folder / "judge.md").read_text(encoding="utf-8"))
+
+    def test_another_configs_file_is_compared_when_it_is_named(self):
+        folder = self.recorded()
+        other = self.baselines_file("other")
+        self.baselines_file().rename(other)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertIn("not compared (the config has no baselines file)", self.text())
+        self.said.clear()
+        self.assertEqual(self.judge(folder, "--baselines", str(other)), 0, self.text())
+        self.assertIn("against other.baselines.json", self.text())
+
+    def test_a_named_file_that_is_not_there_stops_it_before_anything_is_loaded(self):
+        folder = self.full_run()
+        self.assertEqual(self.judge(folder, "--baselines", str(self.root / "no.json")), 2)
+        self.assertEqual((self.asked, self.lm.loaded_ids()), ([], set()))
+
+    def test_each_reason_for_not_comparing(self):
+        folder = self.recorded()
+        path, report = self.baselines_file(), folder / "report.json"
+        kept, kept_report = path.read_bytes(), report.read_bytes()
+        cases = [
+            ("holds no defect counts", path, lambda data: data.pop("defects")),
+            ("needs, for each defect", path, lambda data: data.update(defects={"F1": {"found": "1"}})),
+            ("commits or defects differ", path,
+             lambda data: data["metadata"]["changes"][0]["defects"][0].update(claim="something else")),
+            ("counted by another judge (not the same model)", path, lambda data: data["judge"].update(model="other")),
+            ("not the same temperature", path, lambda data: data["judge"].update(temperature=1)),
+            ("not the same sampling", path, lambda data: data["judge"].update(sampling={"topK": 1})),
+            ("not the same thinking", path, lambda data: data["judge"].update(thinking={"thinking": "off"})),
+            ("not the same promptSha256", path, lambda data: data["judge"].update(promptSha256="0")),
+            ("testing.judge.findings differs", path, lambda data: data.update(findings="all")),
+            ("counts F9", path, lambda data: data.update(defects={"F9": {"found": 1, "reviews": 1}})),
+            ("the run is incomplete, not complete", report, lambda data: data["run"].update(status="incomplete")),
+        ]
+        for why, file, change in cases:
+            with self.subTest(why=why):
+                path.write_bytes(kept)
+                report.write_bytes(kept_report)
+                self.edit(file, change)
+                self.said.clear()
+                self.assertEqual(self.judge(folder), 0, self.text())
+                self.assertFalse(self.judged(folder)["baselines"]["compared"])
+                self.assertIn(why, self.judged(folder)["baselines"]["why"])
+
+    def test_a_defect_that_is_not_known_is_neither_compared_nor_recorded(self):
+        folder = self.recorded()
+        kept = self.baselines_file().read_bytes()
+        self.replies = {"the real bug": "no idea"}
+        self.assertEqual(self.judge(folder), 1, self.text())
+        self.assertIn("is not known", self.judged(folder)["baselines"]["why"])
+        self.assertEqual(self.record(folder), 2)
+        self.assertIn("not recorded: whether F1 was found is not known", self.text())
+        self.assertEqual(self.baselines_file().read_bytes(), kept)
+
+    def test_a_run_with_no_finding_loads_no_judge_and_counts_every_defect_as_missed(self):
+        folder = self.recorded()
+
+        def nothing_raised(data):
+            for item in data["reviews"]:
+                item["result"].update(findings=[], verification=[], classification=[], ungrounded=[])
+
+        self.edit(folder / "report.json", nothing_raised)
+        self.lm.history.clear()
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertNotIn(("load", "judge", CONTEXT), self.lm.history)
+        self.assertIn("F1 (change-02): found in 0 of 1 review(s); baseline 1 of 1", self.text())
+
+    def test_record_refuses_a_run_that_was_not_judged_or_did_not_complete(self):
+        folder = self.full_run()
+        self.assertEqual(self.record(folder), 2)
+        self.assertIn("run `judge` first", self.text())
+        self.edit(folder / "report.json", lambda data: data["run"].update(status="incomplete"))
+        self.assertEqual(self.record(folder), 2)
+        self.assertIn("the run is incomplete, not complete", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
+    def clean_list(self):
+        """The change list with change-02 made clean."""
+        listed = json.loads(self.change_list.read_text(encoding="utf-8"))
+        next(entry for entry in listed["changes"] if entry["id"] == "change-02").update(clean=True, defects=[])
+        path = self.root / "clean_set.json"
+        path.write_text(json.dumps(listed), encoding="utf-8")
+        return path
+
+    def clean_run(self, name="three", reviewers=REVIEWERS, findings="None", runs="1"):
+        """A finished run of a config on a clean change; returns its folder."""
+        judge = self.judge_node(findings=findings)
+        self.config(name, testing={"judge": judge}, reviewers=reviewers)
+        before = set((self.root / "logs").iterdir()) if (self.root / "logs").exists() else set()
+        self.assertEqual(self.run_config(name, "--runs", runs, change_list=self.clean_list()), 0, self.text())
+        self.said.clear()
+        return next(path for path in set((self.root / "logs").iterdir()) - before if path.name != "db")
+
+    def test_a_clean_change_is_recorded_without_a_judge_and_its_limit_is_compared_by_the_next_run(self):
+        folder = self.clean_run()
+        self.assertEqual(self.record(folder, change_list=self.clean_list()), 0, self.text())
+        data = json.loads(self.baselines_file().read_text(encoding="utf-8"))
+        self.assertIn("max_clean_false_positives", data["expect"])
+        self.assertNotIn("defects", data)
+        self.assertNotIn("judge", data)
+        shutil.rmtree(folder)
+        self.clean_run()
+        baselines = json.loads((self.run_folder() / "report.json").read_text(encoding="utf-8"))["baselines"]
+        self.assertEqual((baselines["compared"], baselines.get("passed")), (True, True), baselines)
+
+    def test_judge_compares_a_clean_change_for_a_copy_with_another_model_and_names_both(self):
+        clean = {"change_list": self.clean_list()}
+        self.assertEqual(self.record(self.clean_run(), **clean), 0, self.text())
+        self.said.clear()
+        swapped = [("general", "llama", "reasoning"), *REVIEWERS[1:]]
+        folder = self.clean_run("copy", reviewers=swapped)
+        self.assertEqual(self.judge(folder, "--baselines", str(self.baselines_file()), **clean), 0, self.text())
+        self.assertIn("clean change: ", self.text())
+        self.assertIn("models of this run: reasoning: llama, llama; verifier: deepseek", self.text())
+        self.assertIn("models of the baseline: reasoning: gemma, llama; verifier: deepseek", self.text())
+        self.assertIn("defects: no defect is expected", self.text())
+        self.assertTrue(self.judged(folder)["baselines"]["clean"]["met"])
+
+    def test_the_limit_on_a_clean_change_is_the_run_that_raised_the_most(self):
+        folder = self.clean_run(runs="3")
+
+        def uneven(data):  # one finding stands in the first run, none in the others
+            data["totals"]["after"].update(clean_false_positives=1 / 3, clean_false_positives_max=1)
+
+        self.edit(folder / "report.json", uneven)
+        self.assertEqual(self.record(folder, change_list=self.clean_list()), 0, self.text())
+        data = json.loads(self.baselines_file().read_text(encoding="utf-8"))
+        self.assertEqual(data["expect"], {"max_clean_false_positives": 1})
+
+    def test_each_reason_a_clean_change_is_not_compared(self):
+        clean = {"change_list": self.clean_list()}
+        folder = self.clean_run()
+        self.assertEqual(self.record(folder, **clean), 0, self.text())
+        path, report = self.baselines_file(), folder / "report.json"
+        kept, kept_report = path.read_bytes(), report.read_bytes()
+        cases = [
+            ("holds no limit on the findings on a clean change", path, lambda data: data["expect"].pop("max_clean_false_positives")),
+            ("this run has no count of the findings on a clean change", report,
+             lambda data: data["totals"].update(after={"scored": False, "why": "short"}, before={"scored": False, "why": "short"})),
+            ("may be short", report, lambda data: data["totals"]["after"].update(partial=True)),
+        ]
+        for why, file, change in cases:
+            with self.subTest(why=why):
+                path.write_bytes(kept)
+                report.write_bytes(kept_report)
+                self.edit(file, change)
+                self.said.clear()
+                self.assertEqual(self.judge(folder, **clean), 0, self.text())
+                self.assertFalse(self.judged(folder)["baselines"]["compared"])
+                self.assertIn(why, self.judged(folder)["baselines"]["why"])
+
+    def test_a_run_whose_changes_the_expectation_leaves_out_has_nothing_to_compare(self):
+        # `testing.judge.findings` cannot name a change the run did not review, so the judge's result is edited to.
+        clean = {"change_list": self.clean_list()}
+        folder = self.clean_run()
+        self.assertEqual(self.record(folder, **clean), 0, self.text())
+        self.assertEqual(self.judge(folder, **clean), 0, self.text())
+        result = self.judged(folder)
+        result["expected"] = {"change-09": []}
+        report = json.loads((folder / "report.json").read_text(encoding="utf-8"))
+        got = orchestrate.baselines.compare(self.baselines_file(), report, result, changesets.load_change_set(clean["change_list"]))
+        self.assertFalse(got["compared"])
+        self.assertIn("no change the run reviewed is covered", got["why"])
+
+    def test_a_clean_change_counted_in_a_run_that_lost_a_reviewer_is_not_recorded(self):
+        folder = self.clean_run()
+        self.edit(folder / "report.json", lambda data: data["totals"]["after"].update(partial=True))
+        self.assertEqual(self.record(folder, change_list=self.clean_list()), 2)
+        self.assertIn("not recorded: the count of the findings on a clean change may be short", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
+    def test_a_judge_of_findings_on_a_clean_change_alone_loads_no_model(self):
+        folder = self.clean_run()
+        self.lm.history.clear()
+        self.assertEqual(self.judge(folder, change_list=self.clean_list()), 0, self.text())
+        self.assertNotIn(("load", "judge", CONTEXT), self.lm.history)
+
+    def test_a_change_list_whose_defects_changed_since_the_judge_is_not_recorded(self):
+        folder = self.full_run()
+        self.replies = dict(self.FOUND)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        listed = json.loads(self.change_list.read_text(encoding="utf-8"))
+        extra = dict(listed["changes"][0]["defects"][0], id="F2", claim="another bug")
+        listed["changes"][0]["defects"].append(extra)
+        edited = self.root / "edited_set.json"
+        edited.write_text(json.dumps(listed), encoding="utf-8")
+        self.assertEqual(self.record(folder, change_list=edited), 2)
+        self.assertIn("are not the ones the run was judged on (F2 of change-02): run `judge` again", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
+    def test_a_defect_added_after_a_judge_that_expected_only_some_is_not_recorded(self):
+        # The judge is shown every known defect of a change, expected or not, so the count of F1 is not the same measurement
+        # once the change has another one.
+        folder = self.full_run(findings=[{"key": "change-02", "defects": ["F1"]}])
+        self.replies = dict(self.FOUND)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.assertEqual(self.judged(folder)["expected"], {"change-02": ["F1"]})
+        listed = json.loads(self.change_list.read_text(encoding="utf-8"))
+        extra = dict(listed["changes"][0]["defects"][0], id="F2", claim="another bug")
+        listed["changes"][0]["defects"].append(extra)
+        edited = self.root / "edited_set.json"
+        edited.write_text(json.dumps(listed), encoding="utf-8")
+        self.assertEqual(self.record(folder, change_list=edited), 2)
+        self.assertIn("are not the ones the run was judged on (what the judge read of change-02): run `judge` again", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
+    def test_a_change_of_what_the_judge_reads_of_a_defect_but_not_its_claim_is_not_recorded(self):
+        folder = self.full_run()
+        self.replies = dict(self.FOUND)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        listed = json.loads(self.change_list.read_text(encoding="utf-8"))
+        listed["changes"][0]["defects"][0]["message"] = "a different message of the fix"
+        edited = self.root / "edited_set.json"
+        edited.write_text(json.dumps(listed), encoding="utf-8")
+        self.assertEqual(self.record(folder, change_list=edited), 2)
+        self.assertIn("(what the judge read of change-02): run `judge` again", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
+    def test_a_judge_result_that_does_not_say_what_the_judge_read_is_not_recorded(self):
+        folder = self.full_run()
+        self.replies = dict(self.FOUND)
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.edit(folder / "judge.json", lambda data: data.pop("shown"))
+        self.assertEqual(self.record(folder), 2)
+        self.assertIn("does not say what it read of the known defects: run `judge` again", self.text())
+        self.assertFalse(self.baselines_file().exists())
+
+    def test_a_run_of_commits_the_change_list_no_longer_has_is_neither_recorded_nor_compared(self):
+        folder = self.recorded()
+        kept = self.baselines_file().read_bytes()
+        for why, change in (("no longer has the commit the run reviewed for change-02",
+                             lambda data: data["run"]["commits"].update({"change-02": "0" * 40})),
+                            ("does not say which commits it reviewed", lambda data: data["run"].pop("commits"))):
+            with self.subTest(why=why):
+                self.edit(folder / "report.json", change)
+                self.said.clear()
+                self.assertEqual(self.judge(folder), 0, self.text())
+                self.assertIn(why, self.judged(folder)["baselines"]["why"])
+                self.assertEqual(self.record(folder), 2)
+                self.assertIn("not recorded: ", self.text())
+                self.assertEqual(self.baselines_file().read_bytes(), kept)
+
+    def test_a_file_that_cannot_be_written_is_said_and_ends_the_command_with_2(self):
+        folder = self.full_run()
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.edit(folder / "report.json", lambda data: data["run"].update(config_path=str(self.root / "gone" / "three.json")))
+        self.assertEqual(self.record(folder), 2)
+        self.assertIn("cannot be written", self.text())
+
+    def test_the_runs_report_says_a_file_of_defect_counts_is_the_judges_to_compare(self):
+        self.recorded()
+        for child in (self.root / "logs").iterdir():
+            if child.name != "db":
+                shutil.rmtree(child)
+        self.assertEqual(self.run_config(), 0, self.text())
+        self.assertIn("which `orchestrate.py judge` compares", self.report()["baselines"]["why"])
 
 
 class WhatAContainerCanSeeTests(Base):

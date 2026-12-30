@@ -14,7 +14,6 @@ three models a live test can use:
 
 - [Reviewer prompt files](#reviewer-prompt-files)
   - [What a `promptFile` does](#what-a-promptfile-does)
-  - [The files](#the-files)
   - [The model builds](#the-model-builds)
 - [Caller model prompt files](#caller-model-prompt-files)
 - [Judge prompt files](#judge-prompt-files)
@@ -39,22 +38,6 @@ model is told can change as we learn what suits it, with no code change: a `prom
   turns out to matter for a model, record it below.
 - A reviewer that is both a reasoning and a verifier reviewer shares the file, but the verifier adds its own JSON verdict
   instructions after it. Give such a model two reviewer entries instead, one per role.
-
-## The files
-
-| File | What it is |
-|---|---|
-| [`reasoning-model-example.md`](reasoning-model-example.md) | A starting point for a reasoning reviewer that reads the repository with tools: when to report a defect, the order to work in, and the finding-block reply format. It holds no example finding: a model may copy one into its own reply. Copy it to `reasoning-<model>.md` to start a prompt for a model. |
-| [`reasoning-qwen3.md`](reasoning-qwen3.md) | For Qwen3 models as reasoning reviewers with tools: when to call them, and the finding-block reply, with no example finding. Language-neutral. |
-| [`reasoning-qwen3-python.md`](reasoning-qwen3-python.md) | The Qwen3 file for Python changes. It sets the bar for a finding (a literal failing input, followed line by line), lists where defects in Python tend to be (places to look, not defects to report) and gives two worked replies. |
-| [`reasoning-magistral.md`](reasoning-magistral.md) | For Magistral Small as a reasoning reviewer with tools, with no language in it. It begins with the thinking instructions of Mistral's [model card](https://huggingface.co/mistralai/Magistral-Small-2509): the model's own template adds them only to a request with no system prompt, and a review always sends one. |
-| [`verifier-model-example.md`](verifier-model-example.md) | A starting point for a verifier that reads the repository with tools: judge one claim, assume it wrong until the code proves it, and reply with a JSON verdict. Copy it to `verifier-<model>.md`. |
-| [`verifier-base.md`](verifier-base.md) | The verifier prompt with no language in it. |
-| [`verifier-devstral.md`](verifier-devstral.md) | The verifier prompt for `mistralai/devstral-small-2-2512`, with no language in it. It follows Mistral's [prompting guide](https://docs.mistral.ai/inference/prompting): the role and task first, Markdown sections, numbered steps, and an ordered list for the verdict where rules could contradict each other. It also says that a path in a claim may be shortened, so a search that finds nothing under a path is repeated without it, and that a reply without the JSON object is thrown away. |
-| [`verifier-qwen3-python.md`](verifier-qwen3-python.md) | The verifier prompt for Python changes: what a true finding is and is not, in Python code. |
-
-The files that are not for Python do not say what to look for: the reviewer's inline `prompt` does where a config has one, and it comes first. Which config
-uses which file is in the configs: `git grep <file name> -- harness/live-tests/configs`.
 
 ## The model builds
 
@@ -87,7 +70,6 @@ The config setting is described in [the live tests](../README.md#a-config).
 | File | What it is |
 |---|---|
 | [`caller-model-example.md`](caller-model-example.md) | A starting point for any model, with no model's own call format in it. Copy it to `caller-<model>.md`. It loads and fills in for every stage. |
-| [`caller-gemma-4.md`](caller-gemma-4.md) | For the Gemma 4 callers. An exact copy of the example. The file for `qwen2.5-coder-7b-instruct-mlx` as the caller was removed; the measurements below are of it. |
 
 ### What the example does, and why
 
@@ -140,4 +122,3 @@ The judge ([the judge](../../README.md#the-judge-what-each-finding-states)) is g
 | File | What it is |
 |---|---|
 | [`judge-model-example.md`](judge-model-example.md) | A starting point for any judge model, with no model's own format in it. Copy it to `judge-<model>.md` and name the copy in `testing.judge.promptFile`. It holds no id or claim of the change list. |
-| [`judge-gemma-4.md`](judge-gemma-4.md) | Judge prompt for `google/gemma-4-12b`. |

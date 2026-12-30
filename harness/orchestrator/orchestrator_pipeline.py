@@ -4,8 +4,9 @@ A REVIEW is one change reviewed once. Its stages (understanding, reasoning, veri
 each reviewer in a session of its own. The understand stage passes what it understood on as an understanding file, which the
 reasoning and verifier sessions are given; a review goes on without it when the stage gives nothing. From reasoning on, what
 one stage passes on is written to a findings file for the next. Reviews are
-independent of one another. `orchestrator_combine` decides which sessions can be used and merges them; the model driver
-of `orchestrator_models` decides which models are loaded.
+independent of one another, and run one after another in the order given: each goes through all its stages before the next
+one starts, so a run that fails or is stopped leaves the earlier reviews whole. `orchestrator_combine` decides which
+sessions can be used and merges them; the model driver of `orchestrator_models` decides which models are loaded.
 
 A run with no reasoning stage starts each review from findings the caller SUPPLIES (`supplied`): they take the place of
 what the stages before the first one would have passed on, and are written to that stage's findings file the same way.
@@ -358,10 +359,15 @@ class _Pipeline:
     def _unfinished(self) -> list:
         return [state for state in self.states if state.index < len(self.stages)]
 
+    def _active(self) -> Optional[_ReviewState]:
+        """The review being run: the first, in the order given, that is not over."""
+        return next(iter(self._unfinished()), None)
+
     def _remaining(self) -> list:
-        """For each stage, the models that still have unfinished work in it: what the model driver plans from."""
+        """For each stage, the models that the review being run still has unfinished work for: what the model driver plans
+        from. The reviews after it are not counted: they start when it is over."""
         remaining: list = [set() for _ in self.stages]
-        for state in self._unfinished():
+        for state in self._unfinished()[:1]:
             for entry in self.entries[state.index]:
                 if entry.position not in state.verdicts:
                     remaining[state.index].add(entry.model)
@@ -387,17 +393,12 @@ class _Pipeline:
         return failed
 
     def _runnable(self, ready) -> list:
-        """The waiting sessions whose model is ready, in the order to start them: one review at a time when everything fits
-        at once, else one stage across all reviews before the next."""
+        """The waiting sessions of the review being run whose model is ready, in the order to start them."""
+        state = self._active()
+        if state is None:
+            return []
         usable = set(ready.models) - set(ready.unavailable)
-        found = []
-        for number, state in enumerate(self.states):
-            if state.index < len(self.stages):
-                for entry in state.pending:
-                    if entry.model in usable:
-                        order = (number, state.index) if ready.all_fit else (state.index, number)
-                        found.append(((*order, entry.position), state, entry))
-        return [(state, entry) for _order, state, entry in sorted(found, key=lambda item: item[0])]
+        return [(state, entry) for entry in sorted(state.pending, key=lambda item: item.position) if entry.model in usable]
 
     def _run_batch(self, pool: ThreadPoolExecutor, ready) -> bool:
         """Runs sessions on one answer of the model driver and returns when none is running. True when it started one."""
@@ -507,6 +508,8 @@ class _Pipeline:
         def result(outcome: str, error: str = "") -> combining.StageResult:
             return combining.StageResult(stage, outcome, verdicts, problems, warnings, error)
 
+        outcome, error = combining.COMBINED, ""
+
         if stage == STAGE_UNDERSTAND:
             self._finish_understanding(state, result, usable)
             return
@@ -519,16 +522,18 @@ class _Pipeline:
             try:
                 verified, ungrounded = combining.combine_verification(usable)
             except combining.VerifierMismatch as exc:
-                self._end_review(state, result(combining.MISMATCH, str(exc)), combining.DEPENDENCY_FAILED)
-                return
+                # Their decisions cannot be matched up, so none is used; the findings go on unchecked, and the stage says why.
+                outcome, error = combining.MISMATCH, str(exc)
+                verified, ungrounded = combining.drop_verification(usable, "the verifiers' lists of grounded findings differ")
             state.verification, state.ungrounded = tuple(verified), tuple(ungrounded)
         else:
             state.classification = tuple(combining.combine_classification(state.given, state.statuses, usable, self.rubric))
-        done = result(combining.COMBINED)
+        done = result(outcome, error)
         if state.index + 1 == len(self.stages):
             state.results[state.index] = done
             state.index += 1
-            self.tell(f"{state.review.key}: {stage} combined")
+            said = "combined" if outcome == combining.COMBINED else f"{outcome}, none of their decisions used"
+            self.tell(f"{state.review.key}: {stage} {said}")
             return
         self._pass_on(state, done)
 
@@ -583,7 +588,8 @@ class _Pipeline:
         state.verdicts = {}  # the ended stage's, which must not be reported as the next one's
         if not saved:
             return  # the run is ending: the later stages are reported as not run
-        self.tell(f"{state.review.key}: {done.stage} combined, {len(findings)} finding(s) passed to {following}")
+        said = "combined" if done.outcome == combining.COMBINED else f"{done.outcome}, none of their decisions used"
+        self.tell(f"{state.review.key}: {done.stage} {said}, {len(findings)} finding(s) passed to {following}")
         state.input_file = path
         state.pending = list(self.entries[state.index])
         state.size = len(state.pending)

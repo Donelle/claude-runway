@@ -45,7 +45,7 @@ its own model, as it does `caller.model`.
 `judge.findings`, optional, says which defects the run is expected to find, so `judge.json` and `judge.md` can say for each
 whether it was found: `"all"` (every change the run reviews, every known defect of each) or a list of `{"key": "change-13",
 "defects": ["F11"]}` entries, one per change the run is meant to find defects in. `defects` left off means every known defect
-of that change; a change not listed has no expectation and the judge skips its findings. It is read here, on the host, and
+of that change; a change not listed has no expectation and the judge skips its findings. `"None"` says that nothing is expected to be found, for a config that reviews only clean changes. It is read here, on the host, and
 never reaches a session. It works with or without a reasoning stage.
 
 `caller.temperature` and `judge.temperature`, both optional, are held to the reviewers' rule (a number of 0 or more, no
@@ -118,6 +118,8 @@ CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature", *SAMPLING_
 JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature", *SAMPLING_KEYS,
               *THINKING_KEYS, "findings")
 FINDINGS_ENTRY_KEYS = ("key", "defects")
+# What `testing.judge.findings` says when nothing is expected to be found. A string, because `null` reads as "not given".
+NOTHING = "None"
 # What `testing.judge.findings` says for every change and every known defect.
 ALL = "all"
 OPTIONAL_JUDGE_KEYS = ("maxReplyTokens", "timeoutSeconds")
@@ -308,12 +310,19 @@ def _changes(testing: dict, known: tuple, problems: list) -> tuple:
 
 
 def _findings(value: object, change_set: Sequence, changes: Sequence, problems: list) -> Union[None, str, tuple]:
-    """`testing.judge.findings`: `ALL`, or `((change, (defect ids...)), ...)` with each entry's missing `defects` filled in
+    """`testing.judge.findings`: `ALL`, `NOTHING`, or `((change, (defect ids...)), ...)` with each entry's missing `defects` filled in
     from the change list. A problem is added for each thing wrong (it names the entry), and what is wrong is left out."""
     prefix = "testing.judge.findings"
     if isinstance(value, str):
         if value == ALL:
             return ALL
+        if value == NOTHING:
+            defective = [change.change_id for change in change_set if change.change_id in changes and not change.clean]
+            if defective:
+                problems.append(f'{prefix} is "{NOTHING}", which says nothing is expected to be found, and '
+                                f"{', '.join(defective)} has defects")
+                return None
+            return NOTHING
         problems.append(f'{prefix} must be "{ALL}" or a list of entries with a key and optionally defects (got {value!r})')
         return None
     if not isinstance(value, list) or not value:
@@ -343,7 +352,8 @@ def _findings(value: object, change_set: Sequence, changes: Sequence, problems: 
         if change is None:
             continue  # an unknown change is already a problem of testing.changes
         if change.clean:
-            problems.append(f"{where}: {key} is a clean change, which has no defect to expect")
+            problems.append(f'{where}: {key} is a clean change, which has no defect to expect (for a config that reviews only '
+                            f'clean changes, {prefix} is "{NOTHING}")')
             continue
         known = tuple(defect.id for defect in change.defects)
         if "defects" not in entry:

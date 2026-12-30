@@ -17,7 +17,8 @@ and the config's models downloaded. A run takes minutes, so run them by hand.
 .venv/bin/python harness/live-tests/orchestrate.py precheck
 .venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N] [--timeout S] [--no-understand]
 .venv/bin/python harness/live-tests/orchestrate.py stop
-.venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M] [--allow-same-model] [--timeout S]
+.venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M] [--allow-same-model] [--timeout S] [--baselines FILE]
+.venv/bin/python harness/live-tests/orchestrate.py record <run folder or its name>
 ```
 
 On Windows use `.venv\Scripts\python.exe`.
@@ -26,12 +27,13 @@ On Windows use `.venv\Scripts\python.exe`.
 | :--- | :--- |
 | `list` | Every config in `configs/`: runnable (with its stages, changes, runs and calling model), or every reason it is not. With LM Studio not answering, it says the models were not checked. Loads nothing |
 | `precheck` | Takes the machine's lock, then checks that no harness container is left, Docker, the image, LM Studio, the memory budget and the commits of the change set. Creates the database when it is missing, without opening one that is there. Fetches the commits that are missing from their public repositories into `logs/changes/`. Names models a killed run may have left. Removes and unloads nothing |
-| `run` | The precheck (fetching only the changes the config reviews), then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`. `--timeout` is one session's limit in seconds ([Time limits](#time-limits)). `--no-understand` leaves [the understand stage](#the-understand-stage) out. **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
+| `run` | The precheck (fetching only the changes the config reviews), then the test, one line for each event, and a report. A config anywhere can be run by its path. `--runs` replaces the config's `testing.runs`; the reviews run one after another, each through all the stages before the next starts. `--timeout` is one session's limit in seconds ([Time limits](#time-limits)). `--no-understand` leaves [the understand stage](#the-understand-stage) out. **`--plan-only` only shows the model load plan:** it needs the config and LM Studio, takes no lock, creates and loads nothing |
 | `stop` | Run it from another terminal. Asks the active run to stop, waits for it, and says what it unloaded, what may be left and whether any harness container remains. While a run is still in its precheck there is nothing to ask yet: run it again. **It asks only the run it finds first.** If it then sees another one holding the lock, it says so, leaves it running and does not check containers, which may be that run's: run `stop` again to stop it |
-| `judge` | After a run has ended (with or without a reasoning stage; one with none starts from fixed findings): loads the judge model, has it say for every finding the run's report lists whether it states a known defect of its change, and writes `judge.json` and `judge.md` beside the report: what each finding is, which defects were found (with `testing.judge.findings`, which were expected and whether each was) and, when the run had a classifier, the rubric's answer beside the judge's. How it runs is the config's `testing.judge` (`--judge-model` replaces its model); one of the run's reviewers' models is refused unless `--allow-same-model` (the calling model is not). It unloads what it loaded and does not change the run's report. A judge result already in the folder is replaced (a line says which model's), and the last line, however it ends, starts `judge ended` (an argument the parser refuses stops it before that). Ctrl+C, or `stop` (which asks it between two findings), stops it with exit code 3: nothing is written and the model is unloaded. See [the judge](../README.md#the-judge-what-each-finding-states) |
+| `judge` | After a run has ended (with or without a reasoning stage; one with none starts from fixed findings): loads the judge model, has it say for every finding the run's report lists whether it states a known defect of its change, and writes `judge.json` and `judge.md` beside the report: what each finding is, which defects were found (with `testing.judge.findings`, which were expected and whether each was) and, when the run had a classifier, the rubric's answer beside the judge's. It then sets the defects found beside the config's [baseline](#baselines), or the one `--baselines` names. With no finding to judge, or only findings on clean changes, it loads no model. How it runs is the config's `testing.judge` (`--judge-model` replaces its model); one of the run's reviewers' models is refused unless `--allow-same-model` (the calling model is not). It unloads what it loaded and does not change the run's report. A judge result already in the folder is replaced (a line says which model's), and the last line, however it ends, starts `judge ended` (an argument the parser refuses stops it before that). Ctrl+C, or `stop` (which asks it between two findings), stops it with exit code 3: nothing is written and the model is unloaded. See [the judge](../README.md#the-judge-what-each-finding-states) |
+| `record` | Writes the config's [baselines](#baselines) file from a finished run, and for a change with known defects from the judge's result of it. Loads no model |
 
-Ctrl+C in the run's own terminal stops it too. Exit codes of `run`: **0** complete and clean; **1** incomplete (a
-reviewer failed or reported a problem, a check failed, a model may be left loaded, or the database could not be read or
+Ctrl+C in the run's own terminal stops it too. Exit codes of `run`: **0** complete and clean (a stage counts as complete when at least one of its reviewers was usable; a reviewer that failed is named in the report); **1** incomplete (a stage with no usable
+reviewer, a check failed, a model may be left loaded, or the database could not be read or
 does not hold every record), or its report could not be made; **2** could not start; **3** stopped. `precheck`: 0 or 2.
 `stop`: 0 when no run is active or the stopped one left nothing; 2 when it could not do its job (it could not open the
 lock or write the stop request); else 1.
@@ -170,7 +172,7 @@ an example with one reviewer of each kind and one rubric entry:
 | `runs` | How many times to review each change; `--runs` replaces it. A model asked at temperature 0 gives the same answers each time, so repeats show variance only for a model asked above 0 (a reasoning or verifier reviewer's `temperature`; a classifier's does not change its answer) or a calling model not set to 0 | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
 | `sessionTimeoutSeconds` | How long one session may take, a whole number of 1 or more; it replaces `--timeout` ([Time limits](#time-limits)) | `--timeout`, else the reviewer's request timeout |
-| `judge` | How `orchestrate.py judge` judges a finished run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0) and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules; one left out is not sent), and `thinking` and `reasoningEffort` (the reviewers' rules), all of which `judge.json` and `judge.md` name; and `findings`, the defects the run is expected to find: `"all"` (every change it reviews, every known defect), or a list of `{"key": "change-13"}` entries, which expect every known defect of the change, or `{"key": "change-02", "defects": ["F2"]}` for only those; a change not listed has no expectation and its findings are not judged. It is refused when it is another string, a `key` is not in `testing.changes`, is named twice or is a clean change, a defect is not the change's or is named twice, or an entry has other keys. It never reaches a session. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
+| `judge` | How `orchestrate.py judge` judges a finished run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0) and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules; one left out is not sent), and `thinking` and `reasoningEffort` (the reviewers' rules), all of which `judge.json` and `judge.md` name; and `findings`, the defects the run is expected to find: `"all"` (every change it reviews, every known defect), `"None"` (nothing: for a config that reviews only clean changes, and a string because `null` reads as left out), or a list of `{"key": "change-13"}` entries, which expect every known defect of the change, or `{"key": "change-02", "defects": ["F2"]}` for only those; a change not listed has no expectation and its findings are not judged. It is refused when it is another string, a `key` is not in `testing.changes`, is named twice or is a clean change, a defect is not the change's or is named twice, or an entry has other keys. It never reaches a session. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
 
 The memory budget belongs to the machine, so it is not a config setting (see [../orchestrator/README.md](../orchestrator/README.md)). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
@@ -370,25 +372,52 @@ and verifier sessions get an empty one, since its entries describe the defects. 
 driver mounts `libs/` and `mcpservers/` of this checkout, the harness database folder and what it copies for the session, and
 nothing else.
 
-**Baselines.** None ships. A `<config name>.baselines.json` beside a config is compared with a run's totals, and a missed
-bar is reported without changing the exit code. This one is for a config that reviews `change-06` only:
+## Baselines
 
-```json
-{"measured": "2026-11-08", "model": "some-model", "runType": "live",
- "metadata": {"changes": [{"id": "change-06", "repository": "https://github.com/psf/requests", "licence": "Apache-2.0",
-                           "commit": "02618c8df5071d608a8c8341e4a44e26f58215d5", "clean": true, "defects": []}]},
- "expect": {"max_clean_false_positives": 0}}
+A baseline is what a config's pipeline did before, for a later run to be set beside: for each known defect of its change, in
+how many reviews the pipeline found it (counted by the judge), and for a clean change, how many findings it raised. It is
+`<config name>.baselines.json`, beside the config. A config with no such file has nothing to compare with
+(`ls harness/live-tests/configs/*.baselines.json` lists the ones that have).
+
+**Record** one from 3 runs; in Claude Code, `/cr-gh-run-baseline` does this for the configs you choose. The shipped configs stay
+at `runs: 1`.
+
+```bash
+.venv/bin/python harness/live-tests/orchestrate.py run <config> --runs 3
+.venv/bin/python harness/live-tests/orchestrate.py judge <run>      # a change with known defects; read judge.md
+.venv/bin/python harness/live-tests/orchestrate.py record <run>     # replaces the config's file
 ```
 
-`metadata.changes` is what the bars were counted on: a copy of `change_set.json`'s entries for the changes the config
-reviews, with every field the same. The bars are compared only when the file is `live` with a measured date and bars, was
-counted on the same changes with the same commits and defects, and the run is complete; otherwise the report says why not.
-`max_clean_false_positives` is also compared only when the config reviews a clean change: with none, its count is
-always 0 and the bar would pass without testing anything.
+`record` refuses a run that is not complete, a change with known defects that was not judged, a run where whether a
+defect was found is not known, a run whose known defects, or what the judge read of them (the fixing commit's message, its lines and any deleted file it brought back), the change list has since changed, even those the config does not expect (judge it again; so is a judge result saved before it kept what the judge read), a clean change counted in a run that lost a reviewer (its count may be short), and a run whose commits the change list no longer has (or whose report names none). The sample is small: a difference of one review may be chance.
 
-| `expect` key | Meaning (per run, on what stands after verification when a verifier ran) |
+**Compare.** Every `judge` compares, and prints both counts for each defect, or for a clean change the findings on it beside
+the limit, and the models of both runs (`judge.json` and `judge.md` hold the same). A worse result does not change the exit
+code.
+
+```
+baselines: F2 (change-02): found in 1 of 1 review(s); baseline 3 of 3
+```
+
+To try another model or prompt, copy the config, change it, `run` the copy, then name the original's file: `judge <run>
+--baselines harness/live-tests/configs/<original>.baselines.json`.
+
+Nothing is compared, and the line says why, when the run reviewed other commits or defects than the file's `metadata`, the
+change list no longer has the commits the run's report names, or the run is not complete. The defect counts are also not
+compared when the run was judged by another judge (its model, prompt text, temperature, sampling and thinking settings), has
+another `testing.judge.findings`, or left it unknown whether a defect was found. The reviewers' models and prompts are never a
+reason: they are what is being compared.
+
+| Key | Meaning |
 | :--- | :--- |
-| `max_clean_false_positives` | findings on a `clean` change, at most |
+| `defects` | for each known defect, in how many of the `reviews` it was `found`: a finding the pipeline kept states it |
+| `expect.max_clean_false_positives` | the most findings any one run raised on a clean change (on what stands after verification when a verifier ran). The run's own report compares it too, with its own run that raised the most |
+| `metadata` | the changes the numbers are about, which have to be the same |
+| `judge`, `findings` | what also has to be the same for the defect counts to be compared |
+| `measured`, `runs`, `run`, `machine`, `model`, `builds`, `note` | when, from how many runs and on what it was measured. `builds` is what `lms ls` listed when it was recorded: an id can be another build on another machine |
+
+A bar is compared only for a complete run of exactly the changes, with exactly the defects, that it was counted on, and only
+when one of those changes is clean: with none its count is always 0 and it would pass without testing anything.
 
 ## Where a run is recorded
 

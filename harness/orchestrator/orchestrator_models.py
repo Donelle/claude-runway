@@ -107,7 +107,6 @@ def _answered_with_error(exc: Optional[BaseException]) -> bool:
 class Ready:
     models: frozenset  # loaded and usable now
     unavailable: dict  # model -> why; its work cannot be run
-    all_fit: bool  # everything still needed fits at once, so the caller may finish one review at a time
 
 
 @dataclass
@@ -431,13 +430,13 @@ class ModelDriver:
             self._ensure_caller()
             work = [stage - set(self._unavailable) for stage in stages]
             needed = frozenset().union(*work)
-            # A model with nothing left to do goes at once. It is never needed again, so this cannot cause a reload.
+            # A model with nothing left to do in this review goes at once. The next review may need it again and load it then.
             for model in sorted(self._loadable_resident() - needed):
                 self._unload(model)
             first = next((index for index, stage in enumerate(work) if stage), None)
             self._enforce_rule(work[first] if first is not None else frozenset())
             if first is None:
-                return self._ready(needed)
+                return self._ready()
             fits = self._fits()
             outside = set(self._others) | self._stuck | {caller}  # loaded whatever the plan does
             to_plan = [stage - outside for stage in work]
@@ -454,12 +453,11 @@ class ModelDriver:
             if plan.phases and plan.phases[0].stage == first and not busy & set(plan.phases[0].unload):
                 self._apply(plan.phases[0])
             if (work[first] - set(self._unavailable)) & self._usable():
-                return self._ready(needed)
+                return self._ready()
         raise DriverError("the model plan stopped making progress")
 
-    def _ready(self, needed: frozenset) -> Ready:
-        loadable = needed - set(self._others) - self._stuck - {self._demand.caller} - set(self._unavailable)
-        return Ready(self._usable(), dict(self._unavailable), self._fits()(loadable))
+    def _ready(self) -> Ready:
+        return Ready(self._usable(), dict(self._unavailable))
 
     def _apply(self, phase: planner.Phase) -> None:
         """Carries one phase out, and returns early as soon as anything is not as the plan assumed, so it is planned again."""

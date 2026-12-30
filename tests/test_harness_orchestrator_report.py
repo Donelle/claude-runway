@@ -97,12 +97,14 @@ class CodeCheckTests(unittest.TestCase):
 
     @staticmethod
     def item(run=1, complete=True, outcome=combining.COMBINED, verification=(), ungrounded=(), classification=None,
-             rejected=()):
+             rejected=(), problems=(), reviewers=()):
         rows = None if classification is None else [
             {"finding": {"claim": claim}, "status": status, "scores": {"wrong": score}}
             for claim, status, score in classification]
         return {"key": f"change-01/run-{run}", "change": "change-01", "result": {
-            "complete": complete, "stages": [{"stage": "classifier", "outcome": outcome}],
+            "complete": complete,
+            "stages": [{"stage": "classifier", "outcome": outcome, "problems": list(problems),
+                        "reviewers": [{"reviewer": name, "status": status, "reason": "why"} for name, status in reviewers]}],
             "verification": [{"finding": {"claim": claim}, "status": CONFIRMED} for claim in verification]
             + [{"finding": {"claim": claim}, "status": REJECTED} for claim in rejected],
             "ungrounded": [{"finding": {"claim": claim}, "reason": "why"} for claim in ungrounded],
@@ -121,6 +123,20 @@ class CodeCheckTests(unittest.TestCase):
                 got = reports.code_checks(self.a_test(("verifier",)), status, [item])
                 self.assertEqual([check["passed"] for check in got], [None, None])
                 self.assertTrue(all(reports.check_text(check).startswith("not checked: ") for check in got))
+
+    def test_a_stage_that_lost_a_reviewer_or_had_a_problem_or_disagreed_fails_the_check_though_the_review_is_complete(self):
+        # A stage is complete with one usable reviewer, so "complete" no longer says that every reviewer worked.
+        test = self.a_test(("classifier",), runs=1)
+        for label, over, said in (
+                ("a reviewer failed", {"reviewers": [("c-first", combining.USABLE), ("c-second", "failed")]}, "c-second"),
+                ("a problem was reported", {"problems": ["reviewer 'c-first': the answer was not read"]}, "was not read"),
+                ("the verifiers disagreed", {"outcome": combining.MISMATCH}, "lists of grounded findings differ")):
+            with self.subTest(label):
+                got = {check["check"]: check for check in reports.code_checks(test, "complete", [self.item(**over)])}
+                self.assertIs(got[reports.NO_STAGE_ERRORS]["passed"], False)
+                self.assertIn(said, got[reports.NO_STAGE_ERRORS]["detail"])
+        fine = self.item(reviewers=[("c-first", combining.USABLE), ("c-second", combining.USABLE)])
+        self.assertIs(self.passed(test, fine)[reports.NO_STAGE_ERRORS], True)
 
     def test_a_finding_that_is_neither_kept_nor_dropped(self):
         got = reports.code_checks(self.a_test(("verifier",)), "complete", [self.item(verification=["one"])])
@@ -309,6 +325,8 @@ class TotalsTests(unittest.TestCase):
         found = reports.totals([BUGGY, CLEAN], [one(BUGGY, finding()), one(BUGGY, finding(50, "d")),
                                               one(CLEAN, finding()), one(CLEAN)], runs=2)
         self.assertEqual((found["claims"], found["clean_false_positives"]), (1.5, 0.5))
+        # The runs raised 1 and 0 findings on the clean change: the limit a baseline records is the run that raised the most.
+        self.assertEqual(found["clean_false_positives_max"], 1)
         self.assertNotIn("kinds", found)  # no per-kind found figures: nothing is credited to a defect
 
     def test_a_review_that_was_not_counted_or_is_missing_means_no_totals(self):
@@ -413,6 +431,13 @@ class BaselineTests(unittest.TestCase):
     def test_only_a_complete_run_is_compared(self):
         for status in ("incomplete", "stopped", "could-not-start"):
             self.assert_not_compared(self.compare(status=status), status)
+
+    def test_a_count_that_may_be_short_is_not_compared(self):
+        # A run that lost a reviewer is complete, but what it raised may be missing, so a bar on it would pass for a result.
+        short = reports.totals([CLEAN], [one(CLEAN, partial=True)], 1)
+        self.assertTrue(short["partial"])
+        self.assert_not_compared(self.compare(after=short), "may be short")
+        self.assert_not_compared(self.compare(before=short, after=None), "may be short")
 
     def test_totals_that_were_not_counted_are_not_compared(self):
         self.assert_not_compared(self.compare(after=reports.not_scored("short")), "short")

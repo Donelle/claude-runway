@@ -75,7 +75,7 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
    A stop during a model load takes effect when the load returns, so give the command a long timeout. Exit code `0`: nothing was left. `1`: say what may be left, from its lines. `2`: it could not do its job. For a judge, `0` means the judge ended; its own output (the monitor) says whether its model was unloaded, and a judge stops between two findings, so a request already sent is waited for. Never kill the run's process or remove containers by hand.
 
 7. **Report the result.** When the run's completion notice arrives, take the exit code from it and read the report (the `report:` line gives the path of `report.md`) with Read. Give the person:
-   - how it ended: `0` complete; `1` incomplete (a reviewer failed or reported a problem, a check failed, a model may be left loaded, or the database could not vouch for every record); `2` it could not start, so say that nothing was tested; `3` stopped.
+   - how it ended: `0` complete; `1` incomplete (a stage had no usable reviewer, a check failed, a model may be left loaded, or the database could not vouch for every record); `2` it could not start, so say that nothing was tested; `3` stopped.
    - **errors:** the "What went wrong" section, any `MAY BE LEFT LOADED` line, and the database's integrity line.
    - **checks,** for a run with no reasoning stage: each one that failed or was not checked. These are about the code, not about how good a model is.
    - **findings raised:** the counts before and after verification, and the findings on clean changes. The report credits no known defect to any finding; the judge does. "Not counted" is never "nothing found", and `PARTIAL` means a reviewer was lost. Baselines are compared only when the report says so.
@@ -88,7 +88,7 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
    - the config names a judge (step 1's `list` line for it ends in `judge: <model>`; a `NOT DOWNLOADED` mark means the command cannot use it: skip and say so);
    - the config has a reasoning stage;
    - the run ended `0` or `1`, so there is a report (not `2` or `3`);
-   - the report lists at least one finding (otherwise the command says there is nothing to judge: report that, it is not an error).
+   - the report lists at least one finding (otherwise there is nothing for the judge to read: report that, it is not an error).
 
    **A. Start it in the background** (`run_in_background`), passing the run folder's NAME under `logs/`, which is the last part of the report's path (for example `20261219-180035-pipeline-mlx-02`), never the whole path: an unquoted Windows path loses its backslashes in bash, and a path with a space becomes two arguments:
    ```bash

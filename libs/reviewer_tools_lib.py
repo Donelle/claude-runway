@@ -112,7 +112,7 @@ _MENTION_NOTE_ROOM = 120
 # The least `list_changes` gives the lines of one name.
 _MIN_MENTION_ROOM = 700
 
-TOOL_NAMES = ("read_file", "grep", "list_changes", "compare", "find_mentions", "history")
+TOOL_NAMES = ("review","read_file", "grep", "list_changes", "compare", "find_mentions", "history")
 
 # The `version` argument of `read_file` and `grep`: the code as the change left it (the head, the default) or as it was before it
 # (the merge base of the change's range).

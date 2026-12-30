@@ -63,7 +63,7 @@ REPORT_MD = "report.md"
 # The bars a live baselines file's `expect` may hold, by the key it is written with, and the figure of this run's totals it
 # limits. A `min_` bar is a floor, a `max_` bar a ceiling. Only what needs no judging: the findings on the clean changes.
 BARS = {
-    "max_clean_false_positives": "clean_false_positives",
+    "max_clean_false_positives": "clean_false_positives_max",
 }
 _MEASURED_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLAIM_CHARS = 300
@@ -115,6 +115,10 @@ def _raised(findings: Sequence, change: changesets.Change, partial: bool) -> dic
             "clean_false_positives": changesets.clean_findings(claims, change)}
 
 
+# Said wherever a count that is "partial" is not used: the run is complete, but a stage that fed it lost something.
+PARTIAL_WHY = "a reviewer was lost or reported a problem in a stage that fed it, so findings may be missing"
+
+
 def _lost_something(stage: combining.StageResult) -> bool:
     """Whether a stage lost a reviewer or had a problem reported, so what it passed on may be short."""
     return bool(stage.problems) or any(verdict.status != combining.USABLE for verdict in stage.reviewers)
@@ -163,7 +167,8 @@ def score_review(review, change: changesets.Change, reasoning_reviewers: Sequenc
 
 
 def totals(changes: Sequence, scored_reviews: Sequence, runs: int) -> dict:
-    """The per-run averages of `scored_reviews`, a `(change, count)` for each review that should have one. Not counted
+    """The per-run averages of `scored_reviews`, a `(change, count)` for each review that should have one, and as
+    `clean_false_positives_max` the findings on clean changes in the run that raised the most. Not counted
     unless every change was counted `runs` times: an average over what happens to be there would pass for a result."""
     by_change: dict = {change.change_id: [] for change in changes}
     missing = []
@@ -180,7 +185,10 @@ def totals(changes: Sequence, scored_reviews: Sequence, runs: int) -> dict:
     every = [count for found in by_change.values() for count in found]
     return {"scored": True, "partial": partial, "runs": runs,
             "claims": sum(count["claims"] for count in every) / runs,
-            "clean_false_positives": sum(len(count["clean_false_positives"]) for count in every) / runs}
+            "clean_false_positives": sum(len(count["clean_false_positives"]) for count in every) / runs,
+            # Each change's counts are in run order, so the n-th of each is the n-th run.
+            "clean_false_positives_max": max(sum(len(found[number]["clean_false_positives"]) for found in by_change.values())
+                                             for number in range(runs))}
 
 
 # ---------------------------------------------------------------------------
@@ -207,24 +215,67 @@ def _bar(name: str, limit: float, got: float) -> dict:
     return {"bar": name, "limit": limit, "got": got, "passed": got >= limit if name.startswith("min_") else got <= limit}
 
 
+def baselines_path(config_path: Path) -> Path:
+    """Where a config's baselines file is: beside it, named after it."""
+    return Path(config_path).with_name(Path(config_path).stem + BASELINES_SUFFIX)
+
+
+def read_baselines(path: Path) -> tuple:
+    """`(data, "")` of a baselines file of a measured live run, or `(None, why it cannot be compared with)`."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        # The config's own file is the usual one; a file named by hand is checked for before this.
+        return None, "the config has no baselines file"
+    except (OSError, ValueError) as exc:
+        return None, f"{path.name} cannot be read ({type(exc).__name__}: {exc})"
+    if not isinstance(data, dict) or data.get("runType") != "live":
+        return None, f"{path.name} is not for a live run"
+    if not _measured(data.get("measured")):
+        return None, f"{path.name} has no measured date (it says {data.get('measured')!r})"
+    return data, ""
+
+
+def measured_on_other(path: Path, data: Mapping, changes: Sequence) -> str:
+    """Why the file's numbers are not about `changes`, the ones this run reviewed: "" when they are, commit for commit and
+    defect for defect."""
+    try:
+        counted_on = changesets.parse_change_set(data.get("metadata"))
+    except changesets.ChangeSetError as exc:
+        return f"{path.name}: {exc}"
+    theirs, ours = {c.change_id: c for c in counted_on}, {c.change_id: c for c in changes}
+    if set(theirs) != set(ours):
+        return f"its numbers were counted on {', '.join(sorted(theirs))}, and this run scored {', '.join(sorted(ours))}"
+    if theirs != ours:
+        return "its commits or defects differ from the change list's, so its numbers were counted differently"
+    return ""
+
+
+def reviewed_other_commits(report: Mapping, changes: Sequence) -> str:
+    """Why the change list no longer says what the run reviewed: "" when each change it reviewed is still at the commit its
+    report names."""
+    commits = report["run"].get("commits")
+    if not isinstance(commits, dict):
+        return "the run's report does not say which commits it reviewed, so run it again"
+    now = {change.change_id: change.commit for change in changes}
+    moved = [name for name in report["run"]["changes"] if commits.get(name) is None or commits[name] != now.get(name)]
+    return f"the change list no longer has the commit the run reviewed for {', '.join(moved)}" if moved else ""
+
+
 def compare_baselines(config_path: Path, status: str, changes: Sequence, before: dict, after: Optional[dict]) -> dict:
     """The bars of the config's baselines file against this run's totals, or why they are not compared. Bars apply to
     what stands after verification when a verifier ran, else to before it. They are compared only for a complete run of
     exactly the changes, with exactly the defects, that the file's bars were counted on, and a bar on clean changes only
     when one of those changes is clean. A missed bar is only
     reported: it does not change how the run ended."""
-    path = config_path.with_name(config_path.stem + BASELINES_SUFFIX)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return _not_compared("the config has no baselines file")
-    except (OSError, ValueError) as exc:
-        return _not_compared(f"{path.name} cannot be read ({type(exc).__name__}: {exc})")
-    if not isinstance(data, dict) or data.get("runType") != "live":
-        return _not_compared(f"{path.name} is not for a live run")
-    if not _measured(data.get("measured")):
-        return _not_compared(f"{path.name} has no measured date (it says {data.get('measured')!r})")
+    path = baselines_path(config_path)
+    data, why = read_baselines(path)
+    if data is None:
+        return _not_compared(why)
     expect = data.get("expect")
+    if expect is None and data.get("defects"):
+        # Which defects were found is not known here: only a judge says it.
+        return _not_compared(f"{path.name} counts the known defects found, which `orchestrate.py judge` compares")
     if not isinstance(expect, dict) or not expect:
         return _not_compared(f"{path.name} has no bars")
     if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in expect.values()):
@@ -233,16 +284,9 @@ def compare_baselines(config_path: Path, status: str, changes: Sequence, before:
     if unknown:
         # A key no live run reads would never be applied, and the run would pass without anything saying so.
         return _not_compared(f"{path.name}: 'expect' has {unknown}, which is not a live bar (they are {sorted(BARS)})")
-    try:
-        counted_on = changesets.parse_change_set(data.get("metadata"))
-    except changesets.ChangeSetError as exc:
-        return _not_compared(f"{path.name}: {exc}")
-    theirs, ours = {c.change_id: c for c in counted_on}, {c.change_id: c for c in changes}
-    if set(theirs) != set(ours):
-        return _not_compared(f"its bars were counted on {', '.join(sorted(theirs))}, and this run scored "
-                             f"{', '.join(sorted(ours))}")
-    if theirs != ours:
-        return _not_compared("its commits or defects differ from the change list's, so its bars were counted differently")
+    other = measured_on_other(path, data, changes)
+    if other:
+        return _not_compared(other)
     if status != control.COMPLETE:
         return _not_compared(f"the run is {status}, not complete")
     if "max_clean_false_positives" in expect and not any(change.clean for change in changes):
@@ -253,6 +297,9 @@ def compare_baselines(config_path: Path, status: str, changes: Sequence, before:
         return _not_compared("the run raises no findings and has no verifier stage, so nothing is counted")
     if not on["scored"]:
         return _not_compared(f"there is no count {measured_on}: {on['why']}")
+    if on["partial"]:
+        # A run that lost a reviewer is complete, but its counts may be short, so a bar on them would pass for a result.
+        return _not_compared(f"the count {measured_on} may be short: {PARTIAL_WHY}")
     bars = [_bar(name, expect[name], on[figure]) for name, figure in BARS.items() if name in expect]
     return {"compared": True, "measured": str(data["measured"]), "model": str(data.get("model", "")), "on": measured_on,
             "bars": bars, "passed": all(bar["passed"] for bar in bars)}
@@ -349,6 +396,24 @@ def _repeat_check(test: LiveTest, listed: Sequence[dict]) -> dict:
     return _check(REPEATS, differ, f"{len(compared)} average(s) compared over {test.runs} runs")
 
 
+def _stage_errors(item: Mapping) -> list:
+    """What went wrong in a review of a run with no reasoning stage. A stage is complete with one usable reviewer, so the
+    review's `complete` does not say that every reviewer worked: a failed reviewer, a problem and verifiers that disagree
+    are all errors of the code under test here, whatever the review went on to pass."""
+    result = item["result"]
+    if result is None:
+        return [f"{item['key']}: it did not run"]
+    problems = [f"{item['key']}: the review is not complete"] if not result["complete"] else []
+    for stage in result["stages"]:
+        name = stage["stage"]
+        problems += [f"{item['key']}: {name}: {problem}" for problem in stage["problems"]]
+        problems += [f"{item['key']}: {name}: reviewer {verdict['reviewer']!r}: {verdict['status']}: {verdict['reason']}"
+                     for verdict in stage["reviewers"] if verdict["status"] != combining.USABLE]
+        if stage["outcome"] == combining.MISMATCH:
+            problems.append(f"{item['key']}: {name}: the verifiers' lists of grounded findings differ")
+    return problems
+
+
 def code_checks(test: LiveTest, status: str, listed: Sequence[dict]) -> list:
     """The checks of a run with no reasoning stage, as `{"check", "passed", "detail"}`; none for any other run.
     `passed` is None when it was not checked. `listed` is the report's reviews."""
@@ -360,8 +425,7 @@ def code_checks(test: LiveTest, status: str, listed: Sequence[dict]) -> list:
     never_ran = {control.STOPPED: "the run was stopped", control.COULD_NOT_START: "the run could not start"}
     if status in never_ran:
         return [_not_checked(name, never_ran[status]) for name in names]
-    checks = [_check(NO_STAGE_ERRORS, [f"{item['key']}: it did not" for item in listed
-                                       if item["result"] is None or not item["result"]["complete"]])]
+    checks = [_check(NO_STAGE_ERRORS, [problem for item in listed for problem in _stage_errors(item)])]
     if QUOTES in names:
         expected = sum(len(test.must_drop.get(item["change"], ())) for item in listed)
         checks.append(_check(QUOTES, _quote_problems(test, listed),
@@ -611,6 +675,7 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
             "folder": Path(folder).name, "config": test.name, "config_path": str(test.path), "status": status,
             "exit_code": exit_code, "started": started, "ended": ended, "seconds": round(ended - started, 1),
             "stages": list(test.stages), "changes": list(test.changes), "runs": test.runs, "caller": test.caller,
+            "commits": {change.change_id: change.commit for change in chosen},
             "max_running": test.max_running,
             "session_timeout_seconds": session_limit, "session_timeout_source": session_limit_source,
             # None when the config sets none: no temperature is sent, and the harness does not know LM Studio's own.
@@ -893,7 +958,8 @@ def render(report: dict) -> str:
     lines += ["", "## Models",
               f"- Budget: {memory.gib(budget['bytes']) if budget['bytes'] is not None else 'none'} "
               f"({one_line(budget['source'])})",
-              f"- Planned: {loads['planned']['loads']} load(s), {memory.gib(loads['planned']['bytes_loaded'])}"]
+              f"- Planned, for the model checks and the first review: {loads['planned']['loads']} load(s), "
+              f"{memory.gib(loads['planned']['bytes_loaded'])}"]
     lines += [f"  - before {phase['before']}: unload {', '.join(phase['unload']) or 'nothing'}; load "
               f"{', '.join(phase['load'])}" for phase in loads["planned"]["phases"]]
     lines.append("- What happened: " + ("; ".join(one_line(f"{e['event']} {e['model']}") for e in loads["actual"])

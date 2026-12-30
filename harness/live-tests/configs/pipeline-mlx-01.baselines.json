@@ -1,0 +1,65 @@
+{
+  "runType": "live",
+  "measured": "2026-12-30",
+  "runs": 3,
+  "run": "20261230-122557-pipeline-mlx-01",
+  "machine": "Darwin arm64",
+  "note": "A small sample: 3 run(s) of each change. A difference of one review may be chance.",
+  "model": "understand: openai/gpt-oss-20b, qwen/qwen3.5-9b; reasoning: qwen/qwen3.8-27b, meta/muse-glimmer-1.5; verifier: prism-ml/bonsai-27b, mellum2.1-12b-a2.5b-thinking; classifier: granite-3.3-8b-instruct; caller: qwen3-4b-instruct-2507-mlx",
+  "builds": {
+    "google/gemma-4-12b": "safetensors 4bit, google",
+    "granite-3.3-8b-instruct": "safetensors 4bit, mlx-community",
+    "mellum2.1-12b-a2.5b-thinking": "safetensors 6bit, mlx-community",
+    "meta/muse-glimmer-1.5": "safetensors 4bit, meta",
+    "openai/gpt-oss-20b": "safetensors MXFP4, openai",
+    "prism-ml/bonsai-27b": "safetensors 2bit, prism-ml",
+    "qwen/qwen3.5-9b": "safetensors 4bit, qwen",
+    "qwen/qwen3.8-27b": "safetensors 4bit, qwen",
+    "qwen3-4b-instruct-2507-mlx": "safetensors 8bit, lmstudio-community"
+  },
+  "metadata": {
+    "changes": [
+      {
+        "id": "change-01",
+        "repository": "https://github.com/mongodb-labs/mongo-connector",
+        "licence": "Apache-2.0",
+        "commit": "2e1948ad127860ad80e19e3b158e4e6572bcd383",
+        "defects": [
+          {
+            "id": "F1",
+            "claim": "An empty namespace_set is not None, so the oplog is queried with ns in an empty list and matches nothing, where an empty set is meant to select every namespace.",
+            "fix": "204e2eec740d32b98a39cae80282f7605a2cf6d2",
+            "message": "fix namespace_set when empty",
+            "lines": {
+              "mongo_connector/oplog_manager.py": [
+                "317",
+                "501"
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "judge": {
+    "model": "google/gemma-4-12b",
+    "temperature": 1.0,
+    "sampling": {
+      "topK": 64,
+      "topP": 0.95
+    },
+    "thinking": {},
+    "promptSha256": "05c886dde202b669e4c7351f6034eba52a7c6a54bdcbbae48e35ab9c03e6f89e"
+  },
+  "findings": {
+    "change-01": [
+      "F1"
+    ]
+  },
+  "defects": {
+    "F1": {
+      "found": 3,
+      "reviews": 3
+    }
+  }
+}

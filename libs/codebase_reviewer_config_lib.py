@@ -134,7 +134,7 @@ MAX_REVIEW_ID_CHARS = 200
 
 # The tools a reviewer may be given with `tools`: the names `reviewer_tools_lib.TOOL_NAMES` runs. Spelled out
 # here because that module imports the reasoning stage, which imports this one; a test keeps the two lists equal.
-KNOWN_TOOLS = ("read_file", "grep", "list_changes", "compare", "find_mentions", "history")
+KNOWN_TOOLS = ("review", "read_file", "grep", "list_changes", "compare", "find_mentions", "history")
 # The share of a reviewer's room (its context minus its system prompt and reply reserve) kept for its tool conversation
 # (tool results, and what the model writes in it, its thinking included), when `contextShare` is not set (the default).
 DEFAULT_CONTEXT_SHARE = 0.25
