@@ -10,8 +10,9 @@
 mcp[cli]>=2.0.0
 qdrant-client
 fastembed<0.10.1
-# libs/qdrant_embeddings.py sizes chunks with calls (num_special_tokens_to_add,
-# to_str/from_str, encode(...).offsets) that tokenizers 1.x does not have, and
+# libs/qdrant_embeddings.py sizes chunks with num_special_tokens_to_add and
+# encode(...).offsets, which tokenizers 1.x does not have, and with
+# to_str/from_str, which fastembed's wrapper for 1.x does not expose.
 # fastembed 0.10.1 allows 1.x. Keep this below 1 until the 1.x port is done.
 tokenizers<1
 pydantic_settings
