@@ -376,7 +376,8 @@ nothing else.
 
 A baseline is what a config's pipeline did before, for a later run to be set beside: for each known defect of its change, in
 how many reviews the pipeline found it (counted by the judge), and for a clean change, how many findings it raised. It is
-`<config name>.baselines.json`, beside the config. **None is recorded yet.**
+`<config name>.baselines.json`, beside the config. A config with no such file has nothing to compare with
+(`ls harness/live-tests/configs/*.baselines.json` lists the ones that have).
 
 **Record** one from 3 runs; in Claude Code, `/cr-gh-run-baseline` does this for the configs you choose. The shipped configs stay
 at `runs: 1`.
