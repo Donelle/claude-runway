@@ -596,6 +596,13 @@ class JudgeFindingsTests(Base):
     def test_a_clean_change_is_refused_because_it_has_no_defect_to_expect(self):
         self.assert_one_problem(self.config([{"key": "change-06"}]), "testing.judge.findings[0]", "clean change")
 
+    def test_none_says_nothing_is_expected_and_is_not_the_same_as_leaving_it_out(self):
+        got = self.load(self.config(configs.NOTHING, changes=["change-06"])).judge.findings
+        self.assertEqual(got, "None")
+
+    def test_none_is_refused_for_a_change_that_has_defects(self):
+        self.assert_one_problem(self.config("None", changes=["change-06", "change-13"]), "testing.judge.findings", "change-13")
+
     def test_defects_must_be_ids_the_change_has_each_named_once(self):
         self.assert_one_problem(self.config([{"key": "change-13", "defects": ["F2"]}]), "testing.judge.findings[0]", "no defect 'F2'",
                                 "F11, F12")

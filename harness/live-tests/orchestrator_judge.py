@@ -173,7 +173,7 @@ def expected_defects(expected: object) -> Optional[dict]:
     """What `testing.judge.findings` says, as `{change: [defect ids]}`: None for none or for `"all"`, which stands for every
     change and defect and so restricts nothing. `expected` is the config's own value (`"all"`, or pairs of a change and its
     defect ids) or already such a mapping."""
-    if expected is None or expected == "all":
+    if expected is None or expected in ("all", "None"):  # "None": nothing is expected, so there is no defect to restrict
         return None
     return {change: list(ids) for change, ids in (expected.items() if isinstance(expected, Mapping) else expected)}
 
@@ -365,6 +365,8 @@ def readings_text(found: Mapping) -> str:
 def defects_text(defects: Sequence, expected: bool = False) -> str:
     """How many known defects (`expected` ones, when the config listed them) were found in at least one review, and why the
     others were not."""
+    if expected and not defects:
+        return "no defect is expected"
     seen = [defect for defect in defects if defect["found"]]
     others = [defect for defect in defects if not defect["found"]]
     lost = [defect for defect in others if defect["thrown_away"]]
@@ -403,7 +405,7 @@ def build(report: Mapping, changes: Sequence, model: str, ask: Callable[[str, st
     listed = expected_defects(expected)
     return {"model": model, "temperature": temperature, "sampling": sampling_keys(sampling or {}), "thinking": dict(thinking or {}), "prompt": {"file": prompt_file, "sha256": hashlib.sha256(system.encode("utf-8")).hexdigest()},
             "run": report["run"]["folder"], "config": report["run"]["config"], "counts": counts(compared),
-            "expected": expected if expected is None or expected == "all" else listed,
+            "expected": expected if expected is None or expected in ("all", "None") else listed,
             "defects": defects_found(report, compared, changes, expected),
             "rubric": rubric_counts(compared) if STAGE_CLASSIFIER in report["run"]["stages"] else None, "findings": compared}
 

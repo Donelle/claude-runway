@@ -172,7 +172,7 @@ an example with one reviewer of each kind and one rubric entry:
 | `runs` | How many times to review each change; `--runs` replaces it. A model asked at temperature 0 gives the same answers each time, so repeats show variance only for a model asked above 0 (a reasoning or verifier reviewer's `temperature`; a classifier's does not change its answer) or a calling model not set to 0 | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
 | `sessionTimeoutSeconds` | How long one session may take, a whole number of 1 or more; it replaces `--timeout` ([Time limits](#time-limits)) | `--timeout`, else the reviewer's request timeout |
-| `judge` | How `orchestrate.py judge` judges a finished run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0) and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules; one left out is not sent), and `thinking` and `reasoningEffort` (the reviewers' rules), all of which `judge.json` and `judge.md` name; and `findings`, the defects the run is expected to find: `"all"` (every change it reviews, every known defect), or a list of `{"key": "change-13"}` entries, which expect every known defect of the change, or `{"key": "change-02", "defects": ["F2"]}` for only those; a change not listed has no expectation and its findings are not judged. It is refused when it is another string, a `key` is not in `testing.changes`, is named twice or is a clean change, a defect is not the change's or is named twice, or an entry has other keys. It never reaches a session. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
+| `judge` | How `orchestrate.py judge` judges a finished run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0) and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules; one left out is not sent), and `thinking` and `reasoningEffort` (the reviewers' rules), all of which `judge.json` and `judge.md` name; and `findings`, the defects the run is expected to find: `"all"` (every change it reviews, every known defect), `"None"` (nothing: for a config that reviews only clean changes, and a string because `null` reads as left out), or a list of `{"key": "change-13"}` entries, which expect every known defect of the change, or `{"key": "change-02", "defects": ["F2"]}` for only those; a change not listed has no expectation and its findings are not judged. It is refused when it is another string, a `key` is not in `testing.changes`, is named twice or is a clean change, a defect is not the change's or is named twice, or an entry has other keys. It never reaches a session. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
 
 The memory budget belongs to the machine, so it is not a config setting (see [../orchestrator/README.md](../orchestrator/README.md)). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
@@ -387,11 +387,12 @@ at `runs: 1`.
 .venv/bin/python harness/live-tests/orchestrate.py record <run>     # replaces the config's file
 ```
 
-`record` refuses a run that is not complete, a change with known defects that was not judged, and a run where whether a
-defect was found is not known. The sample is small: a difference of one review may be chance.
+`record` refuses a run that is not complete, a change with known defects that was not judged, a run where whether a
+defect was found is not known, and a run whose commits the change list no longer has (or whose report names none). The sample is small: a difference of one review may be chance.
 
-**Compare.** Every `judge` compares, and prints both counts for each defect and the models of both runs (`judge.json` and
-`judge.md` hold the same). Fewer found does not change the exit code.
+**Compare.** Every `judge` compares, and prints both counts for each defect, or for a clean change the findings on it beside
+the limit, and the models of both runs (`judge.json` and `judge.md` hold the same). A worse result does not change the exit
+code.
 
 ```
 baselines: F2 (change-02): found in 1 of 1 review(s); baseline 3 of 3
@@ -400,16 +401,18 @@ baselines: F2 (change-02): found in 1 of 1 review(s); baseline 3 of 3
 To try another model or prompt, copy the config, change it, `run` the copy, then name the original's file: `judge <run>
 --baselines harness/live-tests/configs/<original>.baselines.json`.
 
-The counts are not compared, and the line says why, when the run reviewed other commits or defects than the file's `metadata`,
-is not complete, was judged by another judge (its model, prompt text, temperature, sampling and thinking settings), has another
-`testing.judge.findings`, or left it unknown whether a defect was found. The reviewers' models and prompts are never a reason:
-they are what is being compared.
+Nothing is compared, and the line says why, when the run reviewed other commits or defects than the file's `metadata`, the
+change list no longer has the commits the run's report names, or the run is not complete. The defect counts are also not
+compared when the run was judged by another judge (its model, prompt text, temperature, sampling and thinking settings), has
+another `testing.judge.findings`, or left it unknown whether a defect was found. The reviewers' models and prompts are never a
+reason: they are what is being compared.
 
 | Key | Meaning |
 | :--- | :--- |
 | `defects` | for each known defect, in how many of the `reviews` it was `found`: a finding the pipeline kept states it |
-| `expect.max_clean_false_positives` | findings on a clean change per run, at most (on what stands after verification when a verifier ran). The run's own report compares this one |
-| `judge`, `findings`, `metadata` | what has to be the same for the counts to be compared |
+| `expect.max_clean_false_positives` | the most findings any one run raised on a clean change (on what stands after verification when a verifier ran). The run's own report compares it too, with its own run that raised the most |
+| `metadata` | the changes the numbers are about, which have to be the same |
+| `judge`, `findings` | what also has to be the same for the defect counts to be compared |
 | `measured`, `runs`, `run`, `machine`, `model`, `builds`, `note` | when, from how many runs and on what it was measured. `builds` is what `lms ls` listed when it was recorded: an id can be another build on another machine |
 
 A bar is compared only for a complete run of exactly the changes, with exactly the defects, that it was counted on, and only

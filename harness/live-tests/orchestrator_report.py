@@ -63,7 +63,7 @@ REPORT_MD = "report.md"
 # The bars a live baselines file's `expect` may hold, by the key it is written with, and the figure of this run's totals it
 # limits. A `min_` bar is a floor, a `max_` bar a ceiling. Only what needs no judging: the findings on the clean changes.
 BARS = {
-    "max_clean_false_positives": "clean_false_positives",
+    "max_clean_false_positives": "clean_false_positives_max",
 }
 _MEASURED_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _CLAIM_CHARS = 300
@@ -163,7 +163,8 @@ def score_review(review, change: changesets.Change, reasoning_reviewers: Sequenc
 
 
 def totals(changes: Sequence, scored_reviews: Sequence, runs: int) -> dict:
-    """The per-run averages of `scored_reviews`, a `(change, count)` for each review that should have one. Not counted
+    """The per-run averages of `scored_reviews`, a `(change, count)` for each review that should have one, and as
+    `clean_false_positives_max` the findings on clean changes in the run that raised the most. Not counted
     unless every change was counted `runs` times: an average over what happens to be there would pass for a result."""
     by_change: dict = {change.change_id: [] for change in changes}
     missing = []
@@ -180,7 +181,10 @@ def totals(changes: Sequence, scored_reviews: Sequence, runs: int) -> dict:
     every = [count for found in by_change.values() for count in found]
     return {"scored": True, "partial": partial, "runs": runs,
             "claims": sum(count["claims"] for count in every) / runs,
-            "clean_false_positives": sum(len(count["clean_false_positives"]) for count in every) / runs}
+            "clean_false_positives": sum(len(count["clean_false_positives"]) for count in every) / runs,
+            # Each change's counts are in run order, so the n-th of each is the n-th run.
+            "clean_false_positives_max": max(sum(len(found[number]["clean_false_positives"]) for found in by_change.values())
+                                             for number in range(runs))}
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +245,17 @@ def measured_on_other(path: Path, data: Mapping, changes: Sequence) -> str:
     if theirs != ours:
         return "its commits or defects differ from the change list's, so its numbers were counted differently"
     return ""
+
+
+def reviewed_other_commits(report: Mapping, changes: Sequence) -> str:
+    """Why the change list no longer says what the run reviewed: "" when each change it reviewed is still at the commit its
+    report names."""
+    commits = report["run"].get("commits")
+    if not isinstance(commits, dict):
+        return "the run's report does not say which commits it reviewed, so run it again"
+    now = {change.change_id: change.commit for change in changes}
+    moved = [name for name in report["run"]["changes"] if commits.get(name) is None or commits[name] != now.get(name)]
+    return f"the change list no longer has the commit the run reviewed for {', '.join(moved)}" if moved else ""
 
 
 def compare_baselines(config_path: Path, status: str, changes: Sequence, before: dict, after: Optional[dict]) -> dict:
@@ -636,6 +651,7 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
             "folder": Path(folder).name, "config": test.name, "config_path": str(test.path), "status": status,
             "exit_code": exit_code, "started": started, "ended": ended, "seconds": round(ended - started, 1),
             "stages": list(test.stages), "changes": list(test.changes), "runs": test.runs, "caller": test.caller,
+            "commits": {change.change_id: change.commit for change in chosen},
             "max_running": test.max_running,
             "session_timeout_seconds": session_limit, "session_timeout_source": session_limit_source,
             # None when the config sets none: no temperature is sent, and the harness does not know LM Studio's own.

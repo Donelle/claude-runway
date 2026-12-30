@@ -1654,22 +1654,80 @@ class BaselinesCommandTests(JudgeBase):
         self.assertIn("the run is incomplete, not complete", self.text())
         self.assertFalse(self.baselines_file().exists())
 
-    def test_a_clean_change_is_recorded_without_a_judge_and_its_bar_is_compared_by_the_next_run(self):
+    def clean_list(self):
+        """The change list with change-02 made clean."""
         listed = json.loads(self.change_list.read_text(encoding="utf-8"))
         next(entry for entry in listed["changes"] if entry["id"] == "change-02").update(clean=True, defects=[])
-        clean_list = self.root / "clean_set.json"
-        clean_list.write_text(json.dumps(listed), encoding="utf-8")
-        self.assertEqual(self.run_config(change_list=clean_list), 0, self.text())
-        folder = self.run_folder()
-        self.assertEqual(self.record(folder, change_list=clean_list), 0, self.text())
+        path = self.root / "clean_set.json"
+        path.write_text(json.dumps(listed), encoding="utf-8")
+        return path
+
+    def clean_run(self, name="three", reviewers=REVIEWERS, findings="None", runs="1"):
+        """A finished run of a config on a clean change; returns its folder."""
+        judge = self.judge_node(findings=findings)
+        self.config(name, testing={"judge": judge}, reviewers=reviewers)
+        before = set((self.root / "logs").iterdir()) if (self.root / "logs").exists() else set()
+        self.assertEqual(self.run_config(name, "--runs", runs, change_list=self.clean_list()), 0, self.text())
+        self.said.clear()
+        return next(path for path in set((self.root / "logs").iterdir()) - before if path.name != "db")
+
+    def test_a_clean_change_is_recorded_without_a_judge_and_its_limit_is_compared_by_the_next_run(self):
+        folder = self.clean_run()
+        self.assertEqual(self.record(folder, change_list=self.clean_list()), 0, self.text())
         data = json.loads(self.baselines_file().read_text(encoding="utf-8"))
         self.assertIn("max_clean_false_positives", data["expect"])
         self.assertNotIn("defects", data)
         self.assertNotIn("judge", data)
         shutil.rmtree(folder)
-        self.assertEqual(self.run_config(change_list=clean_list), 0, self.text())
-        baselines = self.report()["baselines"]
+        self.clean_run()
+        baselines = json.loads((self.run_folder() / "report.json").read_text(encoding="utf-8"))["baselines"]
         self.assertEqual((baselines["compared"], baselines.get("passed")), (True, True), baselines)
+
+    def test_judge_compares_a_clean_change_for_a_copy_with_another_model_and_names_both(self):
+        clean = {"change_list": self.clean_list()}
+        self.assertEqual(self.record(self.clean_run(), **clean), 0, self.text())
+        self.said.clear()
+        swapped = [("general", "llama", "reasoning"), *REVIEWERS[1:]]
+        folder = self.clean_run("copy", reviewers=swapped)
+        self.assertEqual(self.judge(folder, "--baselines", str(self.baselines_file()), **clean), 0, self.text())
+        self.assertIn("clean change: ", self.text())
+        self.assertIn("models of this run: reasoning: llama, llama; verifier: deepseek", self.text())
+        self.assertIn("models of the baseline: reasoning: gemma, llama; verifier: deepseek", self.text())
+        self.assertIn("defects: no defect is expected", self.text())
+        self.assertTrue(self.judged(folder)["baselines"]["clean"]["met"])
+
+    def test_the_limit_on_a_clean_change_is_the_run_that_raised_the_most(self):
+        folder = self.clean_run(runs="3")
+
+        def uneven(data):  # one finding stands in the first run, none in the others
+            data["totals"]["after"].update(clean_false_positives=1 / 3, clean_false_positives_max=1)
+
+        self.edit(folder / "report.json", uneven)
+        self.assertEqual(self.record(folder, change_list=self.clean_list()), 0, self.text())
+        data = json.loads(self.baselines_file().read_text(encoding="utf-8"))
+        self.assertEqual(data["expect"], {"max_clean_false_positives": 1})
+
+    def test_a_run_of_commits_the_change_list_no_longer_has_is_neither_recorded_nor_compared(self):
+        folder = self.recorded()
+        kept = self.baselines_file().read_bytes()
+        for why, change in (("no longer has the commit the run reviewed for change-02",
+                             lambda data: data["run"]["commits"].update({"change-02": "0" * 40})),
+                            ("does not say which commits it reviewed", lambda data: data["run"].pop("commits"))):
+            with self.subTest(why=why):
+                self.edit(folder / "report.json", change)
+                self.said.clear()
+                self.assertEqual(self.judge(folder), 0, self.text())
+                self.assertIn(why, self.judged(folder)["baselines"]["why"])
+                self.assertEqual(self.record(folder), 2)
+                self.assertIn("not recorded: ", self.text())
+                self.assertEqual(self.baselines_file().read_bytes(), kept)
+
+    def test_a_file_that_cannot_be_written_is_said_and_ends_the_command_with_2(self):
+        folder = self.full_run()
+        self.assertEqual(self.judge(folder), 0, self.text())
+        self.edit(folder / "report.json", lambda data: data["run"].update(config_path=str(self.root / "gone" / "three.json")))
+        self.assertEqual(self.record(folder), 2)
+        self.assertIn("cannot be written", self.text())
 
     def test_the_runs_report_says_a_file_of_defect_counts_is_the_judges_to_compare(self):
         self.recorded()

@@ -115,7 +115,8 @@
       "model": "google/gemma-4-12b",
       "contextLength": 16384,
       "timeoutSeconds": 90,
-      "promptFile": "../prompts/judge-gemma-4.md"
+      "promptFile": "../prompts/judge-gemma-4.md",
+      "findings": "None"
     }
   }
 }

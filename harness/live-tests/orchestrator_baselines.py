@@ -4,14 +4,15 @@ A run's own report cannot say this: a finding's lines say where a model looked, 
 known defect is the judge's answer (`orchestrator_judge.py`). The record is `<config name>.baselines.json`, beside the config:
 
   `record`   its contents, from a finished run and (for a change with known defects) the judge's result of it: for each known
-             defect, in how many of the run's reviews it was found. For a clean change, which has no defect to find, the bar on
-             the findings raised on it (`expect`, which the run's own report compares).
+             defect, in how many of the run's reviews it was found. For a clean change, which has no defect to find, the most
+             findings any one run raised on it (`expect`, which the run's own report compares too).
   `compare`  a judged run beside such a file, or beside another config's (a copy with one model or prompt changed): for each
-             known defect, the reviews that found it then and now. Nothing is concluded from the two: a few runs are a small sample.
+             known defect, the reviews that found it then and now; for a clean change, the findings on it beside the file's
+             limit. A few runs are a small sample.
 
-The two are compared only when they count the same thing: the same commits and defects, a complete run, the same judge (its
-model, prompt and request settings, since another judge reads the same finding differently), the same `testing.judge.findings`
-and no defect whose answer is not known. Otherwise the answer is why not. The REVIEWERS' models and prompts are not checked:
+The two are compared only when they count the same thing: the same commits and defects and a complete run, and for the defect
+counts also the same judge (its model, prompt and request settings, since another judge reads the same finding differently),
+the same `testing.judge.findings` and no defect whose answer is not known. Otherwise the answer is why not. The REVIEWERS' models and prompts are not checked:
 they are what a comparison is for.
 
 Standard library only, apart from the harness's own modules.
@@ -56,7 +57,13 @@ def _is_count(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-def _why_not(path: Path, data: Mapping, report: Mapping, result: Mapping, changes: Sequence) -> str:
+def _covered(change, result: Mapping) -> bool:
+    """Whether `testing.judge.findings` covers the change: a list covers only the changes it names."""
+    expected = result["expected"]
+    return not isinstance(expected, dict) or change.change_id in expected
+
+
+def _why_not_defects(path: Path, data: Mapping, result: Mapping) -> str:
     """Why the file's defect counts and this run's are not set beside each other; "" when they are."""
     then = data.get("defects")
     if then is None:
@@ -64,12 +71,6 @@ def _why_not(path: Path, data: Mapping, report: Mapping, result: Mapping, change
     if not isinstance(then, dict) or not all(isinstance(entry, dict) and _is_count(entry.get("found"))
                                              and _is_count(entry.get("reviews")) for entry in then.values()):
         return f"{path.name}: 'defects' needs, for each defect, the whole numbers 'found' and 'reviews'"
-    other = reports.measured_on_other(path, data, _reviewed(report, changes))
-    if other:
-        return other
-    status = report["run"].get("status")
-    if status != control.COMPLETE:
-        return f"the run is {status}, not complete"
     judge, recorded = judge_identity(result), data.get("judge")
     differing = [key for key, value in judge.items() if not isinstance(recorded, dict) or recorded.get(key) != value]
     if differing:
@@ -85,31 +86,71 @@ def _why_not(path: Path, data: Mapping, report: Mapping, result: Mapping, change
     return ""
 
 
+def _clean(path: Path, data: Mapping, report: Mapping) -> tuple:
+    """`({"found", "limit", "met"}, "")` of the findings on the clean changes, or `(None, why they are not compared)`. They are
+    counted without the judge, so which judge counted the file does not matter."""
+    expect = data.get("expect")
+    limit = expect.get("max_clean_false_positives") if isinstance(expect, dict) else None
+    if not isinstance(limit, (int, float)) or isinstance(limit, bool):
+        return None, f"{path.name} holds no limit on the findings on a clean change"
+    totals = report["totals"]["after"] if report["totals"]["after"] is not None else report["totals"]["before"]
+    if totals is None or not totals["scored"]:
+        return None, "this run has no count of the findings on a clean change"
+    found = totals["clean_false_positives_max"]
+    return {"found": found, "limit": limit, "met": found <= limit}, ""
+
+
 def compare(path: Path, report: Mapping, result: Mapping, changes: Sequence) -> dict:
     """A judged run (its `report`, and the judge's `result`) beside the baselines file at `path`. `{"file", "compared": False,
-    "why"}`, or `{"file", "compared": True, "measured", "models", "baseline_models", "defects"}`, each defect with the reviews that
-    found it now (`found` of `reviews`) and then (`baseline_found` of `baseline_reviews`)."""
+    "why"}`, or `{"file", "compared": True, "why", "measured", "models", "baseline_models", "defects", "clean"}`: each defect
+    with the reviews that found it now (`found` of `reviews`) and then (`baseline_found` of `baseline_reviews`); `clean`, for a
+    clean change, the findings on it in the run that raised the most beside the file's limit (None when there is no such
+    count); and `why`, what of the two was left out, "" when nothing was."""
     path = Path(path)
     data, why = reports.read_baselines(path)
-    why = why if data is None else _why_not(path, data, report, result, changes)
+    if data is not None:
+        status = report["run"].get("status")
+        why = (reports.reviewed_other_commits(report, changes)
+               or reports.measured_on_other(path, data, _reviewed(report, changes))
+               or ("" if status == control.COMPLETE else f"the run is {status}, not complete"))
     if data is None or why:
         return {"file": path.name, "compared": False, "why": why}
-    then = data["defects"]
-    return {"file": path.name, "compared": True, "measured": str(data["measured"]), "models": models_text(report),
-            "baseline_models": str(data.get("model", "")),
-            "defects": [{"id": defect["id"], "change": defect["change"], "found": defect["found"], "reviews": defect["reviews"],
-                         "baseline_found": then[defect["id"]]["found"], "baseline_reviews": then[defect["id"]]["reviews"]}
-                        for defect in result["defects"]]}
+    covered = [change for change in _reviewed(report, changes) if _covered(change, result)]
+    rows: list = []
+    clean, reasons = None, []
+    if any(not change.clean for change in covered):
+        why = _why_not_defects(path, data, result)
+        if why:
+            reasons.append(why)
+        else:
+            then = data["defects"]
+            rows = [{"id": defect["id"], "change": defect["change"], "found": defect["found"], "reviews": defect["reviews"],
+                     "baseline_found": then[defect["id"]]["found"], "baseline_reviews": then[defect["id"]]["reviews"]}
+                    for defect in result["defects"]]
+    if any(change.clean for change in covered):
+        clean, why = _clean(path, data, report)
+        if why:
+            reasons.append(why)
+    if not rows and clean is None:
+        return {"file": path.name, "compared": False, "why": "; ".join(reasons) or "no change the run reviewed is covered"}
+    return {"file": path.name, "compared": True, "why": "; ".join(reasons), "measured": str(data["measured"]),
+            "models": models_text(report), "baseline_models": str(data.get("model", "")), "defects": rows, "clean": clean}
 
 
 def lines(compared: Mapping) -> list:
     """The comparison for a person, a line each: the command prints them and `judge.md` lists them."""
     if not compared["compared"]:
         return [f"not compared ({reports.one_line(compared['why'], 400)})"]
-    return [f"against {reports.one_line(compared['file'])}, measured {reports.one_line(compared['measured'])}",
-            *(f"{row['id']} ({row['change']}): found in {row['found']} of {row['reviews']} review(s); baseline "
-              f"{row['baseline_found']} of {row['baseline_reviews']}" for row in compared["defects"]),
-            f"models of this run: {reports.one_line(compared['models'], 600)}",
+    said = [f"against {reports.one_line(compared['file'])}, measured {reports.one_line(compared['measured'])}"]
+    if compared["why"]:
+        said.append(f"not compared: {reports.one_line(compared['why'], 400)}")
+    said += [f"{row['id']} ({row['change']}): found in {row['found']} of {row['reviews']} review(s); baseline "
+             f"{row['baseline_found']} of {row['baseline_reviews']}" for row in compared["defects"]]
+    clean = compared["clean"]
+    if clean:
+        said.append(f"clean change: {clean['found']:g} finding(s) in the run with the most; baseline at most {clean['limit']:g} "
+                    f"({'met' if clean['met'] else 'NOT met'})")
+    return [*said, f"models of this run: {reports.one_line(compared['models'], 600)}",
             f"models of the baseline: {reports.one_line(compared['baseline_models'], 600)}"]
 
 
@@ -127,6 +168,9 @@ def record(report: Mapping, result: Optional[Mapping], changes: Sequence, entrie
     status, runs = report["run"].get("status"), report["run"]["runs"]
     if status != control.COMPLETE:
         raise NotRecordable(f"the run is {status}, not complete")
+    moved = reports.reviewed_other_commits(report, changes)
+    if moved:
+        raise NotRecordable(moved)
     reviewed = _reviewed(report, changes)
     if result is None and any(not change.clean for change in reviewed):
         raise NotRecordable("the run is not judged, and only the judge says which defects were found: run `judge` first")
@@ -144,7 +188,7 @@ def record(report: Mapping, result: Optional[Mapping], changes: Sequence, entrie
         data["defects"] = {defect["id"]: {"found": defect["found"], "reviews": defect["reviews"]} for defect in result["defects"]}
     totals = report["totals"]["after"] if report["totals"]["after"] is not None else report["totals"]["before"]
     if any(change.clean for change in reviewed) and totals is not None and totals["scored"]:
-        data["expect"] = {"max_clean_false_positives": totals["clean_false_positives"]}
+        data["expect"] = {"max_clean_false_positives": totals["clean_false_positives_max"]}
     if "defects" not in data and "expect" not in data:
         raise NotRecordable("it counted no known defect and no finding on a clean change, so there is nothing to record")
     return data

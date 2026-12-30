@@ -36,13 +36,14 @@
             `testing.judge.model`; `--judge-model` replaces it. A model that is one of the run's reviewers is
             refused unless `--allow-same-model` (the calling model is not: it writes no finding). It unloads what it loaded. The run's own report is not changed. A judge result already
             in the folder is replaced, and a line says which model made it. Ctrl+C or `stop` stops it: nothing is
-            written and the model is unloaded. A run with no finding needs no model: every known defect was missed. The defects
+            written and the model is unloaded. A run with no finding needs no model: every known
+            defect counts as missed, or as not known where a review gave no result. The defects
             found are then set beside the config's baselines file, or the one `--baselines` names (a copy of a config with
             another model or prompt is compared with the original's). HOWEVER IT ENDS, its last line starts `judge ended`, which is what a watcher of the output
             waits for (an argument the parser refuses stops it before that).
 
   record    writes the config's baselines file from a finished run: how often each known defect was found (from the judge's
-            result, so run `judge` first), or for a clean change the findings raised on it. Loads no model. Refused for a run
+            result, so run `judge` first), or for a clean change the most findings any one run raised on it. Loads no model. Refused for a run
             that is not complete, or where whether a defect was found is not known.
 
 EXIT CODE of `run`: 0 complete; 1 incomplete (a failed check of a run with no reasoning stage included); 2 could not
@@ -710,8 +711,11 @@ def command_record(setup: Setup, given: str) -> int:
         raise CannotRun(f"not recorded: the run's report or judge result cannot be read ({type(exc).__name__}: {exc})") from exc
     replaced = path.exists()
     temporary = path.with_name(f"{path.name}.tmp")
-    temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(temporary, path)
+    try:
+        temporary.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError as exc:
+        raise CannotRun(f"not recorded: {path} cannot be written ({type(exc).__name__}: {exc})") from exc
     unknown = [name for name, build in builds.items() if build == "unknown"]
     if unknown:
         setup.out(f"no build is known for {', '.join(unknown)}")
