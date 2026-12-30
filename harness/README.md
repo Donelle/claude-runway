@@ -127,6 +127,31 @@ writes its report to `live-tests/logs/<date-time>-<config>/`. See [pi/README.md]
 
 For local deployment within a **3 GB to 9 GB** memory or VRAM footprint, here are the recommended **Instruct-tuned** models. These models include built-in chat templates (like ChatML or Llama-3) and pre-configured stop tokens, ensuring they answer your prompts directly without endlessly hallucinating text.
 
+**When a model is added to a config or swapped for another,** run `/cr-gh-fetch-model-card <config-name> <reviewer-name>` (a contributor skill in `.claude/skills/`). It finds the model's card (from `lms ls --json`, following a conversion such as an MLX or GGUF build to the maker's own card), saves the card's text and reads it as written, so no setting is paraphrased. It then reports what the maker recommends for sampling, thinking and output length, with the card's link, and a table of each setting the reviewer can send, the reviewer's value now beside the recommended one. It lists what it will not set (a recommendation with no reviewer key, or a setting the card does not give), asks whether to change the config, and edits only the agreed keys of that reviewer if the answer is yes. It loads no model and runs no test. Whether a changed setting is kept is the person's call: run the same test changes before and after. What it returns for `reasoning-1` of `pipeline-mlx-01` (`qwen/qwen3.8-27b`, read on 2026-12-30; the id loads a Q4_K_M GGUF build on the Windows desktop, and the card is the maker's, `Qwen/Qwen3.8-27B`):
+
+```text
+Card: https://huggingface.co/Qwen/Qwen3.8-27B  (Best Practices, and generation_config.json)
+Thinking mode: temperature 1.0, top_p 0.95, top_k 20, min_p 0.0, presence_penalty 0.0, repetition_penalty 1.0
+Instruct (non-thinking) mode: temperature 0.7, top_p 0.80, top_k 20, min_p 0.0, presence_penalty 1.5, repetition_penalty 1.0
+Thinking is on by default; reasoning_effort is xhigh (default), medium or low.
+Output length for agentic tasks: reasoning 262,144 tokens, final response 131,072 tokens.
+The table below uses the thinking mode: the reviewer sets reasoningEffort low, so it thinks.
+
+key              now    card         change
+temperature      0.2    1.0          yes
+topK             64     20           yes
+topP             0.95   0.95         unchanged
+reasoningEffort  low    xhigh is the card's default; low is only listed as supported  unchanged (see the caution)
+repeatPenalty    unset  1.0          yes (the card's value is the neutral one)
+presencePenalty  unset  0.0          yes (the card's value is the neutral one)
+maxOutputTokens  unset (not sent)  262,144 / 131,072; 262,144 is above the reviewer's context (132,768) and 131,072 just under it, so either would lower the limit little or not at all
+
+Not set: min_p (no reviewer key), preserve_thinking (no reviewer key).
+Caution: the engine decides whether presencePenalty has an effect (it changed nothing on three MLX models on 2026-12-27).
+Caution, from the card: "In multi-turn agentic tasks, lower reasoning effort does not always reduce overall task completion time. Although it may produce faster per-turn responses, it can also lead to insufficient analysis, more failures, and repeated retries, which may increase total latency and token consumption." This reviewer calls tools at low.
+Change the config?
+```
+
 ### Which build runs where
 
 A model ships in more than one file format, and the format decides which machines can run it:
