@@ -64,12 +64,12 @@ Finish this step with a short **alignment brief**: what the change must do (the 
 
 ### 3. Run the quality gates first (fail fast)
 
-This repo has no `CLAUDE.md` build section: its commands are the ones `/cr-gh-code-it` runs. Resolve the venv interpreter once (Windows `uv venv` creates `.venv/Scripts/`, Linux and macOS `.venv/bin/`), then run all three:
+These are the commands `/cr-gh-code-it` runs, with CI's paths; if the checkout has a `CLAUDE.md` that lists gates, its gates take precedence. Resolve the venv interpreter once (Windows `uv venv` creates `.venv/Scripts/`, Linux and macOS `.venv/bin/`), then run all three:
 
 ```bash
 PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
 $PYTHON -m unittest discover -s tests
-$PYTHON -m ruff check libs tools hooks tests
+$PYTHON -m ruff check libs tools mcpservers hooks tests
 $PYTHON -m pyright --pythonpath "$PYTHON"
 ```
 

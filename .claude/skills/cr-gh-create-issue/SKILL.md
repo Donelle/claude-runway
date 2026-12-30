@@ -146,7 +146,7 @@ Interactively create a GitHub issue for claude-runway — the GitHub-issue equiv
     ```
     For a spike, leave the type out of `--label` (the labels are just `<priority>,<theme if any>`).
 
-12. **Set the Issue Type of a spike**, right after creating it; skip this step for every other type. `gh issue edit` has no `--type` flag, so use the REST API, with the number `gh issue create` printed at the end of its URL:
+12. **Set the Issue Type of a spike**, right after creating it; skip this step for every other type. Older `gh` versions have no `gh issue edit --type` flag, so use the REST API, which works on every version, with the number `gh issue create` printed at the end of its URL:
     ```bash
     gh api repos/Donelle/claude-runway/issues/{N} --method PATCH -f type=Spike --jq '.type.name'
     ```

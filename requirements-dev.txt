@@ -5,7 +5,7 @@
 #   uv pip install -r requirements-dev.txt --index-url https://pypi.org/simple
 
 # Linting -- config lives in pyproject.toml's [tool.ruff.lint]. Run with:
-#   .venv/bin/ruff check libs tools hooks tests
+#   .venv/bin/ruff check libs tools mcpservers hooks tests
 ruff==0.17.6
 
 # Type checking -- replaces mypy: Pyright is also what VS

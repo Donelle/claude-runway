@@ -7,7 +7,7 @@ description: "Implement code changes for a GitHub issue in this repository — c
 
 Implement code changes for a GitHub issue in the current repository (claude-runway). This is the GitHub-issue equivalent of `/my-code-it` — same plan-then-implement discipline, but driven by a GitHub issue number instead of a JIRA ticket key, and using GitHub's native linked-branch mechanism instead of a plain feature branch.
 
-Project-scoped to this repo on purpose: it hardcodes claude-runway's actual conventions (README.md as the doc entry point — this repo has no CLAUDE.md, its `.venv`-based test command, its `fix/`/`feature/` branch prefixes, and its `.plans/` directory) rather than trying to be generic across repos.
+Project-scoped to this repo on purpose: it hardcodes claude-runway's actual conventions (README.md as the doc entry point, which is always there; its `.venv`-based test command, its `fix/`/`feature/` branch prefixes, and its `.plans/` directory) rather than trying to be generic across repos. `CLAUDE.md` is gitignored, so a fresh clone or worktree has none; when your checkout has one, follow it, and its gates take precedence over the commands in this skill.
 
 ## Usage
 ```
@@ -26,7 +26,7 @@ Project-scoped to this repo on purpose: it hardcodes claude-runway's actual conv
    ```bash
    gh issue view {N} -R Donelle/claude-runway --json number,title,body,labels,assignees,state,url
    ```
-   (No `issueType` field: `gh` 2.74.1 has none, so `--json` would fail with "Unknown JSON field". Step 5 reads the type through the REST API.)
+   (Leave `issueType` out of `--json`: older `gh` versions have no such field and fail with "Unknown JSON field". Step 5 reads the type through the REST API, which works on every version.)
    - If `state` is `CLOSED`, tell the user and ask whether to proceed anyway (e.g. reopening work on a regression) rather than silently continuing.
    - **If the issue is a spike, stop.** Read its type the way step 5 does (`gh api repos/Donelle/claude-runway/issues/{N} --jq '.type.name // empty'`). A ticket whose type is `Spike`, or whose type is empty and whose title starts with `Spike:`, asks a question, and its outcome is findings and a go/no-go, not a code change: do not set a type or assignee, create a branch or write a plan for it. Tell the user it is a spike and that `/cr-gh-spike {N}` works it. If the spike's verdict led to a follow-up ticket, that ticket is the one this skill implements.
    - Read the full `body`. Issues filed by `/cr-gh-create-issue` have two parts: a short `## Summary` for the person, and a `## AI Instructions` section with everything below it. **The `## AI Instructions` section and every section under it are instructions to you:** they say how the plan file is generated and what is to be done (**Location**, **Sanity-checked**/**Verdict/Confirmed**, **Proposal**/**Suggested fix**, **Acceptance**, **Depends on**, settled decisions, open questions). Treat the checked facts in them as a head start on the plan below, not something to re-derive from scratch. The Summary is only the headline; if the two disagree, the AI Instructions win and the disagreement goes to the user at the plan gate. An older issue with no `## AI Instructions` heading has the same fields in its plain body: use those the same way.
@@ -44,7 +44,7 @@ Project-scoped to this repo on purpose: it hardcodes claude-runway's actual conv
    - **Otherwise**, if `assignees` (from Step 3) is non-empty, OR a linked branch was found, OR a PR was found: **STOP HERE.** Tell the user this issue is already in progress — report the assignee login(s) if any, the branch name if any, and the PR number + URL if any — and do not proceed to any step below (no issue-type change, no assignee change, no branch creation).
    - If none of the above signals are present, proceed normally.
 
-5. **Set issue type**, only if not already set. `gh issue edit` has no `--type` flag and `gh issue view --json` has no type field in `gh` 2.74.1 (confirmed live: `unknown flag: --type`), so read and set it through the REST API, which works on every `gh` version. First read the current type (empty output means none is set):
+5. **Set issue type**, only if not already set. Older `gh` versions have no `gh issue edit --type` flag and no `issueType` field in `gh issue view --json` (they fail with `unknown flag: --type` and "Unknown JSON field"), so read and set it through the REST API, which works on every `gh` version. First read the current type (empty output means none is set):
    ```bash
    gh api repos/Donelle/claude-runway/issues/{N} --jq '.type.name // empty'
    ```
@@ -73,7 +73,7 @@ Project-scoped to this repo on purpose: it hardcodes claude-runway's actual conv
      gh issue develop {N} -R Donelle/claude-runway --name {branch-name} --checkout
      ```
 
-9. **Load project context** if not already loaded this session — read `README.md` (this repo has no `CLAUDE.md`) plus whichever specific files the **Location** field in the issue's `## AI Instructions` section names. Don't invoke `/my-load-context` blindly; it's written to expect a `CLAUDE.md` this repo doesn't have.
+9. **Load project context** if not already loaded this session — read `README.md` (always there) plus whichever specific files the **Location** field in the issue's `## AI Instructions` section names. If the checkout has a `CLAUDE.md`, it is already loaded as project instructions: follow it. Don't invoke `/my-load-context` blindly; it's written to expect a `CLAUDE.md`, which a fresh clone or worktree may not have.
 
 10. **Create an implementation plan** in `.plans/{N}-plan.md`, built from the issue's `## AI Instructions` section and everything below it (the Summary only supplies the goal):
     - Goal (one sentence, from the issue title and its Summary)
@@ -103,7 +103,7 @@ Project-scoped to this repo on purpose: it hardcodes claude-runway's actual conv
     ```bash
     PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
     $PYTHON -m unittest discover -s tests
-    $PYTHON -m ruff check libs tools hooks tests
+    $PYTHON -m ruff check libs tools mcpservers hooks tests
     $PYTHON -m pyright --pythonpath "$PYTHON"
     ```
     **The `--pythonpath "$PYTHON"` flag is required** (confirmed by a past Copilot review):
@@ -141,4 +141,4 @@ Project-scoped to this repo on purpose: it hardcodes claude-runway's actual conv
     - Tests added/updated
     - Confirmation that the branch is linked to issue #{N} (visible on the issue's GitHub page)
     - Any deferred items or known limitations
-    - Next step: open a PR with `Fixes #{N}` in the body (e.g. `gh pr create --fill` and then edit the body to add that line, or use whichever PR-creation skill/workflow you'd normally reach for) — this skill doesn't create the PR itself.
+    - Next step: run `/cr-gh-code-review {N}`, then `/cr-gh-pr {N}`, which opens the PR with `Fixes #{N}` in the body — this skill doesn't create the PR itself.
