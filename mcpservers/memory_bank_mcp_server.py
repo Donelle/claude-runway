@@ -17,7 +17,7 @@ a correction a reviewer made -- the kind of thing worth surviving a
 Project minimum: Python 3.12.
 
 Setup:
-    pip install "mcp[cli]" qdrant-client fastembed pydantic_settings --break-system-packages
+    pip install "mcp[cli]" qdrant-client "fastembed<0.10.1" "tokenizers<1" pydantic_settings --break-system-packages
 
 Register in .mcp.json (see templates/mcp.json.template's "memory-bank"
 block). Reuses the same QDRANT_URL/QDRANT_API_KEY/EMBEDDING_MODEL env var

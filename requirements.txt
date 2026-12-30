@@ -13,6 +13,11 @@ qdrant-client
 # tokenizers 0.x (tests/test_qdrant_embeddings.py builds a tokenizer with the 0.x API).
 # 0.10.0 and earlier require tokenizers<1.0.
 fastembed<0.10.1
+# libs/qdrant_embeddings.py sizes chunks with num_special_tokens_to_add and
+# encode(...).offsets, which tokenizers 1.x does not have, and with
+# to_str/from_str, which fastembed's wrapper for 1.x does not expose.
+# fastembed 0.10.1 allows 1.x. Keep this below 1 until the 1.x port is done.
+tokenizers<1
 pydantic_settings
 
 # Local-compress piece (compress_mcp_server.py, hooks/compress_output.py,

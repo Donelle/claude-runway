@@ -189,7 +189,7 @@ echo "$(pwd)/.venv/bin/python"
 If you only want the Qdrant memory piece (no local-compress), install just:
 
 ```bash
-uv pip install mcp qdrant-client fastembed pydantic_settings --index-url https://pypi.org/simple
+uv pip install mcp qdrant-client "fastembed<0.10.1" "tokenizers<1" pydantic_settings --index-url https://pypi.org/simple
 # optional — enables respecting a project's .gitignore during indexing:
 uv pip install pathspec --index-url https://pypi.org/simple
 ```

@@ -62,6 +62,8 @@ dependencies = [
     "mcp[cli]>=2.0.0",
     "qdrant-client",
     "fastembed<0.10.1",
+    # libs/qdrant_embeddings.py needs calls tokenizers 1.x lacks; see requirements.txt.
+    "tokenizers<1",
     "pydantic_settings",
     "openai",
     "requests",
