@@ -8,7 +8,7 @@ running ingest_to_qdrant.py by hand every time.
 Project minimum: Python 3.12.
 
 Setup:
-    pip install "mcp[cli]" qdrant-client fastembed pydantic_settings --break-system-packages
+    pip install "mcp[cli]" qdrant-client "fastembed<0.10.1" "tokenizers<1" pydantic_settings --break-system-packages
 
 Register in .mcp.json (adjust the path to wherever you save this file). Set
 QDRANT_URL / COLLECTION_NAME / EMBEDDING_MODEL here -- these are the SAME env

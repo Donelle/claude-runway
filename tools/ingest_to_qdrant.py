@@ -5,7 +5,7 @@ Bulk-index a repo's code and docs into the same Qdrant collection your
 provider the server uses (so vectors are compatible with cb_indexer_find_repo).
 
 Usage:
-    pip install qdrant-client fastembed pydantic_settings
+    pip install qdrant-client "fastembed<0.10.1" "tokenizers<1" pydantic_settings
 
     python tools/ingest_to_qdrant.py \
         --repo-path /path/to/your/repo \
@@ -84,7 +84,7 @@ try:
 except ImportError:
     print(
         "Missing dependency. Install with:\n"
-        "    pip install qdrant-client fastembed pydantic_settings --break-system-packages\n",
+        '    pip install qdrant-client "fastembed<0.10.1" "tokenizers<1" pydantic_settings --break-system-packages\n',
         file=sys.stderr,
     )
     sys.exit(1)
