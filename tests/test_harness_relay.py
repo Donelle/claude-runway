@@ -306,6 +306,7 @@ class TheCheckIsAlwaysOn(unittest.TestCase):
         self.assertEqual(relay.DEFAULT_CHECK, {"everyChars": wanted.every_chars, "repeatedShare": wanted.repeated_share,
                                                "maxRetry": wanted.max_retry, "repeatPenalty": wanted.repeat_penalty})
 
+    @unittest.skipUnless(hasattr(os, "fork"), "the relay runs in a Linux container and forks")
     def test_a_relay_started_with_no_section_stops_a_looping_reply_and_asks_again(self):
         with tempfile.TemporaryDirectory() as folder:
             free = socket.socket()
