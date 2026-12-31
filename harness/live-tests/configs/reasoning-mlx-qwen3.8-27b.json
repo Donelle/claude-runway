@@ -51,6 +51,7 @@
       "temperature": 0
     },
     "judge": {
+      "model": "google/gemma-4-12b",
       "temperature": 1.0,
       "topK": 64,
       "topP": 0.95,
