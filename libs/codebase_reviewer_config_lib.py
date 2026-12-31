@@ -132,9 +132,14 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 600
 # The longest `REVIEW_ID` accepted: it is written into every run record and log line of the review.
 MAX_REVIEW_ID_CHARS = 200
 
-# The tools a reviewer may be given with `tools`: the names `reviewer_tools_lib.TOOL_NAMES` runs. Spelled out
-# here because that module imports the reasoning stage, which imports this one; a test keeps the two lists equal.
-KNOWN_TOOLS = ("review", "read_file", "grep", "list_changes", "compare", "find_mentions", "history")
+# The tools the executor runs: the names `reviewer_tools_lib.TOOL_NAMES` holds. Spelled out here because that module
+# imports the reasoning stage, which imports this one; a test keeps the two lists equal.
+EXECUTED_TOOLS = ("read_file", "grep", "list_changes", "compare", "find_mentions", "history")
+# The tools a reviewer may be shown that nothing here runs: `review` starts a review, so it cannot be called from inside one.
+# A model that calls one is told so (`reviewer_native_tools_lib`); a test keeps this equal to the definitions kept for them.
+SHOWN_ONLY_TOOLS = ("review",)
+# The tools a reviewer may be given with `tools`: the ones it is shown, and the ones it can use.
+KNOWN_TOOLS = SHOWN_ONLY_TOOLS + EXECUTED_TOOLS
 # The share of a reviewer's room (its context minus its system prompt and reply reserve) kept for its tool conversation
 # (tool results, and what the model writes in it, its thinking included), when `contextShare` is not set (the default).
 DEFAULT_CONTEXT_SHARE = 0.25
@@ -1315,6 +1320,8 @@ __all__ = [
     "REPLY_FORMATS",
     "DEFAULT_REPLY_FORMAT",
     "KNOWN_TOOLS",
+    "EXECUTED_TOOLS",
+    "SHOWN_ONLY_TOOLS",
     "DEFAULT_CONTEXT_SHARE",
     "DEFAULT_MAX_TOOL_CALLS",
     "TOOL_USE_CAPABILITY",

@@ -289,6 +289,42 @@ class SessionUnit(unittest.TestCase):
         self.assertEqual([c[0] for c in req.tool_calls], ["(not on the menu)"] * 3)
         self.assertEqual(native.OFF_MENU, "(not on the menu)")
 
+    def test_a_call_to_a_tool_that_is_shown_but_not_run_is_told_so_and_the_executor_is_not_asked(self):
+        executor = StubExecutor()
+        session, req = native.NativeToolSession(reviewer(tools=("review", "grep", "read_file")), executor, 10_000), FakeReq()
+        self.assertEqual(session.read("", [call("review", type="reasoning")], req), native.CALLED)
+        self.assertEqual(executor.calls, [])
+        content = next(m["content"] for m in session.extras()["history"] if m["role"] == "tool")
+        self.assertIn("review is not a lookup", content)
+        self.assertIn("You may use only: grep, read_file", content)  # the tools it can use, not the one it just tried
+        self.assertTrue(content.startswith(native._LABEL + "error: not run:"))
+
+    def test_a_call_to_a_shown_only_tool_is_recorded_under_its_own_name_as_an_error_and_not_as_a_lookup(self):
+        session, req = native.NativeToolSession(reviewer(tools=("review", "grep")), StubExecutor(), 10_000), FakeReq()
+        session.read("", [call("review", type="reasoning")], req)
+        self.assertEqual([(c[0], c[3]) for c in req.tool_calls], [("review", True)])
+        self.assertEqual(req.elapsed, [None])  # nothing was run, so there is no time
+        self.assertEqual(session.lookups, {})
+        self.assertEqual(session.calls, 1)  # it still counts against maxToolCalls, so a model that keeps trying is stopped
+
+    def test_a_shown_only_tool_does_not_stop_a_lookup_in_the_same_reply(self):
+        executor = StubExecutor({"grep": ToolResult("b.py:9:run(x)")})
+        session, req = native.NativeToolSession(reviewer(tools=("review", "grep")), executor, 10_000), FakeReq()
+        session.read("", [call("review", type="reasoning"), call("grep", pattern="run")], req)
+        self.assertEqual(executor.calls, [("grep", {"pattern": "run"})])
+        self.assertEqual(session.lookups, {"grep": 1})
+        self.assertEqual([c[3] for c in req.tool_calls], [True, False])
+
+    def test_a_shown_only_tool_that_is_not_on_the_menu_is_off_the_menu_like_any_other_name(self):
+        session, req = native.NativeToolSession(reviewer(tools=("grep",)), StubExecutor(), 10_000), FakeReq()
+        session.read("", [call("review", type="reasoning")], req)
+        self.assertEqual([c[0] for c in req.tool_calls], [native.OFF_MENU])
+
+    def test_a_shown_only_tool_is_still_sent_to_the_model_in_the_menus_order(self):
+        names = [t["function"]["name"] for t in native.tool_definitions(("review", "grep"))]
+        self.assertEqual(names, ["review", "grep"])
+        self.assertEqual([t["function"]["name"] for t in native.tool_definitions(("grep", "review"))], ["grep", "review"])
+
     def test_arguments_that_are_not_a_json_object_are_an_error_to_the_model_not_an_exception(self):
         executor = StubExecutor()
         session, req = native.NativeToolSession(reviewer(), executor, 10_000), FakeReq()
@@ -962,9 +998,20 @@ class ConfigKeys(unittest.TestCase):
             with self.assertRaises(ConfigError, msg=str(extra)):
                 validate_reviewers({"rubric": [], "reviewers": [self.entry(**extra)]})
 
-    def test_the_config_names_exactly_the_tools_the_executor_runs(self):
-        self.assertEqual(cfglib.KNOWN_TOOLS, reviewer_tools_lib.TOOL_NAMES)
-        self.assertEqual(tuple(native._TOOL_DEFINITIONS), cfglib.KNOWN_TOOLS)
+    def test_the_config_lists_the_tools_the_executor_runs_exactly(self):
+        self.assertEqual(cfglib.EXECUTED_TOOLS, reviewer_tools_lib.TOOL_NAMES)
+        self.assertEqual(tuple(native._TOOL_DEFINITIONS), cfglib.EXECUTED_TOOLS)
+
+    def test_the_config_lists_the_tools_shown_but_not_run_exactly(self):
+        self.assertEqual(tuple(native._SHOWN_ONLY_DEFINITIONS), cfglib.SHOWN_ONLY_TOOLS)
+        self.assertFalse(set(cfglib.SHOWN_ONLY_TOOLS) & set(reviewer_tools_lib.TOOL_NAMES))
+
+    def test_a_reviewers_file_may_name_what_is_shown_and_what_is_run_and_nothing_else(self):
+        self.assertEqual(cfglib.KNOWN_TOOLS, cfglib.SHOWN_ONLY_TOOLS + cfglib.EXECUTED_TOOLS)
+        cfg = validate_reviewers({"rubric": [], "reviewers": [self.entry(tools=["review", "grep"])]})
+        self.assertEqual(cfg.reviewers[0].tools, ("review", "grep"))
+        with self.assertRaises(ConfigError):
+            validate_reviewers({"rubric": [], "reviewers": [self.entry(tools=["record_answer"])]})
 
     def test_describe_config_and_advisories_mention_tools(self):
         cfg = validate_reviewers({"rubric": [], "reviewers": [self.entry(tools=["grep"], contextShare=0.3, maxToolCalls=4)]})

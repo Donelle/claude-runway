@@ -814,10 +814,8 @@ class TheToolLoop(ChangeSet):
             self.assertTrue(session.limit_hit)
 
     def test_every_tool_a_reviewer_can_name_has_a_definition_that_matches_the_executor(self):
-        for definition in native.tool_definitions(cfglib.KNOWN_TOOLS):
+        for definition in native.tool_definitions(cfglib.EXECUTED_TOOLS):
             function = definition["function"]
-            if function["name"] == "review":  # listed so the model is shown it; this executor does not run it
-                continue
             message = self.ex.run(function["name"], {**{k: None for k in function["parameters"]["properties"]}, "zzz": 1}).text
             self.assertIn("does not take 'zzz'", message)
 

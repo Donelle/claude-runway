@@ -626,6 +626,12 @@ class LanguageAgnostic(unittest.TestCase):
                 self.assertIn(line, result.text)
 
     def test_there_are_no_tools_that_read_code_as_a_language(self):
-        self.assertEqual(tools.TOOL_NAMES, ("review","read_file", "grep", "list_changes", "compare", "find_mentions", "history"))
+        self.assertEqual(tools.TOOL_NAMES, ("read_file", "grep", "list_changes", "compare", "find_mentions", "history"))
         self.assertTrue(self.ex.run("definitions", {"names": ["helper"]}).error)
         self.assertTrue(self.ex.run("callers", {"function": "helper"}).error)
+
+    def test_the_executor_does_not_run_review_and_says_which_tools_it_does(self):
+        result = self.ex.run("review", {"type": "reasoning"})
+        self.assertTrue(result.error)
+        self.assertIn("unknown tool 'review'", result.text)
+        self.assertIn(", ".join(tools.TOOL_NAMES), result.text)
