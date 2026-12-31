@@ -348,6 +348,15 @@ class ModelsAreCheckedBeforeAnyStep(unittest.TestCase):
         message, _ = self.run_type("verifier")
         self.assertIn("'model-v'", message)
 
+    def test_a_model_that_does_not_report_tool_use_is_still_run_and_sent_the_tools(self):
+        listed = FakeLmStudio(loaded=["model-a"], reasoning={"model-a": None})  # listed with no `tool_use`
+        state = state_for(config=self.config, lmstudio=ModelLoader(BASE, http=listed))
+        sent = []
+        state.complete = lambda *a, **options: sent.append(options) or TWO_FINDINGS
+        orch.run_orchestrated(state, orch.RulesPolicy("reasoning"))
+        self.assertEqual(state.done, ["reason"])
+        self.assertTrue(sent[0]["tools"])
+
     def test_the_reasoning_type_checks_nothing_extra(self):
         state = state_for(config=self.config, lmstudio=loader("model-a"))
         orch.run_orchestrated(state, orch.RulesPolicy("reasoning"))

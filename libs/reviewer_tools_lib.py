@@ -151,11 +151,12 @@ class _Limited:
 
 @dataclass(frozen=True)
 class ToolResult:
-    """What a tool call returned: the text, whether it was cut to fit, and whether it is an error message."""
+    """What a tool call returned: the text, whether it was cut to fit, whether it is an error message, and whether any tool ran."""
 
     text: str
     truncated: bool = False
     error: bool = False
+    ran: bool = True  # False when there is no tool of that name (a user's own tool): the call is not counted as a lookup
 
 
 def _one_line(path: str) -> str:
@@ -305,7 +306,7 @@ class ToolExecutor:
         try:
             tool: Optional[Callable[..., ToolResult]] = self._tools.get(name) if isinstance(name, str) else None
             if tool is None:
-                return _error(f"unknown tool {name!r}; the tools are: {', '.join(TOOL_NAMES)}")
+                return ToolResult(f"unknown tool {name!r}; the tools are: {', '.join(TOOL_NAMES)}", error=True, ran=False)
             if args is None:
                 args = {}
             if not isinstance(args, dict):

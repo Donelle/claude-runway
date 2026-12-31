@@ -615,7 +615,8 @@ def _validate_reply_format(raw: dict, where: str, problems: list) -> Optional[st
 def _tool_shape_problem(item: object) -> Optional[str]:
     """Why `item` is not a tool definition, or None when it is one. Only the shape: what the tool does is the user's business."""
     if not isinstance(item, dict):
-        return "is not an object with 'name', 'description' and 'parameters'"
+        hint = "; the server's own tools are always given and are not listed here" if isinstance(item, str) else ""
+        return f"is not an object with 'name', 'description' and 'parameters'{hint}"
     for key in ("name", "description"):
         value = item.get(key)
         if not isinstance(value, str) or not value.strip():

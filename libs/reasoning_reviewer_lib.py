@@ -775,7 +775,7 @@ def chunk_chars_for(reviewer: Reviewer, system_prompt: str, override: Optional[i
     own prompt, not something chunking can fix.
 
     `reserve` is room kept back for something else in the same request (the results of the reviewer's tool calls); it is
-    taken off before anything is sized, and 0 for every reviewer without `tools`, so their sizes are what they always were. With
+    taken off before anything is sized, and 0 for a reviewer that is given no tools (no executor, or no room for them). With
     a `reserve`, an `override` is a ceiling: it is used as given when it fits in what the reserve leaves, and is cut to that room
     when it does not (a follow-up request carries the chunk and the tool conversation so far, so a chunk that took the reserve's room would
     send a request larger than the sizing allows). When the room left is under `MIN_CHUNK_CHARS` and the override needs cutting,

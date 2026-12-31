@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Tests for native tool calls in the codebase-reviewer: libs/reviewer_native_tools_lib.py, the `tools` and `maxToolCalls` reviewer
-keys, `complete`'s `tools` and `history` arguments, the verifier and reasoning stages, the recorder, the `tool_use` check of the
-orchestrator and of `doctor`, the executor the orchestrator builds, and which instructions a `promptFile` replaces.
+keys, `complete`'s `tools` and `history` arguments, the verifier and reasoning stages, the recorder, the executor the
+orchestrator builds, and which instructions a `promptFile` replaces.
 
 Stdlib only (unittest), no network, no LM Studio: the model is a scripted OpenAI-shaped client (tests/fake_oai_client.py) behind the
 real `openai_lib.complete`, LM Studio's REST API is tests/fake_lmstudio.py, and the tool executor is a stub that records its calls,
@@ -183,6 +183,13 @@ class SessionUnit(unittest.TestCase):
         session = native.NativeToolSession(reviewer(tools=(USER_TOOL,)), executor, 10_000)
         session.read("", [call("ticket_lookup", id="a")], FakeReq())
         self.assertEqual(executor.calls, [("ticket_lookup", {"id": "a"})])
+
+    def test_a_call_the_executor_has_no_tool_for_is_not_counted_as_a_lookup(self):
+        session = native.NativeToolSession(reviewer(tools=(USER_TOOL,)), ToolExecutor(Path("."), "0" * 40), 10_000)
+        req = FakeReq()
+        session.read("", [call("ticket_lookup", id="a")], req)
+        # Answered with an error and counted towards `maxToolCalls`, with no time: nothing ran.
+        self.assertEqual((session.lookups, req.elapsed, req.tool_calls[0][3], session.calls), ({}, [None], True, 1))
 
     def test_the_definitions_name_the_arguments_the_executor_takes(self):
         by_name = {t["function"]["name"]: t["function"]["parameters"] for t in native.tool_definitions(TOOLS)}
@@ -962,6 +969,8 @@ class ConfigKeys(unittest.TestCase):
         text = str(caught.exception)
         self.assertIn("lists 'ticket_lookup' twice", text)
         self.assertIn("entry 3 is not an object", text)
+        # A file written when `tools` named the server's own says what to do with the name.
+        self.assertIn("the server's own tools are always given and are not listed here", text)
         self.assertIn("'contextShare' must be a number above 0 and at most 1", text)
         self.assertIn("'maxToolCalls' must be a whole number of 1 or more", text)
 

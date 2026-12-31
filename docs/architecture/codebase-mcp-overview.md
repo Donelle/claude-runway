@@ -49,7 +49,7 @@ For each piece of work (a chunk of the diff, or one finding to check) the server
     { "role": "user", "content": "<the diff chunk>" }
   ],
   "tools": [
-    { "type": "function", "function": { "name": "grep", "description": "...", "parameters": { } } }
+    { "type": "function", "function": { "name": "mcp__codebase-reviewer__grep", "description": "...", "parameters": { } } }
   ]
 }
 ```
@@ -72,7 +72,7 @@ sequenceDiagram
     loop each chunk of the diff
         S->>M: instructions + chunk + tools list
         loop while the reply is a tool call
-            M-->>S: call grep("...")
+            M-->>S: call mcp__codebase-reviewer__grep("...")
             S->>G: run it, read-only, at the pinned commit
             G-->>S: matching lines
             S->>M: the same conversation + the result

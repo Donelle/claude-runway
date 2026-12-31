@@ -248,6 +248,19 @@ class TheStage(Temp):
                 self.assertEqual(listed, offered)
         self.assertEqual(steps, set(und.STEPS))
 
+    def test_a_users_tool_is_sent_in_every_step_after_the_steps_own_tools(self):
+        repo = self.repo()
+        model = Model(good_script(repo.short))
+        user = {"name": "ticket_lookup", "description": "Returns a ticket.", "parameters": {"type": "object", "properties": {}}}
+        self.assertFalse(self.run_stage(repo, model.client, rev=reviewer(tools=(user,))).failed)
+        offered = {}
+        for sent in model.seen:
+            if len(sent.get("tools", ())) > 1:  # a request made after the lookups are used up offers `record_answer` alone
+                system = sent["messages"][0]["content"]
+                step = next(s for s in und.STEPS if und._STEP_INSTRUCTIONS[s] in system)
+                offered[step] = [tool["function"]["name"] for tool in sent["tools"]]
+        self.assertEqual(offered, {step: [*und._MENUS[step], "ticket_lookup", RECORD] for step in und.STEPS})
+
     def test_every_request_the_overview_included_is_sent_with_the_reviewers_timeout(self):
         repo = self.repo(two_files=True)
         for timeout, sent in ((700, {700}), (None, {None})):

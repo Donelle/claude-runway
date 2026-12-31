@@ -381,10 +381,11 @@ class NativeToolSession:
                 else:
                     started = time.monotonic()
                     result = self.answers.record(args) if recording and self.answers is not None else self.executor.run(call.name, args)
-                    elapsed_ms = round((time.monotonic() - started) * 1000)
                     why = getattr(result, "refused_for", "")
-                    if not recording:
-                        self.lookups[call.name] = self.lookups.get(call.name, 0) + 1
+                    if getattr(result, "ran", True):  # a call the executor has no tool for ran nothing
+                        elapsed_ms = round((time.monotonic() - started) * 1000)
+                        if not recording:
+                            self.lookups[call.name] = self.lookups.get(call.name, 0) + 1
                     body, truncated, error = (f"error: {result.text}" if result.error else result.text), result.truncated, result.error
             if recording:
                 self.beyond += 1
