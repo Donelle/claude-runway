@@ -23,6 +23,8 @@ Pieces 1 and 2 are independent: you don't need LM Studio to use the Qdrant memor
   - [Storage](docs/architecture/storage.md)
   - [Flows](docs/architecture/flows.md)
   - [Design decisions](docs/architecture/design-decisions.md)
+  - [MCP overview](docs/architecture/codebase-mcp-overview.md)
+  - [Codebase reviewer internals](docs/architecture/codebase-reviewer.md)
 - [Known limitations](docs/known-limitations.md)
 - [Prerequisites](docs/prerequisites.md)
   - [Windows GPU setup for LM Studio](docs/windows-setup.md)

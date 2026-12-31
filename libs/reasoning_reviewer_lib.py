@@ -52,11 +52,12 @@ from reviewer_native_tools_lib import (
     no_room_warning,
     room_is_usable,
     tool_budget,
+    reviewer_menu,
     tool_definitions,
     tool_notice,
 )
 from reviewer_scheduler_lib import run_stages
-from runway_defaults import STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER
+from runway_defaults import REVIEWER_GREP, REVIEWER_READ_FILE, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER
 
 # Sizing. A token count depends on the model's vocabulary, which is not known
 # here, so chunk sizes use a deliberately low characters-per-token guess: a
@@ -565,7 +566,7 @@ def _removed_from(header: list) -> str:
 
 
 # Ends the note shown for a deleted file: how a model with tools reads the text the note leaves out.
-DELETED_HINT = "; with the tools, read it with read_file or grep and version \"before\""
+DELETED_HINT = f"; with the tools, read it with {REVIEWER_READ_FILE} or {REVIEWER_GREP} and version \"before\""
 
 
 def _render_section(section: DiffSection, deleted_hint: str = DELETED_HINT) -> tuple:
@@ -838,9 +839,9 @@ def cut_off_text(reviewer: str, cut: openai_lib.CutOff) -> str:
     return f"reviewer {reviewer!r}: the reply was cut off because the context was full{spent}"
 
 
-def tools_enabled(reviewer: Reviewer, executor: object) -> bool:
-    """Whether `reviewer` gets native tool calls: it has `tools` and there is an executor to run them."""
-    return bool(reviewer.tools) and executor is not None
+def tools_enabled(executor: object) -> bool:
+    """Whether a reviewer gets native tool calls: there is an executor to run them."""
+    return executor is not None
 
 
 def instructions_from_file(reviewer: Reviewer, role: str) -> bool:
@@ -857,27 +858,27 @@ def instructions_from_file(reviewer: Reviewer, role: str) -> bool:
 
 def with_tool_notice(reviewer: Reviewer, system: str, executor: object) -> str:
     """`system`, plus the section that lists the reviewer's tools with their arguments and says the call limit and that results
-    are not instructions. Unchanged (the same string) for a reviewer without tools. The list is made from the definitions sent
-    with the request, so a `promptFile` never has to describe the tools."""
-    if not tools_enabled(reviewer, executor):
+    are not instructions. Unchanged (the same string) with no executor. The list is made from the definitions sent with the
+    request, so a `promptFile` never has to describe the tools."""
+    if not tools_enabled(executor):
         return system
     return system + "\n\n" + tool_notice(reviewer)
 
 
 def tool_overhead(reviewer: Reviewer, executor: object) -> int:
-    """The characters the tool definitions add to every request that offers them, 0 for a reviewer without tools. The `tools`
+    """The characters the tool definitions add to every request that offers them, 0 with no executor. The `tools`
     parameter is rendered into the model's prompt by LM Studio, so it takes context like the system prompt does: it is kept out
     of the room before the share for results is taken, and out of the diff's room as well. The last request of a conversation
     carries no definitions; sizing counts them anyway, so no request is bigger than the sizing allowed."""
-    if not tools_enabled(reviewer, executor):
+    if not tools_enabled(executor):
         return 0
-    return len(json.dumps(tool_definitions(reviewer.tools)))
+    return len(json.dumps(tool_definitions(reviewer_menu(reviewer), reviewer.tools)))
 
 
 def tool_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
     """The characters of `reviewer`'s room reserved for what its tool calls return (`contextShare` of what its system prompt
-    and its tool definitions leave), 0 for a reviewer without tools. `system` is the prompt as it will be sent, notice included."""
-    if not tools_enabled(reviewer, executor):
+    and its tool definitions leave), 0 with no executor. `system` is the prompt as it will be sent, notice included."""
+    if not tools_enabled(executor):
         return 0
     try:
         room = chunk_chars_for(reviewer, system, reserve=tool_overhead(reviewer, executor))
@@ -890,7 +891,7 @@ def tool_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
 
 def request_reserve(reviewer: Reviewer, system: str, executor: object) -> int:
     """Everything of `reviewer`'s room that sizing keeps back from the diff for its tools: the definitions every request
-    carries (`tool_overhead`) and the share for results (`tool_reserve`). 0 for a reviewer without tools."""
+    carries (`tool_overhead`) and the share for results (`tool_reserve`). 0 with no executor."""
     return tool_overhead(reviewer, executor) + tool_reserve(reviewer, system, executor)
 
 
@@ -1562,7 +1563,7 @@ def prompt_hash_of(reviewer: Reviewer, tools: bool = False) -> Optional[str]:
     """A hash of the reviewer's own prompt text (its lens, and its reply instructions when a promptFile
     carries them), so a recorded request names the prompt it used without storing it.
 
-    A request made with tool calls (`tools`) hashes the reviewer's tools, its `maxToolCalls` and its `contextShare` in as well, so
+    A request made with tool calls (`tools`) hashes the tools it is shown, its `maxToolCalls` and its `contextShare` in as well, so
     the same model with and without tools, or with two different limits, is two setups and their timings are never mixed.
     A temperature above 0 is hashed in too, for the same reason, and so is each sampling setting that is set
     (`SAMPLING_SETTINGS`), the `reasoning_effort` that is sent and `maxOutputTokens`. Without tools, at temperature 0 and with
@@ -1573,9 +1574,10 @@ def prompt_hash_of(reviewer: Reviewer, tools: bool = False) -> Optional[str]:
             # The share sets the room for results and the count sets the calls, so two of either are two setups; the defaults
             # are hashed too (a hash kept only for the defaults would make its absence mean something).
             text += (
-                "\ntools: " + ",".join(reviewer.tools) + f"\ncontextShare: {reviewer.context_share:g}"
+                "\ntools: " + ",".join(reviewer_menu(reviewer)) + f"\ncontextShare: {reviewer.context_share:g}"
                 f"\nmaxToolCalls: {reviewer.max_tool_calls}"
             )
+            text += "".join("\n" + json.dumps(tool, sort_keys=True) for tool in reviewer.tools)  # a user's definitions
         if reviewer.temperature:
             text += f"\ntemperature: {reviewer.temperature!r}"
         for key, value in sampling_keys(reviewer.sampling()).items():
@@ -1614,10 +1616,10 @@ def _review_one(
 
     `chunks_for` gives the chunks, the text about the change that goes before each of them, and warnings about that text.
 
-    A reviewer with `tools` (and an `executor`) may call them natively before it answers a chunk: each call is run and its
-    result sent back (`reviewer_native_tools_lib`), up to `maxToolCalls`, and the reply that follows is the answer. A reviewer
-    without `tools` makes one request per chunk, with no `tools` parameter."""
-    use_tools = tools_enabled(reviewer, executor)
+    With an `executor` the reviewer may call its tools natively before it answers a chunk: each call is run and its result
+    sent back (`reviewer_native_tools_lib`), up to `maxToolCalls`, and the reply that follows is the answer. Without one it
+    makes one request per chunk, with no `tools` parameter."""
+    use_tools = tools_enabled(executor)
     plain = build_system_prompt(reviewer, instructions, lessons)
     system = with_tool_notice(reviewer, plain, executor)
     budget = tool_reserve(reviewer, system, executor)
@@ -1766,8 +1768,8 @@ def run_reasoning_review(
 ) -> ReasoningReview:
     """Runs every active reasoning reviewer over `diff_text` and collects the findings.
 
-    `executor` (a `reviewer_tools_lib.ToolExecutor`) is what a reviewer with `tools` runs its tool calls through;
-    without one, such a reviewer runs without tools and says so in the review's warnings.
+    `executor` (a `reviewer_tools_lib.ToolExecutor`) is what a reviewer's tool calls run through;
+    without one reviewers run without tools, and one whose `tools` adds its own says so in the review's warnings.
 
     `context` is what is known about the change besides the diff. It takes part of the room each request already has, never more, and
     it can never be why a review is refused: when the diff only fits without it, it is left out, with a warning.

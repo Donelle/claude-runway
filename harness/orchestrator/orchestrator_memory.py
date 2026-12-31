@@ -251,7 +251,7 @@ class ModelInfo:
     loaded_context: Optional[int]  # None when it is not loaded, or LM Studio does not say
     size_bytes: Optional[int]  # the file's size; None when LM Studio does not say
     # What LM Studio's `/api/v0/models` entry lists under `capabilities` (for example "tool_use"); empty when the entry has
-    # none, which the caller check reads as "does not report tool_use", the same as the reviewers' rule.
+    # none, which the caller check reads as "does not report tool_use".
     capabilities: tuple = ()
 
 

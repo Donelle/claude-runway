@@ -905,7 +905,7 @@ class TheUnderstandStep(unittest.TestCase):
         reasoning_messages = [text for system, text in sent if "checking ONE reported defect" not in system]
         self.assertTrue(any("before: a now: b" in text or "[1.1]" in text for text in reasoning_messages))
 
-    def test_the_reasoning_request_carries_the_cited_lines_when_no_reviewer_has_tools(self):
+    def test_the_reasoning_request_carries_the_cited_lines(self):
         sent: list = []
 
         def complete_and_keep(client, model, system, text, **options):
@@ -919,8 +919,10 @@ class TheUnderstandStep(unittest.TestCase):
         understanding = understanding_of()
         understanding.groups[0].differences[0].now = replace(
             understanding.groups[0].differences[0].now, citations=({"path": "other.py", "version": "after", "start_line": 1},))
+        roomy = config_with_understander()  # the tool definitions take much of the assumed context: give the lines room
+        roomy = replace(roomy, reviewers=tuple(replace(r, context_length=32768) for r in roomy.reviewers))
         with mock.patch.object(orch, "ToolExecutor", return_value=Lines()) as built:
-            self.run_type("reasoning", understanding=understanding, complete=complete_and_keep)
+            self.run_type("reasoning", config=roomy, understanding=understanding, complete=complete_and_keep)
         self.assertEqual(built.call_count, 1)
         self.assertTrue(any("other.py (after) lines 1-1:" in text and "a value set somewhere else" in text for text in sent))
 

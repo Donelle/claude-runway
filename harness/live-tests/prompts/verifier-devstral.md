@@ -24,15 +24,15 @@ For each fact, choose by this list:
 - The fact is about a caller, another file, a deleted file or a check elsewhere: always call a tool. Never answer from memory or from the claim's own words.
 
 Which tool answers which question (use only the ones the Tools section lists):
-- What does this function, caller or file really contain? `read_file`
-- Does this text exist anywhere? `grep`
-- Who still uses a name or a file the change removed or renamed? `find_mentions`
-- Which files did the change touch, and who still mentions a deleted one? `list_changes`
-- What did the code do before the change? `compare`
+- What does this function, caller or file really contain? `mcp__codebase-reviewer__read_file`
+- Does this text exist anywhere? `mcp__codebase-reviewer__grep`
+- Who still uses a name or a file the change removed or renamed? `mcp__codebase-reviewer__find_mentions`
+- Which files did the change touch, and who still mentions a deleted one? `mcp__codebase-reviewer__list_changes`
+- What did the code do before the change? `mcp__codebase-reviewer__compare`
 
 Rules for searching:
 - A path is always the full path from the root of the repository. A path in the claim or in its failing input may be shortened: do not copy it into a search.
-- Search the whole repository first: call `grep` without `path_glob`.
+- Search the whole repository first: call `mcp__codebase-reviewer__grep` without `path_glob`.
 - "No matches" for a search with a `path_glob` does not show that the text is absent, because the path may be wrong. Repeat the search without `path_glob` before you say that something does not exist.
 
 ## Step 3: Trace the failing input

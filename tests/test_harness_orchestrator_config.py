@@ -160,7 +160,7 @@ class UnderstandStageTests(Base):
     def a_config(self, **over):
         data = a_config(**over)
         data["reviewers"].append({"name": "reads-first", "model": "gpt", "prompt": "p", "active": True,
-                                  "type": ["understand"], "tools": ["read_file", "grep"], "loadOnDemand": True,
+                                  "type": ["understand"], "loadOnDemand": True,
                                   "contextLength": 32768, "contextShare": 0.6})
         data["stages"] = over.get("stages", ["understand", *STAGES])
         return data

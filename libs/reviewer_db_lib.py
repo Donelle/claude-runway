@@ -118,6 +118,8 @@ SUMMARY_EVENT = "review"
 FINISHED = "finished"
 INCOMPLETE = "incomplete"
 
+# The names a `record_answer` call is stored under: the tool's, and the one rows written before it was prefixed hold.
+_ANSWER_TOOL_NAMES = (ANSWER_TOOL, "record_answer")
 ANSWERED = "answered"
 TIMED_OUT = "timed_out"
 REFUSED = "refused"
@@ -1174,7 +1176,7 @@ class RunRecorder:
             steps = [((r.get("reviewer"), group), step, r) for group, step, r in steps]
             items = [{**item, "group": (r.get("reviewer"), str(item["group"]))} for r in requests for item in r.get("understanding_items") or []]
             calls = [(group, step, call) for group, step, r in steps for call in r.get("tool_calls") or []]
-            answer_calls = [call for _, _, call in calls if call["tool"] == ANSWER_TOOL]
+            answer_calls = [call for _, _, call in calls if call["tool"] in _ANSWER_TOOL_NAMES]
             of = {question: [i for i in items if i["question"] == question] for question in ("before", "now", "intended", "relied_on")}
             in_form = {question: sum(1 for i in found if "form" not in (i.get("refused_for") or "")) for question, found in of.items()}
             none_found = [i for i in of["relied_on"] if i.get("status") == "found none"]
@@ -1202,7 +1204,7 @@ class RunRecorder:
                 # The tools the model ran itself in the "relied on" conversations that ended with a "found none". One conversation covers
                 # every difference of a group, so these cannot be split between its answers.
                 "found_none_searches": sum(1 for group, step, c in calls if step == "relied_on" and group in none_groups
-                                           and c["tool"] not in (ANSWER_TOOL, OFF_MENU) and c.get("elapsed_ms") is not None),
+                                           and c["tool"] not in (*_ANSWER_TOOL_NAMES, OFF_MENU) and c.get("elapsed_ms") is not None),
             }
         return {"understanding": metrics}
 

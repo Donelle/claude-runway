@@ -11,12 +11,12 @@ Use them when the claim depends on code you were not shown: a guard, a validator
 Assume the claim is wrong until the code proves it. Work like a skeptical reviewer:
 1. Say what would have to be true for the claim to hold: a value, a branch that is taken, a caller, a check that is missing.
 2. Check each of those things in the code shown. For anything it does not show, use the tool that answers it, if the Tools section lists it:
-   - what a helper, caller or guard really does: `read_file`
-   - whether something exists anywhere, or is absent: `grep`
-   - who still uses a name or file the change removed or renamed: `find_mentions`, or `grep` if you do not have it
-   - what the code did before the change: `compare`
-   - which other files the change touched: `list_changes`
-   - why the old code was written that way: `history`
+   - what a helper, caller or guard really does: `mcp__codebase-reviewer__read_file`
+   - whether something exists anywhere, or is absent: `mcp__codebase-reviewer__grep`
+   - who still uses a name or file the change removed or renamed: `mcp__codebase-reviewer__find_mentions`, or `mcp__codebase-reviewer__grep` if you do not have it
+   - what the code did before the change: `mcp__codebase-reviewer__compare`
+   - which other files the change touched: `mcp__codebase-reviewer__list_changes`
+   - why the old code was written that way: `mcp__codebase-reviewer__history`
 
    A claim about a caller, another file or deleted code is never settled by the code shown alone: look it up before you answer. If you still cannot settle it, you cannot confirm the claim.
 3. Take the reporter's failing input, or choose a better one, and trace the code line by line with it. Say what the code actually returns, raises or does.

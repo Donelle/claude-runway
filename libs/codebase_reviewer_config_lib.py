@@ -60,13 +60,13 @@ classifiers are never shown it.
 `contextLength` is used only when
 `loadOnDemand` is true.
 
-`tools` (optional, default none) is the list of tools the reviewer may call natively (`KNOWN_TOOLS`): the server sends them
-with the request, runs each call, and sends the result back (`reviewer_native_tools_lib`). The reviewer's model has to report
-`tool_use` in LM Studio (`tool_support_problems`). Without `tools`, the reviewer's prompt and requests are exactly what they
-were, and it may use any model. `maxToolCalls` (optional, a whole number of 1 or more, default 5) is the most tool calls one
-chunk or finding may make; after that the model is told to answer. `contextShare` (optional, above 0 and at most 1, default
-0.25) is the share of the reviewer's room kept for the whole tool conversation: tool results, and what the model writes in it, its thinking included. Both are ignored without
-`tools`.
+A reasoning, verifier or understand reviewer is always shown the server's own tools (`runway_defaults`); they are not named
+here. `tools` (optional, default none) adds the user's own: a list of definitions, each an object with a `name`, a
+`description` and `parameters` (a JSON schema object), sent to the model beside the server's. Only that shape is checked; a
+name the server's tools use is refused. `maxToolCalls` (optional, a whole number of 1 or more, default 5) is the most tool
+calls one chunk or finding may make; after that the model is told to answer. `contextShare` (optional, above 0 and at most 1,
+default 0.25) is the share of the reviewer's room kept for the whole tool conversation: tool results, and what the model writes
+in it, its thinking included. A classifier sends no tools.
 
 `temperature` (optional, a number of 0 or more, default 0) is sent with every request the reviewer makes, whatever its
 `type`. It has no maximum here: what a model accepts is between it and its server.
@@ -91,8 +91,15 @@ import json
 import math
 import os
 import stat
-from dataclasses import dataclass
-from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER
+from dataclasses import dataclass, field
+from runway_defaults import (
+    REVIEWER_ANSWER_DEFINITION,
+    REVIEWER_TOOL_DEFINITIONS,
+    STAGE_CLASSIFIER,
+    STAGE_REASONING,
+    STAGE_UNDERSTAND,
+    STAGE_VERIFIER,
+)
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence, Union
 
@@ -107,9 +114,8 @@ LEVELS = ("low", "moderate", "high")
 # rubric entry). Each stage depends on the one before it, except that `understand`
 # is optional: with none active the later stages run as they always did.
 ROLES = (STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER)
-# The one role that cannot be combined with another in a reviewer's `type`, and the tools such a reviewer needs to look anything up.
+# The one role that cannot be combined with another in a reviewer's `type`.
 UNDERSTAND_ROLE = STAGE_UNDERSTAND
-UNDERSTAND_TOOLS = ("read_file", "grep")
 
 # How a reasoning reviewer's reply is read. `lines` is the default: plain
 # `key: value` lines gave no format failures on the small models that mis-escape
@@ -132,14 +138,10 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 600
 # The longest `REVIEW_ID` accepted: it is written into every run record and log line of the review.
 MAX_REVIEW_ID_CHARS = 200
 
-# The tools the executor runs: the names `reviewer_tools_lib.TOOL_NAMES` holds. Spelled out here because that module
-# imports the reasoning stage, which imports this one; a test keeps the two lists equal.
-EXECUTED_TOOLS = ("read_file", "grep", "list_changes", "compare", "find_mentions", "history")
-# The tools a reviewer may be shown that nothing here runs: `review` starts a review, so it cannot be called from inside one.
-# A model that calls one is told so (`reviewer_native_tools_lib`); a test keeps this equal to the definitions kept for them.
-SHOWN_ONLY_TOOLS = ("review",)
-# The tools a reviewer may be given with `tools`: the ones it is shown, and the ones it can use.
-KNOWN_TOOLS = SHOWN_ONLY_TOOLS + EXECUTED_TOOLS
+# The names a user's tool may not take: the server's own, since a call is matched to its tool by name alone.
+_SERVER_TOOL_NAMES = frozenset({*REVIEWER_TOOL_DEFINITIONS, REVIEWER_ANSWER_DEFINITION["name"]})
+# The roles that send tools. A classifier sends none.
+_TOOL_ROLES = (STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER)
 # The share of a reviewer's room (its context minus its system prompt and reply reserve) kept for its tool conversation
 # (tool results, and what the model writes in it, its thinking included), when `contextShare` is not set (the default).
 DEFAULT_CONTEXT_SHARE = 0.25
@@ -219,12 +221,12 @@ class Reviewer:
     # Resolved path of the optional `translator` script; "" when absent. Validated
     # as readable (and, unless it is a .py file, executable) at load time.
     translator: str = ""
-    # The tools this reviewer may call natively (KNOWN_TOOLS names, in file order). Empty, the default, is no tools at all:
-    # the reviewer's prompt and requests are exactly what they were before tools existed.
-    tools: tuple = ()
-    # The share of the reviewer's room kept for its tool conversation. Used only with `tools`.
+    # The user's own tool definitions (`name`, `description`, `parameters`), in file order, shown beside the server's. Left
+    # out of the hash because a definition is a dict.
+    tools: tuple = field(default=(), hash=False)
+    # The share of the reviewer's room kept for its tool conversation.
     context_share: float = DEFAULT_CONTEXT_SHARE
-    # The most tool calls one chunk or finding may make. Used only with `tools`.
+    # The most tool calls one chunk or finding may make.
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     # The temperature every request of this reviewer is sent with.
     temperature: float = 0
@@ -610,26 +612,53 @@ def _validate_reply_format(raw: dict, where: str, problems: list) -> Optional[st
     return None
 
 
+def _tool_shape_problem(item: object) -> Optional[str]:
+    """Why `item` is not a tool definition, or None when it is one. Only the shape: what the tool does is the user's business."""
+    if not isinstance(item, dict):
+        return "is not an object with 'name', 'description' and 'parameters'"
+    for key in ("name", "description"):
+        value = item.get(key)
+        if not isinstance(value, str) or not value.strip():
+            return f"needs a non-empty string '{key}'"
+    parameters = item.get("parameters")
+    if not isinstance(parameters, dict):
+        return "needs a 'parameters' object"
+    if not isinstance(parameters.get("properties", {}), dict):
+        return "has 'parameters.properties' that is not an object"
+    required = parameters.get("required", [])
+    if not isinstance(required, list) or not all(isinstance(name, str) for name in required):
+        return "has 'parameters.required' that is not a list of names"
+    return None
+
+
 def _validate_tools(raw: dict, where: str, problems: list) -> Optional[tuple]:
-    """The reviewer's `tools` as a tuple of unique known names, `()` when the key is absent, None (with problems) when bad."""
+    """The reviewer's `tools` as a tuple of the user's tool definitions, `()` when the key is absent, None (with problems) when bad."""
     if "tools" not in raw:
         return ()
     value = raw["tools"]
     if not isinstance(value, list):
-        problems.append(f"{where}: 'tools' must be a list of tool names (got {value!r})")
+        problems.append(f"{where}: 'tools' must be a list of tool definitions (got {value!r})")
         return None
     ok = True
-    names: list = []
-    for item in value:
-        if not isinstance(item, str) or item not in KNOWN_TOOLS:
-            problems.append(f"{where}: 'tools' has {item!r}, which is not a tool (the tools are: {', '.join(KNOWN_TOOLS)})")
+    tools: list = []
+    names: set = set()
+    for number, item in enumerate(value, start=1):
+        problem = _tool_shape_problem(item)
+        if problem:
+            problems.append(f"{where}: 'tools' entry {number} {problem}")
             ok = False
-        elif item in names:
-            problems.append(f"{where}: 'tools' lists {item!r} twice")
+            continue
+        name = item["name"]
+        if name in _SERVER_TOOL_NAMES:
+            problems.append(f"{where}: 'tools' has {name!r}, which is the name of one of the server's own tools; use another name")
+            ok = False
+        elif name in names:
+            problems.append(f"{where}: 'tools' lists {name!r} twice")
             ok = False
         else:
-            names.append(item)
-    return tuple(names) if ok else None
+            names.add(name)
+            tools.append(item)
+    return tuple(tools) if ok else None
 
 
 def _validate_context_share(raw: dict, where: str, problems: list) -> Optional[float]:
@@ -899,23 +928,15 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
 
 
 def _check_understand(entries: list, problems: list) -> None:
-    """What the `understand` stage needs of its reviewers, found before any model is asked. The stage works by looking things up, so
-    each reviewer has to have the tools to read and search; at most two are active, one to cover the other and give a second
-    opinion, since the merge of their answers is defined for that; and a reviewer that is also another type would be asked for
-    answers its prompt was not written for."""
+    """What the `understand` stage needs of its reviewers, found before any model is asked. At most two are active, one to cover
+    the other and give a second opinion, since the merge of their answers is defined for that; and a reviewer that is also
+    another type would be asked for answers its prompt was not written for."""
     for reviewer in entries:
         if UNDERSTAND_ROLE in reviewer.roles and len(reviewer.roles) > 1:
             problems.append(
                 f"reviewer {reviewer.name!r}: 'understand' cannot be combined with another type (got {list(reviewer.roles)!r}); "
                 "give the understand reviewer an entry of its own"
             )
-        if reviewer.active and UNDERSTAND_ROLE in reviewer.roles:
-            missing = [tool for tool in UNDERSTAND_TOOLS if tool not in reviewer.tools]
-            if missing:
-                problems.append(
-                    f"reviewer {reviewer.name!r}: an active understand reviewer needs 'tools' with {', '.join(repr(t) for t in UNDERSTAND_TOOLS)} "
-                    f"(missing: {', '.join(repr(t) for t in missing)}): the stage answers by reading and searching the repository"
-                )
     active = [r for r in entries if r.active and UNDERSTAND_ROLE in r.roles]
     if len(active) > 2:
         names = ", ".join(repr(r.name) for r in active)
@@ -1174,52 +1195,13 @@ def advisories(config: ReviewersConfig) -> list:
                 + "."
             )
     for reviewer in config.active_reviewers():
-        if reviewer.tools and reviewer.context_length is None:
+        if reviewer.context_length is None and any(role in _TOOL_ROLES for role in reviewer.roles):
             notes.append(
-                f"Reviewer {reviewer.name!r} has 'tools' but no 'contextLength', so its room is the assumed "
+                f"Reviewer {reviewer.name!r} has no 'contextLength', so its room is the assumed "
                 "8,192 tokens, and tool results may use only a share of that: set 'contextLength' to the length "
                 "its model is loaded with, or results will be cut short."
             )
     return notes
-
-
-def tool_support_problems(
-    config: "ReviewersConfig", model_details: Callable[[str], Optional[dict]], roles: Optional[Sequence[str]] = None,
-) -> "tuple[list, list]":
-    """`(errors, warnings)` for the active reviewers that have `tools`. `model_details(model)` is what LM Studio lists for a
-    model (its `/api/v0/models` entry, as `ModelLoader.model_details` returns it), or None when it cannot be asked or the model
-    is not listed. With `roles`, only reviewers that have one of those roles are looked at (a review run passes the roles of the
-    steps it will run, so a reviewer it will never call cannot refuse it); without, every active reviewer is, as `doctor` does.
-
-    A listed model that does not report `tool_use` cannot call tools natively: an error naming the reviewer and the model. A
-    model that is not listed cannot be checked: a warning, since LM Studio may simply not have it loaded or downloaded yet.
-    A reviewer without `tools` is never looked at, so it may use any model."""
-    errors: list = []
-    warnings: list = []
-    checked: dict = {}
-    for reviewer in config.active_reviewers():
-        if not reviewer.tools:
-            continue
-        if roles is not None and not any(role in reviewer.roles for role in roles):
-            continue
-        if reviewer.model not in checked:
-            checked[reviewer.model] = model_details(reviewer.model)
-        entry = checked[reviewer.model]
-        if not isinstance(entry, dict):
-            warnings.append(
-                f"Reviewer {reviewer.name!r} has 'tools', but its model {reviewer.model!r} could not be read from LM Studio's model "
-                f"list (LM Studio is not running, or does not list that model), so whether it reports '{TOOL_USE_CAPABILITY}' "
-                "could not be checked."
-            )
-            continue
-        capabilities = entry.get("capabilities")
-        if not isinstance(capabilities, list) or TOOL_USE_CAPABILITY not in capabilities:
-            errors.append(
-                f"Reviewer {reviewer.name!r} has 'tools', but its model {reviewer.model!r} does not report "
-                f"'{TOOL_USE_CAPABILITY}' in LM Studio, so it cannot call tools: remove 'tools' from the reviewer or choose a model "
-                "that reports it."
-            )
-    return errors, warnings
 
 
 def reasoning_support_warnings(
@@ -1283,11 +1265,12 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
                 extras += f"; reply format: {r.reply_format}"
             if r.translator:
                 extras += f"; translator: {r.translator}"
-        if r.tools:
+        if any(role in _TOOL_ROLES for role in r.roles):
             extras += (
-                f"; tools: {', '.join(r.tools)} (up to {r.max_tool_calls} calls, up to {r.context_share:g} of its room for what "
-                "they return and its thinking)"
+                f"; up to {r.max_tool_calls} tool calls, up to {r.context_share:g} of its room for what they return and its thinking"
             )
+            if r.tools:
+                extras += f"; added tools: {', '.join(tool['name'] for tool in r.tools)}"
         if r.temperature:
             extras += f"; temperature: {r.temperature:g}"
         extras += "".join(f"; {text}" for text in sampling_texts(sampling_keys(r.sampling())))
@@ -1316,12 +1299,8 @@ __all__ = [
     "LEVELS",
     "ROLES",
     "UNDERSTAND_ROLE",
-    "UNDERSTAND_TOOLS",
     "REPLY_FORMATS",
     "DEFAULT_REPLY_FORMAT",
-    "KNOWN_TOOLS",
-    "EXECUTED_TOOLS",
-    "SHOWN_ONLY_TOOLS",
     "DEFAULT_CONTEXT_SHARE",
     "DEFAULT_MAX_TOOL_CALLS",
     "TOOL_USE_CAPABILITY",
@@ -1341,5 +1320,4 @@ __all__ = [
     "stat_if_present",
     "describe_config",
     "advisories",
-    "tool_support_problems",
 ]

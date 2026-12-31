@@ -15,7 +15,7 @@ What this module does, in the order a verified review uses it:
   2. `verify_findings` shows each remaining finding, with the code it cites, to every active verifier
      through `reviewer_scheduler_lib.run_stages` (so grouping, parallelism and model loading are the
      scheduler's). A verifier is reasoning-only: it must confirm with a concrete failing input and the
-     wrong result it produces, or reject. It runs nothing itself: one with `tools` in the reviewers file may call them
+     wrong result it produces, or reject. It runs nothing itself: it may call tools
      natively to look something up first (`reviewer_native_tools_lib`) and then answers.
   3. `combine` turns the verifiers' answers into one outcome per finding: every verifier that answered
      confirms -> *confirmed*; every one rejects -> *rejected* (dropped, recorded); they disagree -> a
@@ -620,15 +620,15 @@ def _verify_one(
     """One verifier over every finding. Raises when it answered nothing at all (every request failed);
     a single failed request or unusable reply is a problem and that finding simply gets no vote from it.
 
-    A verifier with `tools` (and an `executor`) may call them natively before it gives its verdict on a finding: each call is
+    With an `executor` a verifier may call its tools natively before it gives its verdict on a finding: each call is
     run and its result sent back (`reviewer_native_tools_lib`), up to `maxToolCalls`; a verifier that used them all and still
-    gave no usable verdict gives no vote on that finding (`VerifierResult.limit_hit`). One without `tools` makes one request per
-    finding, with exactly the prompt and message it always had and no `tools` parameter.
+    gave no usable verdict gives no vote on that finding (`VerifierResult.limit_hit`). Without one it makes one request per
+    finding, with no `tools` parameter.
 
     Each request may generate what `context_tokens` has left after it, or the reviewer's `maxOutputTokens` when that is less
     (`output_limit_for`). A reply stopped by that limit still counts when it holds a whole verdict; otherwise the problem names
     the limit and the finding gets no vote."""
-    use_tools = tools_enabled(reviewer, executor)
+    use_tools = tools_enabled(executor)
     plain = build_verifier_prompt(reviewer)
     system = with_tool_notice(reviewer, plain, executor)
     reference = tool_reserve(reviewer, system, executor)
@@ -762,7 +762,7 @@ def verify_step(
     that fails does not stop the others: it is reported in `errors`, and a finding it did not answer is decided by the
     rest. A model that is not loaded raises the scheduler's `ModelNotLoadedError` before anything runs.
 
-    `executor` is what a verifier with `tools` runs its tool calls through (`reviewer_native_tools_lib`); a finding that every
+    `executor` is what a verifier's tool calls run through (`reviewer_native_tools_lib`); a finding that every
     verifier left unanswered after using all their tool calls is `unchecked` with a note that says so."""
     review = VerificationReview(ungrounded=ungrounded)
     if not config.active_reviewers(STAGE_VERIFIER):
@@ -876,8 +876,8 @@ def run_verified_review(
 ) -> VerifiedReview:
     """The reasoning stage over `diff_text`, then `verify_findings` over what it found.
 
-    `executor` is the `reviewer_tools_lib.ToolExecutor` that reviewers and verifiers with `tools` run their tool calls through (pass
-    `ToolExecutor(repo_root, head_ref, base)`; without one they run without tools and say so, and without a `base` its tools have no
+    `executor` is the `reviewer_tools_lib.ToolExecutor` that reviewers' and verifiers' tool calls run through (pass
+    `ToolExecutor(repo_root, head_ref, base)`; without one they run without tools (one whose `tools` adds its own says so), and without a `base` its tools have no
     version `before` to read: that is the commit the change was cut from, which the orchestrated run pins and this entry point does not).
     `read_file` defaults to `change_file_reader` at `head_ref`, which reads a deleted file's old text at the executor's `base`; with no
     executor, or one without a `base`, a finding on a deleted file is dropped. The resident verifier

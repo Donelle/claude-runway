@@ -73,6 +73,15 @@ from pathlib import Path
 from typing import Callable, Container, Optional, Sequence
 
 from reasoning_reviewer_lib import ReviewError
+from runway_defaults import (
+    REVIEWER_COMPARE,
+    REVIEWER_FIND_MENTIONS,
+    REVIEWER_GREP,
+    REVIEWER_HISTORY,
+    REVIEWER_LIST_CHANGES,
+    REVIEWER_READ_FILE,
+    REVIEWER_TOOL_DEFINITIONS,
+)
 
 GIT_TIMEOUT_SECONDS = 10
 # A tool's result text is cut to this many characters, with `truncated` set.
@@ -112,9 +121,8 @@ _MENTION_NOTE_ROOM = 120
 # The least `list_changes` gives the lines of one name.
 _MIN_MENTION_ROOM = 700
 
-# The tools `ToolExecutor.run` runs: the keys of its table, and nothing else. A tool a model is shown without the executor
-# running it (`review`) is not here; see `reviewer_native_tools_lib`.
-TOOL_NAMES = ("read_file", "grep", "list_changes", "compare", "find_mentions", "history")
+# The tools `ToolExecutor.run` runs, as `runway_defaults` defines them.
+TOOL_NAMES = tuple(REVIEWER_TOOL_DEFINITIONS)
 
 # The `version` argument of `read_file` and `grep`: the code as the change left it (the head, the default) or as it was before it
 # (the merge base of the change's range).
@@ -279,12 +287,12 @@ class ToolExecutor:
         # Cleared the first time git says it has no PCRE2; how git was built does not change during a run.
         self._pcre = True
         self._tools: dict = {
-            "read_file": self._tool_read_file,
-            "grep": self._tool_grep,
-            "list_changes": self._tool_list_changes,
-            "compare": self._tool_compare,
-            "find_mentions": self._tool_find_mentions,
-            "history": self._tool_history,
+            REVIEWER_READ_FILE: self._tool_read_file,
+            REVIEWER_GREP: self._tool_grep,
+            REVIEWER_LIST_CHANGES: self._tool_list_changes,
+            REVIEWER_COMPARE: self._tool_compare,
+            REVIEWER_FIND_MENTIONS: self._tool_find_mentions,
+            REVIEWER_HISTORY: self._tool_history,
         }
         # The change set and the whole `list_changes` answer, once known: a model may ask again for every chunk of a diff.
         self._changes: Optional[tuple] = None
@@ -480,12 +488,12 @@ class ToolExecutor:
         return self.base, f"[version: before, the code as it was before the change ({self.base[:12]})]\n", None
 
     def _tool_read_file(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, "read_file", {"path", "start_line", "end_line", "version"})
+        problem = _unexpected(args, REVIEWER_READ_FILE, {"path", "start_line", "end_line", "version"})
         if problem:
             return _error(problem)
         if "path" not in args:
-            return _error("read_file needs a 'path'")
-        commit, stamp, problem = self._version("read_file", args)
+            return _error(f"{REVIEWER_READ_FILE} needs a 'path'")
+        commit, stamp, problem = self._version(REVIEWER_READ_FILE, args)
         if problem:
             return _error(problem)
         start = args.get("start_line", 1)
@@ -515,10 +523,10 @@ class ToolExecutor:
         return ToolResult(stamp + shown, truncated=truncated)
 
     def _tool_grep(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, "grep", {"pattern", "path_glob", "version"})
+        problem = _unexpected(args, REVIEWER_GREP, {"pattern", "path_glob", "version"})
         if problem:
             return _error(problem)
-        commit, stamp, problem = self._version("grep", args)
+        commit, stamp, problem = self._version(REVIEWER_GREP, args)
         if problem:
             return _error(problem)
         pattern, glob = args.get("pattern"), args.get("path_glob") or ""
@@ -582,7 +590,7 @@ class ToolExecutor:
 
     def _need_base(self) -> str:
         if self.base is None:
-            raise LookupFailed("there is no version before the change in this run, so there is nothing to compare; use read_file and grep")
+            raise LookupFailed(f"there is no version before the change in this run, so there is nothing to compare; use {REVIEWER_READ_FILE} and {REVIEWER_GREP}")
         return self.base
 
     def _answer(self, args: list, what: str, max_bytes: Optional[int] = None) -> _Limited:
@@ -679,11 +687,11 @@ class ToolExecutor:
             "the changed lines", 2 * MAX_FILE_BYTES + 1_000_000,
         )
         if done.over:
-            raise LookupFailed("the change to this file is too large to compare; use read_file with version 'before' and 'after'")
+            raise LookupFailed(f"the change to this file is too large to compare; use {REVIEWER_READ_FILE} with version 'before' and 'after'")
         return _parse_hunks(done.stdout.decode("utf-8", errors="replace"))
 
     def _tool_list_changes(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, "list_changes", set())
+        problem = _unexpected(args, REVIEWER_LIST_CHANGES, set())
         if problem:
             return _error(problem)
         if self._listed is not None:
@@ -778,7 +786,7 @@ class ToolExecutor:
             out += "\nNo line holds these names, before or after the change: " + ", ".join(silent)
         left_out, short_left_out = len(names) - asked[False], len(lookups) - len(names) - asked[True]
         if left_out:
-            out += f"\n[{left_out} more name(s) of deleted or renamed files not looked up: call find_mentions for each that matters]"
+            out += f"\n[{left_out} more name(s) of deleted or renamed files not looked up: call {REVIEWER_FIND_MENTIONS} for each that matters]"
         if short_left_out:
             out += f"\n[{short_left_out} name(s) not looked up without the extension]"
         cut = bool(left_out or short_left_out)
@@ -798,13 +806,13 @@ class ToolExecutor:
             if detail:
                 out, room = f"{out}\n\n{detail}", room - len(detail) - 2
         if cut:
-            out += "\n[not every line is shown: call find_mentions with a name to see more]"
+            out += f"\n[not every line is shown: call {REVIEWER_FIND_MENTIONS} with a name to see more]"
         return out, cut, complete
 
     def _tool_compare(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, "compare", {"path", "start_line", "end_line"})
+        problem = _unexpected(args, REVIEWER_COMPARE, {"path", "start_line", "end_line"})
         if problem or "path" not in args:
-            return _error(problem or "compare needs a 'path'")
+            return _error(problem or f"{REVIEWER_COMPARE} needs a 'path'")
         start, end, problem = _line_range(args)
         if problem:
             return _error(problem)
@@ -820,7 +828,7 @@ class ToolExecutor:
         last = min(end or len(ranged), len(ranged))
         hunks = self._hunks(old, new) if old and new else []
         if old and new and before != after and not hunks:
-            raise LookupFailed(f"git showed no changed lines for {new!r}, but its text differs; use read_file with version 'before' and 'after'")
+            raise LookupFailed(f"git showed no changed lines for {new!r}, but its text differs; use {REVIEWER_READ_FILE} with version 'before' and 'after'")
         # The same lines with a block can still differ in bytes that are not UTF-8: only the end of the file is explained here.
         ending = bool(hunks) and before == after and self._ends_line(old, self.base) != self._ends_line(new, self.head)
         if old and new and (ending or not hunks):
@@ -938,12 +946,12 @@ class ToolExecutor:
         return [(m[1], m[2], m[3]) for m in record.finditer(done.stdout.decode("utf-8", errors="replace"))]
 
     def _tool_find_mentions(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, "find_mentions", {"text"})
+        problem = _unexpected(args, REVIEWER_FIND_MENTIONS, {"text"})
         if problem:
             return _error(problem)
         text = args.get("text")
         if not isinstance(text, str) or not text.strip():
-            return _error("find_mentions needs a non-empty 'text': the exact name to look for")
+            return _error(f"{REVIEWER_FIND_MENTIONS} needs a non-empty 'text': the exact name to look for")
         if len(text) > MAX_GREP_PATTERN_CHARS or "\0" in text or "\n" in text:
             return _error(f"the text must be one line of at most {MAX_GREP_PATTERN_CHARS} characters")
         mentions = self._count_mentions(text)
@@ -955,9 +963,9 @@ class ToolExecutor:
     # -- who last touched some lines -------------------------------------------------------------------------------------
 
     def _tool_history(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, "history", {"path", "start_line", "end_line"})
+        problem = _unexpected(args, REVIEWER_HISTORY, {"path", "start_line", "end_line"})
         if problem or "path" not in args:
-            return _error(problem or "history needs a 'path'")
+            return _error(problem or f"{REVIEWER_HISTORY} needs a 'path'")
         start, end, problem = _line_range(args)
         if problem:
             return _error(problem)
@@ -965,7 +973,7 @@ class ToolExecutor:
         if problem:
             return _error(problem)
         if not old:
-            return _error(f"{new!r} was added by the change, so it has no history before it: use read_file to read it")
+            return _error(f"{new!r} was added by the change, so it has no history before it: use {REVIEWER_READ_FILE} to read it")
         base = self._need_base()
         count = len(self._lines(old, base))
         if not count:

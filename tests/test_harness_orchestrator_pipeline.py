@@ -1197,7 +1197,7 @@ class WithTheRealModelDriver(Base):
 # ---------------------------------------------------------------------------
 
 
-UNDERSTAND = ("u1", "understand", {"tools": ["read_file", "grep"]})
+UNDERSTAND = ("u1", "understand", {})
 WITH_UNDERSTAND = doc(UNDERSTAND, ("r1", "reasoning"), ("v1", "verifier"), ("c1", "classifier"))
 
 
@@ -1254,7 +1254,7 @@ class TheUnderstandStage(Base):
         self.assertEqual(outcome.status, "incomplete")
 
     def test_two_reviewers_are_merged_in_the_reviewers_files_order(self):
-        both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"), ("v1", "verifier"),
+        both = doc(UNDERSTAND, ("u2", "understand", {}), ("r1", "reasoning"), ("v1", "verifier"),
                    ("c1", "classifier"))
         outcome = self.run_it(both, world=ONE_FINDING,
                               before=self.understanding_by_reviewer(u1=understood(), u2=understood(name="u2", text="y is printed")))
@@ -1267,7 +1267,7 @@ class TheUnderstandStage(Base):
         self.assertEqual(outcome.status, "complete")
 
     def test_one_of_two_failing_leaves_the_others_answers_and_the_review_complete(self):
-        both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"), ("v1", "verifier"),
+        both = doc(UNDERSTAND, ("u2", "understand", {}), ("r1", "reasoning"), ("v1", "verifier"),
                    ("c1", "classifier"))
         outcome = self.run_it(both, world=ONE_FINDING, before=self.understanding_by_reviewer(
             u1=understood(group_failed=True), u2=understood(name="u2")))
@@ -1294,7 +1294,7 @@ class TheUnderstandStage(Base):
             "no groups": by("u1", problems=["reviewer 'u1': the overview request failed"]),
             "an answer with no text": by("u1", part(1, "a.py", before=blank), part(2, "b.py")),
         }
-        both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"))
+        both = doc(UNDERSTAND, ("u2", "understand", {}), ("r1", "reasoning"))
         for number, (name, first) in enumerate(cases.items()):
             with self.subTest(name):
                 sections = {review.reviewer: files.understanding_section(review) for review in (first, good)}
@@ -1303,7 +1303,7 @@ class TheUnderstandStage(Base):
                 self.assertEqual(outcome.reviews[0].understanding, files.understanding_section(merge_understandings([first, good])))
 
     def test_with_two_reviewers_each_warning_names_its_own(self):
-        both = doc(UNDERSTAND, ("u2", "understand", {"tools": ["read_file", "grep"]}), ("r1", "reasoning"))
+        both = doc(UNDERSTAND, ("u2", "understand", {}), ("r1", "reasoning"))
         line = "group 1: no answer was saved"
         outcome = self.run_it(both, world=ONE_FINDING, before=self.understanding_by_reviewer(
             u1=understood(problems=(line,)), u2=understood(name="u2", problems=(line,))))

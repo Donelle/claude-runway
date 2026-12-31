@@ -14,7 +14,7 @@ Around them:
 
 Terms are defined in the [glossary](glossary.md). If you come from another language, read the [Python primer](python-primer.md) as well.
 
-Reference pages: [MCP servers](servers.md), [libraries](libraries.md), [hooks](hooks.md) and [storage](storage.md). For sequence diagrams of the main paths see [Flows](flows.md), and for the reasons behind the behaviour see [Design decisions](design-decisions.md).
+Reference pages: [MCP servers](servers.md), [libraries](libraries.md), [hooks](hooks.md) and [storage](storage.md). For sequence diagrams of the main paths see [Flows](flows.md), and for the reasons behind the behaviour see [Design decisions](design-decisions.md). To follow a review from the calling model to the reviewers' tools see [MCP overview](codebase-mcp-overview.md), and for the codebase reviewer's parts and tools see [Codebase reviewer internals](codebase-reviewer.md).
 
 ## What runs
 

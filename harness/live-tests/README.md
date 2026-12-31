@@ -73,14 +73,6 @@ an example with one reviewer of each kind and one rubric entry:
       ],
       "loadOnDemand": true,
       "contextLength": 16384,
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
       "contextShare": 0.6,
       "temperature": 0.2,
       "topK": 20,
@@ -98,14 +90,6 @@ an example with one reviewer of each kind and one rubric entry:
       ],
       "loadOnDemand": true,
       "contextLength": 16384,
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
       "contextShare": 0.1
     },
     {
@@ -152,8 +136,8 @@ an example with one reviewer of each kind and one rubric entry:
 - **`stages`** (left out: every stage an active reviewer has) are the stages the run goes through.
 - **`reviewers`** are the review tool's own reviewers, described in full in
   [the codebase reviewer's reviewers file](../../docs/codebase-reviewer.md). The main ones: `name`,
-  `model`, `prompt` and/or `promptFile`, `active`, `type`, `loadOnDemand`, `contextLength`, `tools` (`read_file`, `grep`
-  and the other lookup tools; they need a model that reports `tool_use`), `contextShare` (the share of the reviewer's context kept for what its tool
+  `model`, `prompt` and/or `promptFile`, `active`, `type`, `loadOnDemand`, `contextLength`, `tools` (definitions of extra
+  tools of your own; the reviewer's lookup tools are always given and are not listed), `contextShare` (the share of the reviewer's context kept for what its tool
   calls return, 0.25 if left out), `temperature`, `topK`, `topP`, `repeatPenalty`, `presencePenalty`, `thinking`, `reasoningEffort`, `maxOutputTokens` (the most one request may generate; the run report lists it for each reviewer that sets one, classifiers aside) and `timeoutSeconds` (the limit of one model request). A `promptFile` is relative to the config's folder, and the Pi driver refuses one it will not copy into a
   container; a `translator` and a `definitionFile` are refused.
 - **`rubric`** holds the entries a classifier checks a finding against: `name`, `level`, `score` (the average probability a

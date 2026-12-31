@@ -13,14 +13,6 @@
       "type": [
         "understand"
       ],
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 32768,
@@ -41,14 +33,6 @@
       "loadOnDemand": true,
       "contextLength": 132768,
       "contextShare": 0.4,
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
       "maxToolCalls": 100,
       "temperature": 0.2,
       "topK": 64,

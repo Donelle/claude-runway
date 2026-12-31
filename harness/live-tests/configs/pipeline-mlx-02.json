@@ -34,15 +34,6 @@
       "type": [
         "understand"
       ],
-      "tools": [
-        "review",
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 131072,
@@ -55,15 +46,6 @@
       "active": true,
       "type": [
         "understand"
-      ],
-      "tools": [
-        "review",
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
       ],
       "contextShare": 0.6,
       "loadOnDemand": true,
@@ -88,16 +70,7 @@
       "reasoningEffort": "low",
       "loadOnDemand": true,
       "contextLength": 132768,
-      "contextShare": 0.4,
-      "tools": [
-        "review",
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ]
+      "contextShare": 0.4
     },
     {
       "name": "reasoning-2",
@@ -115,16 +88,7 @@
       "temperature": 1,
       "topK": 64,
       "topP": 0.95,
-      "reasoningEffort": "low",
-      "tools": [
-        "review",
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ]
+      "reasoningEffort": "low"
     },
     {
       "name": "verifier-1",
@@ -141,16 +105,7 @@
       "contextShare": 0.6,
       "maxToolCalls": 100,
       "topK": 20,
-      "topP": 0.95,
-      "tools": [
-        "review",
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ]
+      "topP": 0.95
     },
     {
       "name": "verifier-2",
@@ -159,15 +114,6 @@
       "active": true,
       "type": [
         "verifier"
-      ],
-      "tools": [
-        "review",
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
       ],
       "maxToolCalls": 100,
       "contextShare": 0.6,

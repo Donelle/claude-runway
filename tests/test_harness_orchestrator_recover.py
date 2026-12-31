@@ -33,8 +33,8 @@ from reviewer_tools_lib import ToolResult  # noqa: E402
 
 PATH = "/api/v0/chat/completions"
 MACHINE = "http://gpu-box:1234/v1"
-LOOKUP = {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.py"}'}}
-TOOLS = [{"type": "function", "function": {"name": "read_file"}}]
+LOOKUP = {"id": "c1", "type": "function", "function": {"name": "mcp__codebase-reviewer__read_file", "arguments": '{"path": "a.py"}'}}
+TOOLS = [{"type": "function", "function": {"name": "mcp__codebase-reviewer__read_file"}}]
 
 
 def asked(number: int, at: float, messages: list, **body) -> dict:
@@ -57,7 +57,7 @@ RECORD = [asked(1, 100.0, FIRST, tools=TOOLS), answered(1, 130.0, {"content": ""
 
 def reviewers(stage: str = "reasoning", **over) -> dict:
     return {"rubric": [], "reviewers": [{"name": "r1", "model": "m-1", "type": [stage], "active": True,
-                                         "prompt": "Find defects.", "loadOnDemand": False, "tools": ["read_file", "grep"], **over}]}
+                                         "prompt": "Find defects.", "loadOnDemand": False, **over}]}
 
 
 class RecoverTests(unittest.TestCase):
@@ -99,7 +99,7 @@ class RecoverTests(unittest.TestCase):
                       "tokens_per_second, stop_reason, need_round FROM requests ORDER BY started_at"),
             [("r1", "m-1", "reasoning", "answered", 100.0, 30.0, 7, 3, 500, 10.0, "toolCalls", 0),
              ("r1", "m-1", "reasoning", "timed_out", 131.0, 29.0, None, None, None, None, None, 1)])
-        self.assertEqual(self.rows("SELECT round, tool, result_chars FROM tool_calls"), [(1, "read_file", 8)])
+        self.assertEqual(self.rows("SELECT round, tool, result_chars FROM tool_calls"), [(1, "mcp__codebase-reviewer__read_file", 8)])
         self.assertEqual(self.rows("SELECT stage, wall_s FROM stages"), [("reasoning", 60.0)])
         self.assertEqual(self.rows("SELECT host FROM machines"), [("gpu-box",)])
         base, head = pi_driver.changesets.BASE_REF, pi_driver.changesets.HEAD_REF
@@ -131,17 +131,17 @@ class RecoverTests(unittest.TestCase):
         def result(call):
             return {"role": "tool", "tool_call_id": call, "content": native._LABEL + "text"}
 
-        read, recording = TOOLS[0], {"type": "function", "function": {"name": "record_answer"}}
-        second = [*FIRST, {"role": "assistant", "content": None, "tool_calls": calls("read_file")}, result("c1")]
-        later = calls("read_file", "made_up", first=2)
+        read, recording = TOOLS[0], {"type": "function", "function": {"name": "mcp__codebase-reviewer__record_answer"}}
+        second = [*FIRST, {"role": "assistant", "content": None, "tool_calls": calls("mcp__codebase-reviewer__read_file")}, result("c1")]
+        later = calls("mcp__codebase-reviewer__read_file", "made_up", first=2)
         third = [*second, {"role": "assistant", "content": None, "tool_calls": later}, result("c2"), result("c3")]
         self.save(record=[
-            asked(1, 100.0, FIRST, tools=[read, recording]), answered(1, 101.0, {"content": "", "tool_calls": calls("read_file")}),
+            asked(1, 100.0, FIRST, tools=[read, recording]), answered(1, 101.0, {"content": "", "tool_calls": calls("mcp__codebase-reviewer__read_file")}),
             asked(2, 102.0, second, tools=[recording]), answered(2, 103.0, {"content": "", "tool_calls": later}),
             asked(3, 104.0, third, tools=[recording])], stage="understand", relay_counts={"requests": 3, "replies": 2})
         self.recover()
         self.assertEqual(self.rows("SELECT tool FROM tool_calls ORDER BY id"),
-                         [("read_file",), ("read_file",), (native.OFF_MENU,)])
+                         [("mcp__codebase-reviewer__read_file",), ("mcp__codebase-reviewer__read_file",), (native.OFF_MENU,)])
 
     def test_a_session_is_not_written_twice(self):
         self.save()
@@ -178,7 +178,7 @@ class _Model(BaseHTTPRequestHandler):
         sent = self.rfile.read(int(self.headers["Content-Length"])).decode("utf-8")
         self.server.record.append({"at": time.time(), "event": "request", "id": number, "path": PATH, "body": sent})
         calls = [{"id": f"c{n}", "type": "function", "function": {"name": name, "arguments": "{}"}}
-                 for n, name in enumerate(("grep", "read_file"), start=1)]
+                 for n, name in enumerate(("mcp__codebase-reviewer__grep", "mcp__codebase-reviewer__read_file"), start=1)]
         message = {"role": "assistant", "content": "", "tool_calls": calls} if number == 1 else \
             {"role": "assistant", "content": "NO DEFECTS"}
         reply = json.dumps({"id": "x", "object": "chat.completion", "created": 0, "model": "m-1",
@@ -202,7 +202,7 @@ class _ModelServer(ThreadingHTTPServer):
 
 class _Lookups:
     def run(self, name: str, arguments: dict) -> ToolResult:
-        if name == "grep":
+        if name == "mcp__codebase-reviewer__grep":
             return ToolResult("no such file", error=True)
         return ToolResult("a line of the file\n" * 2000)  # more than the room for results, so it is cut
 

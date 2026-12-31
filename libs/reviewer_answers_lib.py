@@ -10,8 +10,8 @@ What it does and does not do:
     answer follows from them is for the later stages.
   * **It writes only to this object.** An `AnswerBook` is made for one run by the stage that asks the questions and is gone
     with it: nothing is written to the repository, or to anything outside the run.
-  * **It is offered only by a caller that passes its book** to `NativeToolSession`. It is not one of the tools a reviewers
-    file can name (`codebase_reviewer_config_lib.KNOWN_TOOLS`).
+  * **It is offered only by a caller that passes its book** to `NativeToolSession`. A reviewers file cannot give one of its
+    own tools this name.
   * **It stops asking.** After MAX_REFUSALS refused tries at one question the last answer is kept, marked unchecked with
     what was wrong, so a model that cannot get a citation right does not go round for ever and its answer is not lost silently.
     A later answer that passes every check still replaces it: a further question of the same conversation may get the right one.
@@ -34,15 +34,17 @@ stage, which imports the tool loop, which imports this one).
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Sequence
 
-ANSWER_TOOL = "record_answer"
+from runway_defaults import REVIEWER_MAX_DIFFERENCES, REVIEWER_QUESTIONS, REVIEWER_RECORD_ANSWER
+
+ANSWER_TOOL = REVIEWER_RECORD_ANSWER
 # What the change did before, what it does now, whether each difference was intended, and who relies on the old behaviour.
-QUESTIONS = ("before", "now", "intended", "relied_on")
+QUESTIONS = REVIEWER_QUESTIONS
 # Refused tries at one question before its answer is kept as unchecked.
 MAX_REFUSALS = 3
 MAX_ANSWER_CHARS = 4000
 MAX_CITATIONS = 20
 # The most differences one conversation lists: the number a `difference` may take.
-MAX_DIFFERENCES = 8
+MAX_DIFFERENCES = REVIEWER_MAX_DIFFERENCES
 # The shortest quote of a source that counts toward what a status needs (white space read as one space): shorter is a fragment.
 MIN_QUOTE_CHARS = 8
 
