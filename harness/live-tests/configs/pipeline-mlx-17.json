@@ -34,14 +34,6 @@
       "type": [
         "understand"
       ],
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 131072,
@@ -59,14 +51,6 @@
       "loadOnDemand": true,
       "contextLength": 132768,
       "contextShare": 0.4,
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
       "maxToolCalls": 30
     },
     {
@@ -80,15 +64,7 @@
       "loadOnDemand": true,
       "contextLength": 31072,
       "temperature": 0.2,
-      "contextShare": 0.4,
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ]
+      "contextShare": 0.4
     },
     {
       "name": "verifier-2",
@@ -97,14 +73,6 @@
       "active": true,
       "type": [
         "verifier"
-      ],
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
       ],
       "contextShare": 0.6,
       "loadOnDemand": true,

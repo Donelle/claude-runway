@@ -242,9 +242,6 @@ sequenceDiagram
     S->>S: read the settings and the reviewers file
     S->>G: resolve head_ref to one commit and diff against base_ref
     G-->>S: diff
-    opt an active reviewer has tools
-        S->>M: does each such reviewer's model report tool_use? (before any model is loaded)
-    end
     opt verifier or classifier type, without a findings file
         S->>M: before any stage, are their resident models loaded?
     end
@@ -288,7 +285,7 @@ sequenceDiagram
 
 - A resident model is one whose reviewers are not `loadOnDemand`. If it is not loaded in LM Studio, the review ends with an `Error:` before that stage sends a request.
 - Within a stage, up to `MAX_REVIEWERS` reviewers run at once. A `loadOnDemand` model is loaded before its group runs and unloaded afterwards, unless the next stage uses it.
-- A reviewer with `tools` needs a model that reports `tool_use`: the check runs before any model is loaded, and a model that does not report it ends the run as refused. A verifier with `tools` calls them the same way a reasoning reviewer does.
+- Every reasoning, verifier and understand reviewer is shown the server's tools and any its `tools` adds. Whether its model can call them is not checked by the run.
 - With a findings file the stages before the type's own are skipped, and no savings event is written.
 - A failed understand stage does not stop the review: the result's first line says so. The reasoning reviewers are shown its differences as claims to check; the verifiers are shown only the lines and quotes it cited and the lines its searches found.
 - With `REVIEW_OUTPUT_DIR` set, the structured results are also saved there.

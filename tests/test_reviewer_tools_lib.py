@@ -22,6 +22,14 @@ sys.path.insert(0, str(REPO_ROOT / "tests"))
 import reviewer_tools_lib as tools  # noqa: E402
 from reasoning_reviewer_lib import ReviewError  # noqa: E402
 from reviewer_repo_fixture import build_repo, build_repo_with, git  # noqa: E402
+from runway_defaults import (  # noqa: E402
+    REVIEWER_COMPARE as COMPARE,
+    REVIEWER_FIND_MENTIONS as MENTIONS,
+    REVIEWER_GREP as GREP,
+    REVIEWER_HISTORY as HISTORY,
+    REVIEWER_LIST_CHANGES as CHANGES,
+    REVIEWER_READ_FILE as READ,
+)
 
 
 class RepoCase(unittest.TestCase):
@@ -49,47 +57,47 @@ class TheExecutorNeverRaises(RepoCase):
             self.assertIn(needle, result.text)
 
     def test_an_unknown_tool_is_an_error_naming_the_real_ones(self):
-        self.assert_error(self.ex.run("rm_rf", {}), "unknown tool", "read_file", "grep")
+        self.assert_error(self.ex.run("rm_rf", {}), "unknown tool", READ, GREP)
 
     def test_a_tool_name_that_is_not_a_string_is_an_error(self):
         self.assert_error(self.ex.run(None, {}), "unknown tool")
-        self.assert_error(self.ex.run(["read_file"], {}), "unknown tool")
+        self.assert_error(self.ex.run([READ], {}), "unknown tool")
 
     def test_arguments_that_are_not_an_object_are_an_error(self):
-        self.assert_error(self.ex.run("read_file", "app/orders.py"), "must be an object")
+        self.assert_error(self.ex.run(READ, "app/orders.py"), "must be an object")
 
     def test_a_missing_argument_is_an_error(self):
-        self.assert_error(self.ex.run("read_file", {}), "needs a 'path'")
-        self.assert_error(self.ex.run("grep", {}), "non-empty 'pattern'")
+        self.assert_error(self.ex.run(READ, {}), "needs a 'path'")
+        self.assert_error(self.ex.run(GREP, {}), "non-empty 'pattern'")
 
     def test_an_argument_the_tool_does_not_take_is_an_error(self):
-        self.assert_error(self.ex.run("read_file", {"path": "app/orders.py", "mode": "w"}), "does not take", "mode")
+        self.assert_error(self.ex.run(READ, {"path": "app/orders.py", "mode": "w"}), "does not take", "mode")
 
     def test_a_path_outside_the_repo_is_an_error(self):
-        self.assert_error(self.ex.run("read_file", {"path": "../outside.txt"}), "outside the repository")
-        self.assert_error(self.ex.run("read_file", {"path": "app/../../outside.txt"}), "outside the repository")
-        self.assert_error(self.ex.run("read_file", {"path": "/etc/passwd"}), "outside the repository")
-        self.assert_error(self.ex.run("read_file", {"path": "C:\\Windows\\win.ini"}), "outside the repository")
+        self.assert_error(self.ex.run(READ, {"path": "../outside.txt"}), "outside the repository")
+        self.assert_error(self.ex.run(READ, {"path": "app/../../outside.txt"}), "outside the repository")
+        self.assert_error(self.ex.run(READ, {"path": "/etc/passwd"}), "outside the repository")
+        self.assert_error(self.ex.run(READ, {"path": "C:\\Windows\\win.ini"}), "outside the repository")
 
     def test_an_untracked_path_is_an_error(self):
-        self.assert_error(self.ex.run("read_file", {"path": "app/scratch.py"}), "not a tracked file")
-        self.assert_error(self.ex.run("read_file", {"path": ".env"}), "not a tracked file")
+        self.assert_error(self.ex.run(READ, {"path": "app/scratch.py"}), "not a tracked file")
+        self.assert_error(self.ex.run(READ, {"path": ".env"}), "not a tracked file")
 
     def test_nothing_under_dot_git_is_readable(self):
-        self.assert_error(self.ex.run("read_file", {"path": ".git/config"}), "not a tracked file")
+        self.assert_error(self.ex.run(READ, {"path": ".git/config"}), "not a tracked file")
 
     def test_a_file_that_is_staged_but_missing_at_the_head_is_an_error_of_its_own(self):
-        self.assert_error(self.ex.run("read_file", {"path": "late.py"}), "not in the commit under review")
+        self.assert_error(self.ex.run(READ, {"path": "late.py"}), "not in the commit under review")
 
     def test_a_directory_is_an_error(self):
-        self.assert_error(self.ex.run("read_file", {"path": "app"}), "directory")
+        self.assert_error(self.ex.run(READ, {"path": "app"}), "directory")
 
     def test_a_bad_regex_is_an_error_not_an_exception(self):
-        self.assert_error(self.ex.run("grep", {"pattern": "(unclosed"}), "grep failed")
+        self.assert_error(self.ex.run(GREP, {"pattern": "(unclosed"}), "grep failed")
 
     def test_a_glob_that_would_smuggle_git_pathspec_syntax_is_refused(self):
-        self.assert_error(self.ex.run("grep", {"pattern": "def", "path_glob": ":(top)../*"}), "path_glob")
-        self.assert_error(self.ex.run("grep", {"pattern": "def", "path_glob": "../*"}), "path_glob")
+        self.assert_error(self.ex.run(GREP, {"pattern": "def", "path_glob": ":(top)../*"}), "path_glob")
+        self.assert_error(self.ex.run(GREP, {"pattern": "def", "path_glob": "../*"}), "path_glob")
 
     def test_a_head_that_git_would_read_as_an_option_is_refused_up_front(self):
         for bad in ("--output=x", "", "a b", "a\0b"):
@@ -100,22 +108,22 @@ class TheExecutorNeverRaises(RepoCase):
         with tempfile.TemporaryDirectory() as empty:
             ex = tools.ToolExecutor(empty, "HEAD")
             # git failing is 'could not be checked', not 'not a tracked file': nothing is known about the file.
-            self.assert_error(ex.run("read_file", {"path": "x.py"}), "could not be checked")
-            self.assert_error(ex.run("grep", {"pattern": "x"}), "grep failed")
+            self.assert_error(ex.run(READ, {"path": "x.py"}), "could not be checked")
+            self.assert_error(ex.run(GREP, {"pattern": "x"}), "grep failed")
 
 
 class OnlyTheHeadsTrackedFilesAreVisible(RepoCase):
     def test_read_file_returns_the_head_version_not_the_working_tree(self):
         # The fixture edited pricing.py in the working tree after the commit; the head still has `return total`.
-        text = self.ex.run("read_file", {"path": "app/pricing.py"}).text
+        text = self.ex.run(READ, {"path": "app/pricing.py"}).text
         self.assertIn("return total\n", text + "\n")
         self.assertNotIn("1000", text)
 
     def test_a_dot_slash_prefix_is_accepted(self):
-        self.assertFalse(self.ex.run("read_file", {"path": "./app/orders.py"}).error)
+        self.assertFalse(self.ex.run(READ, {"path": "./app/orders.py"}).error)
 
     def test_read_file_numbers_lines_and_honours_a_range(self):
-        result = self.ex.run("read_file", {"path": "app/pricing.py", "start_line": 2, "end_line": 3})
+        result = self.ex.run(READ, {"path": "app/pricing.py", "start_line": 2, "end_line": 3})
         self.assertFalse(result.error)
         lines = result.text.split("\n")
         self.assertEqual(len(lines), 2)
@@ -124,13 +132,13 @@ class OnlyTheHeadsTrackedFilesAreVisible(RepoCase):
         self.assertIn("for item in items:", lines[1])
 
     def test_read_file_start_past_the_end_is_an_error(self):
-        result = self.ex.run("read_file", {"path": "app/orders.py", "start_line": 500})
+        result = self.ex.run(READ, {"path": "app/orders.py", "start_line": 500})
         self.assertTrue(result.error)
         self.assertIn("past the end", result.text)
 
     def test_read_file_rejects_a_bad_line_number(self):
         for bad in (0, -1, True, "3", 2.5):
-            self.assertTrue(self.ex.run("read_file", {"path": "app/orders.py", "start_line": bad}).error, bad)
+            self.assertTrue(self.ex.run(READ, {"path": "app/orders.py", "start_line": bad}).error, bad)
 
     def test_a_long_file_is_cut_with_a_note_saying_how_to_continue(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -140,43 +148,43 @@ class OnlyTheHeadsTrackedFilesAreVisible(RepoCase):
             git(root, "add", "big.txt")
             git(root, "commit", "-q", "-m", "big")
             ex = tools.ToolExecutor(root, git(root, "rev-parse", "HEAD"))
-            result = ex.run("read_file", {"path": "big.txt"})
+            result = ex.run(READ, {"path": "big.txt"})
             self.assertFalse(result.error)
             self.assertTrue(result.truncated)
             self.assertIn("start_line", result.text)
             self.assertLessEqual(len(result.text), tools.MAX_TOOL_RESULT_CHARS + 200)
 
     def test_grep_finds_matches_with_paths_and_line_numbers(self):
-        result = self.ex.run("grep", {"pattern": "def total_price"})
+        result = self.ex.run(GREP, {"pattern": "def total_price"})
         self.assertFalse(result.error)
         self.assertIn("app/pricing.py:1:def total_price(items):", result.text)
 
     def test_a_bare_star_as_path_glob_searches_every_folder(self):
-        everywhere = self.ex.run("grep", {"pattern": "total_price"})
+        everywhere = self.ex.run(GREP, {"pattern": "total_price"})
         self.assertIn("app/", everywhere.text)
-        self.assertEqual(self.ex.run("grep", {"pattern": "total_price", "path_glob": "*"}), everywhere)
+        self.assertEqual(self.ex.run(GREP, {"pattern": "total_price", "path_glob": "*"}), everywhere)
 
     def test_grep_honours_a_path_glob(self):
-        result = self.ex.run("grep", {"pattern": "total_price", "path_glob": "app/*.py"})
+        result = self.ex.run(GREP, {"pattern": "total_price", "path_glob": "app/*.py"})
         self.assertIn("app/pricing.py", result.text)
         self.assertNotIn("tests/test_pricing.py", result.text)
 
     def test_a_path_glob_that_matches_no_file_is_not_reported_as_absent_text(self):
-        wrong = self.ex.run("grep", {"pattern": "total_price", "path_glob": "nowhere/*.py"})
+        wrong = self.ex.run(GREP, {"pattern": "total_price", "path_glob": "nowhere/*.py"})
         self.assertFalse(wrong.error)
         self.assertIn("no file with text matches path_glob 'nowhere/*.py'", wrong.text)
         self.assertNotIn("no matches", wrong.text)
-        self.assertEqual(self.ex.run("grep", {"pattern": "zzz_not_anywhere", "path_glob": "app/*.py"}).text, "no matches")
+        self.assertEqual(self.ex.run(GREP, {"pattern": "zzz_not_anywhere", "path_glob": "app/*.py"}).text, "no matches")
 
     def test_grep_never_sees_an_untracked_file(self):
-        self.assertEqual(self.ex.run("grep", {"pattern": "scratch_only"}).text, "no matches")
-        self.assertEqual(self.ex.run("grep", {"pattern": "hunter2"}).text, "no matches")
+        self.assertEqual(self.ex.run(GREP, {"pattern": "scratch_only"}).text, "no matches")
+        self.assertEqual(self.ex.run(GREP, {"pattern": "hunter2"}).text, "no matches")
 
     def test_grep_never_sees_a_staged_but_uncommitted_file(self):
-        self.assertEqual(self.ex.run("grep", {"pattern": "late_function"}).text, "no matches")
+        self.assertEqual(self.ex.run(GREP, {"pattern": "late_function"}).text, "no matches")
 
     def test_grep_with_no_match_is_a_normal_result_not_an_error(self):
-        result = self.ex.run("grep", {"pattern": "zzz_not_anywhere"})
+        result = self.ex.run(GREP, {"pattern": "zzz_not_anywhere"})
         self.assertFalse(result.error)
         self.assertEqual(result.text, "no matches")
 
@@ -187,7 +195,7 @@ class OnlyTheHeadsTrackedFilesAreVisible(RepoCase):
             (root / "many.txt").write_text("\n".join(f"hit {i}" for i in range(500)) + "\n", encoding="utf-8")
             git(root, "add", "many.txt")
             git(root, "commit", "-q", "-m", "many")
-            result = tools.ToolExecutor(root, git(root, "rev-parse", "HEAD")).run("grep", {"pattern": "^hit"})
+            result = tools.ToolExecutor(root, git(root, "rev-parse", "HEAD")).run(GREP, {"pattern": "^hit"})
             self.assertTrue(result.truncated)
             self.assertLessEqual(result.text.count("\n") + 1, tools.GREP_MAX_LINES + 1)
 
@@ -219,7 +227,7 @@ class TheCodeAsItWasBeforeTheChange(unittest.TestCase):
         self.ex = tools.ToolExecutor(self.root, self.head, self.base)
 
     def test_before_reads_the_file_as_it_was_and_says_which_version_it_is(self):
-        result = self.ex.run("read_file", {"path": "app/pricing.py", "version": "before"})
+        result = self.ex.run(READ, {"path": "app/pricing.py", "version": "before"})
         self.assertFalse(result.error, result.text)
         self.assertTrue(result.text.startswith("[version: before"), result.text)
         self.assertIn(self.base[:12], result.text.splitlines()[0])
@@ -227,44 +235,44 @@ class TheCodeAsItWasBeforeTheChange(unittest.TestCase):
         self.assertNotIn("+ 1", result.text)
 
     def test_after_and_no_version_read_the_head_and_a_call_without_version_is_unchanged(self):
-        plain = self.ex.run("read_file", {"path": "app/pricing.py"})
-        after = self.ex.run("read_file", {"path": "app/pricing.py", "version": "after"})
+        plain = self.ex.run(READ, {"path": "app/pricing.py"})
+        after = self.ex.run(READ, {"path": "app/pricing.py", "version": "after"})
         self.assertFalse(plain.text.startswith("["), plain.text)
         self.assertIn("return sum(items) + 1", plain.text)
         self.assertTrue(after.text.startswith("[version: after"), after.text)
         self.assertEqual(after.text.split("\n", 1)[1], plain.text)
 
     def test_a_file_the_change_deleted_is_readable_before_and_not_after(self):
-        before = self.ex.run("read_file", {"path": "app/legacy.py", "version": "before"})
+        before = self.ex.run(READ, {"path": "app/legacy.py", "version": "before"})
         self.assertFalse(before.error, before.text)
         self.assertIn("def legacy_total(items):", before.text)
-        self.assertTrue(self.ex.run("read_file", {"path": "app/legacy.py"}).error)
-        self.assertTrue(self.ex.run("read_file", {"path": "app/legacy.py", "version": "after"}).error)
+        self.assertTrue(self.ex.run(READ, {"path": "app/legacy.py"}).error)
+        self.assertTrue(self.ex.run(READ, {"path": "app/legacy.py", "version": "after"}).error)
 
     def test_a_file_the_change_added_does_not_exist_before(self):
-        result = self.ex.run("read_file", {"path": "app/added.py", "version": "before"})
+        result = self.ex.run(READ, {"path": "app/added.py", "version": "before"})
         self.assertTrue(result.error)
         self.assertIn("not a file of the version before the change", result.text)
-        self.assertFalse(self.ex.run("read_file", {"path": "app/added.py"}).error)
+        self.assertFalse(self.ex.run(READ, {"path": "app/added.py"}).error)
 
     def test_both_versions_of_one_path_are_cached_apart(self):
         for _ in range(2):
-            self.assertIn("sum(items) + 1", self.ex.run("read_file", {"path": "app/pricing.py"}).text)
-            self.assertNotIn("sum(items) + 1", self.ex.run("read_file", {"path": "app/pricing.py", "version": "before"}).text)
+            self.assertIn("sum(items) + 1", self.ex.run(READ, {"path": "app/pricing.py"}).text)
+            self.assertNotIn("sum(items) + 1", self.ex.run(READ, {"path": "app/pricing.py", "version": "before"}).text)
 
     def test_grep_before_finds_what_the_change_removed_and_labels_the_answer(self):
-        before = self.ex.run("grep", {"pattern": "legacy_total", "version": "before"})
+        before = self.ex.run(GREP, {"pattern": "legacy_total", "version": "before"})
         self.assertFalse(before.error, before.text)
         self.assertTrue(before.text.startswith("[version: before"), before.text)
         self.assertIn("app/legacy.py:1:def legacy_total(items):", before.text)
-        self.assertEqual(self.ex.run("grep", {"pattern": "legacy_total"}).text, "no matches")
-        self.assertIn("app/added.py:1:def added_total", self.ex.run("grep", {"pattern": "added_total"}).text)
-        self.assertTrue(self.ex.run("grep", {"pattern": "added_total", "version": "before"}).text.endswith("no matches"))
+        self.assertEqual(self.ex.run(GREP, {"pattern": "legacy_total"}).text, "no matches")
+        self.assertIn("app/added.py:1:def added_total", self.ex.run(GREP, {"pattern": "added_total"}).text)
+        self.assertTrue(self.ex.run(GREP, {"pattern": "added_total", "version": "before"}).text.endswith("no matches"))
 
     def test_a_version_that_is_not_before_or_after_is_an_error_naming_the_two(self):
         for bad in ("old", "", None, 1, ["before"], {"v": "before"}):
             with self.subTest(bad=bad):
-                for name, args in (("read_file", {"path": "app/keep.py"}), ("grep", {"pattern": "KEEP"})):
+                for name, args in ((READ, {"path": "app/keep.py"}), (GREP, {"pattern": "KEEP"})):
                     result = self.ex.run(name, {**args, "version": bad})
                     self.assertTrue(result.error)
                     self.assertIn("'before'", result.text)
@@ -272,7 +280,7 @@ class TheCodeAsItWasBeforeTheChange(unittest.TestCase):
 
     def test_without_a_version_before_the_change_only_after_can_be_read(self):
         ex = tools.ToolExecutor(self.root, self.head)
-        for name, args in (("read_file", {"path": "app/keep.py"}), ("grep", {"pattern": "KEEP"})):
+        for name, args in ((READ, {"path": "app/keep.py"}), (GREP, {"pattern": "KEEP"})):
             before = ex.run(name, {**args, "version": "before"})
             self.assertTrue(before.error)
             self.assertIn("no version before the change", before.text)
@@ -292,12 +300,12 @@ class TheCodeAsItWasBeforeTheChange(unittest.TestCase):
             repo = Path(tmp) / "r"
             first = build_repo_with(repo, {"big.txt": text})
             ex = tools.ToolExecutor(repo, first, first)
-            plain = ex.run("read_file", {"path": "big.txt"})
+            plain = ex.run(READ, {"path": "big.txt"})
             self.assertFalse(plain.truncated)
             self.assertEqual(len(plain.text), 7999)
             for version in ("before", "after"):
                 with self.subTest(version=version):
-                    result = ex.run("read_file", {"path": "big.txt", "version": version})
+                    result = ex.run(READ, {"path": "big.txt", "version": version})
                     self.assertTrue(result.truncated)
                     self.assertLessEqual(len(result.text.split("\n[cut:")[0]), tools.MAX_TOOL_RESULT_CHARS)
 
@@ -308,10 +316,10 @@ class TheCodeAsItWasBeforeTheChange(unittest.TestCase):
             repo = Path(tmp) / "r"
             first = build_repo_with(repo, {"big.txt": text})
             ex = tools.ToolExecutor(repo, first, first)
-            plain = ex.run("grep", {"pattern": "match"})
+            plain = ex.run(GREP, {"pattern": "match"})
             self.assertFalse(plain.truncated)
             self.assertEqual(len(plain.text), 7990)
-            result = ex.run("grep", {"pattern": "match", "version": "before"})
+            result = ex.run(GREP, {"pattern": "match", "version": "before"})
             self.assertTrue(result.truncated)
             self.assertLessEqual(len(result.text.split("\n[cut:")[0]), tools.MAX_TOOL_RESULT_CHARS)
 
@@ -346,12 +354,12 @@ class RegexSyntax(unittest.TestCase):
         return modes
 
     def assert_line(self, pattern, number):
-        result = self.ex.run("grep", {"pattern": pattern})
+        result = self.ex.run(GREP, {"pattern": pattern})
         self.assertFalse(result.error, f"{pattern!r}: {result.text}")
         self.assertIn(f"m.py:{number}:", result.text, pattern)
 
     def assert_refused(self, pattern, *needles):
-        result = self.ex.run("grep", {"pattern": pattern})
+        result = self.ex.run(GREP, {"pattern": pattern})
         self.assertTrue(result.error, f"{pattern!r}: {result.text}")
         self.assertNotEqual(result.text, "no matches")
         for needle in needles:
@@ -373,7 +381,7 @@ class RegexSyntax(unittest.TestCase):
             self.assert_line(pattern, number)
 
     def test_a_shorthand_that_matches_nothing_is_still_no_matches(self):
-        result = self.ex.run("grep", {"pattern": r"\bzzz_not_anywhere\b"})
+        result = self.ex.run(GREP, {"pattern": r"\bzzz_not_anywhere\b"})
         self.assertFalse(result.error, result.text)
         self.assertEqual(result.text, "no matches")
 
@@ -393,7 +401,7 @@ class RegexSyntax(unittest.TestCase):
 
     def test_a_brace_and_comma_that_are_not_a_repeat_are_searched_for(self):
         for pattern in ("count[ {,]", r"zzz\{,3}"):
-            result = self.ex.run("grep", {"pattern": pattern})
+            result = self.ex.run(GREP, {"pattern": pattern})
             self.assertFalse(result.error, f"{pattern!r}: {result.text}")
 
     def test_a_bad_pattern_holding_gits_build_flag_does_not_switch_pcre_off(self):
@@ -446,20 +454,20 @@ class FoundByTheReview(unittest.TestCase):
     def test_a_non_ascii_path_is_found_and_not_shown_quoted(self):
         # Without core.quotePath=false git prints `"\303\274.py"`, so the file was silently missed.
         ex = self.executor({"ü.py": "def helper(x):\n    return x\n", "caller.py": "helper(1)\n"})
-        self.assertIn("ü.py:1:", ex.run("grep", {"pattern": "def helper"}).text)
-        self.assertNotIn('"\\303', ex.run("grep", {"pattern": "def helper"}).text)
-        self.assertIn("return x", ex.run("read_file", {"path": "ü.py"}).text)
+        self.assertIn("ü.py:1:", ex.run(GREP, {"pattern": "def helper"}).text)
+        self.assertNotIn('"\\303', ex.run(GREP, {"pattern": "def helper"}).text)
+        self.assertIn("return x", ex.run(READ, {"path": "ü.py"}).text)
 
     def test_an_empty_file_reads_as_empty_not_as_an_error(self):
         ex = self.executor({"e.py": "", "x.py": "a = 1\n"})
-        result = ex.run("read_file", {"path": "e.py"})
+        result = ex.run(READ, {"path": "e.py"})
         self.assertFalse(result.error)
         self.assertIn("empty", result.text)
 
     def test_the_repository_root_is_a_directory_not_a_staged_file(self):
         ex = self.executor({"x.py": "a = 1\n"})
         for path in (".", "./"):
-            result = ex.run("read_file", {"path": path})
+            result = ex.run(READ, {"path": path})
             self.assertTrue(result.error)
             self.assertIn("repository root", result.text)
             self.assertNotIn("added or removed", result.text)
@@ -467,7 +475,7 @@ class FoundByTheReview(unittest.TestCase):
     def test_grep_stops_reading_git_output_at_its_limit_and_says_so(self):
         ex = self.executor({"many.txt": "\n".join(f"hit {i} " + "x" * 80 for i in range(5000)) + "\n"})
         with mock.patch.object(tools, "MAX_GREP_OUTPUT_BYTES", 2000):
-            result = ex.run("grep", {"pattern": "^hit"})
+            result = ex.run(GREP, {"pattern": "^hit"})
         self.assertFalse(result.error)
         self.assertTrue(result.truncated)
         self.assertIn("at least", result.text)
@@ -481,7 +489,7 @@ class FoundByTheReview(unittest.TestCase):
         self.assertEqual(done.returncode, 0)
         self.assertLessEqual(len(done.stdout), 100)
         self.assertFalse(done.stdout.endswith(b"\n"))
-        self.assertEqual(ex.run("grep", {"pattern": "zzz"}).text, "no matches")  # the executor still works afterwards
+        self.assertEqual(ex.run(GREP, {"pattern": "zzz"}).text, "no matches")  # the executor still works afterwards
 
 
 class FoundByCopilot(unittest.TestCase):
@@ -498,7 +506,7 @@ class FoundByCopilot(unittest.TestCase):
 
     def test_a_long_line_is_clipped_visibly_and_the_result_says_it_was_cut(self):
         ex = self.executor({"long.py": f"def f():\n    {self.LONG_LINE}\n"})
-        result = ex.run("read_file", {"path": "long.py"})
+        result = ex.run(READ, {"path": "long.py"})
         extra = len("    " + self.LONG_LINE) - tools.MAX_LINE_CHARS
         self.assertTrue(result.truncated)
         self.assertFalse(result.error)
@@ -507,14 +515,14 @@ class FoundByCopilot(unittest.TestCase):
 
     def test_a_line_at_exactly_the_limit_is_not_clipped(self):
         ex = self.executor({"edge.py": "y" * tools.MAX_LINE_CHARS + "\n"})
-        result = ex.run("read_file", {"path": "edge.py"})
+        result = ex.run(READ, {"path": "edge.py"})
         self.assertFalse(result.truncated)
         self.assertNotIn("line cut", result.text)
         self.assertIn("y" * tools.MAX_LINE_CHARS, result.text)
 
     def test_grep_flags_a_clipped_match_even_when_the_searched_text_was_in_the_cut_part(self):
         ex = self.executor({"long.py": f"def f():\n    {self.LONG_LINE}\n"})
-        result = ex.run("grep", {"pattern": self.TAIL})
+        result = ex.run(GREP, {"pattern": self.TAIL})
         self.assertFalse(result.error)
         self.assertTrue(result.truncated)
         self.assertIn("line cut:", result.text)
@@ -522,7 +530,7 @@ class FoundByCopilot(unittest.TestCase):
 
     def test_grep_of_short_lines_is_not_flagged(self):
         ex = self.executor({"short.py": "def f():\n    return 1\n"})
-        result = ex.run("grep", {"pattern": "return"})
+        result = ex.run(GREP, {"pattern": "return"})
         self.assertFalse(result.truncated)
 
     def test_clip_line_and_has_line_cut_agree(self):
@@ -544,7 +552,7 @@ class FoundByCopilot(unittest.TestCase):
 
         ex._git = spy
         with mock.patch.object(tools, "MAX_FILE_BYTES", 2000):
-            result = ex.run("read_file", {"path": "big.txt"})
+            result = ex.run(READ, {"path": "big.txt"})
         self.assertEqual(buffered, [], "`git show` must go through the bounded read, not `_git`, which buffers everything")
         self.assertTrue(result.error)
         self.assertIn("larger than 2000 bytes", result.text)
@@ -553,7 +561,7 @@ class FoundByCopilot(unittest.TestCase):
         content = "B" * 1999 + "\n"  # 2000 bytes
         ex = self.executor({"edge.txt": content})
         with mock.patch.object(tools, "MAX_FILE_BYTES", 2000):
-            result = ex.run("read_file", {"path": "edge.txt"})
+            result = ex.run(READ, {"path": "edge.txt"})
         self.assertFalse(result.error, result.text)
         self.assertIn("B" * 300, result.text)
 
@@ -569,7 +577,7 @@ class FoundByCopilot(unittest.TestCase):
         ex._git_limited = spy
         with mock.patch.object(tools, "MAX_FILE_BYTES", 2000):
             for _ in range(3):
-                self.assertTrue(ex.run("read_file", {"path": "big.txt"}).error)
+                self.assertTrue(ex.run(READ, {"path": "big.txt"}).error)
         self.assertEqual(calls.count("show"), 1)
 
 
@@ -586,11 +594,11 @@ class FailuresAreNotRemembered(unittest.TestCase):
     def test_a_failed_list_of_files_is_not_cached_as_no_files(self):
         ex = self.executor({"a.txt": "one\ntwo\n"})
         with mock.patch.object(ex, "_git", lambda *args, **kwargs: None):  # ls-tree times out
-            during = ex.run("read_file", {"path": "a.txt"})
+            during = ex.run(READ, {"path": "a.txt"})
         self.assertTrue(during.error)
         self.assertIn("could not be checked", during.text)
         self.assertNotIn("not a tracked file", during.text)
-        after = ex.run("read_file", {"path": "a.txt"})  # git works again: the failure was not remembered
+        after = ex.run(READ, {"path": "a.txt"})  # git works again: the failure was not remembered
         self.assertFalse(after.error, after.text)
         self.assertIn("one", after.text)
 
@@ -614,18 +622,18 @@ class LanguageAgnostic(unittest.TestCase):
 
     def test_grep_finds_a_function_in_every_language_the_same_way(self):
         for path, needle in (("util.c", "int helper"), ("Service.cs", "int Helper"), ("Util.java", "static int helper"), ("run.sh", "helper\\(\\)"), ("calc.py", "def helper")):
-            result = self.ex.run("grep", {"pattern": needle})
+            result = self.ex.run(GREP, {"pattern": needle})
             self.assertFalse(result.error, result.text)
             self.assertIn(f"{path}:", result.text)
 
     def test_read_file_returns_any_languages_text_unchanged_apart_from_numbering(self):
         for path, text in self.FILES.items():
-            result = self.ex.run("read_file", {"path": path})
+            result = self.ex.run(READ, {"path": path})
             self.assertFalse(result.error, result.text)
             for line in text.splitlines():
                 self.assertIn(line, result.text)
 
     def test_there_are_no_tools_that_read_code_as_a_language(self):
-        self.assertEqual(tools.TOOL_NAMES, ("review","read_file", "grep", "list_changes", "compare", "find_mentions", "history"))
+        self.assertEqual(tools.TOOL_NAMES, (READ, GREP, CHANGES, COMPARE, MENTIONS, HISTORY))
         self.assertTrue(self.ex.run("definitions", {"names": ["helper"]}).error)
         self.assertTrue(self.ex.run("callers", {"function": "helper"}).error)

@@ -51,7 +51,7 @@ from classifier_reviewer_lib import (
     format_classified_review,
 )
 from codebase_reviewer_config_lib import (
-    UNDERSTAND_ROLE, ConfigError, ReviewersConfig, reasoning_support_warnings, tool_support_problems,
+    UNDERSTAND_ROLE, ConfigError, ReviewersConfig, reasoning_support_warnings,
 )
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError
 from reasoning_reviewer_lib import (
@@ -164,8 +164,8 @@ class RunState:
     complete: Optional[CompleteFn] = None
     probability: Optional[ProbabilityFn] = None
     read_file: Optional[Callable[[str], Optional[str]]] = None
-    # The tool executor reviewers with `tools` run their tool calls through. Built once, on first use, from `repo_root` and
-    # `head` and only when an active reviewer has `tools`, so a run with none never starts one; a test may set it to a stub.
+    # The tool executor reviewers' tool calls run through. Built once, on first use, from `repo_root` and `head`, and only when
+    # a stage that sends tools has an active reviewer; a test may set it to a stub.
     executor: object = None
     # The steps whose result the caller supplied instead of running them (a findings file; `supply_findings` sets it with what
     # those steps would have produced). The rules policy skips them, `refusal` counts them as done where a step needs one before it,
@@ -193,8 +193,8 @@ class RunState:
 
 
 def _executor(state: RunState, role: str) -> object:
-    """The run's tool executor when an active `role` reviewer has `tools`, else None (and none is built)."""
-    if state.executor is None and any(r.tools for r in state.config.active_reviewers(role)):
+    """The run's tool executor when there is an active `role` reviewer, else None (and none is built)."""
+    if state.executor is None and state.config.active_reviewers(role):
         state.executor = ToolExecutor(state.repo_root, state.head, state.base)
     return state.executor
 
@@ -478,30 +478,7 @@ def _check_thinking_support(state: RunState, policy: Optional[Policy] = None) ->
     state.notes.extend(reasoning_support_warnings(state.config, state.loader.reasoning_options, _run_roles(state, policy)))
 
 
-def _check_tool_support(state: RunState, policy: Optional[Policy] = None) -> None:
-    """Refuses the run when a reviewer that will run has `tools` and its model does not report `tool_use` in LM Studio, before any
-    model is loaded: such a reviewer cannot call tools, and running it without them would be a different review than the file asks
-    for. Only the reviewers of the steps this run will do are looked at (the policy's plan, less the steps the caller supplied): a
-    review that starts from supplied findings is not refused over a reasoner it never calls. A policy with no plan is checked
-    for every role. A model LM Studio does not list cannot be checked, and is a note on the result. Nothing is asked of LM Studio
-    when none of those reviewers has `tools`."""
-    plan = getattr(policy, "plan", None)
-    roles = None if plan is None else tuple(
-        _TOOL_STEP_ROLES[step] for step in plan
-        # `understand` does not run when the reasoning stage was supplied (a run from a findings file), so it cannot refuse the run.
-        if step in _TOOL_STEP_ROLES and step not in state.supplied and not (step == UNDERSTAND and REASON in state.supplied)
-    )
-    if not any(reviewer.tools and (roles is None or any(role in reviewer.roles for role in roles)) for reviewer in state.config.active_reviewers()):
-        return
-    errors, warnings = tool_support_problems(state.config, state.loader.model_details, roles)
-    for warning in warnings:
-        state.notes.append(warning)
-    if errors:
-        raise ConfigError("\n".join(errors), errors)
-
-
 def _drive(state: RunState, policy: Policy, max_steps: int) -> str:
-    _check_tool_support(state, policy)
     _check_thinking_support(state, policy)
     if UNDERSTAND in state.supplied and state.understanding is not None:
         state.notes.append("the understanding was read from a file, and the understand stage did not run")

@@ -53,7 +53,7 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 from codebase_reviewer_config_lib import (
-    ConfigError, ReviewersConfig, load_reviewers_file, read_settings, reasoning_support_warnings, tool_support_problems,
+    ConfigError, ReviewersConfig, load_reviewers_file, read_settings, reasoning_support_warnings,
 )
 from lmstudio_model_loader_lib import ModelLoader
 from runway_defaults import (
@@ -494,10 +494,8 @@ def _check_reviewers_file(
     launches the server from. Settings are checked too: a bad `MAX_REVIEWERS`
     makes the server refuse to run just as a bad file does.
 
-    A reviewer with `tools` is also checked against LM Studio's model list: a listed model that does not report `tool_use` is a
-    problem (the server refuses the run), and a model that cannot be checked (LM Studio not running, or the model not listed)
-    is a note on the summary. A reviewer with `thinking` or `reasoningEffort` whose model LM Studio lists no such option for is a
-    note on the summary too. Nothing is asked of LM Studio when no active reviewer has `tools` or a thinking setting.
+    A reviewer with `thinking` or `reasoningEffort` whose model LM Studio lists no such option for is a note on the summary.
+    Nothing is asked of LM Studio when no active reviewer has a thinking setting. Whether a model can call tools is not checked.
     """
     if reviewer_env is None:
         return None, ""
@@ -509,12 +507,7 @@ def _check_reviewers_file(
         return str(exc), ""
     summary = f"{config.path} ({len(config.reviewers)} reviewer(s), {len(config.rubric)} rubric entr{'y' if len(config.rubric) == 1 else 'ies'})"
     loader = ModelLoader(effective.get("CLAUDE_RUNWAY_LMSTUDIO_URL") or LMSTUDIO_URL)
-    warnings: list = []
-    if any(reviewer.tools for reviewer in config.active_reviewers()):
-        errors, warnings = tool_support_problems(config, loader.model_details)
-        if errors:
-            return "\n".join(errors), ""
-    warnings += reasoning_support_warnings(config, loader.reasoning_options)  # asks only for a reviewer with such a setting
+    warnings: list = reasoning_support_warnings(config, loader.reasoning_options)  # asks only for a reviewer with such a setting
     if warnings:
         summary += "; " + " ".join(warnings)
     return None, summary

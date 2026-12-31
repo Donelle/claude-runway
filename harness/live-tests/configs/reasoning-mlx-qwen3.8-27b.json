@@ -6,20 +6,12 @@
   "rubric": [],
   "reviewers": [
     {
-      "name": "understand-2",
+      "name": "understand",
       "model": "google/gemma-4-e4b",
       "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
       "active": true,
       "type": [
         "understand"
-      ],
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
       ],
       "contextShare": 0.6,
       "loadOnDemand": true,
@@ -41,14 +33,6 @@
       "loadOnDemand": true,
       "contextLength": 132768,
       "contextShare": 0.4,
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
       "maxToolCalls": 100,
       "temperature": 0.2,
       "topK": 64,
@@ -62,23 +46,17 @@
     ],
     "runs": 1,
     "caller": {
-      "model": "gemma-4-12b-coder-fable5-composer2.5",
-      "promptFile": "../prompts/caller-gemma-4.md",
-      "temperature": 1,
-      "reasoningEffort": "low",
-      "topK": 64,
-      "topP": 0.95,
-      "repeatPenalty": 1.0
+      "model": "qwen/qwen3-4b-2507",
+      "promptFile": "../prompts/caller-qwen3.md",
+      "temperature": 0
     },
     "judge": {
       "model": "google/gemma-4-12b",
       "temperature": 1.0,
       "topK": 64,
       "topP": 0.95,
-      "repeatPenalty": 1.0,
-      "contextLength": 16384,
+      "contextLength": 132768,
       "timeoutSeconds": 180,
-      "reasoningEffort": "xhigh",
       "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [
         {

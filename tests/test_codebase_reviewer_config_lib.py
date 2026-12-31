@@ -1055,7 +1055,7 @@ class UnderstandReviewer(unittest.TestCase):
     @staticmethod
     def understander(**changes) -> dict:
         return {"name": "reader", "model": "model-u", "prompt": "answer", "active": True, "type": ["understand"],
-                "loadOnDemand": False, "tools": ["read_file", "grep", "compare"], **changes}
+                "loadOnDemand": False, **changes}
 
     def config(self, *understanders):
         data = _valid()
@@ -1083,22 +1083,13 @@ class UnderstandReviewer(unittest.TestCase):
             self.understander(), self.understander(name="second", model="model-v"), self.understander(name="third", model="model-w")))
         self.assertTrue(any("3 understand reviewers are active" in p and "at most two" in p and "'third'" in p for p in problems), problems)
 
-    def test_each_of_two_needs_the_lookup_tools(self):
-        problems = _problems(self.config(self.understander(), self.understander(name="second", model="model-v", tools=["grep"])))
-        self.assertTrue(any("'second'" in p and "needs 'tools'" in p for p in problems), problems)
-
     def test_an_inactive_second_one_is_fine(self):
         config = validate_reviewers(self.config(self.understander(), self.understander(name="second", active=False)))
         self.assertEqual([r.name for r in config.active_reviewers("understand")], ["reader"])
 
-    def test_it_needs_read_file_and_grep(self):
-        for tools, missing in ((["grep"], "'read_file'"), (["read_file"], "'grep'"), ([], "'read_file', 'grep'")):
-            with self.subTest(tools=tools):
-                problems = _problems(self.config(self.understander(tools=tools)))
-                self.assertTrue(any("needs 'tools'" in p and missing in p for p in problems), problems)
-
-    def test_an_inactive_one_without_tools_is_not_refused(self):
-        validate_reviewers(self.config(self.understander(active=False, tools=[])))
+    def test_it_names_no_tools(self):
+        config = validate_reviewers(self.config(self.understander()))
+        self.assertEqual(config.active_reviewers("understand")[0].tools, ())
 
 
 if __name__ == "__main__":

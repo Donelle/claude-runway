@@ -372,7 +372,7 @@ class TheDemand(unittest.TestCase):
         self.assertNotIn("deepseek", demand.needs)
 
     def test_two_understand_reviewers_on_two_models_are_both_counted_in_file_order(self):
-        tools = {"tools": ["read_file", "grep"]}
+        tools = {}
         demand = m.demand_from_config(config([("u1", "llama", "understand", tools), ("u2", "deepseek", "understand", tools),
                                               ("r1", "gemma", "reasoning")]), CALLER)
         self.assertEqual(demand.stages[0].reviewers, (("u1", "llama"), ("u2", "deepseek")))

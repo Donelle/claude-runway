@@ -348,6 +348,15 @@ class ModelsAreCheckedBeforeAnyStep(unittest.TestCase):
         message, _ = self.run_type("verifier")
         self.assertIn("'model-v'", message)
 
+    def test_a_model_that_does_not_report_tool_use_is_still_run_and_sent_the_tools(self):
+        listed = FakeLmStudio(loaded=["model-a"], reasoning={"model-a": None})  # listed with no `tool_use`
+        state = state_for(config=self.config, lmstudio=ModelLoader(BASE, http=listed))
+        sent = []
+        state.complete = lambda *a, **options: sent.append(options) or TWO_FINDINGS
+        orch.run_orchestrated(state, orch.RulesPolicy("reasoning"))
+        self.assertEqual(state.done, ["reason"])
+        self.assertTrue(sent[0]["tools"])
+
     def test_the_reasoning_type_checks_nothing_extra(self):
         state = state_for(config=self.config, lmstudio=loader("model-a"))
         orch.run_orchestrated(state, orch.RulesPolicy("reasoning"))
@@ -905,7 +914,7 @@ class TheUnderstandStep(unittest.TestCase):
         reasoning_messages = [text for system, text in sent if "checking ONE reported defect" not in system]
         self.assertTrue(any("before: a now: b" in text or "[1.1]" in text for text in reasoning_messages))
 
-    def test_the_reasoning_request_carries_the_cited_lines_when_no_reviewer_has_tools(self):
+    def test_the_reasoning_request_carries_the_cited_lines(self):
         sent: list = []
 
         def complete_and_keep(client, model, system, text, **options):
@@ -919,8 +928,10 @@ class TheUnderstandStep(unittest.TestCase):
         understanding = understanding_of()
         understanding.groups[0].differences[0].now = replace(
             understanding.groups[0].differences[0].now, citations=({"path": "other.py", "version": "after", "start_line": 1},))
+        roomy = config_with_understander()  # the tool definitions take much of the assumed context: give the lines room
+        roomy = replace(roomy, reviewers=tuple(replace(r, context_length=32768) for r in roomy.reviewers))
         with mock.patch.object(orch, "ToolExecutor", return_value=Lines()) as built:
-            self.run_type("reasoning", understanding=understanding, complete=complete_and_keep)
+            self.run_type("reasoning", config=roomy, understanding=understanding, complete=complete_and_keep)
         self.assertEqual(built.call_count, 1)
         self.assertTrue(any("other.py (after) lines 1-1:" in text and "a value set somewhere else" in text for text in sent))
 

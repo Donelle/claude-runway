@@ -968,7 +968,7 @@ class ConfigTests(unittest.TestCase):
                     d.reviewers_from_config(path, other)
 
     def test_an_understand_reviewer_converts_for_its_own_type(self):
-        path = self.write({"reviewers": [{**self.REVIEWER, "name": "u", "type": ["understand"], "tools": ["read_file", "grep"]}, self.REVIEWER]})
+        path = self.write({"reviewers": [{**self.REVIEWER, "name": "u", "type": ["understand"]}, self.REVIEWER]})
         converted = d.reviewers_from_config(path, "understand")
         self.assertIn(["understand"], [reviewer["type"] for reviewer in converted["reviewers"]])
 
@@ -2513,7 +2513,7 @@ class ContextAndUnderstandingTests(SessionTests):
         return path
 
     def understand_spec(self, **changes) -> "d.SessionSpec":
-        entry = reviewer("understand", tools=["read_file", "grep"])
+        entry = reviewer("understand")
         return self.spec("understand", reviewers={"rubric": [], "reviewers": [entry]}, findings_file=None, **changes)
 
     def test_each_type_runs_alone_and_returns_its_results(self):

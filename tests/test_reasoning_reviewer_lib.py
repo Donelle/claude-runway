@@ -378,7 +378,7 @@ class Chunking(unittest.TestCase):
         deleted = "diff --git a/gone.py b/gone.py\ndeleted file mode 100644\n--- a/gone.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x\n-y\n"
         self.assertEqual(
             chunk_file_diff(split_diff(deleted)[0], 10_000),
-            ['File: gone.py\n(deleted file, 2 line(s); its old text is not shown here; with the tools, read it with read_file or grep and version "before")\n'],
+            ['File: gone.py\n(deleted file, 2 line(s); its old text is not shown here; with the tools, read it with mcp__codebase-reviewer__read_file or mcp__codebase-reviewer__grep and version "before")\n'],
         )
 
     def test_a_section_says_whether_the_change_deleted_the_file(self):

@@ -73,14 +73,6 @@ an example with one reviewer of each kind and one rubric entry:
       ],
       "loadOnDemand": true,
       "contextLength": 16384,
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
       "contextShare": 0.6,
       "temperature": 0.2,
       "topK": 20,
@@ -98,14 +90,6 @@ an example with one reviewer of each kind and one rubric entry:
       ],
       "loadOnDemand": true,
       "contextLength": 16384,
-      "tools": [
-        "read_file",
-        "grep",
-        "list_changes",
-        "compare",
-        "find_mentions",
-        "history"
-      ],
       "contextShare": 0.1
     },
     {
@@ -152,8 +136,8 @@ an example with one reviewer of each kind and one rubric entry:
 - **`stages`** (left out: every stage an active reviewer has) are the stages the run goes through.
 - **`reviewers`** are the review tool's own reviewers, described in full in
   [the codebase reviewer's reviewers file](../../docs/codebase-reviewer.md). The main ones: `name`,
-  `model`, `prompt` and/or `promptFile`, `active`, `type`, `loadOnDemand`, `contextLength`, `tools` (`read_file`, `grep`
-  and the other lookup tools; they need a model that reports `tool_use`), `contextShare` (the share of the reviewer's context kept for what its tool
+  `model`, `prompt` and/or `promptFile`, `active`, `type`, `loadOnDemand`, `contextLength`, `tools` (definitions of extra
+  tools of your own; the reviewer's lookup tools are always given and are not listed), `contextShare` (the share of the reviewer's context kept for what its tool
   calls return, 0.25 if left out), `temperature`, `topK`, `topP`, `repeatPenalty`, `presencePenalty`, `thinking`, `reasoningEffort`, `maxOutputTokens` (the most one request may generate; the run report lists it for each reviewer that sets one, classifiers aside) and `timeoutSeconds` (the limit of one model request). A `promptFile` is relative to the config's folder, and the Pi driver refuses one it will not copy into a
   container; a `translator` and a `definitionFile` are refused.
 - **`rubric`** holds the entries a classifier checks a finding against: `name`, `level`, `score` (the average probability a
@@ -182,7 +166,7 @@ or that the review tool would refuse; or anything the review tool's own validato
 on the machine: a model that is not downloaded or does not fit the memory budget, or one already loaded with too little
 context, or a `caller.model` that LM Studio does not list as reporting `tool_use` (the calling model has to call the `review`
 tool; the message names `testing.caller.model` and the model; a model with no `capabilities` listed counts as not reporting
-it, as for a reviewer with `tools`). `list` loads nothing. `run` refuses the same before it loads anything.
+it). `list` loads nothing. `run` refuses the same before it loads anything.
 
 **To add a test**, put a config in `configs/`, name it as [The configs that ship](#the-configs-that-ship) says (to test a new change, see "Adding a change" in [the harness README](../README.md)).
 **To try other models**, copy a config, change the model ids to ones `lms ls` shows, and run it. A model's id is what LM

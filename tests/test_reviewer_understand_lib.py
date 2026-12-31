@@ -37,16 +37,25 @@ from reasoning_reviewer_lib import ChangeContext, ReviewError  # noqa: E402
 from reviewer_answers_lib import Answer  # noqa: E402
 from reviewer_repo_fixture import build_repo_with, git, write  # noqa: E402
 from reviewer_tools_lib import ToolExecutor, ToolResult  # noqa: E402
+from runway_defaults import (  # noqa: E402
+    REVIEWER_COMPARE as COMPARE,
+    REVIEWER_FIND_MENTIONS as MENTIONS,
+    REVIEWER_GREP as GREP,
+    REVIEWER_HISTORY as HISTORY,
+    REVIEWER_LIST_CHANGES as CHANGES,
+    REVIEWER_READ_FILE as READ,
+    REVIEWER_RECORD_ANSWER as RECORD,
+)
 
 BASE_URL = "http://localhost:1234/v1"
-TOOLS = ("read_file", "grep", "compare", "history", "find_mentions")
+TOOLS = (READ, GREP, COMPARE, HISTORY, MENTIONS)
 OLD_LINE = "Refunds are allowed within 30 days."
 NEW_LINE = "Refunds are allowed within 14 days."
 FAQ_LINE = "Ask about the 30 days refund window."
 STATED_QUOTE = "Because finance asked for 14 days."
 
 
-def reviewer(name="u", tools=TOOLS, roles=("understand",), active=True) -> Reviewer:
+def reviewer(name="u", tools=(), roles=("understand",), active=True) -> Reviewer:
     return Reviewer(name=name, model="model-a", prompt="understand it", active=active, roles=tuple(roles), load_on_demand=False,
                     context_length=None, reply_format=None, tools=tuple(tools), context_share=0.25, max_tool_calls=12, prompt_file="")
 
@@ -86,13 +95,13 @@ def good_script(short: str, relied="DEPENDENTS the faq still says 30 days"):
     """The calls a model makes, step by step: a list of rounds for each step (a round is a list of (tool, arguments))."""
     relied_citations = [cite("faq.txt", "after", 1, FAQ_LINE)] if relied.startswith("DEPENDENTS") else []
     return {
-        "before": [[("record_answer", {"question": "before", "answer": "Refunds took 30 days.",
+        "before": [[(RECORD, {"question": "before", "answer": "Refunds took 30 days.",
                                        "citations": [cite("policy.txt", "before", 1, OLD_LINE)]})]],
-        "now": [[("record_answer", {"question": "now", "difference": 1, "answer": "before: 30 days now: 14 days",
+        "now": [[(RECORD, {"question": "now", "difference": 1, "answer": "before: 30 days now: 14 days",
                                     "citations": [cite("policy.txt", "before", 1, OLD_LINE), cite("policy.txt", "after", 1, NEW_LINE)]})]],
-        "intended": [[("record_answer", {"question": "intended", "difference": 1, "answer": "STATED the commit says finance asked",
+        "intended": [[(RECORD, {"question": "intended", "difference": 1, "answer": "STATED the commit says finance asked",
                                          "citations": [{"source": f"commit {short}", "quote": STATED_QUOTE}]})]],
-        "relied_on": [[("record_answer", {"question": "relied_on", "difference": 1, "answer": relied, "citations": relied_citations})]],
+        "relied_on": [[(RECORD, {"question": "relied_on", "difference": 1, "answer": relied, "citations": relied_citations})]],
     }
 
 
@@ -148,10 +157,10 @@ class ADeletedFile(Temp):
         head, base = git(root, "rev-parse", "HEAD"), git(root, "rev-parse", "HEAD~1")
         gone = {"path": "policy.txt", "version": "before", "start_line": 1}
         model = Model({
-            "before": [[("record_answer", {"question": "before", "answer": "The file was deleted.", "citations": [gone]})]],
-            "now": [[("record_answer", {"question": "now", "difference": 1, "answer": "before: the file existed now: it is deleted",
+            "before": [[(RECORD, {"question": "before", "answer": "The file was deleted.", "citations": [gone]})]],
+            "now": [[(RECORD, {"question": "now", "difference": 1, "answer": "before: the file existed now: it is deleted",
                                         "citations": [gone]})]],
-            "relied_on": [[("record_answer", {"question": "relied_on", "difference": 1, "answer": "DEPENDENTS the faq names it",
+            "relied_on": [[(RECORD, {"question": "relied_on", "difference": 1, "answer": "DEPENDENTS the faq names it",
                                               "citations": [cite("faq.txt", "after", 1, "See policy for refunds.")]})]],
         }, overview="GROUP: policy.txt")
         review = und.understand_step(config(reviewer()), loader(), model.client, git(root, "diff", base, head), 1,
@@ -238,6 +247,19 @@ class TheStage(Temp):
             if len(offered) > 1:
                 self.assertEqual(listed, offered)
         self.assertEqual(steps, set(und.STEPS))
+
+    def test_a_users_tool_is_sent_in_every_step_after_the_steps_own_tools(self):
+        repo = self.repo()
+        model = Model(good_script(repo.short))
+        user = {"name": "ticket_lookup", "description": "Returns a ticket.", "parameters": {"type": "object", "properties": {}}}
+        self.assertFalse(self.run_stage(repo, model.client, rev=reviewer(tools=(user,))).failed)
+        offered = {}
+        for sent in model.seen:
+            if len(sent.get("tools", ())) > 1:  # a request made after the lookups are used up offers `record_answer` alone
+                system = sent["messages"][0]["content"]
+                step = next(s for s in und.STEPS if und._STEP_INSTRUCTIONS[s] in system)
+                offered[step] = [tool["function"]["name"] for tool in sent["tools"]]
+        self.assertEqual(offered, {step: [*und._MENUS[step], "ticket_lookup", RECORD] for step in und.STEPS})
 
     def test_every_request_the_overview_included_is_sent_with_the_reviewers_timeout(self):
         repo = self.repo(two_files=True)
@@ -327,7 +349,7 @@ class TheStage(Temp):
         repo = self.repo()
         script = good_script(repo.short)
         bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
-        script["before"] = [[("record_answer", bad)], script["before"][0]]
+        script["before"] = [[(RECORD, bad)], script["before"][0]]
         model = Model(script)
         review = self.run_stage(repo, model.client)
         self.assertTrue(review.groups[0].before.checked)
@@ -338,7 +360,7 @@ class TheStage(Temp):
         repo = self.repo()
         script = good_script(repo.short)
         bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
-        script["before"] = [[("record_answer", bad)]] * 5
+        script["before"] = [[(RECORD, bad)]] * 5
         review = self.run_stage(repo, Model(script).client)
         before = review.groups[0].before
         self.assertIsNotNone(before)
@@ -349,7 +371,7 @@ class TheStage(Temp):
     def test_intended_cannot_be_stated_without_quoting_a_source(self):
         repo = self.repo()
         script = good_script(repo.short)
-        script["intended"] = [[("record_answer", {"question": "intended", "difference": 1, "answer": "STATED obviously", "citations": []})]] * 5
+        script["intended"] = [[(RECORD, {"question": "intended", "difference": 1, "answer": "STATED obviously", "citations": []})]] * 5
         review = self.run_stage(repo, Model(script).client)
         answer = review.groups[0].differences[0].intended
         self.assertFalse(answer.checked)
@@ -357,7 +379,7 @@ class TheStage(Temp):
     def test_not_stated_needs_no_citation(self):
         repo = self.repo()
         script = good_script(repo.short)
-        script["intended"] = [[("record_answer", {"question": "intended", "difference": 1, "answer": "NOT STATED nothing says", "citations": []})]]
+        script["intended"] = [[(RECORD, {"question": "intended", "difference": 1, "answer": "NOT STATED nothing says", "citations": []})]]
         review = self.run_stage(repo, Model(script).client)
         answer = review.groups[0].differences[0].intended
         self.assertTrue(answer.checked)
@@ -377,19 +399,19 @@ class TheStage(Temp):
     def test_found_none_is_written_with_where_it_looked(self):
         repo = self.repo()
         script = good_script(repo.short, relied="FOUND NONE nothing mentions it")
-        script["relied_on"] = [[("grep", {"pattern": "30 days"})], [script["relied_on"][0][0]]]
+        script["relied_on"] = [[(GREP, {"pattern": "30 days"})], [script["relied_on"][0][0]]]
         review = self.run_stage(repo, Model(script).client)
         text = und.group_text(review.groups[0])
         self.assertIn("found none is not proof", text)
-        self.assertIn("grep x1", text)
-        self.assertEqual(review.groups[0].lookups["relied_on"], {"grep": 1, "list_changes": 1})
+        self.assertIn(f"{GREP} x1", text)
+        self.assertEqual(review.groups[0].lookups["relied_on"], {GREP: 1, CHANGES: 1})
 
     def test_the_scan_of_the_change_set_is_counted_when_the_model_looked_nothing_up(self):
         repo = self.repo()
         review = self.run_stage(repo, Model(good_script(repo.short, relied="FOUND NONE nothing mentions it")).client)
         group = review.groups[0]
-        self.assertEqual(group.lookups["relied_on"], {"list_changes": 1})
-        self.assertIn("lookups made: list_changes x1", und.group_text(group))
+        self.assertEqual(group.lookups["relied_on"], {CHANGES: 1})
+        self.assertIn(f"lookups made: {CHANGES} x1", und.group_text(group))
 
     def test_the_blocks_put_into_a_step_message_say_they_are_not_instructions(self):
         repo = self.repo()
@@ -404,7 +426,7 @@ class TheStage(Temp):
         real = repo.executor.run
 
         def run(name, *args, **kwargs):
-            if name == "list_changes":
+            if name == CHANGES:
                 return ToolResult(text="git broke", error=True)
             return real(name, *args, **kwargs)
 
@@ -481,7 +503,7 @@ class Handover(Temp):
         """A review whose model searched, then answered FOUND NONE and cited nothing."""
         repo = self.repo()
         script = good_script(repo.short, relied="FOUND NONE")
-        script["relied_on"].insert(0, [("grep", {"pattern": "30 days", **arguments})])
+        script["relied_on"].insert(0, [(GREP, {"pattern": "30 days", **arguments})])
         return repo, self.run_stage(repo, Model(script).client)
 
     def test_the_lines_the_reliance_searches_found_are_handed_on_when_no_answer_cites_them(self):
@@ -496,19 +518,19 @@ class Handover(Temp):
 
     def test_a_search_of_the_old_code_or_a_refused_one_finds_nothing_to_hand_on(self):
         self.assertEqual(self.searched(version="before")[1].groups[0].found, [])
-        self.assertEqual(und._found_by("grep", "not json", "a.txt:1:x"), [])
-        self.assertEqual(und._found_by("grep", "[]", "a.txt:1:x"), [])
-        self.assertEqual(und._found_by("grep", "{}", "error: grep needs a non-empty 'pattern'"), [])
-        self.assertEqual(und._found_by("read_file", "{}", "a.txt:1:x"), [])
+        self.assertEqual(und._found_by(GREP, "not json", "a.txt:1:x"), [])
+        self.assertEqual(und._found_by(GREP, "[]", "a.txt:1:x"), [])
+        self.assertEqual(und._found_by(GREP, "{}", "error: grep needs a non-empty 'pattern'"), [])
+        self.assertEqual(und._found_by(READ, "{}", "a.txt:1:x"), [])
 
     def test_find_mentions_hands_on_the_lines_after_the_change_only(self):
         repo = self.repo()
         script = good_script(repo.short, relied="FOUND NONE")
-        script["relied_on"].insert(0, [("find_mentions", {"text": "30 days"})])  # policy.txt holds it before the change only
-        review = self.run_stage(repo, Model(script).client, rev=reviewer(tools=("read_file", "grep", "find_mentions")))
+        script["relied_on"].insert(0, [(MENTIONS, {"text": "30 days"})])  # policy.txt holds it before the change only
+        review = self.run_stage(repo, Model(script).client, rev=reviewer())
         self.assertEqual(review.groups[0].found, [("faq.txt", 1)])
-        gone = repo.executor.run("find_mentions", {"text": "within 30 days of nothing"})
-        self.assertEqual(und._found_by("find_mentions", "{}", gone.text), [])
+        gone = repo.executor.run(MENTIONS, {"text": "within 30 days of nothing"})
+        self.assertEqual(und._found_by(MENTIONS, "{}", gone.text), [])
 
     def shared_evidence(self, found, files, limit=4000):
         """The verifier's evidence for a.txt, whose one citation is of its line 5, with `found` lines of other files."""
@@ -696,7 +718,7 @@ class TwoReviewers(Temp):
         text = und.understand_only_text(self.run_two(repo, *self.scripts(repo)))
         self.assertIn("reviewers 'a', 'b'", text)
         self.assertIn("Relied on (the reviewers disagree): DEPENDENTS", text)
-        self.assertIn("(reviewer 'a') / FOUND NONE nothing does (reviewer 'b') (lookups made: list_changes x1;", text)
+        self.assertIn(f"(reviewer 'a') / FOUND NONE nothing does (reviewer 'b') (lookups made: {CHANGES} x1;", text)
 
     def test_the_reasoner_is_told_of_the_disagreement_and_the_verifier_gets_evidence_only(self):
         repo = self.repo()
@@ -774,7 +796,7 @@ class TwoReviewers(Temp):
 
     def test_a_kept_answer_with_no_text_is_read_back(self):
         repo = self.repo()
-        script = {**good_script(repo.short), "before": [[("record_answer", {"question": "before", "citations": []})]]}
+        script = {**good_script(repo.short), "before": [[(RECORD, {"question": "before", "citations": []})]]}
         review = self.run_stage(repo, Model(script).client)
         self.assertEqual((review.groups[0].before.answer, review.groups[0].before.checked), ("", False))
         section = files.understanding_section(review)
@@ -921,7 +943,7 @@ class AskingAgain(Temp):
         repo, model = self.written(relied_on=[AS_TEXT, good_script("x")["relied_on"][0]])
         self.run_stage(repo, model.client)
         first, again, _, _ = model.requests("relied_on")
-        self.assertEqual([t["function"]["name"] for t in again["tools"]], ["record_answer"])
+        self.assertEqual([t["function"]["name"] for t in again["tools"]], [RECORD])
         self.assertGreater(len(first["tools"]), 1)
 
     def test_no_difference_is_asked_once_and_may_be_answered_with_nothing(self):
@@ -941,7 +963,7 @@ class AskingAgain(Temp):
         messages = requests[2]["messages"]
         self.assertEqual(messages[-2], {"role": "assistant", "content": "saved them"})
         self.assertEqual(messages[-1], {"role": "user", "content": und._TRACE_VALUES})
-        self.assertIn("grep", [t["function"]["name"] for t in requests[2]["tools"]])
+        self.assertIn(GREP, [t["function"]["name"] for t in requests[2]["tools"]])
         self.assertEqual(review.groups[0].differences[0].relied_on.status, "FOUND NONE")
         for step in ("before", "now", "intended"):
             self.assertNotIn(und._TRACE_VALUES, [m["content"] for m in model.requests(step)[-1]["messages"]])
@@ -951,7 +973,7 @@ class AskingAgain(Temp):
         return [m["content"] for m in model.requests("relied_on")[-1]["messages"][2:] if m["role"] == "user"]
 
     def test_the_lines_the_searches_found_are_shown_with_a_question_of_their_own(self):
-        search = [("grep", {"pattern": "30 days"})]
+        search = [(GREP, {"pattern": "30 days"})]
         repo, model = self.written(relied_on=[search, *good_script("x")["relied_on"]])
         self.run_stage(repo, model.client)
         names, trace = self.follow_ups(model)
@@ -960,7 +982,7 @@ class AskingAgain(Temp):
         self.assertEqual(trace, und._TRACE_VALUES)
 
     def test_that_question_is_repeated_with_only_the_new_lines_while_searches_find_some(self):
-        script = [[("grep", {"pattern": "30 days"})], *good_script("x")["relied_on"], "saved", [("grep", {"pattern": "one|30 days"})]]
+        script = [[(GREP, {"pattern": "30 days"})], *good_script("x")["relied_on"], "saved", [(GREP, {"pattern": "one|30 days"})]]
         repo, model = self.written(relied_on=script)
         self.run_stage(repo, model.client, replace(reviewer(), context_length=16384))  # room for all three questions
         first, second, trace = self.follow_ups(model)
@@ -971,7 +993,7 @@ class AskingAgain(Temp):
         self.assertEqual(trace, und._TRACE_VALUES)
 
     def test_the_lines_are_left_out_when_they_do_not_fit_and_the_last_question_is_still_asked(self):
-        repo, model = self.written(relied_on=[[("grep", {"pattern": "30 days"})], *good_script("x")["relied_on"]])
+        repo, model = self.written(relied_on=[[(GREP, {"pattern": "30 days"})], *good_script("x")["relied_on"]])
         real = und.NativeToolSession.follow_up
         with mock.patch.object(und.NativeToolSession, "follow_up", lambda s, reply, text, thinking: text == und._TRACE_VALUES and real(s, reply, text, thinking)):
             review = self.run_stage(repo, model.client)
@@ -994,7 +1016,7 @@ class AskingAgain(Temp):
 
     def test_an_answer_given_up_on_is_replaced_by_a_right_one_to_a_further_question(self):
         good = good_script("x")["relied_on"][0]
-        bad = [("record_answer", {**good[0][1], "citations": [cite("faq.txt", "after", 1, "not in the file")]})]
+        bad = [(RECORD, {**good[0][1], "citations": [cite("faq.txt", "after", 1, "not in the file")]})]
         # A larger share: three refusals must leave room for the further question's result.
         repo, model = self.written(relied_on=[bad, bad, bad, "saved", good])
         review = self.run_stage(repo, model.client, rev=replace(reviewer(), context_share=0.6))
@@ -1105,7 +1127,7 @@ class Recording(OwnDatabases):
         repo = self.repo()
         script = good_script(repo.short)
         bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
-        script["before"] = [[("record_answer", bad)]] * 5
+        script["before"] = [[(RECORD, bad)]] * 5
         self.recorded(repo, Model(script).client)
         row = self.rows("SELECT * FROM understanding_items WHERE question = 'before'")[0]
         self.assertEqual((row["checked"], row["citations_given"], row["citations_verified"]), (0, 1, 0))
@@ -1189,7 +1211,7 @@ class TheMetrics(OwnDatabases):
     def test_a_quote_that_is_not_there_counts_against_the_backing_and_not_the_form(self):
         repo = self.repo()
         bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
-        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        got = self.metrics({**good_script(repo.short), "before": [[(RECORD, bad)]] * 3}, repo=repo)
         self.assertEqual((got["refused_for_citation"], got["refused_for_form"], got["answer_calls_accepted"]), (3, 0, 3))
         self.assertEqual((got["before_answered"], got["unchecked_answers"]), (1, 1))
         self.assertEqual((got["citations_given"], got["citations_found"]), (5, 4))
@@ -1197,7 +1219,7 @@ class TheMetrics(OwnDatabases):
     def test_an_answer_not_in_the_required_form_is_not_counted_as_answered(self):
         repo = self.repo()
         bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": []}
-        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        got = self.metrics({**good_script(repo.short), "before": [[(RECORD, bad)]] * 3}, repo=repo)
         self.assertEqual((got["refused_for_form"], got["refused_for_citation"]), (3, 0))
         self.assertEqual((got["before_asked"], got["before_answered"], got["unchecked_answers"]), (1, 0, 1))
 
@@ -1205,7 +1227,7 @@ class TheMetrics(OwnDatabases):
         repo = self.repo()
         bad = {"question": "before", "answer": "Refunds took 30 days.",
                "citations": [cite("policy.txt", "before", 1, OLD_LINE), {"path": "policy.txt"}]}
-        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        got = self.metrics({**good_script(repo.short), "before": [[(RECORD, bad)]] * 3}, repo=repo)
         self.assertEqual((got["citations_given"], got["citations_found"]), (5, 5))  # the malformed one is not a citation given
         self.assertEqual((got["refused_for_form"], got["refused_for_citation"]), (3, 0))
 
@@ -1219,7 +1241,7 @@ class TheMetrics(OwnDatabases):
     def test_found_none_comes_with_the_searches_the_model_made_itself(self):
         repo = self.repo()
         script = good_script(repo.short, relied="FOUND NONE nothing else mentions it")
-        script["relied_on"] = [[("grep", {"pattern": "refund"})], *script["relied_on"]]
+        script["relied_on"] = [[(GREP, {"pattern": "refund"})], *script["relied_on"]]
         got = self.metrics(script, repo=repo)
         self.assertEqual((got["found_none"], got["found_none_searches"]), (1, 1))  # not the stage's own scan of the change set
 
@@ -1236,7 +1258,7 @@ class TheMetrics(OwnDatabases):
 
     def test_a_step_that_failed_partway_did_not_list_no_difference(self):
         repo = self.repo()
-        good = Model({**good_script(repo.short), "now": [[("grep", {"pattern": "refund"})]]})
+        good = Model({**good_script(repo.short), "now": [[(GREP, {"pattern": "refund"})]]})
 
         def answer(kwargs):
             messages = kwargs["messages"]
@@ -1255,29 +1277,29 @@ class TheMetrics(OwnDatabases):
     def test_a_call_repeated_after_the_answer_was_given_up_is_refused_for_neither(self):
         repo = self.repo()
         bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
-        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 4}, repo=repo)
+        got = self.metrics({**good_script(repo.short), "before": [[(RECORD, bad)]] * 4}, repo=repo)
         self.assertEqual((got["answer_calls"] - got["answer_calls_accepted"], got["refused_for_citation"], got["refused_for_form"]), (4, 3, 0))
 
     def test_a_call_can_be_refused_for_both(self):
         repo = self.repo()
         bad = {"question": "before", "answer": "Refunds took 30 days.", "extra": 1,
                "citations": [cite("policy.txt", "before", 1, "Refunds take 99 days.")]}
-        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        got = self.metrics({**good_script(repo.short), "before": [[(RECORD, bad)]] * 3}, repo=repo)
         self.assertEqual((got["refused_for_citation"], got["refused_for_form"], got["before_answered"]), (3, 3, 0))
 
     def test_a_source_cited_without_a_quote_is_a_fault_of_form(self):
         repo = self.repo()
         bad = {"question": "before", "answer": "Refunds took 30 days.", "citations": [{"source": f"commit {repo.short}"}]}
-        got = self.metrics({**good_script(repo.short), "before": [[("record_answer", bad)]] * 3}, repo=repo)
+        got = self.metrics({**good_script(repo.short), "before": [[(RECORD, bad)]] * 3}, repo=repo)
         self.assertEqual((got["refused_for_form"], got["refused_for_citation"]), (3, 0))
 
     def test_searches_of_a_conversation_that_ended_with_found_none_are_all_counted(self):
         repo = self.repo()
         script = good_script(repo.short)
-        script["now"] = [[script["now"][0][0], ("record_answer", dict(script["now"][0][0][1], difference=2))]]
+        script["now"] = [[script["now"][0][0], (RECORD, dict(script["now"][0][0][1], difference=2))]]
         script["intended"] = []
-        none = ("record_answer", {"question": "relied_on", "difference": 2, "answer": "FOUND NONE nothing else", "citations": []})
-        script["relied_on"] = [[("grep", {"pattern": "refund"})], [("read_file", {"path": "faq.txt"})], [script["relied_on"][0][0], none]]
+        none = (RECORD, {"question": "relied_on", "difference": 2, "answer": "FOUND NONE nothing else", "citations": []})
+        script["relied_on"] = [[(GREP, {"pattern": "refund"})], [(READ, {"path": "faq.txt"})], [script["relied_on"][0][0], none]]
         got = self.metrics(script, repo=repo)
         self.assertEqual((got["found_none"], got["found_none_searches"]), (1, 2))  # one of the two was for the other difference
 
@@ -1330,9 +1352,9 @@ class TheMetrics(OwnDatabases):
 class TheAnswerItem(unittest.TestCase):
     def test_a_partly_unchecked_answer_counts_the_citations_that_were_found(self):
         answer = Answer("before", "text", ({"path": "a"}, {"path": "b"}), False, ("citation 2: no such file",), None, "")
-        item = und.answer_item(3, answer, {"grep": 2})
+        item = und.answer_item(3, answer, {GREP: 2})
         self.assertEqual((item["group"], item["citations_given"], item["citations_verified"]), (3, 2, 1))
-        self.assertEqual(item["lookups"], {"grep": 2})
+        self.assertEqual(item["lookups"], {GREP: 2})
         self.assertEqual(item["status"], "")
         self.assertEqual(und.answer_item(1, replace(answer, checked=True, problems=()), {})["citations_verified"], 2)
 

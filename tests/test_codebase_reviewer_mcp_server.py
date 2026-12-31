@@ -181,8 +181,10 @@ class ListReviewers(unittest.TestCase):
 
     def _two_reasoning(self, prompt_b="p", model_b="model-a"):
         return _reviewers(reviewers=[
-            {"name": "one", "model": "model-a", "prompt": "p", "active": True, "type": ["reasoning"], "loadOnDemand": False},
-            {"name": "two", "model": model_b, "prompt": prompt_b, "active": True, "type": ["reasoning"], "loadOnDemand": False},
+            {"name": "one", "model": "model-a", "prompt": "p", "active": True, "type": ["reasoning"], "loadOnDemand": False,
+             "contextLength": 16384},
+            {"name": "two", "model": model_b, "prompt": prompt_b, "active": True, "type": ["reasoning"], "loadOnDemand": False,
+             "contextLength": 16384},
         ])
 
     def test_a_single_reasoning_reviewer_gets_an_advisory_that_it_covers_everything(self):
@@ -1188,7 +1190,7 @@ class TheUnderstandType(ServerRunWithStubbedModels):
         super().setUp()
         data = json.loads(Path(self.reviewers_file(finder=True)).read_text(encoding="utf-8"))
         data["reviewers"].insert(0, {"name": "reader", "model": "model-u", "prompt": "understand", "active": True, "type": ["understand"],
-                                     "loadOnDemand": False, "tools": ["read_file", "grep"]})
+                                     "loadOnDemand": False})
         path = self.dir / "with-understand.json"
         path.write_text(json.dumps(data), encoding="utf-8")
         self.with_understand = str(path)
@@ -1203,10 +1205,8 @@ class TheUnderstandType(ServerRunWithStubbedModels):
             self.stage_calls.append(kw)
             return self.canned()
 
-        # The stage and the `tool_use` check are stubbed: the first is tested on its own, and the fake LM Studio lists no capabilities.
-        with mock.patch.object(orchestrator_lib, "understand_step", stage), mock.patch.object(
-            orchestrator_lib, "tool_support_problems", return_value=([], [])
-        ), mock.patch.object(ToolExecutor, "run", return_value=ToolResult("")):
+        # The stage is stubbed: it is tested on its own.
+        with mock.patch.object(orchestrator_lib, "understand_step", stage), mock.patch.object(ToolExecutor, "run", return_value=ToolResult("")):
             return self.review(review_type, params, reviewers=self.with_understand, loaded=("model-a", "model-b", "model-c", "model-u"), **env)
 
     def test_the_type_is_listed_with_its_keys_and_takes_no_findings_or_understanding_file(self):

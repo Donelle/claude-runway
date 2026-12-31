@@ -1866,7 +1866,7 @@ class UnderstandStageCommandTests(Base):
     def test_the_stage_is_left_out_of_the_plan_when_asked(self):
         self.lm.sizes["gpt"] = fake.gib(4)
         reader = ("reads", "gpt", "understand",
-                  {"tools": ["read_file", "grep"], "contextLength": 32768, "contextShare": 0.6})
+                  {"contextLength": 32768, "contextShare": 0.6})
         self.config("reads", stages=("understand", "reasoning", "verifier", "classifier"), reviewers=[*REVIEWERS, reader])
         self.assertEqual(self.run_command("run", "reads", "--plan-only", "--memory-gb", "64"), 0, self.text())
         self.assertIn("gpt", self.text())
