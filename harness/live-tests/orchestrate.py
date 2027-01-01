@@ -432,7 +432,7 @@ def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, 
             review_id=request.review.review_id, context_length=demand.needs[test.caller].context, timeout=timeout,
             image=setup.image, docker=setup.docker, keep_events=True, caller_temperature=test.caller_temperature,
             caller_sampling=_with_effort(test.caller_sampling, test.caller_effort),
-            prompt=prompt)
+            mcp_servers=test.caller_mcp_servers, prompt=prompt)
         # Isolated: a Ctrl+C here must reach only this process, or the `docker` client ends before the stop is seen.
         return setup.session(spec, stop=stop, spawn=pi_session_lib.spawn_isolated)
 

@@ -136,6 +136,7 @@ class Sessions:
         self.specs: list = []
         self.spawns: list = []
         self.given: list = []  # the text of each findings file a session was given
+        self.not_offered: list = []  # what each session in turn says of the config's MCP servers, [] after the last
 
     def __call__(self, spec, *, stop=None, spawn=None):
         self.specs.append(spec)
@@ -182,6 +183,7 @@ class Sessions:
         return pi_driver.HarnessResult(
             change=spec.change, review_type=spec.review_type, review_id=spec.review_id, stopped_by="completed",
             review_calls=1, elapsed_seconds=2.0,
+            servers_not_offered=self.not_offered.pop(0) if self.not_offered else [],
             results=[{"type": spec.review_type, "run_id": run_id, "review_id": spec.review_id,
                       spec.review_type: section}])
 
@@ -416,6 +418,30 @@ class CompleteRunTests(Base):
         report = self.report()["run"]
         self.assertEqual((report["caller_thinking"], report["caller_sampling"]), ({"thinking": False}, {"topK": 20}))
         self.assertIn("Calling model: gemma (temperature default, topK: 20, thinking: false).", self.markdown())
+
+    def test_the_callers_mcp_servers_reach_each_session_and_the_report_says_which_never_reached_the_model(self):
+        servers = {"notes": {"command": "npx", "env": {"TOKEN": "s3cret"}}, "gone": {"command": "no-such-program"}}
+        self.config("more", {"caller": {"model": "gemma", "mcpServers": servers}})
+        self.sessions.not_offered = [["gone"], None, ["gone"]]
+        self.assertEqual(self.run_config("more"), 0, self.text())  # a server that is missing does not fail the run
+        ran = len(self.sessions.specs)
+        self.assertEqual([spec.mcp_servers for spec in self.sessions.specs], [servers] * ran)
+        rows = self.report()["run"]["caller_mcp_servers"]
+        self.assertEqual(rows, [{"server": "notes", "sessions": ran, "not_offered": 0, "unknown": 1},
+                                {"server": "gone", "sessions": ran, "not_offered": 2, "unknown": 1}])
+        said = self.markdown()
+        self.assertIn("Calling model: gemma (temperature default, MCP servers: notes, gone).", said)
+        self.assertIn(f"- MCP server 'gone': none of its tools reached the calling model in 2 of {ran} session(s) (not known for 1)", said)
+        self.assertNotIn("MCP server 'notes'", said)
+        self.assertNotIn("s3cret", said + json.dumps(self.report()))
+
+    def test_a_report_from_before_a_config_could_name_servers_still_renders(self):
+        self.config("plain")
+        self.assertEqual(self.run_config("plain"), 0, self.text())
+        report = self.report()
+        self.assertEqual(report["run"].pop("caller_mcp_servers"), [])
+        self.assertEqual(orchestrate.reports.render(report).strip(), self.markdown().strip())
+        self.assertNotIn("MCP server", self.markdown())
 
     def test_the_report_names_the_temperature_of_each_reviewer(self):
         path = self.config("mixed")
@@ -1879,7 +1905,7 @@ class UnderstandStageCommandTests(Base):
         specs: list = []
         context = self.root / "context.json"
         test = SimpleNamespace(caller="gemma", contexts={"change-02": context}, caller_prompt="{type} {params}",
-                               caller_temperature=None, caller_sampling={}, caller_effort=None)
+                               caller_temperature=None, caller_sampling={}, caller_effort=None, caller_mcp_servers={})
         demand = SimpleNamespace(needs={"gemma": SimpleNamespace(context=8192)})
         run = orchestrate.session_runner(self.setup(session=lambda spec, **_how: specs.append(spec)), test, demand, 60)
         saved = self.root / "understanding.json"

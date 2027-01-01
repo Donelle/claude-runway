@@ -663,6 +663,19 @@ class ReviewerCountsTests(unittest.TestCase):
         got = self.counts({"event": "request", "id": 1, "path": REVIEWER_PATH}, tail='{"event": "reply", "id": 1, "sta')
         self.assertEqual(got, {"requests": 1, "replies": 0})
 
+    def test_the_tools_the_calling_model_was_offered_are_those_of_all_its_requests(self):
+        def asked(number: int, path: str, *names: str) -> str:
+            body = json.dumps({"tools": [{"type": "function", "function": {"name": name}} for name in names]})
+            return json.dumps({"event": "request", "id": number, "path": path, "body": body}) + "\n"
+
+        record = (asked(1, CALLER_PATH, "read") + asked(2, REVIEWER_PATH, "the-reviewers-own")
+                  + asked(3, CALLER_PATH, "read", "mcp__late__tool"))  # a server that was not ready for the first request
+        self.assertEqual(relay.caller_tools(record + '{"event": "request", "id": 4, "pa'), {"read", "mcp__late__tool"})
+        self.assertEqual(relay.caller_tools(json.dumps({"event": "request", "id": 1, "path": CALLER_PATH, "body": "{}"})), set())
+        # No request of the calling model says nothing about what it was offered, which is not "no tools".
+        for record in ("", asked(1, REVIEWER_PATH, "x")):
+            self.assertIsNone(relay.caller_tools(record))
+
     def test_an_empty_record_is_no_requests(self):
         self.assertEqual(relay.reviewer_counts(""), {"requests": 0, "replies": 0})
 

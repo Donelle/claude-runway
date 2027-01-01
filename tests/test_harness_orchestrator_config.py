@@ -78,6 +78,22 @@ class Base(unittest.TestCase):
             self.assertIn(word, found[0])
 
 
+class CallerMcpServersTests(Base):
+    def test_they_are_taken_as_written_and_a_config_without_them_has_none(self):
+        servers = {"notes": {"command": "npx", "args": ["-y", "notes"]}, "far": {"url": "https://host/mcp"}}
+        self.assertEqual(self.load(a_config({"caller": {"model": "gemma", "mcpServers": servers}})).caller_mcp_servers, servers)
+        self.assertEqual(self.load(a_config()).caller_mcp_servers, {})
+
+    def test_each_mistake_refuses_the_config_and_repeats_no_value(self):
+        for servers in (None, [], {"reviewer": {"command": "x"}}, {"a b": {"command": "x"}}, {"x": {"env": {"T": "s3cret"}}},
+                        {"x": {"command": "c", "url": "s3cret"}}, {"x": {"command": "c", "args": "s3cret"}},
+                        {"x": {"url": "u", "type": "sse"}}):
+            with self.subTest(servers=servers):
+                data = a_config({"caller": {"model": "gemma", "mcpServers": servers}})
+                self.assert_one_problem(data, "testing.caller.mcpServers: ")
+                self.assertNotIn("s3cret", self.problems(data)[0])
+
+
 class LoadTests(Base):
     def test_the_defaults_are_every_change_once_one_session_at_a_time(self):
         test = self.load(a_config())

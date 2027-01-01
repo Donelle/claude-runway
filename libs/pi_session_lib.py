@@ -27,6 +27,7 @@ import json
 import os
 import posixpath
 import queue
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -38,7 +39,7 @@ import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Mapping, Optional, Sequence, Union
+from typing import Callable, Iterable, Mapping, Optional, Sequence, Union
 
 import pi_relay as relay
 from codebase_reviewer_config_lib import (MACHINE_URL_ENV_VAR, REQUEST_TIMEOUT_ENV_VAR, ROLES, ConfigError,
@@ -91,6 +92,9 @@ CLIENT_EXIT_SECONDS = 10  # how long a killed `docker` client is given to be gon
 
 PROVIDER = "lmstudio"
 MCP_SERVER_NAME = "reviewer"
+# What Pi takes as an MCP server's name, and as the `type` of an entry that gives one (its docs/mcp.md, 1.6.0).
+_MCP_SERVER_NAME_RULE = re.compile(r"[A-Za-z0-9_-]+")
+_MCP_SERVER_TYPES = ("stdio", "http", "streamable-http")
 # Pi names an MCP tool mcp__<server>__<tool>; --tools takes the pattern to expose the server's tools and nothing else MCP.
 REVIEW_TOOL = f"mcp__{MCP_SERVER_NAME}__review"
 # How the review tool words a refusal: `review()` in mcpservers/codebase_reviewer_mcp_server.py returns "Error: ..." as a normal
@@ -411,6 +415,9 @@ class RunResult:
     record: Optional[str] = None
     # The reviewer's requests and replies as the record has them; None with no record, or one that is not complete.
     relay_counts: Optional[dict] = None
+    # The session's own `mcp_servers` with no tool in any request of the calling model: one that did not start, or not in time,
+    # or that Pi dropped. None when there is no whole record to tell from. It does not make the session fail.
+    servers_not_offered: Optional[list] = field(default_factory=list)
     ended_at: Optional[float] = None  # when the session ended, in seconds since 1970, as the record's times are
 
     def exit_status(self) -> int:
@@ -587,9 +594,49 @@ def models_file(model: str, context_length: int, lmstudio_url: str, temperature:
     }
 
 
-def pi_arguments(model: str, prompt: str) -> list:
-    """Pi's own arguments for one non-interactive run with a JSON event stream."""
-    tools = ",".join([*READ_ONLY_TOOLS, f"mcp__{MCP_SERVER_NAME}__*"])
+def tool_prefix(server: str) -> str:
+    """How Pi starts the name of each tool of `server`: it writes a `-` in a server's name as `_`."""
+    return f"mcp__{server.replace('-', '_')}__"
+
+
+def mcp_servers_problems(servers: object) -> list:
+    """What is wrong with the MCP servers a caller adds to a session, `{name: entry}` in the shape of Pi's `mcp.json`; empty when
+    they can be written. Pi drops an entry it cannot use without a word, so the usual mistakes are said here, before anything
+    starts. It is not all of Pi's rules: `RunResult.servers_not_offered` names a server it dropped for another reason. No line
+    repeats a value, since `env`, `headers` and a URL can hold a secret."""
+    if not isinstance(servers, Mapping):
+        return [f"must be an object that maps a server's name to its entry (got {type(servers).__name__})"]
+    problems = []
+    seen: dict = {}
+    for name, entry in servers.items():
+        if not isinstance(name, str) or not _MCP_SERVER_NAME_RULE.fullmatch(name):
+            problems.append(f"{name!r} is not a server name: Pi takes letters, digits, '_' and '-'")
+            continue
+        if name == MCP_SERVER_NAME:
+            problems.append(f"{name!r} is the review server's own name: call this one something else")
+        other = seen.setdefault(tool_prefix(name), name)
+        if other != name:
+            problems.append(f"{other!r} and {name!r} are one server to Pi, which reads '-' and '_' as the same: rename one")
+        if not isinstance(entry, Mapping):
+            problems.append(f"{name!r} must be an object (got {type(entry).__name__})")
+            continue
+        given = [key for key in ("command", "url") if key in entry]
+        if len(given) != 1:
+            problems.append(f"{name!r} must have either a command or a url" + (", not both" if given else ""))
+        problems += [f"{name!r}: {key} must be a non-empty string" for key in given
+                     if not isinstance(entry[key], str) or not entry[key].strip()]
+        args = entry.get("args", [])
+        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            problems.append(f"{name!r}: args must be a list of strings")
+        if "type" in entry and entry["type"] not in _MCP_SERVER_TYPES:
+            problems.append(f"{name!r}: type must be one of {', '.join(_MCP_SERVER_TYPES)}")
+    return problems
+
+
+def pi_arguments(model: str, prompt: str, mcp_servers: Iterable[str] = ()) -> list:
+    """Pi's own arguments for one non-interactive run with a JSON event stream. `mcp_servers` are the names of the servers the
+    session has beside the reviewer: Pi offers the model only the tools `--tools` lists."""
+    tools = ",".join([*READ_ONLY_TOOLS, *(f"{tool_prefix(name)}*" for name in (MCP_SERVER_NAME, *mcp_servers))])
     return [
         "--mode", "json", "--no-session", "--thinking", "off",
         "--provider", PROVIDER, "--model", model,
@@ -601,8 +648,11 @@ def pi_arguments(model: str, prompt: str) -> list:
 
 
 def mcp_file(lmstudio_url: str, mcp_timeout: Optional[float] = None, lmstudio_timeout: Union[float, str, None] = None,
-             review_id: str = "", *, machine_url: str = "") -> dict:
+             review_id: str = "", *, machine_url: str = "", mcp_servers: Optional[Mapping] = None) -> dict:
     """Pi's mcp.json, registering the reviewer MCP server: the file `pi mcp add` would write, in the same shape.
+
+    `mcp_servers` are written beside it as the caller gave them, but that an entry with no `exposure` gets `direct`. Pi's own
+    default, `codemode`, and `deferred` do not declare a server's tools to the model, which then cannot call them here.
 
     It is written into the agent scratch folder instead of running `pi mcp add` in the container, so the LM Studio
     URL, which can carry a user name and password, is never on a command line (host `ps`, `docker inspect`, --dry-run).
@@ -640,7 +690,8 @@ def mcp_file(lmstudio_url: str, mcp_timeout: Optional[float] = None, lmstudio_ti
     }
     if mcp_timeout is not None:
         server["timeout"] = mcp_timeout
-    return {MCP_SERVERS_KEY: {MCP_SERVER_NAME: server}}
+    others = {name: {"exposure": "direct", **entry} for name, entry in (mcp_servers or {}).items()}
+    return {MCP_SERVERS_KEY: {**others, MCP_SERVER_NAME: server}}
 
 
 def display_url(url: str) -> str:
@@ -663,7 +714,7 @@ def user_arguments() -> list:
 
 def docker_run_command(
     *, docker: str, image: str, name: str, mounts: Mounts, model: str, prompt: str,
-    memory: str, cpus: str, pids_limit: int, time_limit_seconds: float,
+    memory: str, cpus: str, pids_limit: int, time_limit_seconds: float, mcp_servers: Iterable[str] = (),
 ) -> list:
     """The whole `docker run` command line, as a list (never a shell string, so no quoting problem and no injection).
 
@@ -691,7 +742,7 @@ def docker_run_command(
     command += ["--entrypoint", C_TIMEOUT, image, f"--kill-after={KILL_AFTER_SECONDS}", str(time_limit_seconds),
                 # The relay starts first, in a process of its own, and then becomes Pi.
                 C_VENV_PYTHON, f"{C_CONFIG}/{RELAY_SCRIPT}", f"{C_CONFIG}/{RELAY_SETTINGS}",
-                "pi", *pi_arguments(model, prompt)]
+                "pi", *pi_arguments(model, prompt, mcp_servers)]
     return command
 
 
@@ -1049,7 +1100,7 @@ def prepare_scratch(scratch: Path, spec: "SessionSpec") -> Mounts:
                        else os.environ.get(REQUEST_TIMEOUT_ENV_VAR, "").strip() or None)
     (agent / "mcp.json").write_text(
         json.dumps(mcp_file(relayed, spec.timeout if spec.mcp_timeout is None else spec.mcp_timeout, request_timeout, spec.review_id,
-                            machine_url=spec.lmstudio_url), indent=2),
+                            machine_url=spec.lmstudio_url, mcp_servers=spec.mcp_servers), indent=2),
         encoding="utf-8")
     findings = None
     if spec.findings_file is not None or spec.context_file is not None or spec.understanding_file is not None:
@@ -1177,6 +1228,7 @@ class SessionSpec:
     context_length: int = DEFAULT_CONTEXT_LENGTH  # Pi's own model entry; the reviewers carry theirs
     caller_temperature: Optional[float] = None  # Pi's own model entry too; None sends no temperature
     caller_sampling: Optional[Mapping] = None  # Pi's own model entry too, by request argument name; what is not set is not sent
+    mcp_servers: Mapping = field(default_factory=dict)  # more servers for the calling model: `{name: entry}` as Pi's `mcp.json` has them
     prompt: Optional[str] = None  # None is `default_prompt` for the type and the files given; the call check applies to any prompt
     max_turns: int = DEFAULT_MAX_TURNS
     # The whole session's limit in seconds. Not given, it is the reviewer's request timeout as the host has it.
@@ -1213,6 +1265,9 @@ def check_spec(spec: SessionSpec) -> None:
         raise SessionError("max_turns must be 1 or more, and timeout above 0")
     if any(value is not None and value < 1 for value in (spec.mcp_timeout, spec.lmstudio_timeout)):
         raise SessionError("mcp_timeout and lmstudio_timeout must each be 1 or more")
+    servers = mcp_servers_problems(spec.mcp_servers)
+    if servers:
+        raise SessionError("\n".join(f"mcp_servers: {problem}" for problem in servers))
     try:
         read_settings({"REVIEW_ID": spec.review_id})  # the server's own rule for a review ID
         if spec.lmstudio_timeout is None:
@@ -1243,7 +1298,7 @@ def prepared_session(spec: SessionSpec):
         command = docker_run_command(
             docker=spec.docker, image=spec.image, name=name, mounts=mounts, model=spec.model, prompt=prompt,
             memory=spec.memory, cpus=spec.cpus, pids_limit=spec.pids_limit,
-            time_limit_seconds=spec.timeout + BACKSTOP_MARGIN_SECONDS)
+            time_limit_seconds=spec.timeout + BACKSTOP_MARGIN_SECONDS, mcp_servers=spec.mcp_servers)
         expected = ExpectedCall(spec.review_type, spec.base_ref, spec.head_ref, findings, context_file=context,
                                 understanding_file=understanding)
         yield PreparedSession(name, command, mounts, scratch, expected)
@@ -1286,6 +1341,10 @@ def run_session(spec: SessionSpec, *, stop: Optional[threading.Event] = None,
             result.stderr_tail.append(problem)  # not a failure of the review: only the record of it is missing
         elif result.record is not None:
             result.relay_counts = relay.reviewer_counts(result.record)
+        if spec.mcp_servers:
+            tools = relay.caller_tools(result.record) if result.record is not None and not problem else None
+            result.servers_not_offered = None if tools is None else [
+                name for name in spec.mcp_servers if not any(tool.startswith(tool_prefix(name)) for tool in tools)]
         if result.stopped_by == "completed":
             result.failures += session_failures(tracker, result.results, spec.review_type)
         return result

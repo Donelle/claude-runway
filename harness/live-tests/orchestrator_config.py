@@ -30,7 +30,9 @@ context of 16384 (`orchestrator_memory.CALLER_CONTEXT`) and the driver's own pro
 machine, so it is not a setting here. `sessionTimeoutSeconds`, optional, is how long one session may take, a whole number
 of 1 or more; it replaces the command line's `--timeout`, and with neither it is the reviewer's request timeout
 (`codebase_reviewer_config_lib.read_request_timeout`). `caller.promptFile`, relative to the config's folder, is what the calling model is
-told instead of that prompt; it must hold `{type}` and `{params}`, which are filled in for each session.
+told instead of that prompt; it must hold `{type}` and `{params}`, which are filled in for each session. `caller.mcpServers`,
+optional, names more MCP servers for that model, in the shape of Pi's `mcp.json` (`pi_session_lib.mcp_servers_problems` says
+what is refused); every session of the run has them.
 `judge` is the model that judges a finished
 run (`orchestrate.py judge`, `orchestrator_judge.py`) and how: `model`, the `contextLength` it is loaded with
 and `promptFile`, in the same way as the caller's but with no placeholders, the prompt it is given. These three are
@@ -92,7 +94,7 @@ for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi",
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-from runway_defaults import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
+from runway_defaults import MCP_SERVERS_KEY, STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
 import change_set_lib as changesets  # pyright: ignore[reportMissingImports] # noqa: E402
 import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[reportMissingImports]
 # The three below are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
@@ -115,7 +117,7 @@ CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge", "sessionTimeoutSeconds")
 SAMPLING_KEYS = tuple(key for key, _name in SAMPLING_SETTINGS)
 THINKING_KEYS = ("thinking", "reasoningEffort")
-CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature", *SAMPLING_KEYS, *THINKING_KEYS)
+CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature", *SAMPLING_KEYS, *THINKING_KEYS, MCP_SERVERS_KEY)
 JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature", *SAMPLING_KEYS,
               *THINKING_KEYS, "findings")
 FINDINGS_ENTRY_KEYS = ("key", "defects")
@@ -151,6 +153,7 @@ class CallerSettings:
     sampling: Mapping = field(default_factory=dict)  # the sampling settings set, by request argument name
     thinking: Mapping = field(default_factory=dict)  # `thinking` and `reasoningEffort`, as written
     effort: Optional[str] = None  # the `reasoning_effort` they send; None: none
+    mcp_servers: Mapping = field(default_factory=dict)  # `mcpServers`, as written
 
 
 @dataclass(frozen=True)
@@ -219,6 +222,8 @@ class LiveTest:
     # `{(stage, reviewer name): maxOutputTokens}` for the active reviewers that set one, read with the samplings. No classifier
     # is listed: its request asks for a few tokens whatever the setting says.
     output_limits: Mapping = field(default_factory=dict)
+    # `testing.caller.mcpServers`, as written: more MCP servers for the calling model, in every session.
+    caller_mcp_servers: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -456,8 +461,8 @@ def _testing(data: dict, known_changes: tuple, problems: list) -> tuple:
 
 
 def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
-    """`testing.caller` of a config's content. `model` is required and `contextLength`, `promptFile`, `temperature` and
-    the sampling settings are optional; a problem is added for each key that is missing or wrong."""
+    """`testing.caller` of a config's content. `model` is required and `contextLength`, `promptFile`, `temperature`, the
+    sampling settings and `mcpServers` are optional; a problem is added for each key that is missing or wrong."""
     testing = data.get("testing")
     if not isinstance(testing, dict) or "caller" not in testing:
         problems.append("no testing.caller.model: the config must name the model Pi calls the review tool with")
@@ -483,8 +488,11 @@ def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
     temperature = validate_temperature(node, "testing.caller", problems) if "temperature" in node else None
     sampling = validate_sampling(node, "testing.caller", problems)
     thinking = validate_thinking(node, "testing.caller", problems) or {}
+    servers = node.get(MCP_SERVERS_KEY, {})
+    wrong = pi_session_lib.mcp_servers_problems(servers)
+    problems += [f"testing.caller.{MCP_SERVERS_KEY}: {problem}" for problem in wrong]
     return CallerSettings(model.strip(), context, written, text, temperature, sampling or {}, thinking_keys(thinking),
-                          effort_of(thinking.get("thinking"), thinking.get("reasoning_effort")))
+                          effort_of(thinking.get("thinking"), thinking.get("reasoning_effort")), {} if wrong else servers)
 
 
 def _prompt_file(section: object, folder: Path, problems: list, key: str, placeholders: tuple = (),
@@ -714,7 +722,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
                     caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures, contexts,
                     session_timeout, request_timeouts, caller_sampling=caller.sampling, samplings=samplings,
                     thinkings=thinkings, caller_thinking=caller.thinking, caller_effort=caller.effort,
-                    output_limits=output_limits)
+                    output_limits=output_limits, caller_mcp_servers=caller.mcp_servers)
 
 
 def remembering(estimator: Callable) -> Callable:

@@ -25,8 +25,8 @@ own process, and the parent becomes COMMAND, so the port is open before the comm
 A record it cannot write does not stop the forwarding: it says `RECORD_FAILED` on stderr, and `pi_session_lib` then
 takes the record as incomplete.
 
-Standard library only: it runs on the container image's Python. `pi_session_lib` copies it into
-each session and imports it on the host for `relay_url`, `reviewer_calls` and `reviewer_counts`.
+Standard library only: it runs on the container image's Python. `pi_session_lib` copies it into each session
+and imports it on the host for `relay_url` and for reading a record.
 """
 
 import base64
@@ -105,6 +105,23 @@ def reviewer_calls(record: str) -> list:
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
     return [(request, answers.get(number)) for number, request in asked.items()]
+
+
+def caller_tools(record: str) -> Optional[set]:
+    """The names of the tools the calling model was offered, over all its requests in a record's text: a server that starts late
+    has its tools in the later ones only. None when the record holds no request of its."""
+    names: Optional[set] = None
+    for line in record.splitlines():
+        try:
+            entry = json.loads(line)
+            path = urllib.parse.urlsplit(entry["path"]).path if entry["event"] == REQUEST else ""
+            if not (path.startswith(CALLER_PREFIX + "/") and path.endswith("/chat/completions")):
+                continue
+            offered = {tool["function"]["name"] for tool in json.loads(entry["body"]).get("tools") or []}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        names = (names or set()) | offered
+    return names
 
 
 def reviewer_counts(record: str) -> dict:

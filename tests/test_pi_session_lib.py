@@ -860,6 +860,25 @@ class AnyCallerTests(unittest.TestCase):
         self.assertTrue((self.root / "their-repo").is_dir())
         self.assertFalse(container.scratch.exists())
 
+    def offered(self, *names: str) -> str:
+        body = json.dumps({"tools": [{"type": "function", "function": {"name": name}} for name in names]})
+        return json.dumps({"event": "request", "id": 1, "path": "/caller/v1/chat/completions", "body": body}) + "\n"
+
+    def test_a_server_whose_tools_never_reached_the_model_is_named_and_the_session_still_passes(self):
+        servers = {"my-notes": {"command": "x"}, "gone": {"command": "y"}}
+        for record, expected in ((self.offered("read", "mcp__my_notes__find"), ["gone"]), (None, None), ("", None)):
+            with self.subTest(record=record):
+                container = FakeContainer([review_call(review_args(head="topic", base_ref="origin/main"))], record=record)
+                result = lib.run_session(self.spec(mcp_servers=servers), spawn=container)
+                self.assertEqual((result.servers_not_offered, result.exit_status()), (expected, 0))
+        self.assertIn("mcp__my_notes__*,mcp__gone__*", container.command[container.command.index("--tools") + 1])
+        result = lib.run_session(self.spec(), spawn=FakeContainer([]))
+        self.assertEqual(result.servers_not_offered, [])  # none asked for, so none is missing
+
+    def test_a_server_that_cannot_be_written_is_refused_before_anything_starts(self):
+        with self.assertRaisesRegex(lib.SessionError, "mcp_servers: 'reviewer' is the review server's own name"):
+            lib.run_session(self.spec(mcp_servers={"reviewer": {"command": "x"}}), spawn=self.fail)
+
     def test_a_review_of_other_refs_is_not_the_sessions(self):
         result = lib.run_session(self.spec(), spawn=FakeContainer([review_call(review_args())]))
         self.assertEqual(result.exit_status(), 1)
@@ -903,6 +922,46 @@ class AnyCallerTests(unittest.TestCase):
         self.assertIn("but not under prompts/", str(lib.prompt_file_problem(hidden / "notes" / "bad.md", self.home, hidden, allowed)))
         self.assertIn("no prompt from", str(lib.prompt_file_problem(hidden / "notes" / "bad.md", self.home, hidden)))
         self.assertIsNone(lib.prompt_file_problem(hidden / "notes" / "bad.md", self.home))
+
+
+class McpServersTests(unittest.TestCase):
+    """More MCP servers for the calling model, beside the reviewer's."""
+
+    LOCAL = {"command": "/opt/venv/bin/python", "args": ["-c", "x"], "env": {"TOKEN": SECRET}}
+    REMOTE = {"url": f"https://u:{SECRET}@host/mcp", "headers": {"Authorization": SECRET}, "type": "http"}
+
+    def test_each_is_written_beside_the_reviewer_and_its_tools_are_declared_to_the_model(self):
+        plain = lib.mcp_file("http://h:1/v1")
+        got = lib.mcp_file("http://h:1/v1", mcp_servers={"my-notes": self.LOCAL, "far": {**self.REMOTE, "exposure": "deferred"}})
+        self.assertEqual(got["mcpServers"].pop("reviewer"), plain["mcpServers"]["reviewer"])
+        # Pi's own default declares none of a server's tools to the model; what the entry says itself is kept.
+        self.assertEqual(got["mcpServers"], {"my-notes": {"exposure": "direct", **self.LOCAL}, "far": {**self.REMOTE, "exposure": "deferred"}})
+        self.assertNotIn("exposure", self.LOCAL)
+        tools = lib.pi_arguments("m", "p", ["my-notes", "far"])
+        self.assertEqual(tools[tools.index("--tools") + 1], "read,grep,find,ls,mcp__reviewer__*,mcp__my_notes__*,mcp__far__*")
+
+    def test_with_none_nothing_changes(self):
+        self.assertEqual(lib.mcp_file("http://h:1/v1", mcp_servers={}), lib.mcp_file("http://h:1/v1"))
+        self.assertEqual(lib.pi_arguments("m", "p", {}), lib.pi_arguments("m", "p"))
+        self.assertEqual(lib.mcp_servers_problems({}), [])
+
+    def test_what_pi_takes_has_no_problem(self):
+        self.assertEqual(lib.mcp_servers_problems({"my-notes": self.LOCAL, "far": self.REMOTE, "Reviewer": {"command": "x", "other": 1}}), [])
+
+    def test_each_mistake_is_one_line_that_names_the_server_and_repeats_no_value(self):
+        for servers, words in (
+                (None, "must be an object"), ([self.LOCAL], "must be an object"),
+                ({"a b": self.LOCAL}, "'a b' is not a server name"), ({"": self.LOCAL}, "is not a server name"),
+                ({"reviewer": self.LOCAL}, "'reviewer' is the review server's own name"),
+                ({"a-b": self.LOCAL, "a_b": self.LOCAL}, "'a-b' and 'a_b' are one server"),
+                ({"x": SECRET}, "'x' must be an object"), ({"x": {"env": {"TOKEN": SECRET}}}, "'x' must have either"),
+                ({"x": {**self.LOCAL, **self.REMOTE}}, "not both"), ({"x": {"command": [SECRET]}}, "'x': command must be"),
+                ({"x": {"url": " "}}, "'x': url must be"), ({"x": {"command": "c", "args": SECRET}}, "'x': args must be"),
+                ({"x": {"command": "c", "args": [1]}}, "'x': args must be"), ({"x": {**self.REMOTE, "type": "sse"}}, "'x': type must be")):
+            with self.subTest(words=words):
+                (problem,) = lib.mcp_servers_problems(servers)
+                self.assertIn(words, problem)
+                self.assertNotIn(SECRET, problem)
 
 
 class IndependenceTests(unittest.TestCase):
