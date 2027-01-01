@@ -161,8 +161,9 @@ an example with one reviewer of each kind and one rubric entry:
 The memory budget belongs to the machine, so it is not a config setting (see [../orchestrator/README.md](../orchestrator/README.md)). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
 (at the top or under `testing`); a `translator`, `definitionFile` or a `promptFile` the Pi driver will not copy into a
-container; no `caller.model`; a `caller.mcpServers` entry Pi could not use; an unknown change; a selected stage with no active reviewer; fixed findings that are missing
-or that the review tool would refuse; or anything the review tool's own validator refuses. `list` also says what depends
+container; no `caller.model`; a `caller.mcpServers` mistake listed under
+[More MCP servers for the calling model](#more-mcp-servers-for-the-calling-model); an unknown change; a selected stage
+with no active reviewer; fixed findings that are missing or that the review tool would refuse; or anything the review tool's own validator refuses. `list` also says what depends
 on the machine: a model that is not downloaded or does not fit the memory budget, or one already loaded with too little
 context, or a `caller.model` that LM Studio does not list as reporting `tool_use` (the calling model has to call the `review`
 tool; the message names `testing.caller.model` and the model; a model with no `capabilities` listed counts as not reporting
