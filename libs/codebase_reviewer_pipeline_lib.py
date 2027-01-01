@@ -305,8 +305,9 @@ class _Pipeline:
                 # typed for this stage alone: a reviewer of several types would otherwise be an active classifier in its
                 # verifier session, which the review tool refuses when the rubric is empty.
                 entry = {**copy.deepcopy(written[name]), "type": [stage.role], "loadOnDemand": False}
-                # Only a classifier session is given the rubric: its entries describe the known defects, so a reasoning or
-                # verifier session must not hold them. The review tool accepts an empty rubric until a classifier is active.
+                # Only a classifier session is given the rubric: it is what findings are classified against, and a reasoning or
+                # verifier session must not be steered by it. The review tool accepts an empty rubric until a classifier is
+                # active.
                 rubric = copy.deepcopy(doc.get("rubric", [])) if stage.role == STAGE_CLASSIFIER else []
                 session_file = {"rubric": rubric, "reviewers": [entry]}
                 if "stuckCheck" in doc:  # read by the session's relay

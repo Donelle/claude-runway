@@ -60,7 +60,7 @@ terminal you use, run:
 
 ```powershell
 $py = ".venv\Scripts\python.exe"
-$orch = "harness\live-tests\orchestrate.py"
+$orch = "harness\orchestrator\orchestrate.py"
 $cfg = "pipeline-gguf-01"
 ```
 

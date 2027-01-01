@@ -8,6 +8,7 @@ failure reasons, the timeout translation, and the layering guarantees (what impo
 
 import ast
 import asyncio
+import glob
 import os
 import subprocess
 import sys
@@ -378,6 +379,8 @@ REVIEWER_SIDE = (
 
 def _reviewer_side_files():
     files = [os.path.join(ROOT, rel) for rel in REVIEWER_SIDE]
+    # The orchestrator's libraries: the reviewers' settings and the code that runs them in sessions of their own.
+    files += sorted(glob.glob(os.path.join(ROOT, "libs", "codebase_reviewer_*_lib.py")))
     for folder, _dirs, names in os.walk(os.path.join(ROOT, "harness")):
         files += [os.path.join(folder, n) for n in sorted(names) if n.endswith(".py")]
     return files

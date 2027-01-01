@@ -44,9 +44,10 @@ The demand it is given (what each stage needs loaded, which the model driver pla
 same reviewers file: one with a reviewer of a stage missing, added or out of order is refused. **A demand that leaves out
 a whole stage is accepted**, because that is how stages are selected, so the caller has to mean it.
 
-- **Each session** gets a reviewers file with that one reviewer as written, but `loadOnDemand: false` (the model driver
-  loads the models, so the review tool in the container only checks), and the rubric. A verifier or classifier session
-  also gets its stage's findings file, and a reasoning or verifier session the understanding file when there is one.
+- **Each session** gets a reviewers file with that one reviewer as written, but typed for its stage alone and with
+  `loadOnDemand: false` (the model driver loads the models, so the review tool in the container only checks). Only a
+  classifier session is given the rubric. A verifier or classifier session also gets its stage's findings file, and a
+  reasoning or verifier session the understanding file when there is one.
 - **Order.** One review at a time, in the order given: a review goes through all its stages before the next one starts.
   The model driver is asked for the models of the review being run only, so a model that the review is done with is
   unloaded and the next review loads it again, even when every model would fit at once.
