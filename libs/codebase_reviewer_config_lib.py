@@ -29,6 +29,8 @@ part cannot live in the env block):
       "reviewers": [
         {"name": "quoting", "model": "<served model id>", "prompt": "...",
          "active": true, "type": "reasoning", "loadOnDemand": false},
+        {"name": "checker", "model": "<served model id>", "prompt": "...",
+         "active": true, "type": "verifier", "loadOnDemand": false},
         {"name": "classifier", "model": "<served model id>",
          "promptFile": "optional/path/to/a/prompt.md",
          "active": true, "type": "classifier", "contextLength": 32768},

@@ -845,8 +845,9 @@ def tools_enabled(executor: object) -> bool:
 
 
 def instructions_from_file(reviewer: Reviewer) -> bool:
-    """Whether the reviewer's `promptFile` carries the instructions for how to reply, in place of the built-in ones: it does
-    whenever there is one, since the file is written for the reviewer's one role."""
+    """Whether a reasoning or verifier reviewer's `promptFile` carries the instructions for how to reply, in place of the
+    built-in ones: it does whenever there is one, since the file is written for the reviewer's one role. Not asked of an
+    understand or classifier reviewer, which always gets the built-in instructions after its file."""
     return bool(reviewer.prompt_file)
 
 
