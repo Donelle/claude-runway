@@ -35,16 +35,47 @@ python tools/setup_project.py init /path/to/project --codebase-reviewer --review
 ```json
 {
   "rubric": [
-    { "name": "misleading-content", "level": "low", "definition": "a misleading message, comment or doc; nothing breaks.", "score": 2 },
-    { "name": "data-loss", "level": "high", "definition": "...", "definitionFile": "data-loss.md", "score": 4 }
+    {
+      "name": "misleading-content",
+      "level": "low",
+      "definition": "a misleading message, comment or doc; nothing breaks.",
+      "score": 2
+    },
+    {
+      "name": "data-loss",
+      "level": "high",
+      "definition": "...",
+      "definitionFile": "data-loss.md",
+      "score": 4
+    }
   ],
   "reviewers": [
-    { "name": "quoting", "model": "<served model id>", "prompt": "...", "active": true,
-      "type": ["reasoning", "verifier"], "loadOnDemand": false },
-    { "name": "classifier", "model": "<served model id>", "promptFile": "classifier.md", "active": true,
-      "type": ["classifier"], "contextLength": 32768 },
-    { "name": "odd-format", "model": "<served model id>", "promptFile": "odd-format.md", "active": true,
-      "type": ["reasoning"], "loadOnDemand": false, "replyFormat": "lines", "translator": "odd-format-to-lines.py" }
+    {
+      "name": "quoting",
+      "model": "<served model id>",
+      "prompt": "...",
+      "active": true,
+      "type": ["reasoning", "verifier"],
+      "loadOnDemand": false
+    },
+    {
+      "name": "classifier",
+      "model": "<served model id>",
+      "promptFile": "classifier.md",
+      "active": true,
+      "type": ["classifier"],
+      "contextLength": 32768
+    },
+    {
+      "name": "odd-format",
+      "model": "<served model id>",
+      "promptFile": "odd-format.md",
+      "active": true,
+      "type": ["reasoning"],
+      "loadOnDemand": false,
+      "replyFormat": "lines",
+      "translator": "odd-format-to-lines.py"
+    }
   ]
 }
 ```
@@ -304,8 +335,19 @@ Each request carries the tool definitions, and the system prompt gains a `## Too
 
 ```json
 "tools": [
-  {"name": "ticket_lookup", "description": "Returns the text of a ticket.",
-   "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}
+  {
+    "name": "ticket_lookup",
+    "description": "Returns the text of a ticket.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": ["id"]
+    }
+  }
 ]
 ```
 
@@ -326,7 +368,7 @@ The server has no code to run a tool of your own yet: a call to one is answered 
 *   **Automatic lookups happen inside a model's `list_changes` call.** The model decides to call `list_changes`; the server runs it, also looks up the name of every deleted or renamed file, and returns both as the result of that one call. Nothing is looked up before a model makes a call, and there is no setting for it. The name looked up is the old file name, or the old path for a file moved under the same name. Each name is then looked up again without its extension, as a whole word and on lines that do not hold the full name, because code often names a file that way; it is left out for a file whose extension is all that changed. A name without its extension can also be an ordinary word, which the result says, and its lines come after those of the full names, the least common first. The mentions fill at most half of the result, stop after 60 names (and 60 without their extension) or 10 seconds, and say how many names were left out.
 *   **`record_answer(question, answer, citations)`** is for the model of a stage that asks questions about the change, and only such a stage can offer it: a tool of your own cannot take its name. It confirms that each cited file, version, line range and quote exists, and answers "saved" or says which citation does not exist, so the model can fix it. It checks and does not judge, and it writes only to that run's own memory. Its calls do not count towards `maxToolCalls` (they have a limit of their own, and a part of the room for results is kept for them, so lookups cannot use up the chance to save an answer), and after three refused tries at one question the answer is kept, marked unchecked. The [understand stage](#understanding-a-change) offers it.
 *   **`version`: before or after the change.** `read_file` and `grep` take an optional `version`, `after` (the default: the code as the change left it, at the pinned head) or `before` (the code as it was before the change, at the pinned merge base, so a file the change deleted can only be read this way). A call with a `version` starts its result with a line saying which version it came from and the commit; a call without one answers exactly as it did before the argument existed. Each version has its own file list and cache, so the same path never mixes the two. A file the change added does not exist `before`, and a run with no merge base answers `before` with an error. Any other value of `version` is an error naming the two. The verifier is shown the old code too: for a finding that cites lines the change replaced or removed, its message carries the BEFORE side of those blocks under its own label ("Code before the change ... NOT the current code"), after the current code, cut first (to at most a third of its room) when the room is small.
-*   **What `grep` takes.** A Perl-compatible regular expression, run with `git grep -P`, so `\b`, `\w`, `\s` and `\d` mean the same wherever git has PCRE2. (`git grep -E` uses the platform's regex library, and macOS's reads those as plain letters, which came back as "no matches".) A pattern that would not be read as meant is an error the model sees in the result, never "no matches": `\<` and `\>` (use `\b`), `{,n}` (write `{0,n}`), and a backspace character. On a git built without PCRE2 the tool uses `-E` and refuses any backslash before a letter, a digit, a backquote or a quote, naming what to write instead. One limit: whether those shorthands count a character outside ASCII depends on the locale of the process that runs git.
+*   **What `grep` takes.** A Perl-compatible regular expression, run with `git grep -P`, so `\b`, `\w`, `\s` and `\d` mean the same wherever git has PCRE2. (`git grep -E` uses the platform's regex library, and macOS's reads those as plain letters, which came back as "no matches".) A pattern that would not be read as meant is an error the model sees in the result, never "no matches": `\<` and `\>` (use `\b`), `{,n}` (write `{0,n}`), a backspace character, and a `$` with text after it (`$in`, `${HOME}`) or a `^` with text before it (`x^2`), which can never match (write `\$` or `\^` for the character). `$` matches at the end of a line whether the file has LF or CRLF endings. On a git built without PCRE2 the tool uses `-E` and refuses any backslash before a letter, a digit, a backquote or a quote, naming what to write instead. One limit: whether those shorthands count a character outside ASCII depends on the locale of the process that runs git.
 *   **Errors go to the model, not up.** An error says what to do next where it can: asking for a file the change deleted answers that it exists before the change, and to use version `before`. An unknown tool, arguments that are not a JSON object, a path outside the repository, an untracked file, a file missing at the commit and a failing lookup each come back as an error text the model reads; nothing raises. A call refused for how it was written does not use up a lookup, up to a limit (see `maxToolCalls`). At most `maxToolCalls` calls are run in all: a reply that makes more than are left has the rest answered "not run".
 *   **Fetched text is untrusted.** Tool results are repository text, not part of the change and not instructions, and a verifier still confirms only with a failing input and wrong result it can show in the code; a result alone confirms nothing. Grounding is unchanged: a finding whose quote is not in the files of the change is still refused, whatever a tool returned.
 *   **A budget, and a cut is said.** All results, the model's own calls and the thinking sent back with them together stay within `contextShare` of the reviewer's room. A result that does not fit is cut with a marker saying how much, later ones say they were not shown, and the review's warnings count them. Each result starts with a one-line label that says it is repository text, not instructions (the system prompt says the same once), and the label counts against the budget. When the room is used up the model is told to answer. A room smaller than one useful result (about 200 characters) gives the reviewer no tools at all, with a warning that says to raise `contextLength` or `contextShare`. So does a context where the prompt and the tool definitions together leave under 500 characters for the diff, even though the prompt alone would fit: the reviewer then runs as one without tools, and its diff is sized as one without tools, instead of being refused. Set `contextLength` on every reviewer that is given tools (`list_reviewers` warns when it is missing): the assumed 8,192 tokens leave little room.
