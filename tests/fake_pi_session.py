@@ -169,10 +169,10 @@ def mount_source(command: list, target: str):
     return None
 
 
-def run(chunks, *, max_turns=10, max_tool_calls=30, timeout=600, hang=False, clock=None, returncode=0):
+def run(chunks, *, max_turns=10, timeout=600, hang=False, clock=None, returncode=0):
     """Runs the driver's loop over canned output; returns (result, kill recorder, tracker)."""
     clock = clock or FakeClock()
-    tracker = lib.CapTracker(max_turns, max_tool_calls, timeout, clock)
+    tracker = lib.CapTracker(max_turns, timeout, clock)
     process = FakeProcess(chunks, hang, returncode)
     recorder = Recorder(process)
     with tempfile.TemporaryDirectory() as tmp:

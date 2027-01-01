@@ -100,34 +100,32 @@ class ParseEventTests(unittest.TestCase):
 
 class CapTrackerTests(unittest.TestCase):
     def test_finishing_in_the_last_allowed_turn_is_not_a_cap(self):
-        tracker = lib.CapTracker(2, 30, 600, FakeClock())
+        tracker = lib.CapTracker(2, 600, FakeClock())
         for _ in range(2):
             self.assertIsNone(tracker.observe({"type": "turn_start"}))
             tracker.observe({"type": "turn_end"})
         self.assertEqual((tracker.turns_started, tracker.turns), (2, 2))
 
     def test_the_turn_after_the_limit_trips_it(self):
-        tracker = lib.CapTracker(2, 30, 600, FakeClock())
+        tracker = lib.CapTracker(2, 600, FakeClock())
         reasons = [tracker.observe({"type": "turn_start"}) for _ in range(3)]
         self.assertEqual(reasons, [None, None, "turns"])
 
-    def test_a_flood_of_tool_calls_inside_one_turn_trips_the_tool_cap(self):
-        # The case a turn cap alone misses: one turn, endless tool calls.
-        tracker = lib.CapTracker(10, 3, 600, FakeClock())
+    def test_tool_calls_are_counted_and_have_no_limit(self):
+        tracker = lib.CapTracker(10, 600, FakeClock())
         tracker.observe({"type": "turn_start"})
-        reasons = [tracker.observe({"type": "tool_execution_start", "toolName": "read"}) for _ in range(4)]
-        self.assertEqual(reasons, [None, None, None, "tool_calls"])
-        self.assertEqual(tracker.turns_started, 1)
+        reasons = {tracker.observe({"type": "tool_execution_start", "toolName": "read"}) for _ in range(500)}
+        self.assertEqual((reasons, tracker.tool_calls, tracker.turns_started), ({None}, 500, 1))
 
     def test_the_clock_runs_out_without_any_event(self):
         clock = FakeClock()
-        tracker = lib.CapTracker(10, 30, 60, clock)
+        tracker = lib.CapTracker(10, 60, clock)
         self.assertFalse(tracker.out_of_time())
         clock.now = 61
         self.assertTrue(tracker.out_of_time())
 
     def test_review_calls_and_errors_are_counted_by_the_reviewer_tool_name(self):
-        tracker = lib.CapTracker(10, 30, 600, FakeClock())
+        tracker = lib.CapTracker(10, 600, FakeClock())
         tracker.observe({"type": "tool_execution_start", "toolName": "read"})
         tracker.observe({"type": "tool_execution_start", "toolName": lib.REVIEW_TOOL})
         tracker.observe({"type": "tool_execution_end", "toolName": lib.REVIEW_TOOL, "isError": True})
@@ -135,7 +133,7 @@ class CapTrackerTests(unittest.TestCase):
         self.assertEqual((tracker.tool_calls, tracker.review_calls, tracker.review_errors), (2, 1, 1))
 
     def test_the_last_assistant_text_is_kept_and_agent_settled_is_noted(self):
-        tracker = lib.CapTracker(10, 30, 600, FakeClock())
+        tracker = lib.CapTracker(10, 600, FakeClock())
         tracker.observe(json.loads(final_message("first")))
         tracker.observe(json.loads(final_message("last")))
         tracker.observe({"type": "agent_settled", "aborted": False})
@@ -183,17 +181,11 @@ class RunCappedTests(unittest.TestCase):
         self.assertEqual(kill.calls, 1)
         self.assertEqual(result.exit_status(), 3)
 
-    def test_the_tool_call_cap_kills_the_container_inside_one_turn(self):
-        flood = event("turn_start") + event("tool_execution_start", toolName="read") * 50
-        result, kill, _ = run([flood], max_tool_calls=5)
-        self.assertEqual((result.stopped_by, result.turns), ("tool_calls", 0))
-        self.assertEqual((kill.calls, result.exit_status()), (1, 3))
-
     def test_a_silent_pi_is_stopped_by_the_wall_clock(self):
         # No bytes ever arrive, so only the clock can stop it. The clock is already past the limit.
         clock = FakeClock()
         clock.now = 1000
-        tracker = lib.CapTracker(10, 30, 600, clock)
+        tracker = lib.CapTracker(10, 600, clock)
         tracker._started = 0  # started long ago, so the 600 s are used up
         process = FakeProcess([], hang=True)
         recorder = Recorder(process)
@@ -236,7 +228,7 @@ class RunCappedTests(unittest.TestCase):
             raise KeyboardInterrupt
 
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(KeyboardInterrupt):
-            lib.run_capped(["docker"], lib.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
+            lib.run_capped(["docker"], lib.CapTracker(10, 600, FakeClock()), spawn=lambda c, e: process,
                          kill_container=kill_container, stderr_path=Path(tmp) / "e.log", on_event=interrupt)
         self.assertEqual(order, ["client", "container"])
 
@@ -245,7 +237,7 @@ class RunCappedTests(unittest.TestCase):
         recorder = Recorder(process)
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(lib.threading, "Thread", side_effect=KeyboardInterrupt), \
                 self.assertRaises(KeyboardInterrupt):
-            lib.run_capped(["docker"], lib.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
+            lib.run_capped(["docker"], lib.CapTracker(10, 600, FakeClock()), spawn=lambda c, e: process,
                          kill_container=recorder, stderr_path=Path(tmp) / "e.log")
         self.assertEqual((recorder.calls, process.killed), (1, True))
 
@@ -303,7 +295,7 @@ class RunCappedTests(unittest.TestCase):
     def test_an_event_is_counted_before_it_is_reported(self):
         # The progress line says "turn N": N must already include the turn that has just started (it once printed turn 0).
         seen = []
-        tracker = lib.CapTracker(10, 30, 600, FakeClock())
+        tracker = lib.CapTracker(10, 600, FakeClock())
         process = FakeProcess([turn() + turn() + event("agent_settled", aborted=False)])
         with tempfile.TemporaryDirectory() as tmp:
             lib.run_capped(["docker"], tracker, spawn=lambda command, stderr: process, kill_container=Recorder(process),
@@ -320,7 +312,7 @@ class RunCappedTests(unittest.TestCase):
             raise OSError("log write failed")
 
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(OSError):
-            lib.run_capped(["docker"], lib.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
+            lib.run_capped(["docker"], lib.CapTracker(10, 600, FakeClock()), spawn=lambda c, e: process,
                          kill_container=recorder, stderr_path=Path(tmp) / "e.log", on_event=explode)
         self.assertEqual(recorder.calls, 1)
 
@@ -333,7 +325,7 @@ class RunCappedTests(unittest.TestCase):
         process = InterruptedWait([turn(), event("agent_settled", aborted=False)])
         recorder = Recorder(process)
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(KeyboardInterrupt):
-            lib.run_capped(["docker"], lib.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
+            lib.run_capped(["docker"], lib.CapTracker(10, 600, FakeClock()), spawn=lambda c, e: process,
                          kill_container=recorder, stderr_path=Path(tmp) / "e.log")
         self.assertEqual((recorder.calls, process.killed), (1, True))
 
@@ -345,7 +337,7 @@ class RunCappedTests(unittest.TestCase):
             raise KeyboardInterrupt
 
         with tempfile.TemporaryDirectory() as tmp, self.assertRaises(KeyboardInterrupt):
-            lib.run_capped(["docker"], lib.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
+            lib.run_capped(["docker"], lib.CapTracker(10, 600, FakeClock()), spawn=lambda c, e: process,
                          kill_container=recorder, stderr_path=Path(tmp) / "e.log", on_event=interrupt)
         self.assertEqual(recorder.calls, 1)
 
@@ -353,7 +345,7 @@ class RunCappedTests(unittest.TestCase):
         process = FakeProcess([event("agent_settled", aborted=False)], wait_times_out=True)
         recorder = Recorder(process)
         with tempfile.TemporaryDirectory() as tmp:
-            result = lib.run_capped(["docker"], lib.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
+            result = lib.run_capped(["docker"], lib.CapTracker(10, 600, FakeClock()), spawn=lambda c, e: process,
                                   kill_container=recorder, stderr_path=Path(tmp) / "e.log")
         self.assertEqual((recorder.calls, process.killed), (1, True))
         self.assertEqual(result.stopped_by, "completed")
@@ -364,7 +356,7 @@ class RunCappedTests(unittest.TestCase):
 
     def test_the_stderr_tail_is_returned(self):
         process = FakeProcess([event("agent_settled", aborted=False)])
-        tracker = lib.CapTracker(10, 30, 600, FakeClock())
+        tracker = lib.CapTracker(10, 600, FakeClock())
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "e.log"
 
@@ -462,7 +454,7 @@ class CallCheckTests(unittest.TestCase):
     """Which `review` calls are judged: the ones that RAN, which only the end record's `durationMs` tells."""
 
     def tracked(self, *chunks):
-        tracker = lib.CapTracker(10, 30, 600, FakeClock(), lib.ExpectedCall("reasoning", BASE, HEAD))
+        tracker = lib.CapTracker(10, 600, FakeClock(), lib.ExpectedCall("reasoning", BASE, HEAD))
         for line in b"".join(chunks).decode("utf-8").splitlines():
             tracker.observe(json.loads(line))
         return tracker
@@ -602,7 +594,7 @@ class CleanUpTests(unittest.TestCase):
         """A run stopped at its first event, with `order` recording the container's `kill` and `remove`."""
         stop = threading.Event()
         with tempfile.TemporaryDirectory() as tmp:
-            return lib.run_capped(["docker"], lib.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
+            return lib.run_capped(["docker"], lib.CapTracker(10, 600, FakeClock()), spawn=lambda c, e: process,
                                 kill_container=lambda: order.append("kill"), remove_container=lambda: order.append("remove"),
                                 stderr_path=Path(tmp) / "e.log", stop=stop, on_event=lambda e: stop.set())
 
@@ -656,7 +648,7 @@ class CleanUpTests(unittest.TestCase):
         removed = []
         process = FakeProcess([event("agent_settled", aborted=False)])
         with tempfile.TemporaryDirectory() as tmp:
-            lib.run_capped(["docker"], lib.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process, kill_container=Recorder(process),
+            lib.run_capped(["docker"], lib.CapTracker(10, 600, FakeClock()), spawn=lambda c, e: process, kill_container=Recorder(process),
                          remove_container=lambda: removed.append(True), stderr_path=Path(tmp) / "e.log")
         self.assertEqual(removed, [])
 

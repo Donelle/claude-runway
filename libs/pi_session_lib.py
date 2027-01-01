@@ -51,10 +51,9 @@ CONTAINER_HOST_ALIAS = "host.docker.internal"
 # handed to the container as it is (see `container_url`).
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 
-# The caps. Defaults come from the spike's own guards: a turn cap alone does not stop a flood of tool calls inside one
-# turn (seen in the spike on what Pi is), so there are three: turns, tool calls and wall-clock time.
+# A session ends after this many turns, or when its time is up. Tool calls are counted and have no limit: how many a review
+# needs is for the model to decide, and calls that never end run out of time.
 DEFAULT_MAX_TURNS = 10
-DEFAULT_MAX_TOOL_CALLS = 30
 
 DEFAULT_CONTEXT_LENGTH = 16384
 
@@ -288,14 +287,13 @@ class CapTracker:
     that finishes in its 10th turn is a completed run and not a capped one. Time is checked apart (`out_of_time`), because
     a model that is thinking sends no events at all, and the wall clock must stop it all the same."""
 
-    def __init__(self, max_turns: int, max_tool_calls: int, timeout_seconds: float, clock: Callable[[], float] = time.monotonic,
+    def __init__(self, max_turns: int, timeout_seconds: float, clock: Callable[[], float] = time.monotonic,
                  expected: Optional[ExpectedCall] = None) -> None:
         self.expected = expected  # the session's `review` call; None checks no arguments
         self.good_calls = 0  # review calls that ran, with this session's arguments, and did not error
         self.call_errors: list = []  # one line for each review call that ran with other arguments
         self._open_calls: dict = {}  # toolCallId -> the arguments of the review calls that have started and not ended
         self.max_turns = max_turns
-        self.max_tool_calls = max_tool_calls
         self.timeout_seconds = timeout_seconds
         self._clock = clock
         self._started = clock()
@@ -320,7 +318,7 @@ class CapTracker:
         return self.remaining() <= 0
 
     def observe(self, event: dict) -> Optional[str]:
-        """Takes one record; returns the `stopped_by` reason ("turns" or "tool_calls") if it reached a cap, else None."""
+        """Takes one record; returns the `stopped_by` reason ("turns") if it reached the turn limit, else None."""
         kind = event.get("type")
         if kind == "turn_start":
             self.turns_started += 1
@@ -333,8 +331,6 @@ class CapTracker:
             if event.get("toolName") == REVIEW_TOOL:
                 self.review_calls += 1
                 self._open_calls.setdefault(event.get("toolCallId"), []).append(event.get("args"))
-            if self.tool_calls > self.max_tool_calls:
-                return "tool_calls"
         elif kind == "tool_execution_end":
             if event.get("toolName") == REVIEW_TOOL:
                 # What the reviewer itself returned, kept because the caller's own summary of it can drop most of it. What Pi
@@ -391,7 +387,7 @@ class CapTracker:
 class RunResult:
     review_type: str = ""
     review_id: str = ""
-    stopped_by: str = "completed"  # completed | turns | tool_calls | timeout | stopped | aborted | error
+    stopped_by: str = "completed"  # completed | turns | timeout | stopped | aborted | error
     turns: int = 0
     tool_calls: int = 0
     review_calls: int = 0
@@ -420,7 +416,7 @@ class RunResult:
     def exit_status(self) -> int:
         """How the session went, as an exit code: 0 it passed; 1 it finished without passing, Pi aborted or the container failed;
         3 a cap, the time limit or a stop request ended it."""
-        if self.stopped_by in ("turns", "tool_calls", "timeout", "stopped"):
+        if self.stopped_by in ("turns", "timeout", "stopped"):
             return 3
         if self.stopped_by == "completed" and self.review_calls > 0 and not self.call_errors and not self.failures:
             # Every call to the reviewer errored: the run worked and the review did not, which must not read as a pass.
@@ -1183,7 +1179,6 @@ class SessionSpec:
     caller_sampling: Optional[Mapping] = None  # Pi's own model entry too, by request argument name; what is not set is not sent
     prompt: Optional[str] = None  # None is `default_prompt` for the type and the files given; the call check applies to any prompt
     max_turns: int = DEFAULT_MAX_TURNS
-    max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     # The whole session's limit in seconds. Not given, it is the reviewer's request timeout as the host has it.
     timeout: float = field(default_factory=lambda: read_request_timeout(os.environ))
     mcp_timeout: Optional[int] = None  # None is `timeout`
@@ -1214,8 +1209,8 @@ def check_spec(spec: SessionSpec) -> None:
     if spec.review_type not in FROM_THE_DIFF and spec.findings_file is None:
         raise SessionError(f"a {spec.review_type} session needs a findings file: without one the review tool runs the earlier "
                            "stages too, and a session runs one reviewer")
-    if min(spec.max_turns, spec.max_tool_calls) < 1 or spec.timeout <= 0:
-        raise SessionError("max_turns and max_tool_calls must each be 1 or more, and timeout above 0")
+    if spec.max_turns < 1 or spec.timeout <= 0:
+        raise SessionError("max_turns must be 1 or more, and timeout above 0")
     if any(value is not None and value < 1 for value in (spec.mcp_timeout, spec.lmstudio_timeout)):
         raise SessionError("mcp_timeout and lmstudio_timeout must each be 1 or more")
     try:
@@ -1264,7 +1259,7 @@ def run_session(spec: SessionSpec, *, stop: Optional[threading.Event] = None,
     (it is not read here: reading while a container writes has not been tested)."""
     with prepared_session(spec) as session:
         ensure_db(session.mounts.db)
-        tracker = CapTracker(spec.max_turns, spec.max_tool_calls, spec.timeout, expected=session.expected)
+        tracker = CapTracker(spec.max_turns, spec.timeout, expected=session.expected)
         keeper = EventKeeper() if spec.keep_events else None
 
         def seen(event: dict) -> None:

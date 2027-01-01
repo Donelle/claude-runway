@@ -433,7 +433,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lmstudio-url", help="LM Studio as the container sees it "
                    f"(default: the host URL with localhost swapped for {sessions.CONTAINER_HOST_ALIAS}, port and path kept)")
     p.add_argument("--max-turns", type=int, default=sessions.DEFAULT_MAX_TURNS)
-    p.add_argument("--max-tool-calls", type=int, default=sessions.DEFAULT_MAX_TOOL_CALLS)
     p.add_argument("--timeout", type=int, help="wall-clock seconds for the whole run "
                    f"(default: {REQUEST_TIMEOUT_ENV_VAR}, else {DEFAULT_REQUEST_TIMEOUT_SECONDS})")
     p.add_argument("--mcp-timeout", type=int, help="seconds Pi waits for one request to the reviewer server, so for a whole "
@@ -455,8 +454,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[list] = None) -> int:
     args = build_parser().parse_args(argv)
-    if min(args.max_turns, args.max_tool_calls) < 1 or (args.timeout is not None and args.timeout < 1):
-        print("error: --max-turns, --max-tool-calls and --timeout must each be 1 or more", file=sys.stderr)
+    if args.max_turns < 1 or (args.timeout is not None and args.timeout < 1):
+        print("error: --max-turns and --timeout must each be 1 or more", file=sys.stderr)
         return 2
     if args.timeout is None:
         try:
@@ -514,7 +513,7 @@ def main(argv: Optional[list] = None) -> int:
         cache=cache, findings_file=args.findings_file.expanduser() if args.findings_file else None, review_id=args.review_id,
         context_file=args.context_file.expanduser() if args.context_file else None,
         understanding_file=args.understanding_file.expanduser() if args.understanding_file else None,
-        context_length=args.context_length, prompt=args.prompt, max_turns=args.max_turns, max_tool_calls=args.max_tool_calls,
+        context_length=args.context_length, prompt=args.prompt, max_turns=args.max_turns,
         timeout=args.timeout, mcp_timeout=args.mcp_timeout, lmstudio_timeout=args.lmstudio_timeout, image=args.image,
         docker=args.docker, memory=args.memory, cpus=args.cpus, pids_limit=args.pids_limit)
     # The rest of the session's settings and its findings file, also before anything slow.
