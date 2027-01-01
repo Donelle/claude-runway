@@ -1245,6 +1245,16 @@ class TheMetrics(OwnDatabases):
         got = self.metrics(script, repo=repo)
         self.assertEqual((got["found_none"], got["found_none_searches"]), (1, 1))  # not the stage's own scan of the change set
 
+    def test_a_refused_lookup_is_recorded_with_why_and_is_no_search_and_no_refused_answer(self):
+        repo = self.repo()
+        script = good_script(repo.short, relied="FOUND NONE nothing else mentions it")
+        script["relied_on"] = [[(READ, {"path": f"commit {repo.short}"}), (GREP, {"pattern": ""}), ("delete_file", {}), (GREP, {"pattern": "refund"})],
+                               *script["relied_on"]]
+        got = self.metrics(script, repo=repo)
+        self.assertEqual((got["found_none_searches"], got["refused_for_form"], got["calls_to_tools_not_offered"]), (1, 0, 1))
+        self.assertEqual([r["refusal"] for r in self.rows("SELECT refusal FROM tool_calls WHERE refusal IS NOT NULL ORDER BY rowid")],
+                         ["source", "arguments", "not offered"])
+
     def test_a_call_to_a_tool_not_offered_is_counted(self):
         repo = self.repo()
         script = good_script(repo.short)

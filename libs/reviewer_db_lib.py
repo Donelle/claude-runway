@@ -29,7 +29,8 @@ difference it is about, the status word it began with, whether every citation wa
 given and found, what was wrong with them, and how many times each lookup tool was run. This is the one table that holds text a model wrote, and
 only what it passed to `record_answer`: never the prompt, the model's raw reply or what a lookup returned. Those go to the DEBUG FILE
 (`codebase-reviewer-debug/<yyyymmdd>-<run>-<review type>.log`, `RunRecorder.debug`), written whole when a run closes and never pruned, for the stages that ask for it; so does the thinking a reply of any stage carried.
-A refused `record_answer` call also keeps what it was refused for (`tool_calls.refusal`: form, citation or both), and a request whose reply
+A refused call also keeps what it was refused for (`tool_calls.refusal`: form, citation or both for `record_answer`; arguments, source or
+not offered for a lookup that was refused before it ran), and a request whose reply
 saved nothing, so that the model was asked again, is marked (`requests.asked_again`). From these and `understanding_items` the review event
 gets the understand stage's metrics, per model: numbers only.
 Per stage: start and end. Per request: start and end, reviewer, model, role, what it was about, prompt
@@ -725,7 +726,7 @@ class _Request:
         characters came back, whether the tool cut it (`truncated`) or it was an error, and how many of those characters reached the
         model (`shown_chars`; None when not known): the reference budget can cut a result the tool did not, and `truncated` does not
         say so. `elapsed_ms` is how long the tool took to run, None for a call that was not run. `refusal` is why an answer call was
-        refused ("form", "citation" or both), "" otherwise. Written to `tool_calls` when the run closes."""
+        refused ("form", "citation" or both) or a lookup was before it ran ("arguments", "source" or "not offered"), "" otherwise. Written to `tool_calls` when the run closes."""
         try:
             self._row.setdefault("tool_calls", []).append(
                 {"round": int(round_number), "tool": str(tool), "result_chars": int(result_chars),

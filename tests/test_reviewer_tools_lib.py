@@ -421,6 +421,7 @@ class RegexSyntax(unittest.TestCase):
         for shorthand in (r"\b", r"\B", r"\w", r"\W", r"\s", r"\S", r"\d", r"\D", r"\t", r"\1", r"\`", r"\'"):
             self.assert_refused(f"total{shorthand}price", "without PCRE", shorthand)
         self.assertNotIn("-E", modes)
+        self.assertEqual(self.ex.run(GREP, {"pattern": r"\btotal"}).refused_for, "arguments")  # nothing was searched
 
     def test_without_pcre_an_escaped_backslash_or_punctuation_is_not_a_shorthand(self):
         self.without_pcre()

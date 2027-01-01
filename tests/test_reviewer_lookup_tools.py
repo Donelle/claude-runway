@@ -706,11 +706,14 @@ class GitSettings(unittest.TestCase):
 
 
 class Req:
+    def __init__(self):
+        self.refusals = []
+
     def tool_round(self, *_a):
         pass
 
-    def tool_call(self, *_a, **_k):
-        pass
+    def tool_call(self, *_a, refusal="", **_k):
+        self.refusals.append(refusal)
 
     def note(self, *_a, **_k):
         pass
@@ -718,6 +721,49 @@ class Req:
 
 def call(name, **args):
     return openai_lib.ToolCall(id="id", name=name, arguments=json.dumps(args))
+
+
+class WhatACallIsRefusedFor(ChangeSet):
+    """A caller tells a call whose arguments cannot be used from a lookup that ran and failed by `refused_for`, not by the text."""
+
+    def test_arguments_that_cannot_be_used_are_refused_before_anything_is_read(self):
+        path = "notes.txt"
+        cases = [(READ, "not an object"), (CHANGES, {"path": "x"}), (MENTIONS, {}), (MENTIONS, {"text": "a\nb"}), (MENTIONS, {"word": "x"}),
+                 (GREP, {}), (GREP, {"pattern": ""}), (GREP, {"pattern": 3}), (GREP, {"pattern": "x" * 501}), (GREP, {"pattern": "x", "path": "y"}),
+                 (GREP, {"pattern": "\\<x"}), (GREP, {"pattern": "x", "path_glob": "../*"}), (GREP, {"pattern": "x", "path_glob": 1}),
+                 (GREP, {"pattern": "x", "version": "old"}), (READ, {"path": path, "version": ["before"]})]
+        cases += [(GREP, {"pattern": "x", "path_glob": glob}) for glob in (0, False, [], {})]  # empty, but not a string
+        for name in (READ, COMPARE, HISTORY):
+            cases += [(name, args) for args in (
+                {}, {"path": ""}, {"path": 7}, {"path": "/etc/passwd"}, {"path": "../x"}, {"path": "."}, {"path": "a\0b"}, {"path": path, "line_start": 1},
+                {"path": path, "start_line": "1"}, {"path": path, "start_line": 0}, {"path": path, "start_line": 5, "end_line": 2})]
+        with mock.patch.object(self.ex, "_git", side_effect=AssertionError), mock.patch.object(self.ex, "_git_limited", side_effect=AssertionError):
+            for name, args in cases:
+                with self.subTest(name=name, args=args):
+                    result = self.ex.run(name, args)
+                    self.assertEqual((result.error, result.ran, result.refused_for), (True, False, "arguments"), result.text)
+
+    def test_a_lookup_that_ran_and_failed_is_not_refused(self):
+        no_base = tools.ToolExecutor(self.root, self.head)
+        for ex, name, args in (
+            (self.ex, READ, {"path": "nope.txt"}), (self.ex, READ, {"path": "there"}), (self.ex, READ, {"path": "notes.txt", "start_line": 900}),
+            (self.ex, COMPARE, {"path": "nope.txt"}), (self.ex, HISTORY, {"path": "added.txt"}), (self.ex, GREP, {"pattern": "(unclosed"}),
+            (no_base, READ, {"path": "notes.txt", "version": "before"}), (no_base, GREP, {"pattern": "x", "version": "before"}),
+            (no_base, COMPARE, {"path": "notes.txt"}),
+        ):
+            with self.subTest(name=name, args=args):
+                result = ex.run(name, args)
+                self.assertEqual((result.error, result.ran, result.refused_for), (True, True, ""), result.text)
+
+    def test_a_null_line_number_or_glob_is_one_that_was_not_given(self):
+        self.assertEqual(self.ok(READ, {"path": "data.csv", "start_line": None, "end_line": None}), self.ok(READ, {"path": "data.csv"}))
+        self.assertEqual(self.ok(GREP, {"pattern": "price", "path_glob": None}), self.ok(GREP, {"pattern": "price"}))
+
+    def test_has_file_knows_the_files_of_both_versions(self):
+        self.assertEqual([self.ex.has_file(p) for p in ("added.txt", "legacy.css", "there", "description", "", None)],
+                         [True, True, False, False, False, False])
+        with mock.patch.object(self.ex, "tracked_paths", side_effect=tools.LookupFailed("git timed out")):
+            self.assertTrue(self.ex.has_file("description"))
 
 
 class TheToolLoop(ChangeSet):
@@ -813,6 +859,105 @@ class TheToolLoop(ChangeSet):
                 self.assertNotIn(("tool", "user"), list(zip(roles, roles[1:], strict=False)))
                 self.assertIn("nswer", session.extras()["history"][-1]["content"].rsplit("]\n", 1)[-1])
                 self.assertLessEqual(session.history_chars, 8000)
+
+    def sourced(self, max_calls=2, menu=(READ, HISTORY, RECORD), **sources):
+        texts = {"description": "Spell it out.", "issue": "Words, please.", "commit abc1234": "Spell out five", **sources}
+        return self.session(menu=menu, book=answers.AnswerBook(self.ex, texts), max_calls=max_calls)
+
+    def told(self, session, *calls):
+        """What the model is told for `calls`, made in one reply, and why each was refused."""
+        req = Req()
+        self.assertEqual(session.read("", list(calls), req), native.CALLED)
+        return [m["content"] for m in session.extras()["history"] if m["role"] == "tool"][-len(calls):], req.refusals
+
+    def test_a_source_named_as_a_path_is_answered_with_how_to_quote_it_and_costs_no_lookup(self):
+        for name in ("description", "issue", "commit abc1234"):
+            for tool in (READ, HISTORY):
+                with self.subTest(name=name, tool=tool):
+                    session = self.sourced()
+                    (text,), refusals = self.told(session, call(tool, path=name))
+                    self.assertIn(f"error: not run: {name!r} is a source, not a file", text)
+                    self.assertIn(json.dumps({"source": name, "quote": "..."}), text)
+                    self.assertEqual((session.calls, session.lookups, refusals), (0, {}, ["source"]))
+
+    def test_only_the_exact_name_of_a_source_is_recognised(self):
+        session = self.sourced()
+        (text,), refusals = self.told(session, call(READ, path="description.txt"))
+        self.assertIn("is not a tracked file", text)
+        self.assertEqual((session.calls, refusals), (1, [""]))
+
+    def test_a_tracked_file_with_the_name_of_a_source_is_read(self):
+        session = self.sourced(**{"data.csv": "a text", "legacy.css": "a text"})
+        (after, before), refusals = self.told(session, call(READ, path="data.csv"), call(READ, path="legacy.css", version="before"))
+        self.assertIn("id,price", after)
+        self.assertIn(".gone", before)
+        self.assertEqual((session.calls, refusals), (2, ["", ""]))
+
+    def test_a_call_refused_before_it_ran_costs_no_lookup(self):
+        for bad, why in ((call(READ, path=""), "arguments"), (call(READ, path="notes.txt", line_start=1), "arguments"),
+                         (openai_lib.ToolCall("id", READ, "{not json"), "arguments"), (openai_lib.ToolCall("id", READ, "[1]"), "arguments"),
+                         (call(GREP, pattern="x"), "not offered"), (call("delete_file", path="description"), "not offered")):
+            with self.subTest(call=bad):
+                session = self.sourced()
+                _, refusals = self.told(session, bad)
+                self.assertEqual((session.calls, session.lookups, refusals), (0, {}, [why]))
+
+    def test_a_lookup_that_found_no_such_file_still_counts(self):
+        session = self.sourced()
+        _, refusals = self.told(session, call(READ, path="nope.txt"))
+        self.assertEqual((session.calls, session.lookups, refusals), (1, {READ: 1}, [""]))
+
+    def test_a_call_to_a_tool_of_the_users_own_always_counts(self):
+        own = {"name": "read_ticket", "description": "Reads a ticket.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}
+        rev = cfglib.Reviewer(name="r", model="m", prompt="p", active=True, roles=("understand",), load_on_demand=False,
+                              context_length=None, tools=(own,))
+        for arguments in ('{"path": "issue"}', "[1]", "{not json"):
+            with self.subTest(arguments=arguments):
+                session = native.NativeToolSession(rev, self.ex, 60_000, ("read_ticket", RECORD), answers.AnswerBook(self.ex, {"issue": "t"}))
+                (text,), refusals = self.told(session, openai_lib.ToolCall("id", "read_ticket", arguments))
+                self.assertNotIn("is a source", text)
+                self.assertEqual((session.calls, refusals), (1, [""]))
+
+    def test_refusals_past_the_limit_count_and_all_of_them_are_recorded(self):
+        session = self.sourced(max_calls=2)
+        _, refusals = self.told(session, *[call(READ, path="description")] * 3)
+        self.assertEqual((session.calls, refusals), (1, ["source"] * 3))
+        self.assertIn(READ, self.names(session))
+        self.told(session, call(READ, path="description"))
+        self.assertEqual((session.calls, self.names(session)), (2, [RECORD]))
+
+    def test_a_model_that_only_makes_refused_calls_is_stopped(self):
+        for bad in (call(READ, path="description"), call(READ, path=""), call("delete_file")):
+            for menu in ((READ, RECORD), (READ,)):
+                with self.subTest(call=bad, menu=menu):
+                    session = self.sourced(max_calls=3, menu=menu)
+                    rounds = 0
+                    while session.read("", [bad], Req()) == native.CALLED:
+                        rounds += 1
+                        self.assertLess(rounds, 50)
+                    self.assertTrue(session.limit_hit)
+                    self.assertGreaterEqual(rounds, 6)
+
+    def test_a_lookup_made_when_only_record_answer_was_offered_costs_none(self):
+        session = self.sourced()
+        self.assertTrue(session.ask_again("save it"))
+        (text,), refusals = self.told(session, call(READ, path="notes.txt"))
+        self.assertIn(f"only {RECORD} can still be used", text)
+        self.assertEqual((session.calls, refusals), (0, ["not offered"]))
+
+    def test_a_further_question_renews_the_lookups_and_not_the_free_refusals(self):
+        session = self.sourced(max_calls=1)
+        self.told(session, call(READ, path=""))
+        session.read("an answer", None, Req())
+        self.assertTrue(session.follow_up("an answer", "and then?"))
+        self.told(session, call(READ, path=""))
+        self.assertEqual(session.calls, 1)
+
+    def test_a_refusal_still_uses_the_room_for_results(self):
+        session = self.sourced()
+        before = session._used
+        self.told(session, call(READ, path="description"))
+        self.assertGreater(session._used - before, 100)
 
     def test_a_model_that_never_stops_is_stopped(self):
         for name, args in ((RECORD, self.GOOD), (GREP, {"pattern": "x"})):

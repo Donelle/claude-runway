@@ -128,7 +128,7 @@ Each name a model sees starts with `mcp__codebase-reviewer__`, as in `mcp__codeb
 
 1. The reply holds a tool call: a name and arguments.
 2. The session checks the call limit (`maxToolCalls`, default 5) and that the name is on this conversation's menu.
-3. The executor runs it. A bad argument, an unknown name or a failed lookup becomes error text, never a crash.
+3. The executor runs it. A bad argument, an unknown name or a failed lookup becomes error text, never a crash. A call refused before anything was looked up does not count towards the limit, up to `maxToolCalls` of them in a conversation.
 4. The result is added to the conversation under the call's id, cut to fit the share of the context kept for results (`contextShare`, default 0.25).
 5. The request goes again. When calls or room run out, the next request has no `tools` and says to answer now.
 
@@ -136,7 +136,7 @@ Each name a model sees starts with `mcp__codebase-reviewer__`, as in `mcp__codeb
 
 - Every reasoning, verifier and understand reviewer is shown the internal tools. A reviewers file does not name them.
 - Its `tools` adds the user's own, each a full definition: `name`, `description` and `parameters`. Only the shape is checked, and a name an internal tool uses is refused.
-- A call is a call: the model decides, and every call on the menu goes to the executor. The executor has no code for a user's tool, so it answers `unknown tool`.
+- A call is a call: the model decides, and a call on the menu goes to the executor while there are calls left. The session answers two kinds itself: arguments that are not a JSON object, and, for an internal tool, a `path` that names a source. The executor has no code for a user's tool, so it answers `unknown tool`.
 - Each understand step offers its own short list of internal tools, plus the user's tools and `record_answer`.
 - The classifier sends no tools.
 - Whether a model can call tools is checked by whoever chooses it, not by a run. No skill in this repository checks it.

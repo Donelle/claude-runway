@@ -5,7 +5,7 @@
     "verifier",
     "classifier"
   ],
-   "rubric": [
+  "rubric": [
     {
       "name": "empty-treated-as-missing",
       "level": "high",
@@ -30,7 +30,7 @@
       ],
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 131072,
+      "contextLength": 65536,
       "temperature": 0.1,
       "topK": 20,
       "topP": 0.95
@@ -50,7 +50,7 @@
       "topP": 0.95,
       "reasoningEffort": "low",
       "loadOnDemand": true,
-      "contextLength": 75000,
+      "contextLength": 65536,
       "contextShare": 0.4
     },
     {
@@ -63,7 +63,7 @@
         "reasoning"
       ],
       "loadOnDemand": true,
-      "contextLength": 128000,
+      "contextLength": 65536,
       "contextShare": 0.4,
       "maxToolCalls": 100,
       "temperature": 1,
@@ -134,7 +134,7 @@
       "temperature": 1.0,
       "topK": 64,
       "topP": 0.95,
-      "contextLength": 132768,
+      "contextLength": 65536,
       "timeoutSeconds": 180,
       "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [
