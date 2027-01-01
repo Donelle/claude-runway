@@ -26,35 +26,29 @@ import platform
 import re
 import shutil
 import subprocess
-import sys
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Callable, Mapping, Optional
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT / "libs") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "libs"))
+from codebase_reviewer_config_lib import ROLES, TOOL_USE_CAPABILITY, ReviewersConfig
+from credential_redaction_lib import display_safe
+from lmstudio_model_loader_lib import rest_root
+from reviewer_db_lib import lmstudio_host
+from reviewer_scheduler_lib import plan_stages
 
-from codebase_reviewer_config_lib import ROLES, TOOL_USE_CAPABILITY, ReviewersConfig  # noqa: E402
-from credential_redaction_lib import display_safe  # noqa: E402
-from lmstudio_model_loader_lib import rest_root  # noqa: E402
-from reviewer_db_lib import lmstudio_host  # noqa: E402
-from reviewer_scheduler_lib import plan_stages  # noqa: E402
-
-import orchestrator_planner as planner  # noqa: E402
+import codebase_reviewer_planner_lib as planner
 
 GIB = 1024 ** 3
 
 CALLER = "caller"  # the role of the model Pi calls the review tool with
-# The context the calling model is loaded with when a config gives none (`testing.caller.contextLength`). It is the
-# driver's own default for Pi's model entry (`pi_session_lib.DEFAULT_CONTEXT_LENGTH`; a test keeps the two equal, without this
-# module importing the driver).
+# The context the calling model is loaded with when the caller gives none. It is the session
+# library's own default for Pi's model entry (`pi_session_lib.DEFAULT_CONTEXT_LENGTH`; a test keeps the two equal, without this
+# module importing that library).
 CALLER_CONTEXT = 16384
 
-BUDGET_ENV_VAR = "CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB"
+BUDGET_ENV_VAR = "CLAUDE_RUNWAY_REVIEW_MODEL_MEMORY_GB"
 # A detected budget is a cautious share of the machine: a safety margin that was chosen, not a measured limit.
 MAC_SHARE = (2, 3)  # of Apple Silicon's unified memory, which the OS and every other program also use
 NVIDIA_HEADROOM_BYTES = 2 * GIB  # left free on the largest NVIDIA card
@@ -492,11 +486,14 @@ class Inventory:
         return planner.budget_fits(sizes, self.budget.bytes - sum(self.pinned_before_loading().values()))
 
 
-def survey(demand: Demand, budget: Budget, listed: Mapping[str, ModelInfo], estimator: Callable) -> Inventory:
-    """Estimates every model that matters and checks that the run can work, before anything is loaded. Raises PlanRefused
+def survey(demand: Demand, budget: Budget, listed: Mapping[str, ModelInfo], estimator: Callable, *,
+           caller_named_by: str = "") -> Inventory:
+    """Estimates every model that matters and checks that the run can work, before anything is loaded. `caller_named_by` is
+    where the person chose the calling model, in words, for the refusal of one that cannot do the job. Raises PlanRefused
     with EVERY problem found."""
     inventory = Inventory(demand, budget, listed)
     problems: list = []
+    where = f" ({caller_named_by})" if caller_named_by else ""
     for model, need in demand.needs.items():
         info = listed.get(model)
         if info is None:
@@ -505,7 +502,7 @@ def survey(demand: Demand, budget: Budget, listed: Mapping[str, ModelInfo], esti
         if model == demand.caller and TOOL_USE_CAPABILITY not in info.capabilities:
             # The calling model has to call the `review` tool. One that does not report tool_use sometimes answers with a
             # made-up tool result instead, and the run fails minutes in: the reviewers' own rule, applied to the caller.
-            problems.append(f"the calling model {model!r} (testing.caller.model, or --caller of plan_check.py) does not "
+            problems.append(f"the calling model {model!r}{where} does not "
                             f"report '{TOOL_USE_CAPABILITY}' in LM Studio, so it cannot call the review tool: choose a model "
                             "that reports it")
         if not need.load_on_demand and not info.loaded:

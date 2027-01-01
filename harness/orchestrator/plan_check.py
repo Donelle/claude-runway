@@ -28,16 +28,15 @@ from pathlib import Path
 from typing import Callable, Mapping, Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-for _directory in (REPO_ROOT / "libs", Path(__file__).resolve().parent):
-    if str(_directory) not in sys.path:
-        sys.path.insert(0, str(_directory))
+if str(REPO_ROOT / "libs") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "libs"))
 
 from codebase_reviewer_config_lib import ConfigError, load_reviewers_file  # noqa: E402
 from runway_defaults import LMSTUDIO_URL  # noqa: E402
 
-import orchestrator_memory as memory  # noqa: E402
-import orchestrator_models as models  # noqa: E402
-import orchestrator_planner as planner  # noqa: E402
+import codebase_reviewer_memory_lib as memory  # noqa: E402
+import codebase_reviewer_models_lib as models  # noqa: E402
+import codebase_reviewer_planner_lib as planner  # noqa: E402
 
 EXIT_FINE, EXIT_MISMATCH, EXIT_CANNOT_RUN, EXIT_STOPPED = 0, 1, 2, 3
 
@@ -194,7 +193,8 @@ def main(argv: Optional[list] = None, *, env: Optional[Mapping[str, str]] = None
         config = load_reviewers_file(str(args.reviewers_file))
         demand = memory.demand_from_config(config, args.caller)
         budget = memory.resolve_budget(args.memory_gb, env, base_url, system=system, machine=machine, which=which, run=run)
-        inventory = memory.survey(demand, budget, listed(), estimator)
+        inventory = memory.survey(demand, budget, listed(), estimator,
+                                  caller_named_by="testing.caller.model, or --caller of plan_check.py")
         stage_names, plan = models.preview(inventory)
     except memory.PlanRefused as exc:
         out("the run is refused; nothing was loaded:")

@@ -1,4 +1,4 @@
-"""Tests of the harness's context files and leak check (`harness/live-tests/libs/understanding_set_lib.py`).
+"""Tests of the harness's context files and leak check (`harness/orchestrator/libs/understanding_set_lib.py`).
 Everything is written to a temporary folder. No network, Docker or LM Studio."""
 
 import json
@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "libs"):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 

@@ -1,4 +1,4 @@
-"""Judges each review session and combines one stage's usable results: the pure half of the harness's review pipeline.
+"""Judges each review session and combines one stage's usable results: the pure half of the review pipeline.
 
 One session runs ONE reviewer for one stage. This module says whether that reviewer's result can be used, and merges the
 usable ones with the functions the review tool's own stages use (`collect_findings`, `combine`, `classify_answers`), so a
@@ -6,27 +6,21 @@ review run one reviewer at a time gives what the all-in-one review gives. The on
 failed must never read as a reviewer that found nothing.
 
 It starts no session, loads no model, reads and writes no file (grounding reads through a function the caller gives) and
-knows nothing about tests or the change list. `orchestrator_pipeline` does the ordering and the saving.
+knows nothing about tests or the change list. `codebase_reviewer_pipeline_lib` does the ordering and the saving.
 
 ORDER MATTERS. `collect_findings` merges in the order it is given findings, so the caller passes the usable sessions in
-the review tool's own reviewer order (`orchestrator_memory.StageNeed.reviewers`), not in config order, and not in the
+the review tool's own reviewer order (`codebase_reviewer_memory_lib.StageNeed.reviewers`), not in config order, and not in the
 order the sessions happened to finish.
 
 Standard library only, apart from the sibling libs.
 """
 
-import sys
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT / "libs") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "libs"))
-
-from classifier_reviewer_lib import MAX_CLASSIFIED_FINDINGS, Classified, classify_answers  # noqa: E402
-from reasoning_reviewer_lib import collect_findings  # noqa: E402
-from reviewer_files_lib import (  # noqa: E402
+from classifier_reviewer_lib import MAX_CLASSIFIED_FINDINGS, Classified, classify_answers
+from reasoning_reviewer_lib import collect_findings
+from reviewer_files_lib import (
     MAX_LINE_NUMBER,
     classifier_answers,
     finding_from_dict,
@@ -35,7 +29,7 @@ from reviewer_files_lib import (  # noqa: E402
     understanding_section,
     verifier_decisions,
 )
-from verifier_reviewer_lib import (  # noqa: E402
+from verifier_reviewer_lib import (
     CONFIRMED,
     MAX_VERIFIED_FINDINGS,
     REJECTED,
@@ -48,9 +42,9 @@ from verifier_reviewer_lib import (  # noqa: E402
     ground_step,
 )
 
-from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
-from reviewer_understand_lib import UnderstandingReview  # noqa: E402
-from reviewer_understand_merge_lib import merge_understandings, named_problem  # noqa: E402
+from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER
+from reviewer_understand_lib import UnderstandingReview
+from reviewer_understand_merge_lib import merge_understandings, named_problem
 
 # What became of one session.
 USABLE = "usable"

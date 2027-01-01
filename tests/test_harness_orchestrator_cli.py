@@ -1,4 +1,4 @@
-"""The harness orchestrator's commands (`harness/live-tests/orchestrate.py`) from end to end.
+"""The harness orchestrator's commands (`harness/orchestrator/orchestrate.py`) from end to end.
 
 REAL: the config loader, run control, the model driver, the pipeline, the report, the reviewer database, the cache
 and `git`, with a temporary repository in place of the public ones. FAKE: LM Studio, `docker`, and the Pi session,
@@ -7,10 +7,12 @@ in the review tool's shape. No network, Docker or LM Studio.
 """
 
 import contextlib
+import inspect
 import io
 import json
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -23,18 +25,19 @@ from unittest import mock
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "live-tests", REPO_ROOT / "harness" / "live-tests" / "libs"):
+                   REPO_ROOT / "harness" / "orchestrator" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import change_set_lib as changesets  # noqa: E402
 import fake_lmstudio_harness as fake  # noqa: E402
 import orchestrate  # noqa: E402
-import orchestrator_control as control  # noqa: E402
+import codebase_reviewer_control_lib as control  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
 import pi_driver  # noqa: E402
 import pi_session_lib  # noqa: E402
 import reviewer_db_lib  # noqa: E402
+import shared_db_check  # noqa: E402
 from reasoning_reviewer_lib import Finding  # noqa: E402
 from reviewer_files_lib import finding_to_dict, findings_document, read_findings_file  # noqa: E402
 
@@ -527,6 +530,10 @@ class NotCleanRunTests(Base):
         (added,) = report["database"]["recovered"]
         self.assertEqual((added["reviewer"], added["requests"]), ("second", 6))
         self.assertIn("Added from the relay's record:", self.markdown())
+        with contextlib.closing(sqlite3.connect(self.database)) as connection:
+            rows = connection.execute("SELECT base_ref, head_ref, branch FROM runs WHERE id = ?", (added["run_id"],)).fetchall()
+        self.assertEqual(rows, [(changesets.BASE_REF, changesets.HEAD_REF, changesets.HEAD_REF)])
+        self.assertTrue((self.database.parent / pi_session_lib.METRICS_FILE_NAME).is_file())
         (timed_out,) = [row for row in report["reviewers"] if row["reviewer"] == "second"]
         self.assertEqual((timed_out["requests"], timed_out["replies"], timed_out["readable"], timed_out["uncounted"]),
                          (6, 5, None, {"readable": 1}))
@@ -909,7 +916,7 @@ class CouldNotStartTests(Base):
 
     def test_another_run_holds_the_lock(self):
         with control.MachineLock(self.root / "harness.lock"):
-            self.assert_nothing_ran(self.run_config(), "another harness run")
+            self.assert_nothing_ran(self.run_config(), "another review run")
         self.assertEqual(self.docker.commands, [])
 
     def test_a_leftover_container_refuses_the_run_and_leaves_the_database_alone(self):
@@ -978,7 +985,7 @@ class ListTests(Base):
     def test_each_config_is_runnable_or_says_why(self):
         self.config("no-reasoning", stages=("verifier",))
         self.config("missing", reviewers=[("general", "nobody", "reasoning")], stages=("reasoning",))
-        self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB": "64"}), 0)
+        self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_REVIEW_MODEL_MEMORY_GB": "64"}), 0)
         text = self.text()
         self.assertIn("runnable      three", text)
         self.assertIn("    stages: reasoning, verifier, classifier; changes: change-02; runs: 1; caller: gemma", text)
@@ -990,7 +997,7 @@ class ListTests(Base):
     def test_a_calling_model_without_tool_use_is_not_runnable_and_the_line_names_it(self):
         self.config("other-caller", testing={"caller": {"model": "llama"}})
         self.lm.capabilities["gemma"] = []
-        self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB": "64"}), 0)
+        self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_REVIEW_MODEL_MEMORY_GB": "64"}), 0)
         text = self.text()
         self.assertIn("not runnable  three", text)
         self.assertIn("the calling model 'gemma' (testing.caller.model, or --caller of plan_check.py) does not report 'tool_use'", text)
@@ -1000,7 +1007,7 @@ class ListTests(Base):
 
     def test_a_calling_model_that_is_not_downloaded_gets_only_that_problem(self):
         self.config("gone", testing={"caller": {"model": "nobody"}})
-        self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB": "64"}), 0)
+        self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_REVIEW_MODEL_MEMORY_GB": "64"}), 0)
         text = self.text()
         self.assertIn("nobody is not downloaded", text)
         self.assertNotIn("the calling model 'nobody'", text)
@@ -1062,6 +1069,12 @@ class PrecheckTests(Base):
         self.assertEqual(self.check(change_list=self.root / "no-list.json"), 2)
         self.assertIn("no-list.json", self.text())
 
+    def test_the_containers_looked_for_are_the_ones_the_harness_names(self):
+        session, trial = orchestrate.CONTAINER_PREFIXES
+        self.assertEqual((session, trial), ("claude-runway-pi-", "claude-runway-db-check-"))
+        self.assertIn('name = f"{spec.name_prefix}-{', inspect.getsource(inspect.unwrap(pi_session_lib.prepared_session)))
+        self.assertIn('name = f"{CONTAINER_NAME_PREFIX}-{', inspect.getsource(shared_db_check.run_trial))
+
     def test_every_failure_is_reported_at_once(self):
         self.docker.has_image = False
         self.docker.containers = ["claude-runway-db-check-1"]
@@ -1069,7 +1082,7 @@ class PrecheckTests(Base):
         def down(*request):
             raise OSError("refused")
 
-        self.assertEqual(self.run_command("precheck", http=down, env={"CLAUDE_RUNWAY_HARNESS_MODEL_MEMORY_GB": "x"}), 2)
+        self.assertEqual(self.run_command("precheck", http=down, env={"CLAUDE_RUNWAY_REVIEW_MODEL_MEMORY_GB": "x"}), 2)
         self.assertIn("4 check(s) failed", self.text())
 
     def test_what_a_killed_run_left_is_named_and_not_unloaded(self):

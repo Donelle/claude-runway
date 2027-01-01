@@ -56,10 +56,10 @@ from typing import Callable, Iterator, Optional
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PI_DIR = Path(__file__).resolve().parent
 
-# `libs/` (the session library, the reviewer's config validator, `runway_defaults`) and `harness/live-tests/libs/` (the change
-# set) are imported by bare name, as everywhere in this repository. The only harness module used is `change_set_lib`, which
+# `libs/` (the session library, the reviewer's config validator, `runway_defaults`) and `harness/orchestrator/libs/` (the
+# change set) are imported by bare name, as everywhere in this repository. The only harness module used is `change_set_lib`, which
 # depends on nothing else there.
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "libs"):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -235,7 +235,7 @@ def check_cached(cache: Path, change: changesets.Change) -> None:
     except (OSError, subprocess.SubprocessError) as exc:
         raise ChangeRepoError(f"could not run git ({type(exc).__name__}: {exc})") from exc
     if not cached:
-        raise ChangeRepoError(f"{change.change_id} is not in the cache {cache}: run `harness/live-tests/orchestrate.py precheck`, "
+        raise ChangeRepoError(f"{change.change_id} is not in the cache {cache}: run `harness/orchestrator/orchestrate.py precheck`, "
                               "which fetches what is missing")
 
 

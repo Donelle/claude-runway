@@ -1,4 +1,4 @@
-"""Controls a harness run from outside its sessions: one run at a time, a way to stop it, and what may be read afterwards.
+"""Controls a review run from outside its sessions: one run at a time, a way to stop it, and what may be read afterwards.
 
 A container sees one reviewer only, so everything about the whole run is here:
 
@@ -10,13 +10,14 @@ A container sees one reviewer only, so everything about the whole run is here:
     Nothing here depends on an operating system signal to stop a run, which matters on Windows.
   * THE RUN ITSELF: `run_review` gives the pipeline its model driver, closes the driver however the run ends, and says how
     the run ended.
-  * THE DATABASE: the harness reads it only when nothing suggests a container may still be writing it (`check_database`).
-    Each session writes its own record from inside its container. The harness writes to it only after that check passed,
-    to add a killed session's requests (`orchestrator_recover`).
+  * THE DATABASE: it is read only when nothing suggests a container may still be writing it (`check_database`).
+    Each session writes its own record from inside its container. This writes to it only after that check passed,
+    to add a killed session's requests (`codebase_reviewer_recover_lib`).
 
-It is not told which change a review is of or where the answers are: the caller gives the session runner. It knows about the
-Pi driver only for the names of its containers, the error that means a session never started, and how to keep a `docker`
-command out of the terminal's process group.
+It is not told which change a review is of or where the answers are: the caller gives the session runner. The caller also
+says what its containers' names start with, and what a killed session's requests are recorded under. It knows the session
+library only for the error that means a session never started, and for how to keep a `docker` command out of the terminal's
+process group.
 
 Standard library only, apart from the sibling modules and libs.
 """
@@ -37,16 +38,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional, Sequence
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-for _directory in (REPO_ROOT / "libs", Path(__file__).resolve().parent):
-    if str(_directory) not in sys.path:
-        sys.path.insert(0, str(_directory))
-
-import orchestrator_memory as memory  # noqa: E402
-import orchestrator_models as models  # noqa: E402
-import orchestrator_pipeline as pipeline  # noqa: E402
-import orchestrator_recover as recovery  # noqa: E402
-import pi_session_lib  # noqa: E402
+import codebase_reviewer_memory_lib as memory
+import codebase_reviewer_models_lib as models
+import codebase_reviewer_pipeline_lib as pipeline
+import codebase_reviewer_recover_lib as recovery
+import pi_session_lib
 
 # How a run ended, and the exit code each gives. The first two and "stopped" are the pipeline's own words.
 COMPLETE = "complete"
@@ -57,17 +53,13 @@ EXIT_CODES = {COMPLETE: 0, INCOMPLETE: 1, COULD_NOT_START: 2, STOPPED: 3}
 RUNNING = "running"  # a state file's status until the run ends; one still saying this after its process has gone was killed
 
 # One lock for the machine, not one for each checkout: two worktrees would load models into the same LM Studio.
-LOCK_PATH = Path.home() / ".claude" / "claude-runway" / "harness-orchestrator.lock"
+LOCK_PATH = Path.home() / ".claude" / "claude-runway" / "review-orchestrator.lock"
 
 STATE_FILE = "state.json"
 STOP_FILE = "stop.requested"
 RUN_KIND, JUDGE_KIND = "run", "judge"  # what can hold the lock and be asked to stop
 RECORD_FILE = "models.jsonl"  # the model driver's record of what it loaded
 FINDINGS_FOLDER = "findings"
-
-# What the names of the harness's containers start with: the Pi driver's sessions and the shared database check's writers.
-# Every one of them can write the harness database.
-CONTAINER_PREFIXES = ("claude-runway-pi-", "claude-runway-db-check-")
 
 _NOT_IN_A_FOLDER_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _MAX_NAME_CHARS = 80
@@ -81,7 +73,7 @@ class ControlError(Exception):
 
 
 class LockBusy(ControlError):
-    """Another harness run, or a precheck, holds the machine's lock."""
+    """Another review run, or a precheck, holds the machine's lock."""
 
 
 # ---------------------------------------------------------------------------
@@ -152,7 +144,7 @@ else:
 
 
 class MachineLock:
-    """The lock that keeps two harness runs apart, and the file beside it that names the active run's folder.
+    """The lock that keeps two review runs apart, and the file beside it that names the active run's folder.
 
     The OS drops the lock when the process dies, so a killed run never leaves the machine locked. Child processes do not
     get the descriptor (Python's default), so a `docker` client that outlives a killed run does not hold it."""
@@ -167,7 +159,7 @@ class MachineLock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             return os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
         except OSError as exc:
-            raise ControlError(f"cannot open the harness lock {self.path} ({exc})") from exc
+            raise ControlError(f"cannot open the review lock {self.path} ({exc})") from exc
 
     def acquire(self) -> None:
         """Takes the lock, or raises LockBusy at once. Then forgets whatever run the sidecar still names: it is not this
@@ -177,7 +169,7 @@ class MachineLock:
         fd = self._open()
         if not _try_lock(fd):
             os.close(fd)
-            raise LockBusy("another harness run or precheck is active on this machine (`stop` ends a run)")
+            raise LockBusy("another review run or precheck is active on this machine (`stop` ends a run)")
         self._fd = fd
         try:
             _when_free(lambda: self.sidecar.unlink(missing_ok=True))
@@ -503,20 +495,21 @@ class SessionLedger:
         return found
 
 
-def list_harness_containers(docker: str = "docker", *, run: Callable = subprocess.run) -> tuple:
-    """`(names, "")` of every harness container there is, running or not; `(None, why)` when Docker cannot say. Docker
+def list_containers(prefixes: Sequence[str], docker: str = "docker", *, run: Callable = subprocess.run) -> tuple:
+    """`(names, "")` of every container there is, running or not, whose name holds one of `prefixes`: the
+    caller's own, each of which can write its database. `(None, why)` when Docker cannot say. Docker
     takes two filters of one kind as "either"."""
     command = [docker, "ps", "--all", "--format", "{{.Names}}"]
-    for prefix in CONTAINER_PREFIXES:
+    for prefix in prefixes:
         command += ["--filter", f"name={prefix}"]
     try:
         done = run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
                    timeout=pi_session_lib.DOCKER_COMMAND_TIMEOUT_SECONDS, **pi_session_lib.own_process_group())
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"the harness containers cannot be listed ({type(exc).__name__}: {exc})"
+        return None, f"the session containers cannot be listed ({type(exc).__name__}: {exc})"
     if done.returncode != 0:
         said = (done.stderr or "").strip().splitlines()
-        return None, f"the harness containers cannot be listed (docker: {said[0] if said else 'no message'})"
+        return None, f"the session containers cannot be listed (docker: {said[0] if said else 'no message'})"
     return [line.strip() for line in done.stdout.splitlines() if line.strip()], ""
 
 
@@ -571,7 +564,7 @@ def _review_id_of(settings: object) -> object:
 
 
 def check_database(path: Path, notes: Iterable[SessionNote], doubts: Sequence[str], containers: Callable[[], tuple]) -> DatabaseCheck:
-    """Reads the harness database, if it is safe to: no session left a doubt, and Docker lists no harness container, which
+    """Reads the reviewer's database, if it is safe to: no session left a doubt, and Docker lists none of the caller's containers, which
     also covers a driver session someone else is running. Then its integrity is checked and each session's record is looked
     for by the run id in its results file and by its review ID. Nothing is written, and a missing database is not made.
 
@@ -582,7 +575,7 @@ def check_database(path: Path, notes: Iterable[SessionNote], doubts: Sequence[st
     if names is None:
         reasons.append(problem)
     elif names:
-        reasons.append(f"harness container(s) are still there, and one may be writing it: {', '.join(names)} "
+        reasons.append(f"session container(s) are still there, and one may be writing it: {', '.join(names)} "
                        "(check `docker ps -a`)")
     if reasons:
         return DatabaseCheck(False, tuple(reasons))
@@ -636,7 +629,7 @@ class ReviewRun:
     unloaded: tuple = ()
     left: dict = field(default_factory=dict)  # model -> why it is, or may be, loaded on the run's account
     sessions: tuple = ()  # the SessionNotes
-    recovered: tuple = ()  # `orchestrator_recover.Recovered`: killed sessions added to the database from their records
+    recovered: tuple = ()  # `codebase_reviewer_recover_lib.Recovered`: killed sessions added to the database from their records
 
     @property
     def exit_code(self) -> int:
@@ -659,7 +652,8 @@ def _close(driver: models.ModelDriver, tell: Callable[[str], None]) -> models.Cl
         return models.CloseReport(left={model: "the model driver failed while closing" for model in sorted(driver.owned)})
 
 
-def _recover(findings: Path, database: Path, base_url: str, checked: DatabaseCheck) -> tuple:
+def _recover(findings: Path, database: Path, base_url: str, checked: DatabaseCheck,
+             recorded_as: recovery.RecordedAs) -> tuple:
     """`(added, problems)`: the killed sessions' requests written to the database. Only when the database was read and
     is sound, which also means no container is left that could be writing it. A session left out is a problem of its own:
     nothing adds it later."""
@@ -668,7 +662,7 @@ def _recover(findings: Path, database: Path, base_url: str, checked: DatabaseChe
         return (), tuple(f"{name}: its requests were not added to the database, because {why}"
                          for name in recovery.waiting(findings))
     try:
-        return recovery.recover(findings, database, pi_session_lib.container_url(base_url))
+        return recovery.recover(findings, database, pi_session_lib.container_url(base_url), recorded_as)
     except Exception as exc:  # the run's own result must not be lost to this
         return (), (f"killed sessions were not added to the database ({type(exc).__name__}: {exc})",)
 
@@ -683,12 +677,13 @@ def _loaded_now(base_url: str, http: Optional[memory.Http]) -> Optional[tuple]:
 
 def run_review(folder: Path, *, reviews: Sequence, reviewers_doc: dict, inventory: memory.Inventory, base_url: str,
                estimator: Callable, run_session: Callable, database: Path, containers: Callable[[], tuple],
-               stop: threading.Event, tell: Callable[[str], None], max_running: int = 1,
+               recorded_as: recovery.RecordedAs, stop: threading.Event, tell: Callable[[str], None], max_running: int = 1,
                reader_for: Optional[Callable] = None, checker: Optional[Callable] = None,
                http: Optional[memory.Http] = None, supplied: Optional[Callable] = None) -> ReviewRun:
     """One whole run in `folder`: the pipeline with its model driver, which is closed however the run ends, then the
     database check. The state file says `running` until it ends. Everything it calls the model driver from is the
-    calling thread, as the driver requires.
+    calling thread, as the driver requires. `containers` lists the caller's containers (`list_containers`), and `recorded_as`
+    says what a killed session's requests are added to the database under.
 
     An error is reported in what it returns, not raised, so that a report can still be written. It raises only when the
     state file cannot be written before anything starts, and for what is not an `Exception`."""
@@ -713,7 +708,7 @@ def run_review(folder: Path, *, reviews: Sequence, reviewers_doc: dict, inventor
         error, check_failures = "model checks failed", tuple(exc.problems)
     except (models.DriverError, ValueError) as exc:
         error = str(exc)
-    except Exception as exc:  # a fault in the harness itself: the report must still say what happened
+    except Exception as exc:  # a fault in this code itself: the report must still say what happened
         error = f"{type(exc).__name__}: {exc}"
         with contextlib.suppress(OSError, ValueError):
             traceback.print_exc()
@@ -724,7 +719,7 @@ def run_review(folder: Path, *, reviews: Sequence, reviewers_doc: dict, inventor
         tell(f"the run ended early: {error}")
     after = _loaded_now(base_url, http)
     checked = check_database(database, ledger.notes, ledger.doubts(), containers)
-    recovered, not_added = _recover(folder / FINDINGS_FOLDER, database, base_url, checked)
+    recovered, not_added = _recover(folder / FINDINGS_FOLDER, database, base_url, checked, recorded_as)
     status, reasons = final_status(status, closed.left, checked)
     status = INCOMPLETE if status == COMPLETE and not_added else status
     reasons += not_added

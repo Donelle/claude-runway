@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Run a live test of the codebase-reviewer with every reviewer in a Pi session of its own, watch it and stop it.
 
-    .venv/bin/python harness/live-tests/orchestrate.py list
-    .venv/bin/python harness/live-tests/orchestrate.py precheck
-    .venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N]
+    .venv/bin/python harness/orchestrator/orchestrate.py list
+    .venv/bin/python harness/orchestrator/orchestrate.py precheck
+    .venv/bin/python harness/orchestrator/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N]
                                                        [--timeout S] [--no-understand]
-    .venv/bin/python harness/live-tests/orchestrate.py stop                  # from another terminal
-    .venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M]
+    .venv/bin/python harness/orchestrator/orchestrate.py stop                  # from another terminal
+    .venv/bin/python harness/orchestrator/orchestrate.py judge <run folder or its name> [--judge-model M]
                                                        [--allow-same-model] [--timeout S] [--baselines FILE]
-    .venv/bin/python harness/live-tests/orchestrate.py record <run folder or its name>
+    .venv/bin/python harness/orchestrator/orchestrate.py record <run folder or its name>
 
 (.venv/Scripts/python.exe on Windows.)
 
@@ -55,7 +55,7 @@ baseline does not change it. `record` gives 0 when it wrote the file, else 2.
 job. For a judge it gives 0 once the judge has ended (the judge's own output says whether its model was unloaded).
 
 A development tool, not product code; `tests/test_harness_orchestrator_cli.py` covers it with fakes. See
-`harness/orchestrator/README.md`.
+`docs/architecture/codebase-reviewer-orchestrator.md`.
 """
 
 import argparse
@@ -75,8 +75,7 @@ from typing import Callable, Mapping, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "orchestrator", HERE, HERE / "libs"):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi", HERE, HERE / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -87,13 +86,14 @@ import orchestrator_judge as judging  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
 from codebase_reviewer_config_lib import (DEFAULT_REQUEST_TIMEOUT_SECONDS, REQUEST_TIMEOUT_ENV_VAR, ConfigError,  # noqa: E402
                                           read_request_timeout)
-# These five are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
-import orchestrator_control as control  # noqa: E402  # pyright: ignore[reportMissingImports]
-import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
-import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMissingImports]
+import codebase_reviewer_control_lib as control  # noqa: E402
+import codebase_reviewer_memory_lib as memory  # noqa: E402
+import codebase_reviewer_models_lib as models  # noqa: E402
+import codebase_reviewer_recover_lib as recovery  # noqa: E402
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_session_lib  # noqa: E402
 import plan_check  # noqa: E402  # pyright: ignore[reportMissingImports]
+import shared_db_check  # noqa: E402  # pyright: ignore[reportMissingImports]
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
 from reasoning_reviewer_lib import output_limit_for  # noqa: E402
 from runway_defaults import LMSTUDIO_URL  # noqa: E402
@@ -149,6 +149,10 @@ def make_judge_ask(setup_url: str, model: str, timeout: float, context_length: i
     return ask
 
 
+# What the names of the harness's containers start with. Every one of them can write the harness database.
+CONTAINER_PREFIXES = (f"{pi_driver.CONTAINER_NAME_PREFIX}-", f"{shared_db_check.CONTAINER_NAME_PREFIX}-")
+
+
 def _with_effort(sampling: Mapping, effort: Optional[str]) -> dict:
     """A model's request arguments: its sampling settings and, when its config sets one, its `reasoning_effort`."""
     return {**sampling, **({} if effort is None else {"reasoning_effort": effort})}
@@ -161,7 +165,7 @@ class Setup:
     configs_dir: Path = configs.CONFIGS
     change_list: Optional[Path] = None  # None: `harness/live-tests/change_set.json`
     findings_dir: Optional[Path] = None  # None: `harness/live-tests/findings/`
-    logs_dir: Path = HERE / "logs"
+    logs_dir: Path = changesets.LIVE_TESTS / "logs"
     database: Path = field(default_factory=lambda: pi_driver.harness_db_dir(REPO_ROOT) / pi_session_lib.DB_FILE_NAME)
     cache: Path = pi_driver.CHANGE_CACHE  # the fetched commits of the change set
     lock_path: Optional[Path] = None  # None: the machine's one lock
@@ -192,7 +196,13 @@ class Setup:
                                      machine=self.machine, which=self.which, run=self.run_command)
 
     def containers(self) -> tuple:
-        return control.list_harness_containers(self.docker, run=self.process)
+        return control.list_containers(CONTAINER_PREFIXES, self.docker, run=self.process)
+
+    def recorded_as(self) -> recovery.RecordedAs:
+        """What every harness session records its run under, for the killed ones that could not."""
+        head = changesets.HEAD_REF
+        return recovery.RecordedAs(changesets.BASE_REF, head, branch=head,  # what git calls a checked-out tag
+                                   metrics_db=self.database.parent / pi_session_lib.METRICS_FILE_NAME)
 
 
 class CannotRun(Exception):
@@ -373,7 +383,7 @@ def _load_test(setup: Setup, wanted: str, runs: Optional[int] = None, understand
 def _survey(setup: Setup, test: configs.LiveTest, listed: Mapping, budget: memory.Budget, estimator: Callable) -> tuple:
     """`(inventory, (stage names, plan))`, before anything is loaded."""
     try:
-        inventory = memory.survey(test.demand(), budget, listed, estimator)
+        inventory = memory.survey(test.demand(), budget, listed, estimator, caller_named_by=configs.CALLER_NAMED_BY)
     except memory.PlanRefused as exc:
         raise CannotRun("the run is refused; nothing was loaded:", *(f"  - {line}" for line in exc.problems)) from exc
     return inventory, models.preview(inventory)
@@ -550,7 +560,7 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
             lambda: control.run_review(
                 folder, reviews=reviews, reviewers_doc=test.reviewers_doc, inventory=inventory,
                 base_url=setup.lmstudio_url, estimator=estimator, run_session=run_session, database=setup.database,
-                containers=setup.containers, stop=stop, tell=tell, max_running=test.max_running,
+                containers=setup.containers, recorded_as=setup.recorded_as(), stop=stop, tell=tell, max_running=test.max_running,
                 reader_for=reader_for, checker=setup.checker, http=setup.http, supplied=supplier(test)),
             folder, stop, tell)
         assert isinstance(result, control.ReviewRun)

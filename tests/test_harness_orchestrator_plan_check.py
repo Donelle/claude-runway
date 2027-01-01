@@ -26,8 +26,8 @@ for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orche
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
-import orchestrator_memory as memory  # noqa: E402
-import orchestrator_models as models  # noqa: E402
+import codebase_reviewer_memory_lib as memory  # noqa: E402
+import codebase_reviewer_models_lib as models  # noqa: E402
 import plan_check  # noqa: E402
 from fake_lmstudio_harness import CALLER, EXAMPLE_REVIEWERS, EXAMPLE_SIZES, GIB, URL, gib  # noqa: E402
 
@@ -278,6 +278,11 @@ class PlanCheck(unittest.TestCase):
         self.assertIn("the run is refused; nothing was loaded:", self.text)
         self.assertIn("llama (11.14 GiB) does not fit", self.text)
         self.assertEqual(self.studio.history, [])
+
+    def test_a_calling_model_without_tool_use_is_refused_with_where_it_was_chosen(self):
+        self.studio.capabilities[CALLER] = []
+        self.assertEqual(self.run_it("--memory-gb", "21"), 2, self.text)
+        self.assertIn(f"{CALLER!r} (testing.caller.model, or --caller of plan_check.py) does not report 'tool_use'", self.text)
 
     def test_bad_input_could_not_run(self):
         self.record.write_text("old\n", encoding="utf-8")

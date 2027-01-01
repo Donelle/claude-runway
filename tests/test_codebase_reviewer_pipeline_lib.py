@@ -1,4 +1,4 @@
-"""Tests of the harness orchestrator's review pipeline (`harness/orchestrator/orchestrator_pipeline.py`).
+"""Tests of the orchestrator's review pipeline (`libs/codebase_reviewer_pipeline_lib.py`).
 
 The fake session runner is the review tool itself with only the model calls stubbed: each session's one-reviewer file and
 findings file go through the real `run_orchestrated` and `results_of`, which build the results with the real
@@ -20,15 +20,15 @@ from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi"):
+for _directory in (TESTS_DIR, REPO_ROOT / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
-import orchestrator_combine as combine  # noqa: E402
-import orchestrator_memory as memory  # noqa: E402
-import orchestrator_models as models  # noqa: E402
-import orchestrator_pipeline as pipeline  # noqa: E402
+import codebase_reviewer_combine_lib as combine  # noqa: E402
+import codebase_reviewer_memory_lib as memory  # noqa: E402
+import codebase_reviewer_models_lib as models  # noqa: E402
+import codebase_reviewer_pipeline_lib as pipeline  # noqa: E402
 import reviewer_files_lib as files  # noqa: E402
 import reviewer_orchestrator_lib as review_tool  # noqa: E402
 import reviewer_understand_lib as understanding_lib  # noqa: E402

@@ -42,16 +42,15 @@ from typing import Mapping, Optional, Sequence
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", HERE, HERE / "libs"):
+for _directory in (REPO_ROOT / "libs", HERE, HERE / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import change_set_lib as changesets  # noqa: E402
-# The four below are in `harness/orchestrator/`, which is put on sys.path just above.
-import orchestrator_combine as combining  # noqa: E402  # pyright: ignore[reportMissingImports]
-import orchestrator_control as control  # noqa: E402  # pyright: ignore[reportMissingImports]
-import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
-import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMissingImports]
+import codebase_reviewer_combine_lib as combining  # noqa: E402
+import codebase_reviewer_control_lib as control  # noqa: E402
+import codebase_reviewer_memory_lib as memory  # noqa: E402
+import codebase_reviewer_models_lib as models  # noqa: E402
 from orchestrator_config import BASELINES_SUFFIX, LiveTest  # noqa: E402
 from codebase_reviewer_config_lib import sampling_keys, sampling_texts, thinking_texts  # noqa: E402
 from reviewer_files_lib import finding_to_dict, reasoning_findings  # noqa: E402
@@ -655,7 +654,7 @@ def _model_data(inventory: memory.Inventory, stage_names: Sequence[str], plan, f
 
 def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, preview: tuple, change_set: Sequence,
           reviews: Sequence, started: float, ended: float, session_limit: float, session_limit_source: str) -> dict:
-    """The report of `run` (an `orchestrator_control.ReviewRun`). `preview` is `orchestrator_models.preview`'s answer,
+    """The report of `run` (a `codebase_reviewer_control_lib.ReviewRun`). `preview` is `codebase_reviewer_models_lib.preview`'s answer,
     `change_set` the change list's changes, and `reviews` the reviews the run was to make. A run that gave no outcome (it was refused at
     the model checks, or ended in an error) is reported from what was saved, and nothing of it is scored."""
     demand = inventory.demand

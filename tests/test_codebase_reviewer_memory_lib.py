@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for harness/orchestrator/orchestrator_memory.py: what a run needs, what each model takes, and what it may use.
+"""Tests for libs/codebase_reviewer_memory_lib.py: what a run needs, what each model takes, and what it may use.
 
 No `lms`, `nvidia-smi` or LM Studio: commands and HTTP are fakes.
 
@@ -17,13 +17,12 @@ from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-for _directory in (TESTS_DIR, REPO_ROOT / "harness" / "pi", REPO_ROOT / "libs",
-                   REPO_ROOT / "harness" / "orchestrator"):
+for _directory in (TESTS_DIR, REPO_ROOT / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
-import orchestrator_memory as m  # noqa: E402
+import codebase_reviewer_memory_lib as m  # noqa: E402
 import pi_session_lib  # noqa: E402
 from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 from fake_lmstudio_harness import CALLER, EXAMPLE_REVIEWERS, EXAMPLE_SIZES, GIB, URL, config, gib  # noqa: E402
@@ -386,9 +385,9 @@ class TheDemand(unittest.TestCase):
 
 
 class TheSurvey(unittest.TestCase):
-    def survey(self, studio, budget_gib=21, reviewers=EXAMPLE_REVIEWERS, estimator=fake.estimator):
+    def survey(self, studio, budget_gib=21, reviewers=EXAMPLE_REVIEWERS, estimator=fake.estimator, **more):
         budget = m.Budget(None if budget_gib is None else gib(budget_gib), "test")
-        return m.survey(m.demand_from_config(config(reviewers), CALLER), budget, m.list_models(URL, studio), estimator)
+        return m.survey(m.demand_from_config(config(reviewers), CALLER), budget, m.list_models(URL, studio), estimator, **more)
 
     def refusal(self, *args, **kwargs) -> list:
         with self.assertRaises(m.PlanRefused) as caught:
@@ -407,10 +406,15 @@ class TheSurvey(unittest.TestCase):
                 studio.capabilities[CALLER] = capabilities
                 problems = self.refusal(studio)
                 self.assertEqual(len(problems), 1, problems)
-                self.assertIn("testing.caller.model", problems[0])
-                self.assertIn(repr(CALLER), problems[0])
+                self.assertIn(f"{CALLER!r} does not report", problems[0])
                 self.assertIn("tool_use", problems[0])
                 self.assertEqual(studio.history, [])
+
+    def test_the_refusal_says_where_the_caller_was_chosen_when_it_is_told(self):
+        studio = fake.FakeLMStudio(EXAMPLE_SIZES)
+        studio.capabilities[CALLER] = []
+        (problem,) = self.refusal(studio, caller_named_by="the --model option")
+        self.assertIn(f"{CALLER!r} (the --model option) does not report", problem)
 
     def test_a_caller_that_is_not_downloaded_has_only_its_not_downloaded_problem(self):
         studio = fake.FakeLMStudio({name: size for name, size in EXAMPLE_SIZES.items() if name != CALLER})

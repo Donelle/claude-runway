@@ -5,8 +5,8 @@ each reviewer in a session of its own. The understand stage passes what it under
 reasoning and verifier sessions are given; a review goes on without it when the stage gives nothing. From reasoning on, what
 one stage passes on is written to a findings file for the next. Reviews are
 independent of one another, and run one after another in the order given: each goes through all its stages before the next
-one starts, so a run that fails or is stopped leaves the earlier reviews whole. `orchestrator_combine` decides which
-sessions can be used and merges them; the model driver of `orchestrator_models` decides which models are loaded.
+one starts, so a run that fails or is stopped leaves the earlier reviews whole. `codebase_reviewer_combine_lib` decides which
+sessions can be used and merges them; the model driver of `codebase_reviewer_models_lib` decides which models are loaded.
 
 A run with no reasoning stage starts each review from findings the caller SUPPLIES (`supplied`): they take the place of
 what the stages before the first one would have passed on, and are written to that stage's findings file the same way.
@@ -51,17 +51,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT / "libs") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "libs"))
+from codebase_reviewer_config_lib import ConfigError, validate_reviewers
+from reviewer_files_lib import FindingsInput, findings_document
+from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER
 
-from codebase_reviewer_config_lib import ConfigError, validate_reviewers  # noqa: E402
-from reviewer_files_lib import FindingsInput, findings_document  # noqa: E402
-from runway_defaults import STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER  # noqa: E402
-
-import orchestrator_combine as combining  # noqa: E402
-import orchestrator_memory as memory  # noqa: E402
-import orchestrator_models as models  # noqa: E402
+import codebase_reviewer_combine_lib as combining
+import codebase_reviewer_memory_lib as memory
+import codebase_reviewer_models_lib as models
 
 # LM Studio runs this many requests at once for one model by default; more are queued.
 QUEUE_FREE_SESSIONS = 4
@@ -153,7 +149,7 @@ def run_pipeline(reviews: Sequence[Review], reviewers_doc: dict, demand, driver,
     """Runs every review through the stages of `demand` and returns what each came to.
 
     `reviewers_doc` is a reviewers file's content as written (`rubric` and `reviewers`; a `promptFile` in it is an
-    absolute path) and `demand` is what `orchestrator_memory.demand_from_config` made of it, which is also the model
+    absolute path) and `demand` is what `codebase_reviewer_memory_lib.demand_from_config` made of it, which is also the model
     driver's. A demand that has a reviewer of one of its stages missing, added or out of order is refused. One that
     leaves out a whole stage is not: that is how stages are selected, so the caller must mean it. `on_event` is called with one line per event, only from this thread. `reader_for` is needed for a run with
     reasoning and classifier stages and no verifier stage, where the findings are grounded here. `supplied` is needed for
@@ -309,8 +305,9 @@ class _Pipeline:
                 # typed for this stage alone: a reviewer of several types would otherwise be an active classifier in its
                 # verifier session, which the review tool refuses when the rubric is empty.
                 entry = {**copy.deepcopy(written[name]), "type": [stage.role], "loadOnDemand": False}
-                # Only a classifier session is given the rubric: its entries describe the known defects, so a reasoning or
-                # verifier session must not hold them. The review tool accepts an empty rubric until a classifier is active.
+                # Only a classifier session is given the rubric: it is what findings are classified against, and a reasoning or
+                # verifier session must not be steered by it. The review tool accepts an empty rubric until a classifier is
+                # active.
                 rubric = copy.deepcopy(doc.get("rubric", [])) if stage.role == STAGE_CLASSIFIER else []
                 session_file = {"rubric": rubric, "reviewers": [entry]}
                 if "stuckCheck" in doc:  # read by the session's relay

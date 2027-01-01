@@ -3,8 +3,10 @@
 These run the codebase-reviewer for real, so a change to a prompt, a parser or the grounding step is judged by what an
 actual model does with it, not by a stub. **A config in `configs/` is a test.** Nothing about a test is written in Python.
 
-`orchestrate.py` runs a config with every reviewer in a Pi session of its own, in a Docker container, through the harness
-orchestrator (`../orchestrator/README.md`). In Claude Code, `/cr-gh-run-harness` lists the configs, asks which to run,
+This folder holds the tests' data; the code that runs them is in [`../orchestrator/`](../orchestrator/README.md).
+
+`orchestrate.py` runs a config with every reviewer in a Pi session of its own, in a Docker container, through the
+[orchestrator](../../docs/architecture/codebase-reviewer-orchestrator.md). In Claude Code, `/cr-gh-run-harness` lists the configs, asks which to run,
 runs it and reports the result.
 
 It needs Docker, the harness image (`docker build -t claude-runway-pi:dev harness/pi`), LM Studio with its server enabled
@@ -13,12 +15,12 @@ and the config's models downloaded. A run takes minutes, so run them by hand.
 ## Commands
 
 ```
-.venv/bin/python harness/live-tests/orchestrate.py list
-.venv/bin/python harness/live-tests/orchestrate.py precheck
-.venv/bin/python harness/live-tests/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N] [--timeout S] [--no-understand]
-.venv/bin/python harness/live-tests/orchestrate.py stop
-.venv/bin/python harness/live-tests/orchestrate.py judge <run folder or its name> [--judge-model M] [--allow-same-model] [--timeout S] [--baselines FILE]
-.venv/bin/python harness/live-tests/orchestrate.py record <run folder or its name>
+.venv/bin/python harness/orchestrator/orchestrate.py list
+.venv/bin/python harness/orchestrator/orchestrate.py precheck
+.venv/bin/python harness/orchestrator/orchestrate.py run <config name or path> [--runs N] [--plan-only] [--memory-gb N] [--timeout S] [--no-understand]
+.venv/bin/python harness/orchestrator/orchestrate.py stop
+.venv/bin/python harness/orchestrator/orchestrate.py judge <run folder or its name> [--judge-model M] [--allow-same-model] [--timeout S] [--baselines FILE]
+.venv/bin/python harness/orchestrator/orchestrate.py record <run folder or its name>
 ```
 
 On Windows use `.venv\Scripts\python.exe`.
@@ -158,7 +160,7 @@ an example with one reviewer of each kind and one rubric entry:
 | `sessionTimeoutSeconds` | How long one session may take, a whole number of 1 or more; it replaces `--timeout` ([Time limits](#time-limits)) | `--timeout`, else the reviewer's request timeout |
 | `judge` | How `orchestrate.py judge` judges a finished run, an object with three required keys when it is there: `model` (`list` shows it and says when it is not downloaded), `contextLength` (what it is loaded with; each reply's token limit is the room it has left after the request, because a model that thinks before it answers spends most of a reply thinking, and a reply cut off at the limit is "not judged") and `promptFile` (a `.md` file, relative to the config's folder and under `prompts/`, with no placeholders; the result names it and a hash of its text); and the optional `maxReplyTokens`, which replaces that limit, and `timeoutSeconds`, how long one request may take (`--timeout` replaces it; with neither, 120), and `temperature` (0 or more, default 0) and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules; one left out is not sent), and `thinking` and `reasoningEffort` (the reviewers' rules), all of which `judge.json` and `judge.md` name; and `findings`, the defects the run is expected to find: `"all"` (every change it reviews, every known defect), `"None"` (nothing: for a config that reviews only clean changes, and a string because `null` reads as left out), or a list of `{"key": "change-13"}` entries, which expect every known defect of the change, or `{"key": "change-02", "defects": ["F2"]}` for only those; a change not listed has no expectation and its findings are not judged. It is refused when it is another string, a `key` is not in `testing.changes`, is named twice or is a clean change, a defect is not the change's or is named twice, or an entry has other keys. It never reaches a session. A run never loads the judge, so none of it is part of what a run needs | none: `judge` is refused |
 
-The memory budget belongs to the machine, so it is not a config setting (see [../orchestrator/README.md](../orchestrator/README.md)). Neither
+The memory budget belongs to the machine, so it is not a config setting (see [The memory budget](../../docs/architecture/codebase-reviewer-orchestrator.md#the-memory-budget)). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
 (at the top or under `testing`); a `translator`, `definitionFile` or a `promptFile` the Pi driver will not copy into a
 container; no `caller.model`; a `caller.mcpServers` mistake listed under
@@ -408,9 +410,9 @@ how many reviews the pipeline found it (counted by the judge), and for a clean c
 at `runs: 1`.
 
 ```bash
-.venv/bin/python harness/live-tests/orchestrate.py run <config> --runs 3
-.venv/bin/python harness/live-tests/orchestrate.py judge <run>      # a change with known defects; read judge.md
-.venv/bin/python harness/live-tests/orchestrate.py record <run>     # replaces the config's file
+.venv/bin/python harness/orchestrator/orchestrate.py run <config> --runs 3
+.venv/bin/python harness/orchestrator/orchestrate.py judge <run>      # a change with known defects; read judge.md
+.venv/bin/python harness/orchestrator/orchestrate.py record <run>     # replaces the config's file
 ```
 
 `record` refuses a run that is not complete, a change with known defects that was not judged, a run where whether a
@@ -451,6 +453,6 @@ separate from the real one under `~/.claude`), and each review's summary event, 
 read those events with the analytics server, start it with `CLAUDE_RUNWAY_METRICS_DB` set to that file. The report says whether every session's record is there. See
 [../pi/README.md](../pi/README.md).
 
-The unit tests of all this are in `tests/test_harness_orchestrator_*.py` and, for the change set, `tests/test_harness_change_set.py`
+The unit tests of all this are in `tests/test_harness_orchestrator_*.py`, for the orchestrator itself `tests/test_codebase_reviewer_*_lib.py` and, for the change set, `tests/test_harness_change_set.py`
 (`.venv/bin/python -m unittest discover -s tests`);
 they need no LM Studio, Docker or network.

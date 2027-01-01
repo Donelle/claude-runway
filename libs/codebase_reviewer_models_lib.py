@@ -32,14 +32,14 @@ WHAT IT HOLDS TO:
     each can happen only so often, so it ends.
 
 WHAT IT CANNOT PROMISE: that the models really fit (estimates are coarse, and other programs are not measured), or that
-nothing else loads a model between its look and its load. See harness/orchestrator/README.md.
+nothing else loads a model between its look and its load. See
+docs/architecture/codebase-reviewer-orchestrator.md.
 
 Standard library only, apart from the sibling libs (the classifier check imports `openai` when it runs).
 """
 
 import json
 import os
-import sys
 import threading
 import time
 import urllib.error
@@ -47,17 +47,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT / "libs") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "libs"))
+from codebase_reviewer_config_lib import read_request_timeout
+from credential_redaction_lib import display_safe
+from lmstudio_model_loader_lib import ModelLoader, ModelLoadError
 
-from codebase_reviewer_config_lib import read_request_timeout  # noqa: E402
-from credential_redaction_lib import display_safe  # noqa: E402
-from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
-
-import orchestrator_memory as memory  # noqa: E402
-import orchestrator_planner as planner  # noqa: E402
-from runway_defaults import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_UNDERSTAND, STAGE_VERIFIER  # noqa: E402
+import codebase_reviewer_memory_lib as memory
+import codebase_reviewer_planner_lib as planner
+from runway_defaults import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_UNDERSTAND, STAGE_VERIFIER
 
 # The checks ask for one word. A model that thinks before it answers (many reviewers and calling models)
 # cannot do that in a few tokens, so it gets room to think.

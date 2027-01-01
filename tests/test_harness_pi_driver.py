@@ -33,7 +33,7 @@ from fake_pi_session import (FakeContainer, FakeDocker, command_for, event, moun
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PI_DIR = REPO_ROOT / "harness" / "pi"
-for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tests" / "libs"):
+for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for harness/orchestrator/orchestrator_planner.py: which models to load, and when.
+"""Tests for libs/codebase_reviewer_planner_lib.py: which models to load, and when.
 
 The planner takes shortcuts (it loads only what the current stage needs and evicts only to make room), so the main tests
 compare it with an INDEPENDENT search that takes none: any model may be loaded or unloaded at any time. They must agree on
@@ -18,11 +18,11 @@ import unittest
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-for _directory in (REPO_ROOT / "harness" / "orchestrator",):
+for _directory in (REPO_ROOT / "libs",):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-import orchestrator_planner as p  # noqa: E402
+import codebase_reviewer_planner_lib as p  # noqa: E402
 
 GIB = 1024 ** 3
 

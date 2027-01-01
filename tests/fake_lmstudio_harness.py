@@ -1,4 +1,4 @@
-"""A stand-in for LM Studio's REST API, for the harness orchestrator's tests. It tracks what is loaded, so that the tests
+"""A stand-in for LM Studio's REST API, for the orchestrator's tests. It tracks what is loaded, so that the tests
 run the REAL `ModelLoader` against it, and it can be told to fail. Not a test module itself.
 
 It also watches for the things the model driver must never do: unload an instance the driver did not load, send a chat
@@ -13,11 +13,11 @@ import urllib.error
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator"):
+for _directory in (REPO_ROOT / "libs",):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-import orchestrator_memory as memory  # noqa: E402
+import codebase_reviewer_memory_lib as memory  # noqa: E402
 from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 
 GIB = memory.GIB

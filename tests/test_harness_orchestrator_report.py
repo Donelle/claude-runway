@@ -1,4 +1,4 @@
-"""Tests of the harness orchestrator's report (`harness/live-tests/orchestrator_report.py`): what each review raised, the
+"""Tests of the harness orchestrator's report (`harness/orchestrator/orchestrator_report.py`): what each review raised, the
 comparison with a baselines file, and what the report says. Nothing is credited to a known defect by line. Results are built as the pipeline builds them; the whole report of a
 real run through the commands is covered in `test_harness_orchestrator_cli.py`. No network, Docker or LM Studio.
 """
@@ -13,14 +13,14 @@ from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "live-tests", REPO_ROOT / "harness" / "live-tests" / "libs"):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi",
+                   REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "orchestrator" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import change_set_lib as changesets  # noqa: E402
-import orchestrator_combine as combining  # noqa: E402
-import orchestrator_pipeline as pipeline  # noqa: E402
+import codebase_reviewer_combine_lib as combining  # noqa: E402
+import codebase_reviewer_pipeline_lib as pipeline  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
 from reasoning_reviewer_lib import Finding, collect_findings  # noqa: E402
 from reviewer_files_lib import finding_to_dict  # noqa: E402

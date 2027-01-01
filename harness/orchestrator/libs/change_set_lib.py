@@ -18,7 +18,7 @@ list 5 of 8 findings on a fixed line gave another reason than the fix. That is f
 rubric. `defects_at` only says whose fixed lines a finding touches, which lets the judge's report tell "the right line for
 another reason" from "somewhere else".
 
-    python harness/live-tests/libs/change_set_lib.py lines <full clone> <reviewed commit> <fix commit> [path ...]
+    python harness/orchestrator/libs/change_set_lib.py lines <full clone> <reviewed commit> <fix commit> [path ...]
 
 prints the `lines` of an entry, for adding one. Standard library only, and it imports nothing else from `harness/`.
 """
@@ -41,7 +41,8 @@ from typing import Callable, Optional, Sequence
 BASE_REF = "harness/base"
 HEAD_REF = "harness/change"
 # Where the list lives, on this side of the repository only (see the module docstring).
-CHANGE_SET_PATH = Path(__file__).resolve().parent.parent / "change_set.json"
+LIVE_TESTS = Path(__file__).resolve().parents[2] / "live-tests"  # the tests' data, and `logs/`
+CHANGE_SET_PATH = LIVE_TESTS / "change_set.json"
 # A fetch of two commits; this only ends one that is stuck.
 FETCH_TIMEOUT_SECONDS = 180
 _GIT_TIMEOUT_SECONDS = 120

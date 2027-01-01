@@ -5,7 +5,7 @@ description: "Run one of the codebase-reviewer harness live tests against real L
 
 # Skill: cr-gh-run-harness
 
-Run a harness live test for this repo (claude-runway). A live test is a config file in `harness/live-tests/configs/`. The orchestrator (`harness/live-tests/orchestrate.py`, see `harness/live-tests/README.md`) runs every reviewer of that config in a Pi session of its own in a Docker container, loads and unloads the models, and writes a report in `harness/live-tests/logs/<date-time>-<config>/`. This skill is how to pick one, run it and read the result without remembering the commands.
+Run a harness live test for this repo (claude-runway). A live test is a config file in `harness/live-tests/configs/`. The orchestrator (`harness/orchestrator/orchestrate.py`, see `harness/live-tests/README.md`) runs every reviewer of that config in a Pi session of its own in a Docker container, loads and unloads the models, and writes a report in `harness/live-tests/logs/<date-time>-<config>/`. This skill is how to pick one, run it and read the result without remembering the commands.
 
 A run takes minutes and loads real models into LM Studio, so this skill never starts one the person has not chosen. The judge (step 8) is part of the choice: the person who picks a config that names a judge gets the judge run on it, without a second question.
 
@@ -34,7 +34,7 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
    Then list. This loads no model:
    ```bash
    PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
-   $PYTHON harness/live-tests/orchestrate.py list # --porcelain
+   $PYTHON harness/orchestrator/orchestrate.py list # --porcelain
    ```
    A `runnable` entry is followed by its stages, changes, run count and calling model. A `not runnable` entry is followed by every reason. Offer only the runnable ones, and say in a line why the others are not (a model that is not downloaded, usually). Never download a model without the person's approval. If the first line says model checks were skipped, LM Studio is not answering: say so.
 
@@ -43,14 +43,14 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
 3. **Pre-check the machine,** before any session:
    ```bash
    PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
-   $PYTHON harness/live-tests/orchestrate.py precheck # --porcelain
+   $PYTHON harness/orchestrator/orchestrate.py precheck # --porcelain
    ```
    It checks Docker, the image, LM Studio, the memory budget, the commits of the change set (it fetches the missing ones) and that no other run or harness container is there. Exit code `0`: go on. Otherwise show its `FAIL` lines and stop; fix nothing without being asked. A `note  loaded now:` line names models that were loaded again after step 1: run step 1's unload command again, without asking.
 
 4. **Start the run in the background** (`run_in_background`), adding `--runs <N>` only when the person gave a run count:
    ```bash
    PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
-   $PYTHON harness/live-tests/orchestrate.py run <config-name> # --porcelain
+   $PYTHON harness/orchestrator/orchestrate.py run <config-name> # --porcelain
    ```
    The result names the file the run's output is written to; note it, and say in one line that the run has started, with the config, its stages and changes, and the run count.
 
@@ -70,7 +70,7 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
 6. **Stop only when the person asks.** This asks the run (or the judge of step 8, while it runs) to stop and waits for it. The run then removes its containers and unloads the models it loaded; models that were loaded before stay:
    ```bash
    PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
-   $PYTHON harness/live-tests/orchestrate.py stop # --porcelain
+   $PYTHON harness/orchestrator/orchestrate.py stop # --porcelain
    ```
    A stop during a model load takes effect when the load returns, so give the command a long timeout. Exit code `0`: nothing was left. `1`: say what may be left, from its lines. `2`: it could not do its job. For a judge, `0` means the judge ended; its own output (the monitor) says whether its model was unloaded, and a judge stops between two findings, so a request already sent is waited for. Never kill the run's process or remove containers by hand.
 
@@ -93,7 +93,7 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
    **A. Start it in the background** (`run_in_background`), passing the run folder's NAME under `logs/`, which is the last part of the report's path (for example `20261219-180035-pipeline-mlx-02`), never the whole path: an unquoted Windows path loses its backslashes in bash, and a path with a space becomes two arguments:
    ```bash
    PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
-   $PYTHON harness/live-tests/orchestrate.py judge <run-folder> # --porcelain
+   $PYTHON harness/orchestrator/orchestrate.py judge <run-folder> # --porcelain
    ```
    The result names the file the judge's output is written to; note it. Say in one line, before anything else, that THE JUDGE COMMAND IS NOW RUNNING IN THE BACKGROUND, with the judge model, the run folder and how many findings it will judge (the report's count of listed findings). Do not wait in silence, and do not hold the step 7 report back for it: give the step 7 report right away.
 

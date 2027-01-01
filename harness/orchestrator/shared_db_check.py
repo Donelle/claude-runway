@@ -49,6 +49,7 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi"):
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]  (harness/pi is put on sys.path just above)
 import pi_session_lib  # noqa: E402
 
+CONTAINER_NAME_PREFIX = "claude-runway-db-check"  # how the orchestrator knows a container of this check
 DEFAULT_WRITERS = 6
 DEFAULT_RECORDS = 25
 DEFAULT_TRIALS = 5
@@ -175,10 +176,10 @@ def run_trial(
     result = TrialResult(expected=writers * records)
     running: list = []  # (name, process, stderr file)
     # ignore_cleanup_errors: a log Windows still holds must not replace the error (or Ctrl+C) that is on its way out.
-    with tempfile.TemporaryDirectory(prefix="claude-runway-db-check-", ignore_cleanup_errors=True) as logs:
+    with tempfile.TemporaryDirectory(prefix=f"{CONTAINER_NAME_PREFIX}-", ignore_cleanup_errors=True) as logs:
         try:
             for index in range(writers):
-                name = f"claude-runway-db-check-{run_id}-{index}"
+                name = f"{CONTAINER_NAME_PREFIX}-{run_id}-{index}"
                 command = writer_command(docker=docker, image=image, name=name, libs=REPO_ROOT / "libs", database_dir=database_dir,
                                          index=index, writers=writers, records=records, timeout=timeout)
                 stderr_file = open(Path(logs) / f"{index}.log", "w+b")
