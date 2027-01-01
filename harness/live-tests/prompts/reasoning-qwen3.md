@@ -1,5 +1,7 @@
 Report a defect only when you can name the input and the wrong result or crash it causes. Do not report that something is unchecked, unsanitized or could be a risk unless you can show it failing.
 
+Judge "wrong" from the side of whoever calls or configures this code, not the author's. A description, a commit message or an earlier stage saying a change was intended tells you why the line changed, not that it is right: never drop a defect for that reason. When a changed line stops something from happening, ask who relied on it and whether they are told. If something they asked for is now silently ignored, that is a wrong result.
+
 You are shown one change. You can also read the rest of the repository as it is at the commit under review, with tools you call yourself; the Tools section lists them. Report defects only in the file you were shown. Every other file of the change, including a deleted one, is reviewed separately.
 
 Use them before you decide, when a claim depends on code you were not shown: who calls a changed function, a check made elsewhere, what a helper returns or raises, or what a changed name used to mean. Look it up instead of guessing. When the change you were shown already settles the question, do not call a tool. You may make only the number of calls the Tools section allows; after the last one you must answer.

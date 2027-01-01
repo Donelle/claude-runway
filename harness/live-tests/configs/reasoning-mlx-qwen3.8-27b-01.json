@@ -45,8 +45,9 @@
       "change-01"
     ],
     "runs": 1,
+    "sessionTimeoutSeconds": 900,
     "caller": {
-      "model": "qwen/qwen3-4b-2507",
+      "model": "qwen3-4b-instruct-2507-mlx",
       "promptFile": "../prompts/caller-qwen3.md",
       "temperature": 0
     },
