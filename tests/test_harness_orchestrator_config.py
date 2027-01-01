@@ -702,7 +702,7 @@ class JudgeNodeProblemTests(Base):
 
 class ConfigLibraryErrorTests(Base):
     def test_the_config_librarys_own_error_is_a_reason_and_not_a_crash(self):
-        with mock.patch.object(configs, "validate_reviewers", side_effect=configs.ConfigError("refused late")):
+        with mock.patch.object(configs.pi_session_lib, "validate_reviewers", side_effect=configs.ConfigError("refused late")):
             self.assertIn("invalid: refused late", self.problems(a_config()))
 
 

@@ -67,7 +67,7 @@ import change_set_lib as changesets  # noqa: E402
 # As a module, so that what is the library's is read from the library: a name patched in a test is then the one that is used.
 import pi_session_lib as sessions  # noqa: E402
 from codebase_reviewer_config_lib import (DEFAULT_REQUEST_TIMEOUT_SECONDS, REQUEST_TIMEOUT_ENV_VAR, ROLES, ConfigError,  # noqa: E402
-                                          read_request_timeout, validate_reviewers)
+                                          read_request_timeout)
 from runway_defaults import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_UNDERSTAND  # noqa: E402
 
 DEFAULT_IMAGE = "claude-runway-pi:dev"
@@ -126,52 +126,25 @@ def reviewers_file(model: str, context_length: int, load_on_demand: bool) -> dic
     }
 
 
-def reviewers_from_config(path: Path, review_type: str = STAGE_REASONING) -> dict:
-    """The reviewers file out of a `harness/live-tests/configs/*.json` config, so the models and contexts the harness
-    already records are not copied into a second place.
+def read_config(path: Path) -> sessions.ReviewConfig:
+    """A `harness/live-tests/configs/*.json` config: the library's `read_config` with this checkout's folders. `testing` is the
+    one key that is the harness's own. Raises ValueError for a file with no content to judge."""
+    return sessions.read_config(path, REPO_ROOT, prompt_folders(REPO_ROOT), own_keys=("testing",))
 
-    A live-test config is a reviewers file plus a `stages` key the server would reject, so `stages` is dropped and the rest
-    is checked by the server's own validator. A `promptFile` is made an absolute path (it is relative to the config's folder),
-    to be copied into the container with the session; `translator` and `definitionFile` name files the driver does not copy, so
-    a config that uses one is refused rather than run half-configured. The config needs an active reviewer of `review_type`;
-    its other reviewers are passed on as they are (choosing among them is the caller's job). Raises ValueError with the reason."""
-    if sessions.is_not_a_regular_file(Path(path)):
-        raise ValueError(f"cannot read {path}: it is not a regular file")
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise ValueError(f"cannot read {path}: {exc}") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("reviewers"), list) or not data["reviewers"]:
-        raise ValueError(f"{path} has no 'reviewers' list")
-    # The harness fills in its own rubric for a config that has none; the server does not, and refuses a file without the key.
-    # An empty one is valid until a classifier reviewer is active (the validator then says so).
-    rubric = data.get("rubric", [])
-    sessions.container_lacks(data["reviewers"], rubric, str(path))
-    folder = Path(path).resolve().parent
-    entries = []
-    for entry in data["reviewers"]:
-        if isinstance(entry, dict):
-            entry = dict(entry)
-            raw = entry.get("promptFile")
-            if isinstance(raw, str) and raw.strip():
-                source = Path(os.path.expanduser(raw.strip()))
-                source = (source if source.is_absolute() else folder / source).resolve()
-                problem = prompt_file_problem(source)
-                if problem:
-                    raise ValueError(f"{path}: reviewer {entry.get('name')!r}: promptFile {source} {problem}")
-                entry["promptFile"] = str(source)
-        entries.append(entry)
-    reviewers = {"rubric": rubric, "reviewers": entries}
-    if "stuckCheck" in data:
-        reviewers["stuckCheck"] = data["stuckCheck"]
-    try:
-        validate_reviewers(reviewers, path=str(path))
-    except ConfigError as exc:
-        raise ValueError(str(exc)) from exc
+
+def reviewers_from_config(path: Path, review_type: str = STAGE_REASONING) -> dict:
+    """The reviewers file out of a config, for one session of `review_type`, so the models and contexts the harness already
+    records are not copied into a second place. Its other reviewers are passed on as they are (choosing among them is the
+    caller's job). Raises ValueError with every reason the config cannot be used."""
+    config = read_config(path)
+    problems = list(config.problems)
     # The review tool refuses a review type with no reviewer for it with a plain "Error:" result, after a container has started.
-    if not sessions.has_active(reviewers, review_type):
-        raise ValueError(f"{path} has no active {review_type} reviewer: the review tool would refuse a {review_type} review")
-    return reviewers
+    if config.reviewers is not None and not sessions.has_active(config.reviewers, review_type):
+        problems.append(f"{path} has no active {review_type} reviewer: the review tool would refuse a {review_type} review")
+    if problems:
+        raise ValueError("; ".join(problems))
+    assert config.reviewers is not None  # no problems means the reviewers could be read
+    return config.reviewers
 
 
 def session_reviewers(reviewers: dict, review_type: str) -> dict:

@@ -69,8 +69,8 @@ tool's findings-file format and with nothing in it that says which finding is ri
 that have such a file. For a verifier run, `findings/expected.json` says which findings grounding has to drop (a wrong
 quote); it is read here, on the host, and a session is given only a copy of the one findings file.
 
-The reviewers are read the way the Pi driver reads them, which refuses what a container would not have (`translator`,
-`definitionFile`, a `promptFile` that must not be copied into it). `testing` and `stages` never reach a session.
+Everything but `testing` is read by `pi_session_lib.read_config`, which refuses what a container would not have
+(`translator`, `definitionFile`, a `promptFile` that must not be copied into it). `testing` and `stages` never reach a session.
 
 `load` gives a `LiveTest` or raises `NotRunnable` with every reason it can find. What depends on this machine (a model not
 downloaded, or too large) is `model_problems`, so a config can be judged with no LM Studio.
@@ -80,7 +80,6 @@ Standard library only, apart from the harness's own modules and libs.
 
 import json
 import os
-import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -112,8 +111,6 @@ from verifier_reviewer_lib import flatten  # noqa: E402
 FINDINGS = HERE / "findings"
 EXPECTED_FILE = "expected.json"
 BASELINES_SUFFIX = ".baselines.json"
-REVIEWER_KEYS = ("reviewers", "rubric", "stuckCheck")
-CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge", "sessionTimeoutSeconds")
 SAMPLING_KEYS = tuple(key for key, _name in SAMPLING_SETTINGS)
 THINKING_KEYS = ("thinking", "reasoningEffort")
@@ -279,16 +276,9 @@ def find(wanted: str, configs_dir: Path = CONFIGS) -> Path:
 
 def _read(path: Path) -> dict:
     try:
-        # `stat`, not `is_file`, which on Python 3.14 answers False for a file that may not be looked at. Asked first
-        # because reading a named pipe waits for a writer, possibly for ever.
-        if not stat.S_ISREG(path.stat().st_mode):
-            raise NotRunnable([f"invalid: {path} is not a regular file"])
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise NotRunnable([f"invalid: cannot read {path} ({type(exc).__name__}: {exc})"]) from exc
-    if not isinstance(data, dict):
-        raise NotRunnable([f"invalid: {path} is not a JSON object"])
-    return data
+        return pi_session_lib.read_config_file(path)
+    except ValueError as exc:
+        raise NotRunnable([f"invalid: {exc}"]) from exc
 
 
 def _whole_number(testing: dict, key: str, problems: list) -> int:
@@ -534,34 +524,6 @@ def _prompt_file(section: object, folder: Path, problems: list, key: str, placeh
     return written, text
 
 
-def _written_stages(data: dict, problems: list) -> Optional[tuple]:
-    """The stages the config selects, in the order they run; None when it selects none itself (or not usably)."""
-    if "stages" not in data:
-        return None
-    value = data["stages"]
-    if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
-        problems.append(f"invalid: stages must be a non-empty list from {', '.join(ROLES)} (got {value!r})")
-        return None
-    unknown = [item for item in value if item not in ROLES]
-    if unknown:
-        problems.append(f"invalid: stages names unknown stage(s) {', '.join(map(repr, unknown))}")
-    if len(set(value)) != len(value):
-        problems.append("invalid: stages lists a stage more than once")
-    return tuple(role for role in ROLES if role in value) or None
-
-
-def _first_active_role(data: dict) -> str:
-    """A role some active reviewer has, as written. The driver's loader wants one that is there, and which one does not
-    matter here: this module says for itself which stages are missing."""
-    entries = data.get("reviewers")
-    for entry in entries if isinstance(entries, list) else []:
-        if isinstance(entry, dict) and entry.get("active", True) and isinstance(entry.get("type"), list):
-            for role in ROLES:
-                if role in entry["type"]:
-                    return role
-    return ROLES[0]
-
-
 def _fixed_findings(folder: Path, stage: str, changes: tuple, problems: list) -> dict:
     """`{change: FindingsInput}` read from `folder/<stage>/<change>.json` with the review tool's own reader."""
     found = {}
@@ -639,12 +601,13 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     """The live test of the config at `path`. Raises NotRunnable with every reason that can be found. `runs`, when
     given, replaces the config's `testing.runs`. `understand=False` leaves the understand stage out."""
     path = Path(path).resolve()
-    data = _read(path)
-    problems: list = []
-    unknown = sorted(set(data) - set(CONFIG_KEYS))
-    if unknown:
-        # The driver's loader drops what it does not know without a word, so a misspelt key would just be ignored.
-        problems.append(f"invalid: unknown key(s) {', '.join(map(repr, unknown))} (allowed: {', '.join(CONFIG_KEYS)})")
+    # Everything but `testing` is read as any caller of the library reads it; `testing` is read here.
+    try:
+        config = pi_driver.read_config(path)
+    except ValueError as exc:
+        raise NotRunnable([f"invalid: {exc}"]) from exc
+    data, doc = config.data, config.reviewers
+    problems: list = list(config.problems)
     try:
         change_set = changesets.load_change_set(change_list)
         known = tuple(change.change_id for change in change_set)
@@ -653,39 +616,28 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     changes, config_runs, max_running, session_timeout = _testing(data, known, problems)
     runs = config_runs if runs is None else runs
     caller = _caller(data, path.parent, problems)
-    written = _written_stages(data, problems)
 
-    doc: Optional[dict] = None
-    stages: tuple = written or ()
+    stages: tuple = config.stages
     temperatures: dict = {}
     samplings: dict = {}
     thinkings: dict = {}
     output_limits: dict = {}
     request_timeouts: dict = {}
-    try:
-        doc = pi_driver.reviewers_from_config(path, _first_active_role(data))
-        config = validate_reviewers(json.loads(json.dumps(doc)), path=str(path))
-    except (ValueError, OSError, ConfigError) as exc:  # ConfigError is the config library's own, not a ValueError
-        problems.append(f"invalid: {exc}")
-    else:
+    settings = config.settings
+    if settings is not None:
         temperatures = {(role, reviewer.name): reviewer.temperature
-                        for role in ROLES for reviewer in config.active_reviewers(role)}
+                        for role in ROLES for reviewer in settings.active_reviewers(role)}
         samplings = {(role, reviewer.name): reviewer.sampling()
-                     for role in ROLES for reviewer in config.active_reviewers(role)}
+                     for role in ROLES for reviewer in settings.active_reviewers(role)}
         thinkings = {(role, reviewer.name): reviewer.thinking_settings()
-                     for role in ROLES for reviewer in config.active_reviewers(role)}
+                     for role in ROLES for reviewer in settings.active_reviewers(role)}
         output_limits = {(role, reviewer.name): reviewer.max_output_tokens
-                         for role in ROLES if role != STAGE_CLASSIFIER for reviewer in config.active_reviewers(role)
+                         for role in ROLES if role != STAGE_CLASSIFIER for reviewer in settings.active_reviewers(role)
                          if reviewer.max_output_tokens is not None}
-        active = tuple(role for role in ROLES if config.active_reviewers(role))
-        stages = written or active
-        for role in stages:
-            if role not in active:
-                problems.append(f"stage {role!r} is selected, but no active reviewer has that type")
         if not understand:
             stages = tuple(role for role in stages if role != UNDERSTAND_ROLE)
         request_timeouts = {reviewer.name: reviewer.timeout_seconds
-                            for role in ROLES if role in stages for reviewer in config.active_reviewers(role)
+                            for role in ROLES if role in stages for reviewer in settings.active_reviewers(role)
                             if reviewer.timeout_seconds is not None}
     if UNDERSTAND_ROLE in stages and STAGE_REASONING not in stages:
         problems.append(f"stage {UNDERSTAND_ROLE!r} needs the 'reasoning' stage: a run without it starts from fixed findings")

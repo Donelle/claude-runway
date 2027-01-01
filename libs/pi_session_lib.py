@@ -4,9 +4,11 @@
 JSON event stream, ends the session when a cap is reached or `stop` is set, and returns what came back. Pi has no turn limit of
 its own, so this enforces it: it runs `docker kill` when a cap is reached.
 
+`read_config` reads a config file, which is a reviewers file plus `stages`, and hands the caller the rest of it to read.
+
 What is particular to a caller is given by the caller, in `SessionSpec`: the repository to review and its two refs, the folder
 that holds the reviewer's code, the database folder, the image, the start of the container's name, and a folder the container must
-not see. Choosing reviewers, loading models, combining results and building the image are the caller's work too.
+not see. Choosing among a config's reviewers, loading models, combining results and building the image are the caller's work too.
 
 The container sees only what `Mounts.as_list` lists. `~/.claude` and `~/.pi` are never among it, whoever calls. On the host a
 session writes its scratch folder, which it deletes, and the database when it is missing.
@@ -30,6 +32,7 @@ import queue
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -43,7 +46,7 @@ from typing import Callable, Iterable, Mapping, Optional, Sequence, Union
 
 import pi_relay as relay
 from codebase_reviewer_config_lib import (MACHINE_URL_ENV_VAR, REQUEST_TIMEOUT_ENV_VAR, ROLES, ConfigError,
-                                          read_request_timeout, read_settings, validate_reviewers)
+                                          ReviewersConfig, read_request_timeout, read_settings, validate_reviewers)
 from runway_defaults import MCP_SERVERS_KEY, STAGE_CLASSIFIER, STAGE_REASONING, STAGE_UNDERSTAND, STAGE_VERIFIER
 
 # What the container calls the host. Docker Desktop provides the name; on Linux `--add-host ...:host-gateway` does.
@@ -546,6 +549,118 @@ def container_lacks(reviewers: object, rubric: object, where: str) -> None:
     for entry in rubric if isinstance(rubric, list) else []:  # anything else is left for the validator to name, not iterated
         if isinstance(entry, dict) and "definitionFile" in entry:
             raise ValueError(f"{where}: a rubric entry uses definitionFile, a file the container does not have")
+
+
+# The keys of a config that every caller reads the same way: the reviewers file's own, and `stages`.
+SHARED_CONFIG_KEYS = ("reviewers", "rubric", "stuckCheck", "stages")
+
+
+@dataclass(frozen=True)
+class ReviewConfig:
+    """What `read_config` found in a config file, as far as it could be used."""
+
+    data: dict  # the whole file as written, for the keys a caller reads itself
+    stages: tuple  # the review types to run, in that order; () when there are none to be had
+    reviewers: Optional[dict]  # the reviewers file a session is given, each `promptFile` absolute; None when it cannot be used
+    settings: Optional[ReviewersConfig]  # the same, as the review tool's own validator reads it
+    problems: tuple  # every reason the config cannot be used, one line each; () when it can
+
+
+def read_config_file(path: Path) -> dict:
+    """The JSON object in the file at `path`. Raises ValueError with the reason."""
+    try:
+        # `stat`, not `is_file`, which on Python 3.14 answers False for a file that may not be looked at. Asked first
+        # because reading a named pipe waits for a writer, possibly for ever.
+        if not stat.S_ISREG(Path(path).stat().st_mode):
+            raise ValueError(f"{path} is not a regular file")
+        text = Path(path).read_text(encoding="utf-8")
+        data = json.loads(text)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"cannot read {path} ({type(exc).__name__}: {exc})") from exc
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} is not a JSON object")
+    return data
+
+
+def _written_stages(data: dict, problems: list) -> Optional[tuple]:
+    """The stages the config selects, in the order they run; None when it selects none itself (or not usably)."""
+    if "stages" not in data:
+        return None
+    value = data["stages"]
+    if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
+        problems.append(f"invalid: stages must be a non-empty list from {', '.join(ROLES)} (got {value!r})")
+        return None
+    unknown = [item for item in value if item not in ROLES]
+    if unknown:
+        problems.append(f"invalid: stages names unknown stage(s) {', '.join(map(repr, unknown))}")
+    if len(set(value)) != len(value):
+        problems.append("invalid: stages lists a stage more than once")
+    return tuple(role for role in ROLES if role in value) or None
+
+
+def _config_reviewers(data: dict, path: Path, off_limits: Optional[Path], prompt_folders: Sequence[Path]) -> dict:
+    """The reviewers file out of a config's content. A `promptFile` is made an absolute path (it is relative to the config's
+    folder), to be copied into the container with the session; `translator` and `definitionFile` name files a session does not
+    copy, so a config that uses one is refused rather than run half-configured. Raises ValueError with the reason."""
+    if not isinstance(data.get("reviewers"), list) or not data["reviewers"]:
+        raise ValueError(f"{path} has no 'reviewers' list")
+    # The review tool refuses a file without a `rubric` key. A config may leave it out: an empty one is valid until a
+    # classifier reviewer is active (the validator then says so).
+    rubric = data.get("rubric", [])
+    container_lacks(data["reviewers"], rubric, str(path))
+    folder = path.resolve().parent
+    entries = []
+    for entry in data["reviewers"]:
+        if isinstance(entry, dict):
+            entry = dict(entry)
+            raw = entry.get("promptFile")
+            if isinstance(raw, str) and raw.strip():
+                source = Path(os.path.expanduser(raw.strip()))
+                source = (source if source.is_absolute() else folder / source).resolve()
+                problem = prompt_file_problem(source, Path.home(), off_limits, prompt_folders)
+                if problem:
+                    raise ValueError(f"{path}: reviewer {entry.get('name')!r}: promptFile {source} {problem}")
+                entry["promptFile"] = str(source)
+        entries.append(entry)
+    reviewers = {"rubric": rubric, "reviewers": entries}
+    if "stuckCheck" in data:
+        reviewers["stuckCheck"] = data["stuckCheck"]
+    return reviewers
+
+
+def read_config(path: Path, off_limits: Optional[Path] = None, prompt_folders: Sequence[Path] = (),
+                own_keys: Sequence[str] = ()) -> ReviewConfig:
+    """Reads the config file at `path`: the review tool's reviewers file (`reviewers`, `rubric`, `stuckCheck`) and `stages`,
+    the review types to run, which is every type an active reviewer has when left out.
+
+    `own_keys` are the further keys the caller reads itself, from `ReviewConfig.data`; any other key is a problem, since a
+    misspelt one would otherwise be ignored without a word. `off_limits` and `prompt_folders` say where a `promptFile` may come
+    from (`prompt_file_problem`). Problems are collected, not raised, so a caller can add its own and report them together.
+    Raises ValueError only when there is no content to judge."""
+    path = Path(path)
+    data = read_config_file(path)
+    problems: list = []
+    allowed = (*SHARED_CONFIG_KEYS, *own_keys)
+    unknown = sorted(set(data) - set(allowed))
+    if unknown:
+        problems.append(f"invalid: unknown key(s) {', '.join(map(repr, unknown))} (allowed: {', '.join(allowed)})")
+    written = _written_stages(data, problems)
+    stages = written or ()
+    reviewers: Optional[dict] = None
+    settings: Optional[ReviewersConfig] = None
+    try:
+        reviewers = _config_reviewers(data, path, off_limits, prompt_folders)
+        settings = validate_reviewers(json.loads(json.dumps(reviewers)), path=str(path))
+    except (ValueError, OSError, ConfigError) as exc:  # ConfigError is the config library's own, not a ValueError
+        problems.append(f"invalid: {exc}")
+        reviewers = None
+    else:
+        active = tuple(role for role in ROLES if settings.active_reviewers(role))
+        stages = written or active
+        if not active:
+            problems.append(f"invalid: {path} has no active reviewer")
+        problems += [f"stage {role!r} is selected, but no active reviewer has that type" for role in stages if role not in active]
+    return ReviewConfig(data, stages, reviewers, settings, tuple(problems))
 
 
 def has_active(reviewers: dict, review_type: str) -> bool:

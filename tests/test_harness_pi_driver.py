@@ -40,6 +40,7 @@ for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tes
 import change_set_lib as changesets  # noqa: E402
 import pi_driver as d  # noqa: E402
 import pi_session_lib as lib  # noqa: E402
+from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 import score_run  # noqa: E402
 
 # What stands in for a claim of the change list, for the commit that fixed the defect and for another change's own text. None may
@@ -298,7 +299,6 @@ class ReviewersFileTests(unittest.TestCase):
                          ("some-model", 4096, True, ["reasoning"]))
 
     def test_the_built_file_is_accepted_by_the_servers_own_validator(self):
-        from codebase_reviewer_config_lib import validate_reviewers
         # The function's own output, as is. This once added the missing `rubric` key itself before validating, which hid
         # that the default (no --config) file was refused by the server.
         validate_reviewers(d.reviewers_file("m", 8192, False))
@@ -415,7 +415,7 @@ class ConfigTests(unittest.TestCase):
                 self.assertNotIn("classifier", {r for entry in got["reviewers"] for r in entry["type"]})
                 self.assertNotIn("c", [entry["name"] for entry in got["reviewers"]])
                 self.assertNotIn("m3", lib.models_in(got))
-                d.validate_reviewers(json.loads(json.dumps(got)))  # and the review tool accepts what is left
+                validate_reviewers(json.loads(json.dumps(got)))  # and the review tool accepts what is left
         self.assertEqual([r["name"] for r in d.session_reviewers(whole, "verifier")["reviewers"]], ["g", "vc"])
         got = d.session_reviewers(whole, "classifier")
         self.assertEqual(got["rubric"], rubric)

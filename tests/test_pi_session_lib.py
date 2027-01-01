@@ -1012,6 +1012,74 @@ class McpServersTests(unittest.TestCase):
                 self.assertNotIn(SECRET, problem)
 
 
+class ReadConfigTests(unittest.TestCase):
+    """A config file: the review tool's reviewers file and `stages`, and whatever else a caller reads itself."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name).resolve()
+
+    @staticmethod
+    def reviewer(role: str = "reasoning", **changes) -> dict:
+        return {"name": role, "model": f"{role}-model", "prompt": "p", "active": True, "type": [role], "loadOnDemand": False, **changes}
+
+    def read(self, data, **given) -> lib.ReviewConfig:
+        path = self.folder / "config.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return lib.read_config(path, **given)
+
+    def test_the_shared_keys_are_read_and_the_stages_are_those_of_the_active_reviewers(self):
+        data = {"reviewers": [self.reviewer("verifier"), self.reviewer(), self.reviewer("classifier", active=False)],
+                "stuckCheck": {"everyChars": 2000}}
+        config = self.read(data)
+        self.assertEqual((config.problems, config.stages, config.data), ((), ("reasoning", "verifier"), data))
+        self.assertEqual(config.reviewers, {"rubric": [], "reviewers": data["reviewers"], "stuckCheck": {"everyChars": 2000}})
+        self.assertEqual([r.name for r in config.settings.active_reviewers("verifier")], ["verifier"])
+
+    def test_written_stages_are_taken_in_the_order_they_run(self):
+        data = {"reviewers": [self.reviewer(), self.reviewer("verifier")], "stages": ["verifier", "reasoning"]}
+        self.assertEqual(self.read(data).stages, ("reasoning", "verifier"))
+        self.assertEqual(self.read({**data, "stages": ["reasoning"]}).stages, ("reasoning",))
+
+    def test_a_key_of_the_callers_own_is_left_to_it_and_any_other_is_a_problem(self):
+        data = {"reviewers": [self.reviewer()], "mine": {"anything": 1}, "stagse": ["reasoning"]}
+        (problem,) = self.read(data, own_keys=("mine",)).problems
+        self.assertIn("unknown key(s) 'stagse' (allowed: reviewers, rubric, stuckCheck, stages, mine)", problem)
+        self.assertIn("'mine', 'stagse'", self.read(data).problems[0])
+
+    def test_every_problem_is_listed_and_not_raised(self):
+        for data, words in (
+                ({"reviewers": [self.reviewer()], "stages": []}, "stages must be a non-empty list"),
+                ({"reviewers": [self.reviewer()], "stages": ["nope"]}, "unknown stage(s) 'nope'"),
+                ({"reviewers": [self.reviewer()], "stages": ["reasoning", "reasoning"]}, "more than once"),
+                ({"reviewers": [self.reviewer()], "stages": ["verifier"]}, "no active reviewer has that type"),
+                ({"reviewers": [self.reviewer(active=False)]}, "has no active reviewer"),
+                ({"reviewers": []}, "no 'reviewers' list"),
+                ({"reviewers": [self.reviewer(translator="t.py")]}, "uses translator"),
+                ({"reviewers": [{"name": "g"}]}, "invalid: ")):
+            with self.subTest(words=words):
+                self.assertIn(words, "\n".join(self.read(data).problems))
+        both = self.read({"reviewers": [], "extra": 1, "stages": "x"})
+        self.assertEqual((len(both.problems), both.reviewers, both.settings, both.stages), (3, None, None, ()))
+
+    def test_a_prompt_file_is_made_absolute_from_the_configs_folder_and_checked(self):
+        (self.folder / "p.md").write_text("text", encoding="utf-8")
+        config = self.read({"reviewers": [self.reviewer(promptFile="p.md")]})
+        self.assertEqual(config.reviewers["reviewers"][0]["promptFile"], str(self.folder / "p.md"))
+        hidden = self.read({"reviewers": [self.reviewer(promptFile="p.md")]}, off_limits=self.folder)
+        self.assertIn("a session may take no prompt from", hidden.problems[0])
+
+    def test_a_file_with_no_content_to_judge_raises(self):
+        for name, text, words in (("gone.json", None, "cannot read"), ("bad.json", "{", "cannot read"), ("list.json", "[]", "not a JSON object")):
+            if text is not None:
+                (self.folder / name).write_text(text, encoding="utf-8")
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, words):
+                lib.read_config(self.folder / name)
+        with self.assertRaisesRegex(ValueError, "not a regular file"):
+            lib.read_config(self.folder)
+
+
 class IndependenceTests(unittest.TestCase):
     def test_the_library_loads_with_nothing_but_libs_and_names_no_harness_folder(self):
         code = (f"import sys; sys.path.insert(0, {str(LIBS)!r}); import pi_session_lib\n"
