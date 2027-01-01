@@ -136,7 +136,7 @@ Each name a model sees starts with `mcp__codebase-reviewer__`, as in `mcp__codeb
 
 - Every reasoning, verifier and understand reviewer is shown the internal tools. A reviewers file does not name them.
 - Its `tools` adds the user's own, each a full definition: `name`, `description` and `parameters`. Only the shape is checked, and a name an internal tool uses is refused.
-- A call is a call: the model decides, and every call on the menu goes to the executor. The executor has no code for a user's tool, so it answers `unknown tool`.
+- A call is a call: the model decides, and a call on the menu goes to the executor while there are calls left. The session answers two kinds itself: arguments that are not a JSON object, and, for an internal tool, a `path` that names a source. The executor has no code for a user's tool, so it answers `unknown tool`.
 - Each understand step offers its own short list of internal tools, plus the user's tools and `record_answer`.
 - The classifier sends no tools.
 - Whether a model can call tools is checked by whoever chooses it, not by a run. No skill in this repository checks it.

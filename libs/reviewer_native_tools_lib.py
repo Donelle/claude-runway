@@ -35,7 +35,8 @@ Rules the loop keeps:
   * **A call refused before it looked anything up is not counted**, so a mistake in how a call is written costs no lookup: its
     arguments cannot be used, its tool is not offered, or its `path` names a source of the conversation (`AnswerBook.sources`), which
     is answered with how to quote it. At most `maxToolCalls` such calls in a conversation: later ones count, so a model that repeats a
-    mistake is still stopped. A lookup that ran and found nothing counts. Why a call was refused is recorded (`refusal`).
+    mistake is still stopped. A lookup that ran and found nothing counts. Why a call was refused is recorded (`refusal`). The checks of
+    the arguments and of the source name are for the server's own tools: a call to a tool of the user's own that is offered counts.
   * **Only the reviewer's own menu runs.** A call for any other tool (a write-style name, an unknown one) is not run; the model
     is told which tools it may use, and the tool's fixed name `OFF_MENU` is recorded, never the model's word.
   * **A menu for each step.** The caller may offer other tools than the reviewer's `tools` (`menu`), so a step can offer two or three.
@@ -397,10 +398,11 @@ class NativeToolSession:
                 why = NOT_OFFERED
             else:
                 args, bad = _arguments(call.arguments)
+                ours = call.name in REVIEWER_TOOL_DEFINITIONS  # a call to a tool of the user's own always counts
                 if args is None:
                     body, truncated, error = bad or "error: bad arguments", False, True
-                    why = "form" if recording else REVIEWER_BAD_ARGUMENTS
-                elif not recording and (source := self._named_source(args)):
+                    why = "form" if recording else REVIEWER_BAD_ARGUMENTS if ours else ""
+                elif ours and (source := self._named_source(args)):
                     citation = json.dumps({"source": source, "quote": "..."}, ensure_ascii=False)
                     body, truncated, error = _SOURCE_NOT_A_FILE.format(name=repr(source), citation=citation), False, True
                     why = IS_A_SOURCE

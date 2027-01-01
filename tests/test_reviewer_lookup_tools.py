@@ -905,6 +905,17 @@ class TheToolLoop(ChangeSet):
         _, refusals = self.told(session, call(READ, path="nope.txt"))
         self.assertEqual((session.calls, session.lookups, refusals), (1, {READ: 1}, [""]))
 
+    def test_a_call_to_a_tool_of_the_users_own_always_counts(self):
+        own = {"name": "read_ticket", "description": "Reads a ticket.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}
+        rev = cfglib.Reviewer(name="r", model="m", prompt="p", active=True, roles=("understand",), load_on_demand=False,
+                              context_length=None, tools=(own,))
+        for arguments in ('{"path": "issue"}', "[1]", "{not json"):
+            with self.subTest(arguments=arguments):
+                session = native.NativeToolSession(rev, self.ex, 60_000, ("read_ticket", RECORD), answers.AnswerBook(self.ex, {"issue": "t"}))
+                (text,), refusals = self.told(session, openai_lib.ToolCall("id", "read_ticket", arguments))
+                self.assertNotIn("is a source", text)
+                self.assertEqual((session.calls, refusals), (1, [""]))
+
     def test_refusals_past_the_limit_count_and_all_of_them_are_recorded(self):
         session = self.sourced(max_calls=2)
         _, refusals = self.told(session, *[call(READ, path="description")] * 3)
