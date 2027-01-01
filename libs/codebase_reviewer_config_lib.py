@@ -275,7 +275,7 @@ class Reviewer:
 
 @dataclass(frozen=True)
 class StuckCheck:
-    """How a reply that goes in circles is stopped. The relay in front of LM Studio does it (`harness/pi/relay.py`);
+    """How a reply that goes in circles is stopped. The relay in front of LM Studio does it (`libs/pi_relay.py`);
     the reviewer only reads that a reply was stopped. It is always on: these are the defaults, and each key the optional
     `stuckCheck` section has replaces one of them."""
 

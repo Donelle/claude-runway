@@ -347,7 +347,7 @@ def _cut_off_from(response, max_tokens: Optional[int], usage: Optional[dict]) ->
         counts = usage or {}
         thinking, output = counts.get("reasoning_tokens"), counts.get("completion_tokens")
         stop_reason = counts.get("stop_reason")
-        # Said by the harness's relay, which watches a reply while it is written (`harness/pi/relay.py`).
+        # Said by the relay of a Pi session, which watches a reply while it is written (`libs/pi_relay.py`).
         if stop_reason == "stoppedByStuckCheck":
             stats = getattr(response, "stats", None)
             detail = stats.get("stop_detail") if isinstance(stats, dict) else None

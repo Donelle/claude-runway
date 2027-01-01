@@ -1,4 +1,4 @@
-"""Tests for harness/pi/relay.py, the recording relay a harness session's container runs. A stub server on this machine
+"""Tests for libs/pi_relay.py, the recording relay a Pi session's container runs. A stub server on this machine
 stands in for LM Studio; nothing else is reached."""
 
 import contextlib
@@ -17,12 +17,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
-PI_DIR = Path(__file__).resolve().parents[1] / "harness" / "pi"
-sys.path.insert(0, str(PI_DIR))
-sys.path.insert(0, str(PI_DIR.parents[1] / "libs"))
+LIBS = Path(__file__).resolve().parents[1] / "libs"
+sys.path.insert(0, str(LIBS))
 
 import openai_lib  # noqa: E402
-import relay  # noqa: E402
+import pi_relay as relay  # noqa: E402
 from codebase_reviewer_config_lib import StuckCheck  # noqa: E402
 
 WAIT_SECONDS = 10
@@ -281,7 +280,7 @@ class LauncherTests(unittest.TestCase):
                        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
                        "os.killpg(0, signal.SIGTERM)\n"
                        "sys.exit(3)\n")
-            done = subprocess.run([sys.executable, str(PI_DIR / "relay.py"), str(settings), sys.executable, "-c", command],
+            done = subprocess.run([sys.executable, str(LIBS / "pi_relay.py"), str(settings), sys.executable, "-c", command],
                                   capture_output=True, text=True, timeout=60, start_new_session=True)
             self.assertEqual((done.returncode, done.stdout), (3, '{"ok": true}\n'), done.stderr)
             self.assertEqual(relay.reviewer_counts(record.read_text(encoding="utf-8")), {"requests": 1, "replies": 1})
@@ -331,7 +330,7 @@ class TheCheckIsAlwaysOn(unittest.TestCase):
                        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
                        "os.killpg(0, signal.SIGTERM)\n"
                        "sys.exit(3)\n")
-            done = subprocess.run([sys.executable, str(PI_DIR / "relay.py"), str(settings), sys.executable, "-c", command],
+            done = subprocess.run([sys.executable, str(LIBS / "pi_relay.py"), str(settings), sys.executable, "-c", command],
                                   capture_output=True, text=True, timeout=60, start_new_session=True)
             self.assertEqual(done.returncode, 3, done.stderr)
             stats = json.loads(done.stdout)["stats"]

@@ -16,7 +16,6 @@ import dataclasses
 import io
 import json
 import os
-import queue
 import re
 import shlex
 import sqlite3
@@ -28,8 +27,9 @@ import time
 import unittest
 import urllib.error
 from pathlib import Path
-from typing import Optional
 from unittest import mock
+
+from fake_pi_session import (FakeContainer, FakeDocker, command_for, event, mount_source, review_args, review_call)
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PI_DIR = REPO_ROOT / "harness" / "pi"
@@ -39,7 +39,7 @@ for _directory in (PI_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "live-tes
 
 import change_set_lib as changesets  # noqa: E402
 import pi_driver as d  # noqa: E402
-import reviewer_db_lib  # noqa: E402
+import pi_session_lib as lib  # noqa: E402
 import score_run  # noqa: E402
 
 # What stands in for a claim of the change list, for the commit that fixed the defect and for another change's own text. None may
@@ -124,76 +124,6 @@ def cache() -> Path:
     return made()["cache"]
 
 
-def event(kind: str, **fields) -> bytes:
-    return (json.dumps({"type": kind, **fields}) + "\n").encode("utf-8")
-
-
-def turn(tool_names=()) -> bytes:
-    """One turn as Pi emits it: turn_start, a tool call and its result for each name, then turn_end."""
-    out = event("turn_start")
-    for name in tool_names:
-        out += event("tool_execution_start", toolCallId="c", toolName=name, args={})
-        out += event("tool_execution_end", toolCallId="c", toolName=name, result={}, isError=False)
-    return out + event("turn_end", message={"role": "assistant", "content": []}, toolResults=[])
-
-
-def final_message(text: str) -> bytes:
-    return event("message_end", message={"role": "assistant", "content": [{"type": "text", "text": text}]})
-
-
-class FakeClock:
-    def __init__(self) -> None:
-        self.now = 0.0
-
-    def __call__(self) -> float:
-        return self.now
-
-
-class FakeStdout:
-    """A binary stream with `read1`: hands out the canned chunks, then either ends or, for a silent Pi, waits for a kill."""
-
-    def __init__(self, chunks, hang: bool = False) -> None:
-        self._chunks: queue.Queue = queue.Queue()
-        for chunk in chunks:
-            self._chunks.put(chunk)
-        if not hang:
-            self._chunks.put(b"")
-
-    def read1(self, _size: int) -> bytes:
-        return self._chunks.get()
-
-    def close_stream(self) -> None:
-        self._chunks.put(b"")
-
-
-class FakeProcess:
-    def __init__(self, chunks, hang: bool = False, returncode: int = 0, wait_times_out: bool = False) -> None:
-        self.stdout = FakeStdout(chunks, hang)
-        self.returncode = returncode
-        self.killed = False
-        self._wait_times_out = wait_times_out  # the first wait() raises TimeoutExpired, as a docker client that will not end does
-
-    def wait(self, timeout=None) -> int:
-        if self._wait_times_out:
-            self._wait_times_out = False
-            raise subprocess.TimeoutExpired("docker", timeout)
-        return self.returncode
-
-    def kill(self) -> None:
-        self.killed = True
-
-
-class Recorder:
-    """Stands in for `docker kill`: records that it ran and lets a hung fake stream end, as a killed container's does."""
-
-    def __init__(self, process: FakeProcess) -> None:
-        self.process, self.calls = process, 0
-
-    def __call__(self) -> None:
-        self.calls += 1
-        self.process.stdout.close_stream()
-
-
 FINDINGS = {"findings": [{"file": "libs/version_lib.py", "line_start": 35, "line_end": 35, "class": "logic",
                           "claim": "the success test is inverted", "failing_input": "returncode 0", "quote": "if x:",
                           "reviewers": ["general"]}]}
@@ -208,85 +138,6 @@ def reviewers_for(role: str) -> dict:
     return {"rubric": RUBRIC if role == "classifier" else [], "reviewers": [reviewer(role)]}
 
 
-def review_args(review_type: str = "reasoning", head: str = HEAD, findings=None, **params) -> dict:
-    """The arguments of the `review` call a session is for; `params` replaces or adds keys of its params."""
-    sent = {"repo_path": d.C_REPO, "base_ref": BASE, "head_ref": head, **params}
-    if findings is not None:
-        sent.setdefault("findings_file", findings)
-    return {"type": review_type, "params": sent}
-
-
-def review_call(args: dict, *, ran: bool = True, text: str = "Reasoning review: 0 finding(s)", error: bool = False,
-                call_id: str = "c1") -> bytes:
-    """A `review` call as Pi emits it. Pi sends the start record before it checks the arguments; the end record carries
-    `durationMs` only when the tool ran."""
-    end = {"toolCallId": call_id, "toolName": d.REVIEW_TOOL, "isError": error or not ran,
-           "result": {"content": [{"type": "text", "text": text}]}}
-    if ran:
-        end["durationMs"] = 1200
-    return event("tool_execution_start", toolCallId=call_id, toolName=d.REVIEW_TOOL, args=args) + event("tool_execution_end", **end)
-
-
-def mount_source(command: list, target: str):
-    """The host folder `command` mounts at `target`, or None."""
-    for spec in (command[i + 1] for i, part in enumerate(command) if part == "--mount"):
-        fields = dict(part.split("=", 1) for part in spec.split(",") if "=" in part)
-        if fields["target"] == target:
-            return Path(fields["source"])
-    return None
-
-
-class FakeContainer:
-    """Stands in for `docker run` in a whole session: it keeps what the container was given (read while the folders exist),
-    leaves results files in the results mount as the review tool does, and plays Pi's events."""
-
-    def __init__(self, calls, *, results=("reasoning",), hang: bool = False, returncode: int = 0,
-                 record: Optional[str] = None) -> None:
-        self.calls, self.results, self.hang, self.returncode = calls, results, hang, returncode
-        self.record = record
-        self.runs = 0
-
-    def __call__(self, command, stderr_file) -> FakeProcess:
-        self.runs += 1
-        self.command = command
-        self.targets = [re.search(r"target=([^,]+)", command[i + 1]).group(1) for i, part in enumerate(command) if part == "--mount"]
-        config, agent = mount_source(command, d.C_CONFIG), mount_source(command, d.C_AGENT)
-        self.scratch = config.parent
-        self.reviewers = json.loads((config / "reviewers.json").read_text(encoding="utf-8"))
-        self.prompt_files = {p.name: p.read_text(encoding="utf-8") for p in sorted((config / "prompts").glob("*"))}
-        self.server = json.loads((agent / "mcp.json").read_text(encoding="utf-8"))["mcpServers"][d.MCP_SERVER_NAME]
-        self.model_url = json.loads((agent / "models.json").read_text(encoding="utf-8"))["providers"][d.PROVIDER]["baseUrl"]
-        self.relay_settings = json.loads((config / d.RELAY_SETTINGS).read_text(encoding="utf-8"))
-        self.relay_script = (config / d.RELAY_SCRIPT).read_bytes()
-        if self.record is not None:
-            (mount_source(command, d.C_RESULTS) / d.RELAY_RECORD).write_text(self.record, encoding="utf-8")
-        findings = mount_source(command, d.C_FINDINGS)
-        self.findings = {p.name: p.read_text(encoding="utf-8") for p in findings.iterdir()} if findings else None
-        database = mount_source(command, d.C_DB)
-        self.database_existed = (database / d.DB_FILE_NAME).is_file()
-        for number, kind in enumerate(self.results):
-            (mount_source(command, d.C_RESULTS) / f"{kind}-{number}.json").write_text(
-                json.dumps({"type": kind, "run_id": f"run{number}", "review_id": "r"}), encoding="utf-8")
-        chunks = [event("turn_start"), *self.calls, event("turn_end"), event("agent_settled", aborted=False)]
-        return FakeProcess(chunks[:2] if self.hang else chunks, self.hang, self.returncode)
-
-
-class FakeDocker:
-    """Stands in for `_docker` (`kill`, `rm`, `ps`): records each command; `ps` lists the container `listed` more times."""
-
-    def __init__(self, listed: int = 0, log=None) -> None:
-        self.commands, self.listed, self.log = [], listed, log
-
-    def __call__(self, docker, *args):
-        self.commands.append(args)
-        if self.log is not None:
-            self.log.append(args[0])
-        out = b""
-        if args[0] == "ps" and self.listed > 0:
-            self.listed, out = self.listed - 1, b"abc123\n"
-        return subprocess.CompletedProcess(args, 0, stdout=out, stderr=b"")
-
-
 @contextlib.contextmanager
 def fake_root():
     """A stand-in for this checkout (`REPO_ROOT`). A session mounts its `libs/` and `mcpservers/` and keeps the harness database
@@ -295,456 +146,20 @@ def fake_root():
         root = Path(tmp).resolve() / "root"
         for name in ("libs", "mcpservers"):
             (root / name).mkdir(parents=True)
-        with mock.patch.object(d, "REPO_ROOT", root), mock.patch.object(d, "_docker", FakeDocker()):
+        with mock.patch.object(d, "REPO_ROOT", root), mock.patch.object(lib, "_docker", FakeDocker()):
             yield root
 
 
-def run(chunks, *, max_turns=10, max_tool_calls=30, timeout=600, hang=False, clock=None, returncode=0):
-    """Runs the driver's loop over canned output; returns (result, kill recorder, tracker)."""
-    clock = clock or FakeClock()
-    tracker = d.CapTracker(max_turns, max_tool_calls, timeout, clock)
-    process = FakeProcess(chunks, hang, returncode)
-    recorder = Recorder(process)
-    with tempfile.TemporaryDirectory() as tmp:
-        result = d.run_capped(["docker", "run"], tracker, spawn=lambda command, stderr: process, kill_container=recorder,
-                              stderr_path=Path(tmp) / "stderr.log")
-    return result, recorder, tracker
+def unsafe(mounts, home: Path, checkout: Path) -> list:
+    """`unsafe_mounts` as a harness session asks it for `checkout`."""
+    return lib.unsafe_mounts(mounts, home, checkout, d.harness_db_dir(checkout), checkout)
 
 
-class LineSplitterTests(unittest.TestCase):
-    def test_splits_on_lf_and_strips_a_cr(self):
-        self.assertEqual(d.LineSplitter().feed(b'{"a":1}\r\n{"b":2}\n'), ['{"a":1}', '{"b":2}'])
-
-    def test_a_record_split_across_chunks_is_joined(self):
-        splitter = d.LineSplitter()
-        self.assertEqual(splitter.feed(b'{"a":'), [])
-        self.assertEqual(splitter.feed(b'1}\n'), ['{"a":1}'])
-
-    def test_a_multibyte_character_split_across_chunks_is_not_corrupted(self):
-        record = '{"t":"é"}\n'.encode("utf-8")
-        cut = record.index("é".encode("utf-8")) + 1  # between the two bytes of é
-        splitter = d.LineSplitter()
-        self.assertEqual(splitter.feed(record[:cut]), [])
-        self.assertEqual(splitter.feed(record[cut:]), ['{"t":"é"}'])
-
-    def test_unicode_line_separators_inside_a_string_do_not_split_the_record(self):
-        # U+2028 and U+2029 are legal inside a JSON string. str.splitlines() would cut this record in three. The characters
-        # are built with chr() because they are invisible and a file write once stripped them from the source, which left
-        # a test that passed for any splitter; the assertions below fail if they are ever missing again.
-        value = f"a{chr(0x2028)}b{chr(0x2029)}c"
-        record = json.dumps({"t": value}, ensure_ascii=False)
-        self.assertIn(chr(0x2028), record)
-        self.assertIn(chr(0x2029), record)
-        self.assertEqual(len(record.splitlines()), 3)  # what a splitlines-based reader would have made of it
-        lines = d.LineSplitter().feed((record + "\n").encode("utf-8"))
-        self.assertEqual(lines, [record])
-        self.assertEqual(d.parse_event(lines[0]), {"t": value})
-
-    def test_flush_returns_a_last_record_with_no_lf(self):
-        splitter = d.LineSplitter()
-        splitter.feed(b'{"a":1}')
-        self.assertEqual(splitter.flush(), ['{"a":1}'])
-        self.assertEqual(splitter.flush(), [])
-
-
-class ParseEventTests(unittest.TestCase):
-    def test_blank_non_json_and_non_object_lines_are_not_events(self):
-        for line in ("", "   ", "not json", "[1, 2]", "3", '"text"'):
-            self.assertIsNone(d.parse_event(line), line)
-
-    def test_an_object_is_an_event(self):
-        self.assertEqual(d.parse_event('{"type":"turn_start"}'), {"type": "turn_start"})
-
-    def test_message_text_joins_the_text_blocks_of_an_assistant_message_only(self):
-        content = [{"type": "text", "text": "a"}, {"type": "toolCall"}, {"type": "text", "text": "b"}]
-        self.assertEqual(d.message_text({"message": {"role": "assistant", "content": content}}), "ab")
-        self.assertEqual(d.message_text({"message": {"role": "user", "content": "hi"}}), "")
-        self.assertEqual(d.message_text({"message": {"role": "assistant", "content": "plain"}}), "plain")
-        self.assertEqual(d.message_text({}), "")
-
-
-class CapTrackerTests(unittest.TestCase):
-    def test_finishing_in_the_last_allowed_turn_is_not_a_cap(self):
-        tracker = d.CapTracker(2, 30, 600, FakeClock())
-        for _ in range(2):
-            self.assertIsNone(tracker.observe({"type": "turn_start"}))
-            tracker.observe({"type": "turn_end"})
-        self.assertEqual((tracker.turns_started, tracker.turns), (2, 2))
-
-    def test_the_turn_after_the_limit_trips_it(self):
-        tracker = d.CapTracker(2, 30, 600, FakeClock())
-        reasons = [tracker.observe({"type": "turn_start"}) for _ in range(3)]
-        self.assertEqual(reasons, [None, None, "turns"])
-
-    def test_a_flood_of_tool_calls_inside_one_turn_trips_the_tool_cap(self):
-        # The case a turn cap alone misses: one turn, endless tool calls.
-        tracker = d.CapTracker(10, 3, 600, FakeClock())
-        tracker.observe({"type": "turn_start"})
-        reasons = [tracker.observe({"type": "tool_execution_start", "toolName": "read"}) for _ in range(4)]
-        self.assertEqual(reasons, [None, None, None, "tool_calls"])
-        self.assertEqual(tracker.turns_started, 1)
-
-    def test_the_clock_runs_out_without_any_event(self):
-        clock = FakeClock()
-        tracker = d.CapTracker(10, 30, 60, clock)
-        self.assertFalse(tracker.out_of_time())
-        clock.now = 61
-        self.assertTrue(tracker.out_of_time())
-
-    def test_review_calls_and_errors_are_counted_by_the_reviewer_tool_name(self):
-        tracker = d.CapTracker(10, 30, 600, FakeClock())
-        tracker.observe({"type": "tool_execution_start", "toolName": "read"})
-        tracker.observe({"type": "tool_execution_start", "toolName": d.REVIEW_TOOL})
-        tracker.observe({"type": "tool_execution_end", "toolName": d.REVIEW_TOOL, "isError": True})
-        tracker.observe({"type": "tool_execution_end", "toolName": "read", "isError": True})
-        self.assertEqual((tracker.tool_calls, tracker.review_calls, tracker.review_errors), (2, 1, 1))
-
-    def test_the_last_assistant_text_is_kept_and_agent_settled_is_noted(self):
-        tracker = d.CapTracker(10, 30, 600, FakeClock())
-        tracker.observe(json.loads(final_message("first")))
-        tracker.observe(json.loads(final_message("last")))
-        tracker.observe({"type": "agent_settled", "aborted": False})
-        self.assertEqual((tracker.final_text, tracker.settled), ("last", True))
-
-
-class RunCappedTests(unittest.TestCase):
-    def test_a_run_that_calls_the_reviewer_and_settles_completes(self):
-        chunks = [turn([d.REVIEW_TOOL]), final_message("two findings"), event("agent_settled", aborted=False)]
-        result, kill, _ = run(chunks)
-        self.assertEqual(result.stopped_by, "completed")
-        self.assertEqual((result.turns, result.tool_calls, result.review_calls), (1, 1, 1))
-        self.assertEqual(result.final_text, "two findings")
-        self.assertEqual(kill.calls, 0)
-        self.assertEqual(result.exit_status(), 0)
-
-    def test_an_aborted_settle_is_not_a_completed_run(self):
-        # Pi settles with aborted=true when the run was cut short; whatever the container's exit code, that is not a pass.
-        for container_exit in (0, 1, 130):
-            result, _, tracker = run([turn([d.REVIEW_TOOL]), event("agent_settled", aborted=True)], returncode=container_exit)
-            self.assertTrue(tracker.settled and tracker.aborted)
-            self.assertEqual((result.stopped_by, result.exit_status()), ("aborted", 1), container_exit)
-
-    def test_a_settle_followed_by_a_failing_container_is_an_error_not_a_pass(self):
-        # Pi settles before it shuts its MCP server down, so an OOM kill (137) or a crash in that shutdown ends nonzero after a
-        # clean settle: the run must not read as success, as the docs say a failed container is exit 1.
-        for container_exit in (1, 137):
-            result, _, tracker = run([turn([d.REVIEW_TOOL]), event("agent_settled", aborted=False)], returncode=container_exit)
-            self.assertTrue(tracker.settled)
-            self.assertEqual((result.stopped_by, result.exit_status()), ("error", 1), container_exit)
-
-    def test_a_settle_that_is_not_aborted_still_completes(self):
-        result, _, tracker = run([turn([d.REVIEW_TOOL]), event("agent_settled", aborted=False)])
-        self.assertFalse(tracker.aborted)
-        self.assertEqual((result.stopped_by, result.exit_status()), ("completed", 0))
-
-    def test_a_run_that_never_calls_the_reviewer_is_not_a_pass(self):
-        result, _, _ = run([turn(["read"]), event("agent_settled", aborted=False)])
-        self.assertEqual(result.stopped_by, "completed")
-        self.assertEqual(result.exit_status(), 1)
-
-    def test_the_turn_cap_kills_the_container(self):
-        result, kill, _ = run([turn() * 5], max_turns=2)
-        self.assertEqual(result.stopped_by, "turns")
-        self.assertEqual(kill.calls, 1)
-        self.assertEqual(result.exit_status(), 3)
-
-    def test_the_tool_call_cap_kills_the_container_inside_one_turn(self):
-        flood = event("turn_start") + event("tool_execution_start", toolName="read") * 50
-        result, kill, _ = run([flood], max_tool_calls=5)
-        self.assertEqual((result.stopped_by, result.turns), ("tool_calls", 0))
-        self.assertEqual((kill.calls, result.exit_status()), (1, 3))
-
-    def test_a_silent_pi_is_stopped_by_the_wall_clock(self):
-        # No bytes ever arrive, so only the clock can stop it. The clock is already past the limit.
-        clock = FakeClock()
-        clock.now = 1000
-        tracker = d.CapTracker(10, 30, 600, clock)
-        tracker._started = 0  # started long ago, so the 600 s are used up
-        process = FakeProcess([], hang=True)
-        recorder = Recorder(process)
-        with tempfile.TemporaryDirectory() as tmp:
-            result = d.run_capped(["docker"], tracker, spawn=lambda command, stderr: process, kill_container=recorder,
-                                  stderr_path=Path(tmp) / "e.log")
-        self.assertEqual((result.stopped_by, recorder.calls, result.exit_status()), ("timeout", 1, 3))
-
-    def test_a_stream_that_ends_without_a_settle_is_an_error_and_the_container_is_stopped(self):
-        # The output of a `docker` client that was killed or crashed ends while its container goes on running with no caps, so
-        # a stream that ends without a clean finish is followed by a `docker kill` (a no-op if the container already exited).
-        result, kill, _ = run([turn()], returncode=137)
-        self.assertEqual((result.stopped_by, kill.calls, result.exit_status()), ("error", 1, 1))
-        # A clean container exit does not make it a finished run: without a settle, Pi never said it was done.
-        result, kill, _ = run([turn()], returncode=0)
-        self.assertEqual((result.stopped_by, kill.calls, result.exit_status()), ("error", 1, 1))
-
-    def test_a_settle_followed_by_a_failing_container_also_stops_it(self):
-        result, kill, _ = run([turn(), event("agent_settled", aborted=False)], returncode=137)
-        self.assertEqual((result.stopped_by, kill.calls), ("error", 1))
-
-    def test_an_interrupt_stops_the_client_before_the_container(self):
-        # If the daemon has not created the container yet `docker kill` fails, so the client must already be dead by then or it
-        # goes on to create the container.
-        order = []
-
-        class Process(FakeProcess):
-            def kill(self):
-                order.append("client")
-                super().kill()
-
-        process = Process([turn()], hang=True)
-        recorder = Recorder(process)
-
-        def kill_container():
-            order.append("container")
-            recorder()
-
-        def interrupt(_event):
-            raise KeyboardInterrupt
-
-        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(KeyboardInterrupt):
-            d.run_capped(["docker"], d.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
-                         kill_container=kill_container, stderr_path=Path(tmp) / "e.log", on_event=interrupt)
-        self.assertEqual(order, ["client", "container"])
-
-    def test_an_interrupt_straight_after_the_client_starts_is_covered_too(self):
-        process = FakeProcess([turn()], hang=True)
-        recorder = Recorder(process)
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(d.threading, "Thread", side_effect=KeyboardInterrupt), \
-                self.assertRaises(KeyboardInterrupt):
-            d.run_capped(["docker"], d.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
-                         kill_container=recorder, stderr_path=Path(tmp) / "e.log")
-        self.assertEqual((recorder.calls, process.killed), (1, True))
-
-    def test_noise_between_events_is_ignored(self):
-        chunks = [b"warning: something\n", b"\n", turn([d.REVIEW_TOOL]), b"{broken\n", event("agent_settled", aborted=False)]
-        result, _, _ = run(chunks)
-        self.assertEqual((result.stopped_by, result.review_calls), ("completed", 1))
-
-    def test_events_split_across_reads_are_still_counted(self):
-        whole = turn([d.REVIEW_TOOL]) + event("agent_settled", aborted=False)
-        result, _, _ = run([whole[:17], whole[17:60], whole[60:]])
-        self.assertEqual((result.turns, result.review_calls, result.stopped_by), (1, 1, "completed"))
-
-    def test_the_reviewers_own_result_is_returned_beside_the_callers_summary(self):
-        end = event("tool_execution_end", toolName=d.REVIEW_TOOL, isError=False,
-                    result={"content": [{"type": "text", "text": "2 finding(s)\n- backup.py:6-8 shell injection"}]})
-        result, _, _ = run([event("turn_start"), event("tool_execution_start", toolName=d.REVIEW_TOOL), end,
-                            final_message("injection, off by one"), event("agent_settled", aborted=False)])
-        self.assertEqual(result.final_text, "injection, off by one")
-        self.assertEqual(result.review_text, "2 finding(s)\n- backup.py:6-8 shell injection")
-
-    def test_a_refusal_the_review_tool_returns_as_text_counts_as_a_review_error(self):
-        # The tool answers a refused review with ordinary text starting "Error:" and isError false (a bad reviewers file,
-        # nothing to run). Without this the run would exit 0.
-        for text in ("Error: no active reasoning reviewer is configured; nothing to run", "  Error: Reviewers file 'x' is invalid"):
-            end = event("tool_execution_end", toolName=d.REVIEW_TOOL, isError=False, result={"content": [{"type": "text", "text": text}]})
-            result, _, _ = run([event("turn_start"), event("tool_execution_start", toolName=d.REVIEW_TOOL), end,
-                                event("agent_settled", aborted=False)])
-            self.assertEqual((result.review_calls, result.review_errors, result.exit_status()), (1, 1, 1), text)
-
-    def test_a_result_that_only_mentions_an_error_later_is_not_a_refusal(self):
-        text = "Reasoning review: 1 finding(s)\n## error-handling (1)\n- a.py:3 Error: swallowed exception"
-        end = event("tool_execution_end", toolName=d.REVIEW_TOOL, isError=False, result={"content": [{"type": "text", "text": text}]})
-        result, _, _ = run([event("turn_start"), event("tool_execution_start", toolName=d.REVIEW_TOOL), end,
-                            event("agent_settled", aborted=False)])
-        self.assertEqual((result.review_errors, result.exit_status()), (0, 0))
-
-    def test_a_long_reviewer_result_is_returned_whole(self):
-        # It was once cut at 4,000 characters with no marker, which would have passed for the whole result.
-        text = "finding " * 2000
-        end = event("tool_execution_end", toolName=d.REVIEW_TOOL, isError=False, result={"content": [{"type": "text", "text": text}]})
-        result, _, _ = run([event("turn_start"), end, event("agent_settled", aborted=False)])
-        self.assertEqual(result.review_text, text)
-
-    def test_when_every_review_call_errored_the_run_is_not_a_pass(self):
-        errored = d.RunResult(stopped_by="completed", review_calls=2, review_errors=2)
-        mixed = d.RunResult(stopped_by="completed", review_calls=2, review_errors=1)
-        self.assertEqual((errored.exit_status(), mixed.exit_status()), (1, 0))
-
-    def test_another_tools_result_is_not_taken_for_the_reviewers(self):
-        end = event("tool_execution_end", toolName="read", isError=False, result={"content": [{"type": "text", "text": "file text"}]})
-        result, _, _ = run([event("turn_start"), end, event("agent_settled", aborted=False)])
-        self.assertEqual(result.review_text, "")
-
-    def test_an_event_is_counted_before_it_is_reported(self):
-        # The progress line says "turn N": N must already include the turn that has just started (it once printed turn 0).
-        seen = []
-        tracker = d.CapTracker(10, 30, 600, FakeClock())
-        process = FakeProcess([turn() + turn() + event("agent_settled", aborted=False)])
-        with tempfile.TemporaryDirectory() as tmp:
-            d.run_capped(["docker"], tracker, spawn=lambda command, stderr: process, kill_container=Recorder(process),
-                         stderr_path=Path(tmp) / "e.log",
-                         on_event=lambda e: seen.append(tracker.turns_started) if e.get("type") == "turn_start" else None)
-        self.assertEqual(seen, [1, 2])
-
-    def test_an_exception_while_reading_still_stops_the_container(self):
-        # A failed log write, say: without this the container would go on, uncapped, while its folders are deleted.
-        process = FakeProcess([turn(), event("agent_settled", aborted=False)])
-        recorder = Recorder(process)
-
-        def explode(_event):
-            raise OSError("log write failed")
-
-        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(OSError):
-            d.run_capped(["docker"], d.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
-                         kill_container=recorder, stderr_path=Path(tmp) / "e.log", on_event=explode)
-        self.assertEqual(recorder.calls, 1)
-
-    def test_ctrl_c_while_waiting_for_the_client_after_the_stream_ended_still_stops_the_container(self):
-        # The stream has drained and the read loop's cleanup has finished; the interrupt lands in the final wait.
-        class InterruptedWait(FakeProcess):
-            def wait(self, timeout=None):
-                raise KeyboardInterrupt
-
-        process = InterruptedWait([turn(), event("agent_settled", aborted=False)])
-        recorder = Recorder(process)
-        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(KeyboardInterrupt):
-            d.run_capped(["docker"], d.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
-                         kill_container=recorder, stderr_path=Path(tmp) / "e.log")
-        self.assertEqual((recorder.calls, process.killed), (1, True))
-
-    def test_ctrl_c_while_reading_still_stops_the_container(self):
-        process = FakeProcess([turn()], hang=True)
-        recorder = Recorder(process)
-
-        def interrupt(_event):
-            raise KeyboardInterrupt
-
-        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(KeyboardInterrupt):
-            d.run_capped(["docker"], d.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
-                         kill_container=recorder, stderr_path=Path(tmp) / "e.log", on_event=interrupt)
-        self.assertEqual(recorder.calls, 1)
-
-    def test_a_client_that_will_not_end_has_its_container_stopped_and_not_only_the_client(self):
-        process = FakeProcess([event("agent_settled", aborted=False)], wait_times_out=True)
-        recorder = Recorder(process)
-        with tempfile.TemporaryDirectory() as tmp:
-            result = d.run_capped(["docker"], d.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
-                                  kill_container=recorder, stderr_path=Path(tmp) / "e.log")
-        self.assertEqual((recorder.calls, process.killed), (1, True))
-        self.assertEqual(result.stopped_by, "completed")
-
-    def test_a_run_that_ends_by_itself_never_runs_docker_kill(self):
-        result, kill, _ = run([turn([d.REVIEW_TOOL]), event("agent_settled", aborted=False)])
-        self.assertEqual((result.stopped_by, kill.calls), ("completed", 0))
-
-    def test_the_stderr_tail_is_returned(self):
-        process = FakeProcess([event("agent_settled", aborted=False)])
-        tracker = d.CapTracker(10, 30, 600, FakeClock())
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "e.log"
-
-            def spawn(command, stderr_file):
-                stderr_file.write(b"reviewer: connected\n")
-                stderr_file.flush()
-                return process
-
-            result = d.run_capped(["docker"], tracker, spawn=spawn, kill_container=Recorder(process), stderr_path=path)
-        self.assertEqual(result.stderr_tail, ["reviewer: connected"])
-
-
-def mounts_in(root: Path) -> d.Mounts:
+def mounts_in(root: Path) -> lib.Mounts:
     paths = {name: root / name for name in ("repo", "config", "agent", "results")}
     for path in paths.values():
         path.mkdir()
-    return d.Mounts(d.REPO_ROOT / "libs", d.REPO_ROOT / "mcpservers", db=d.harness_db_dir(d.REPO_ROOT), **paths)
-
-
-def command_for(mounts: d.Mounts) -> list:
-    return d.docker_run_command(
-        docker="docker", image="img", name="n", mounts=mounts, model="m", prompt="p", memory="4g", cpus="2", pids_limit=256,
-        time_limit_seconds=615,
-    )
-
-
-class DockerCommandTests(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.mounts = mounts_in(Path(self._tmp.name))
-        self.command = command_for(self.mounts)
-
-    def mount_specs(self) -> list:
-        return [self.command[i + 1] for i, part in enumerate(self.command) if part == "--mount"]
-
-    def test_the_reviewer_code_the_repo_and_the_config_are_read_only_and_only_three_mounts_are_writable(self):
-        specs = self.mount_specs()
-        self.assertEqual(len(specs), 7)
-        writable = [spec for spec in specs if not spec.endswith(",readonly")]
-        self.assertEqual(sorted(re.search(r"target=([^,]+)", s).group(1) for s in writable), [d.C_AGENT, d.C_DB, d.C_RESULTS])
-
-    def test_a_findings_folder_is_one_more_mount_and_read_only(self):
-        self.mounts.findings = Path(self._tmp.name) / "findings"
-        self.command = command_for(self.mounts)
-        specs = self.mount_specs()
-        self.assertEqual(len(specs), 8)
-        (spec,) = [s for s in specs if f"target={d.C_FINDINGS}," in s]
-        self.assertTrue(spec.endswith(",readonly"), spec)
-
-    def test_mounts_use_the_mount_flag_never_v_so_a_windows_path_cannot_be_misread(self):
-        self.assertNotIn("-v", self.command)
-        self.assertNotIn("--volume", self.command)
-
-    def test_the_resource_limits_the_environment_and_the_hardening_are_present(self):
-        text = " ".join(self.command)
-        for expected in ("--memory 4g", "--cpus 2", "--pids-limit 256", "--cap-drop ALL", "no-new-privileges", "--init",
-                         f"PI_CODING_AGENT_DIR={d.C_AGENT}", "PI_TELEMETRY=0", "PI_OFFLINE=1", "PI_SKIP_VERSION_CHECK=1", "--rm"):
-            self.assertIn(expected, text)
-
-    def test_pi_is_limited_to_read_only_tools_plus_the_reviewer_server(self):
-        tools = self.command[self.command.index("--tools") + 1]
-        self.assertEqual(tools, "read,grep,find,ls,mcp__reviewer__*")
-        for forbidden in ("bash", "edit", "write"):
-            self.assertNotIn(forbidden, tools.split(","))
-
-    def test_the_prompt_is_one_argument_after_the_double_dash_not_text_in_a_shell_string(self):
-        prompt = 'it\'s "quoted"; rm -rf /'
-        command = d.docker_run_command(docker="docker", image="img", name="n", mounts=self.mounts, model="m", prompt=prompt,
-                                       memory="4g", cpus="2", pids_limit=1, time_limit_seconds=615)
-        self.assertNotIn("sh", command[command.index("--entrypoint") + 1])  # no shell to splice it into...
-        self.assertEqual(command.count(prompt), 1)
-        self.assertEqual(command[-1], prompt)  # ...and handed over whole, as the last argument after "--"
-        self.assertEqual(command[-2], "--")
-
-    def test_the_mcp_file_registers_the_reviewer_with_the_scratch_database(self):
-        server = d.mcp_file("http://host.docker.internal:1234/v1")["mcpServers"][d.MCP_SERVER_NAME]
-        self.assertEqual(server["command"], d.C_VENV_PYTHON)
-        self.assertEqual(server["exposure"], "direct")
-        self.assertEqual(server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB"], f"{d.C_DB}/codebase-reviewer.db")
-        # In the mounted folder too, so the review's summary event outlives the container.
-        self.assertEqual(server["env"]["CLAUDE_RUNWAY_METRICS_DB"], f"{d.C_DB}/metrics.db")
-        self.assertEqual(server["env"]["REVIEW_OUTPUT_DIR"], d.C_RESULTS)
-        self.assertEqual(server["env"]["REVIEWERS_FILE"], f"{d.C_CONFIG}/reviewers.json")
-        self.assertEqual(server["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"], "http://host.docker.internal:1234/v1")
-        self.assertNotIn("REVIEW_ID", server["env"])
-        server = d.mcp_file("http://h:1234/v1", review_id="run-7")["mcpServers"][d.MCP_SERVER_NAME]
-        self.assertEqual(server["env"]["REVIEW_ID"], "run-7")
-
-    def test_the_mcp_file_leaves_both_timeouts_to_their_own_defaults_unless_asked(self):
-        server = d.mcp_file("http://h:1234/v1")["mcpServers"][d.MCP_SERVER_NAME]
-        self.assertNotIn("timeout", server)
-        self.assertNotIn("CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS", server["env"])
-
-    def test_each_timeout_goes_where_the_program_that_enforces_it_reads_it(self):
-        # Pi reads `timeout` (seconds) off the server entry; the reviewer reads its own limit from its environment.
-        server = d.mcp_file("http://h:1234/v1", mcp_timeout=300)["mcpServers"][d.MCP_SERVER_NAME]
-        self.assertEqual(server["timeout"], 300)
-        self.assertNotIn("CLAUDE_RUNWAY_LMSTUDIO_TIMEOUT_SECONDS", server["env"])
-        server = d.mcp_file("http://h:1234/v1", lmstudio_timeout=120)["mcpServers"][d.MCP_SERVER_NAME]
-        self.assertNotIn("timeout", server)
-        self.assertEqual(server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"], "120")
-
-    def test_display_url_hides_a_user_name_and_password_and_nothing_else(self):
-        self.assertEqual(d.display_url("http://alice:s3cret@host.docker.internal:1234/v1"), "http://***@host.docker.internal:1234/v1")
-        self.assertEqual(d.display_url("http://alice@h:1/v1"), "http://***@h:1/v1")
-        self.assertEqual(d.display_url("http://h:1234/v1"), "http://h:1234/v1")
-
-    def test_the_driver_source_spells_each_event_name_it_counts(self):
-        # Only a spelling guard: it reads the driver's own source, so it cannot tell whether Pi uses these names. They come
-        # from Pi's docs (json.md) and were seen in a real run's event log; the cap and counting tests above feed the same
-        # names in, so a misspelling in the driver alone would make those fail.
-        source = (PI_DIR / "pi_driver.py").read_text(encoding="utf-8")
-        for name in ("turn_start", "turn_end", "tool_execution_start", "tool_execution_end", "agent_settled", "message_end"):
-            self.assertIn(f'"{name}"', source)
+    return lib.Mounts(d.REPO_ROOT / "libs", d.REPO_ROOT / "mcpservers", db=d.harness_db_dir(d.REPO_ROOT), **paths)
 
 
 class UnsafeMountsTests(unittest.TestCase):
@@ -756,42 +171,42 @@ class UnsafeMountsTests(unittest.TestCase):
         (self.home / ".claude").mkdir(parents=True)
         (self.home / ".pi" / "agent").mkdir(parents=True)
 
-    def fresh_mounts(self) -> d.Mounts:
+    def fresh_mounts(self) -> lib.Mounts:
         """A default Mounts in a new subdirectory, so one test can build several."""
         return mounts_in(Path(tempfile.mkdtemp(dir=self.root)))
 
     def test_the_default_layout_is_safe(self):
-        self.assertEqual(d.unsafe_mounts(self.fresh_mounts(), self.home, d.REPO_ROOT), [])
+        self.assertEqual(unsafe(self.fresh_mounts(), self.home, d.REPO_ROOT), [])
 
     def test_the_checkout_itself_is_refused(self):
         mounts = self.fresh_mounts()
         mounts.repo = d.REPO_ROOT
-        self.assertTrue(d.unsafe_mounts(mounts, self.home, d.REPO_ROOT))
+        self.assertTrue(unsafe(mounts, self.home, d.REPO_ROOT))
 
     def test_a_folder_that_contains_the_checkout_is_refused(self):
         mounts = self.fresh_mounts()
         mounts.results = d.REPO_ROOT.parent
-        self.assertTrue(d.unsafe_mounts(mounts, self.home, d.REPO_ROOT))
+        self.assertTrue(unsafe(mounts, self.home, d.REPO_ROOT))
 
     def test_only_libs_and_mcpservers_may_come_from_inside_the_checkout_and_only_read_only(self):
         mounts = self.fresh_mounts()
         mounts.repo = d.REPO_ROOT / "tests"
-        self.assertTrue(d.unsafe_mounts(mounts, self.home, d.REPO_ROOT))
+        self.assertTrue(unsafe(mounts, self.home, d.REPO_ROOT))
         # The same folder as a writable mount is refused too: the exception is for read-only code.
         mounts = self.fresh_mounts()
         mounts.agent = d.REPO_ROOT / "libs"
-        self.assertTrue(d.unsafe_mounts(mounts, self.home, d.REPO_ROOT))
+        self.assertTrue(unsafe(mounts, self.home, d.REPO_ROOT))
 
     def test_claude_and_pi_folders_are_refused_whatever_the_mount_is_called(self):
         for sub in (".claude", ".pi", ".pi/agent"):
             mounts = self.fresh_mounts()
             mounts.agent = self.home / sub
-            self.assertTrue(d.unsafe_mounts(mounts, self.home, d.REPO_ROOT), sub)
+            self.assertTrue(unsafe(mounts, self.home, d.REPO_ROOT), sub)
 
     def test_a_folder_that_contains_the_home_claude_folder_is_refused(self):
         mounts = self.fresh_mounts()
         mounts.results = self.home
-        self.assertTrue(d.unsafe_mounts(mounts, self.home, d.REPO_ROOT))
+        self.assertTrue(unsafe(mounts, self.home, d.REPO_ROOT))
 
     def fake_checkout(self) -> Path:
         checkout = Path(tempfile.mkdtemp(dir=self.root))
@@ -801,9 +216,9 @@ class UnsafeMountsTests(unittest.TestCase):
 
     def test_the_reviewer_code_of_a_real_checkout_is_accepted(self):
         checkout = self.fake_checkout()
-        self.assertEqual(d.unsafe_mounts(self.mounts_of(checkout), self.home, checkout), [])
+        self.assertEqual(unsafe(self.mounts_of(checkout), self.home, checkout), [])
 
-    def mounts_of(self, checkout: Path) -> d.Mounts:
+    def mounts_of(self, checkout: Path) -> lib.Mounts:
         mounts = self.fresh_mounts()
         mounts.libs, mounts.mcpservers = checkout / "libs", checkout / "mcpservers"
         mounts.db = d.harness_db_dir(checkout)
@@ -812,7 +227,7 @@ class UnsafeMountsTests(unittest.TestCase):
     def problems_with(self, field_name: str, folder: Path, checkout: Path) -> list:
         mounts = self.mounts_of(checkout)
         setattr(mounts, field_name, folder)
-        return d.unsafe_mounts(mounts, self.home, checkout)
+        return unsafe(mounts, self.home, checkout)
 
     def test_the_database_folder_is_the_only_writable_part_of_the_checkout_and_only_as_the_database_mount(self):
         checkout = self.fake_checkout()
@@ -840,15 +255,15 @@ class UnsafeMountsTests(unittest.TestCase):
                     link.symlink_to(outside / "db" if linked == "db" else outside, target_is_directory=True)
                 except OSError as error:  # Windows without the symlink privilege
                     self.skipTest(f"cannot create a symlink here: {error}")
-                problems = d.unsafe_mounts(self.mounts_of(checkout), self.home, checkout)
-                self.assertTrue(any("own harness database folder" in p for p in problems), problems)
+                problems = unsafe(self.mounts_of(checkout), self.home, checkout)
+                self.assertTrue(any("own database folder" in p for p in problems), problems)
 
     def test_a_database_folder_under_the_home_claude_folder_is_still_refused(self):
         # The exception is for "inside the checkout" alone: it does not excuse an overlap with ~/.claude or ~/.pi.
         checkout = self.home / ".claude" / "checkout"
         for name in ("libs", "mcpservers"):
             (checkout / name).mkdir(parents=True)
-        problems = d.unsafe_mounts(self.mounts_of(checkout), self.home, checkout)
+        problems = unsafe(self.mounts_of(checkout), self.home, checkout)
         self.assertTrue(any("~/.claude" in p and "db" in p for p in problems), problems)
 
     def test_a_symlinked_reviewer_folder_is_refused_wherever_it_points(self):
@@ -864,7 +279,7 @@ class UnsafeMountsTests(unittest.TestCase):
                     self.skipTest(f"cannot create a symlink here: {error}")
                 mounts = self.fresh_mounts()
                 mounts.libs, mounts.mcpservers = checkout / "libs", checkout / "mcpservers"
-                problems = d.unsafe_mounts(mounts, self.home, checkout)
+                problems = unsafe(mounts, self.home, checkout)
                 self.assertTrue(any(f"own {name}/ folder" in p for p in problems), (name, target, problems))
 
     def test_reviewer_code_from_another_folder_is_refused(self):
@@ -872,7 +287,7 @@ class UnsafeMountsTests(unittest.TestCase):
         mounts = self.fresh_mounts()
         mounts.libs = self.fake_checkout() / "libs"
         mounts.mcpservers = checkout / "mcpservers"
-        self.assertTrue(d.unsafe_mounts(mounts, self.home, checkout))
+        self.assertTrue(unsafe(mounts, self.home, checkout))
 
 
 class ReviewersFileTests(unittest.TestCase):
@@ -889,29 +304,29 @@ class ReviewersFileTests(unittest.TestCase):
         validate_reviewers(d.reviewers_file("m", 8192, False))
 
     def test_the_models_file_points_pi_at_lm_studio_with_the_model_and_context(self):
-        data = d.models_file("a/b", 8192, "http://host.docker.internal:1234/v1")
-        provider = data["providers"][d.PROVIDER]
+        data = lib.models_file("a/b", 8192, "http://host.docker.internal:1234/v1")
+        provider = data["providers"][lib.PROVIDER]
         self.assertEqual((provider["api"], provider["baseUrl"]), ("openai-completions", "http://host.docker.internal:1234/v1"))
         self.assertEqual(provider["models"], [{"id": "a/b", "contextWindow": 8192}])
 
     def test_a_caller_temperature_is_written_into_the_model_entry_and_0_is_one(self):
         for value in (0, 0.4):
             with self.subTest(value=value):
-                data = d.models_file("a/b", 8192, "http://x/v1", value)
-                self.assertEqual(data["providers"][d.PROVIDER]["models"],
+                data = lib.models_file("a/b", 8192, "http://x/v1", value)
+                self.assertEqual(data["providers"][lib.PROVIDER]["models"],
                                  [{"id": "a/b", "contextWindow": 8192, "samplingParams": {"temperature": value}}])
 
     def test_a_session_spec_is_made_by_field_name_only(self):
         # A field inserted in the middle must not move what a positional argument means: a positional call is refused.
         with self.assertRaises(TypeError):
-            d.SessionSpec("m", d.reviewers_file("m", 8192, False), "http://x/v1")  # pyright: ignore[reportCallIssue]
+            d.HarnessSpec("m", d.reviewers_file("m", 8192, False), "http://x/v1")  # pyright: ignore[reportCallIssue]
 
     def test_a_sessions_caller_temperature_is_in_the_models_file_it_mounts(self):
-        spec = d.SessionSpec(model="m", reviewers=d.reviewers_file("m", 8192, False), lmstudio_url="http://x/v1",
+        spec = d.HarnessSpec(model="m", reviewers=d.reviewers_file("m", 8192, False), lmstudio_url="http://x/v1",
                              cache=cache(), caller_temperature=0.4)
         with d.prepared_session(spec) as prepared:
             written = json.loads((prepared.mounts.agent / "models.json").read_text(encoding="utf-8"))
-        self.assertEqual(written["providers"][d.PROVIDER]["models"][0]["samplingParams"], {"temperature": 0.4})
+        self.assertEqual(written["providers"][lib.PROVIDER]["models"][0]["samplingParams"], {"temperature": 0.4})
 
 
 class CallerSamplingTests(unittest.TestCase):
@@ -920,16 +335,16 @@ class CallerSamplingTests(unittest.TestCase):
     def test_the_settings_go_in_the_model_entry_beside_the_temperature_or_alone(self):
         for temperature, expected in ((0.4, {"temperature": 0.4, **self.SAMPLING}), (None, self.SAMPLING)):
             with self.subTest(temperature=temperature):
-                data = d.models_file("a/b", 8192, "http://x/v1", temperature, self.SAMPLING)
-                self.assertEqual(data["providers"][d.PROVIDER]["models"][0]["samplingParams"], expected)
-        self.assertNotIn("samplingParams", d.models_file("a/b", 8192, "http://x/v1", None, {})["providers"][d.PROVIDER]["models"][0])
+                data = lib.models_file("a/b", 8192, "http://x/v1", temperature, self.SAMPLING)
+                self.assertEqual(data["providers"][lib.PROVIDER]["models"][0]["samplingParams"], expected)
+        self.assertNotIn("samplingParams", lib.models_file("a/b", 8192, "http://x/v1", None, {})["providers"][lib.PROVIDER]["models"][0])
 
     def test_a_sessions_settings_are_in_the_models_file_it_mounts(self):
-        spec = d.SessionSpec(model="m", reviewers=d.reviewers_file("m", 8192, False), lmstudio_url="http://x/v1",
+        spec = d.HarnessSpec(model="m", reviewers=d.reviewers_file("m", 8192, False), lmstudio_url="http://x/v1",
                              cache=cache(), caller_sampling={"top_k": 20})
         with d.prepared_session(spec) as prepared:
             written = json.loads((prepared.mounts.agent / "models.json").read_text(encoding="utf-8"))
-        self.assertEqual(written["providers"][d.PROVIDER]["models"][0]["samplingParams"], {"top_k": 20})
+        self.assertEqual(written["providers"][lib.PROVIDER]["models"][0]["samplingParams"], {"top_k": 20})
 
 
 class ConfigTests(unittest.TestCase):
@@ -999,7 +414,7 @@ class ConfigTests(unittest.TestCase):
                 self.assertEqual(got["rubric"], [])
                 self.assertNotIn("classifier", {r for entry in got["reviewers"] for r in entry["type"]})
                 self.assertNotIn("c", [entry["name"] for entry in got["reviewers"]])
-                self.assertNotIn("m3", d.models_in(got))
+                self.assertNotIn("m3", lib.models_in(got))
                 d.validate_reviewers(json.loads(json.dumps(got)))  # and the review tool accepts what is left
         self.assertEqual([r["name"] for r in d.session_reviewers(whole, "verifier")["reviewers"]], ["g", "vc"])
         got = d.session_reviewers(whole, "classifier")
@@ -1010,7 +425,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_models_in_can_be_narrowed_to_one_type(self):
         data = {"reviewers": [{**self.REVIEWER, "model": "a"}, {**self.REVIEWER, "model": "b", "type": ["verifier"]}]}
-        self.assertEqual((d.models_in(data, "verifier"), d.models_in(data, "reasoning")), (["b"], ["a"]))
+        self.assertEqual((lib.models_in(data, "verifier"), lib.models_in(data, "reasoning")), (["b"], ["a"]))
 
     def test_a_config_with_no_active_reasoning_reviewer_is_refused(self):
         # The driver asks for review type "reasoning", which needs a reasoning reviewer, so the server would refuse it
@@ -1047,38 +462,7 @@ class ConfigTests(unittest.TestCase):
     def test_models_in_lists_active_reviewers_once_each_in_order(self):
         data = {"reviewers": [{**self.REVIEWER, "model": "b"}, {**self.REVIEWER, "model": "a"}, {**self.REVIEWER, "model": "b"},
                               {**self.REVIEWER, "model": "off", "active": False}]}
-        self.assertEqual(d.models_in(data), ["b", "a"])
-
-
-class ContainerUrlTests(unittest.TestCase):
-    """The container cannot use `localhost` (that is itself), so a loopback URL has its host swapped and nothing else."""
-
-    def test_localhost_becomes_the_container_alias_and_the_port_and_path_are_kept(self):
-        self.assertEqual(d.container_url("http://localhost:1234/v1"), "http://host.docker.internal:1234/v1")
-
-    def test_another_port_is_not_overwritten_with_a_default(self):
-        self.assertEqual(d.container_url("http://localhost:5555/v1"), "http://host.docker.internal:5555/v1")
-
-    def test_every_loopback_spelling_is_swapped(self):
-        for host in ("localhost", "LOCALHOST", "127.0.0.1", "0.0.0.0", "[::1]"):
-            self.assertEqual(d.container_url(f"http://{host}:8/x"), "http://host.docker.internal:8/x", host)
-
-    def test_a_url_with_no_port_gets_none_added(self):
-        self.assertEqual(d.container_url("https://localhost/v1"), "https://host.docker.internal/v1")
-
-    def test_a_host_the_container_can_already_reach_is_left_alone(self):
-        for url in ("http://192.168.1.20:1234/v1", "http://my-box.lan:1234/v1", "http://host.docker.internal:1234/v1"):
-            self.assertEqual(d.container_url(url), url)
-
-    def test_credentials_in_the_url_are_kept(self):
-        self.assertEqual(d.container_url("http://user:pw@localhost:1234/v1"), "http://user:pw@host.docker.internal:1234/v1")
-
-    def test_a_different_alias_can_be_given(self):
-        self.assertEqual(d.container_url("http://localhost:1/v1", alias="host.containers.internal"), "http://host.containers.internal:1/v1")
-
-    def test_a_port_that_is_not_a_number_is_an_error(self):
-        with self.assertRaises(ValueError):
-            d.container_url("http://localhost:abc/v1")
+        self.assertEqual(lib.models_in(data), ["b", "a"])
 
 
 class LmStudioUrlTests(unittest.TestCase):
@@ -1147,16 +531,16 @@ class MainTests(unittest.TestCase):
     def test_the_timeout_flags_reach_the_mcp_file_the_container_is_given(self):
         written = {}
 
-        def keep_then_remove(directory):
-            written.update(json.loads((directory / "agent" / "mcp.json").read_text(encoding="utf-8")))
-            remove(directory)
+        def read_then_build(**given):
+            written.update(json.loads((given["mounts"].agent / "mcp.json").read_text(encoding="utf-8")))
+            return build(**given)
 
-        remove = d._remove_tree
-        with mock.patch.object(d, "_remove_tree", keep_then_remove), contextlib.redirect_stdout(io.StringIO()), \
+        build = lib.docker_run_command
+        with mock.patch.object(lib, "docker_run_command", read_then_build), contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
             code = d.main(["--dry-run", "--model", "m", "--cache", str(cache()), "--mcp-timeout", "300", "--lmstudio-timeout", "120"])
         self.assertEqual(code, 0)
-        server = written["mcpServers"][d.MCP_SERVER_NAME]
+        server = written["mcpServers"][lib.MCP_SERVER_NAME]
         self.assertEqual((server["timeout"], server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"]), (300, "120"))
 
 
@@ -1225,8 +609,8 @@ class FailurePathTests(unittest.TestCase):
             self.assertEqual((code, log.exists()), (2, False))
 
     def test_spawning_a_missing_executable_raises_launch_error(self):
-        with tempfile.TemporaryFile() as stderr_file, self.assertRaises(d.LaunchError):
-            d._spawn(["no-such-docker-xyz", "run"], stderr_file)
+        with tempfile.TemporaryFile() as stderr_file, self.assertRaises(lib.LaunchError):
+            lib._spawn(["no-such-docker-xyz", "run"], stderr_file)
 
     def test_a_log_path_that_cannot_be_written_is_a_usage_error_not_a_traceback(self):
         before = self.scratch_dirs()
@@ -1274,6 +658,27 @@ class FailurePathTests(unittest.TestCase):
     def test_a_known_model_is_no_problem(self):
         with mock.patch.object(d, "model_known", return_value=True):
             self.assertIsNone(d.host_model_check("http://h:1/v1", "m"))
+
+
+class SetUpOfAHarnessSessionTests(unittest.TestCase):
+    def test_every_git_that_sets_a_session_up_runs_outside_the_terminals_group(self):
+        # A Ctrl+C that ends one of these makes the session read as failed instead of stopped.
+        done = subprocess.CompletedProcess([], 0, "c" * 40, "")
+        change = changesets.Change("change-02", commit="c" * 40)
+        with tempfile.TemporaryDirectory() as parent, \
+                mock.patch.object(lib.subprocess, "run", return_value=done) as ran:
+            changesets.cached_repo(Path(parent), change).mkdir()
+            d.build_change_repo(Path(parent), Path(parent), change)
+        commands = [call.args[0] for call in ran.call_args_list]
+        # One look in the cache for each of the two refs and the commit's parent, then init, fetch and checkout.
+        self.assertEqual(len(commands), 6, commands)
+        for call in ran.call_args_list:
+            for name, value in lib.own_process_group().items():
+                self.assertEqual(call.kwargs.get(name), value, call.args[0])
+
+    def test_it_lives_in_a_folder_git_ignores(self):
+        ignored = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").split()
+        self.assertIn("/".join(d.HARNESS_DB_SUBDIR[:-1]) + "/", ignored)
 
 
 class ChangeRepositoryTests(unittest.TestCase):
@@ -1360,7 +765,7 @@ class ChangeRepositoryTests(unittest.TestCase):
 
     def test_a_git_that_cannot_run_or_hangs_is_a_clean_error_not_a_traceback(self):
         for failure in (FileNotFoundError("git"), subprocess.TimeoutExpired("git", 1)):
-            with self.subTest(failure=type(failure).__name__), mock.patch.object(d.subprocess, "run", side_effect=failure), \
+            with self.subTest(failure=type(failure).__name__), mock.patch.object(lib.subprocess, "run", side_effect=failure), \
                     self.assertRaises(d.ChangeRepoError) as caught:
                 d.check_cached(cache(), self.change)
             self.assertIn("could not run git", str(caught.exception))
@@ -1408,8 +813,9 @@ class NoMountReachesTheChangeList(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
-        self.mounts = d.prepare_scratch(self.root, cache(), d.find_change("change-02"), "m", d.reviewers_file("m", 8192, False), 8192,
-                                        "http://host.docker.internal:1234/v1")
+        spec = d.HarnessSpec(model="m", reviewers=d.reviewers_file("m", 8192, False), cache=cache(),
+                             lmstudio_url="http://host.docker.internal:1234/v1")
+        self.mounts = self.enterContext(d.prepared_session(spec)).mounts
 
     def test_no_folder_the_container_is_given_holds_the_list(self):
         key = REAL_LIST.resolve()
@@ -1445,7 +851,7 @@ class NoMountReachesTheChangeList(unittest.TestCase):
                 mounts = mounts_in(Path(tempfile.mkdtemp(dir=self.root)))
                 setattr(mounts, field_name, folder)
                 with self.subTest(folder=str(folder), mount=field_name):
-                    self.assertTrue(d.unsafe_mounts(mounts, home, d.REPO_ROOT))
+                    self.assertTrue(unsafe(mounts, home, d.REPO_ROOT))
 
     def test_the_list_is_in_harness_and_neither_of_the_two_folders_of_this_checkout_that_are_mounted(self):
         key = REAL_LIST.resolve()
@@ -1537,7 +943,7 @@ class ChangeInTheSummaryTests(unittest.TestCase):
     def run_driver(self, *extra, review=REVIEW):
         container = FakeContainer([review_call(review_args(), text=review)])
         out, err = io.StringIO(), io.StringIO()
-        with fake_root(), mock.patch.object(d, "_spawn", container), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with fake_root(), mock.patch.object(lib, "_spawn", container), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = d.main(["--model", "m", "--no-preflight", "--cache", str(cache()), *extra])
         return code, json.loads(out.getvalue())
 
@@ -1586,189 +992,34 @@ class FreshInterpreterTests(unittest.TestCase):
 
 class PromptTests(unittest.TestCase):
     def test_the_reasoning_prompt_is_the_one_earlier_runs_used(self):
-        self.assertEqual(d.default_prompt("reasoning"), d.DEFAULT_PROMPT)
+        self.assertEqual(lib.default_prompt("reasoning"), lib.DEFAULT_PROMPT)
 
     def test_each_type_is_named_and_only_a_verifier_or_classifier_is_given_a_findings_file(self):
         for role in ("reasoning", "verifier", "classifier"):
             with self.subTest(role=role):
-                findings = None if role == "reasoning" else d.C_FINDINGS_FILE
-                prompt = d.fill_prompt(d.default_prompt(role), HEAD, findings)
+                findings = None if role == "reasoning" else lib.C_FINDINGS_FILE
+                prompt = lib.fill_prompt(lib.default_prompt(role), BASE, HEAD, findings)
                 self.assertIn(f'type "{role}"', prompt)
                 params = json.loads(re.search(r"params (\{.*?\})\. ", prompt).group(1))
                 # What the prompt asks for is exactly the call the session accepts.
-                expected = d.ExpectedCall(role, HEAD, findings)
+                expected = lib.ExpectedCall(role, BASE, HEAD, findings)
                 self.assertEqual(expected.mismatches({"type": role, "params": params}), [])
                 self.assertNotRegex(prompt, r"\{(type|repo|base|head|findings)\}")
 
     def test_a_caller_prompt_of_ones_own_asks_for_exactly_the_call_the_session_accepts(self):
         for role in ("reasoning", "verifier", "classifier"):
             with self.subTest(role=role):
-                findings = None if role == "reasoning" else d.C_FINDINGS_FILE
-                made = d.caller_prompt("Use type {type} with params:\n{params}", role)
-                prompt = d.fill_prompt(made, HEAD, findings)
+                findings = None if role == "reasoning" else lib.C_FINDINGS_FILE
+                made = lib.caller_prompt("Use type {type} with params:\n{params}", role)
+                prompt = lib.fill_prompt(made, BASE, HEAD, findings)
                 self.assertIn(f"Use type {role} with", prompt)
                 params = json.loads(prompt.split("params:\n", 1)[1])
-                expected = d.ExpectedCall(role, HEAD, findings)
+                expected = lib.ExpectedCall(role, BASE, HEAD, findings)
                 self.assertEqual(expected.mismatches({"type": role, "params": params}), [])
                 self.assertNotRegex(prompt, r"\{(type|params|repo|base|head|findings)\}")
 
     def test_a_custom_prompt_may_name_the_findings_file(self):
-        self.assertEqual(d.fill_prompt("read {findings}", "h", d.C_FINDINGS_FILE), f"read {d.C_FINDINGS_FILE}")
-
-
-class ExpectedCallTests(unittest.TestCase):
-
-    def mismatches(self, args, role="reasoning", findings=None):
-        return d.ExpectedCall(role, HEAD, findings).mismatches(args)
-
-    def test_the_sessions_call_has_no_mismatch(self):
-        self.assertEqual(self.mismatches(review_args()), [])
-        self.assertEqual(self.mismatches(review_args("verifier", findings=d.C_FINDINGS_FILE), "verifier", d.C_FINDINGS_FILE), [])
-
-    def test_a_wrong_type_is_one(self):
-        (problem,) = self.mismatches(review_args("verifier"))
-        self.assertIn("type was 'verifier', not 'reasoning'", problem)
-
-    def test_swapped_refs_are_caught(self):
-        problems = self.mismatches(review_args(base_ref=HEAD, head_ref=BASE))
-        self.assertEqual([p.split()[0] for p in problems], ["base_ref", "head_ref"])
-
-    def test_another_repository_is_caught_and_a_trailing_slash_is_not_another(self):
-        self.assertTrue(self.mismatches(review_args(repo_path="/work")))
-        self.assertTrue(self.mismatches(review_args(repo_path=None)))
-        self.assertEqual(self.mismatches(review_args(repo_path=d.C_REPO + "/")), [])
-
-    def test_head_ref_may_be_left_out_or_be_head_because_the_change_is_checked_out(self):
-        args = review_args()
-        del args["params"]["head_ref"]
-        self.assertEqual(self.mismatches(args), [])
-        self.assertEqual(self.mismatches(review_args(head_ref="HEAD")), [])
-        self.assertTrue(self.mismatches(review_args(head_ref=None)))
-        self.assertTrue(self.mismatches(review_args(head_ref="harness/other")))
-
-    def test_the_findings_file_must_be_exactly_the_sessions(self):
-        good = d.C_FINDINGS_FILE
-        self.assertTrue(self.mismatches(review_args("verifier"), "verifier", good))  # left out: the earlier stages would run
-        self.assertTrue(self.mismatches(review_args("verifier", findings="/findings/other.json"), "verifier", good))
-        self.assertTrue(self.mismatches(review_args(findings=good)))  # a reasoning session takes none
-        self.assertTrue(self.mismatches(review_args(findings="")))
-
-    def test_other_params_are_the_callers_choice(self):
-        self.assertEqual(self.mismatches(review_args(context_lines=5, chunk_chars=900)), [])
-
-    def test_arguments_that_are_not_objects_are_mismatches_not_a_crash(self):
-        for args in (None, "text", [], {"type": "reasoning"}, {"type": "reasoning", "params": "{}"}):
-            with self.subTest(args=args):
-                self.assertTrue(self.mismatches(args))
-
-    def test_a_long_value_from_the_model_is_cut_in_the_message(self):
-        (problem,) = self.mismatches(review_args(repo_path="x" * 5000))
-        self.assertLess(len(problem), 300)
-
-
-class CallCheckTests(unittest.TestCase):
-    """Which `review` calls are judged: the ones that RAN, which only the end record's `durationMs` tells."""
-
-    def tracked(self, *chunks):
-        tracker = d.CapTracker(10, 30, 600, FakeClock(), d.ExpectedCall("reasoning", HEAD))
-        for line in b"".join(chunks).decode("utf-8").splitlines():
-            tracker.observe(json.loads(line))
-        return tracker
-
-    def test_a_call_that_ran_with_the_sessions_arguments_is_good(self):
-        tracker = self.tracked(review_call(review_args()))
-        self.assertEqual((tracker.good_calls, tracker.call_errors), (1, []))
-
-    def test_a_call_that_ran_with_another_type_is_an_error_even_when_a_good_one_follows(self):
-        tracker = self.tracked(review_call(review_args("classifier"), call_id="a"), review_call(review_args(), call_id="b"))
-        self.assertEqual((tracker.good_calls, len(tracker.call_errors)), (1, 1))
-        self.assertIn("classifier", tracker.call_errors[0])
-
-    def test_a_refused_tool_call_that_ran_with_a_wrong_findings_file_is_still_an_error(self):
-        # The tool ran and answered "Error: ..." itself: it was asked for something this session is not.
-        tracker = self.tracked(review_call(review_args(findings="/etc/passwd"), text="Error: not usable"))
-        self.assertEqual((tracker.good_calls, len(tracker.call_errors)), (0, 1))
-
-    def test_a_call_pi_refused_before_running_followed_by_a_good_retry_is_not_a_failure(self):
-        refused = review_call({"type": "reasoning", "params": "{}"}, ran=False, text="Validation failed for tool", call_id="a")
-        tracker = self.tracked(refused, review_call(review_args(), call_id="b"))
-        self.assertEqual((tracker.good_calls, tracker.call_errors, tracker.review_calls, tracker.review_errors), (1, [], 2, 1))
-
-    def test_a_right_call_that_errored_is_neither_good_nor_a_wrong_call(self):
-        tracker = self.tracked(review_call(review_args(), text="Error: model 'x' is not loaded"))
-        self.assertEqual((tracker.good_calls, tracker.call_errors), (0, []))
-
-    def test_with_no_duration_on_any_call_nothing_counts_as_good_so_the_session_cannot_pass(self):
-        # What a later Pi that dropped `durationMs` would look like: it fails closed.
-        tracker = self.tracked(review_call(review_args(), ran=False))
-        self.assertEqual(tracker.good_calls, 0)
-        self.assertTrue(d.session_failures(tracker, [{"type": "reasoning"}], "reasoning"))
-
-    def test_an_end_with_no_start_has_unknown_arguments_and_is_an_error(self):
-        end = event("tool_execution_end", toolCallId="z", toolName=d.REVIEW_TOOL, isError=False, durationMs=3, result={})
-        self.assertEqual(len(self.tracked(end).call_errors), 1)
-
-    def test_calls_that_share_an_id_must_all_be_right(self):
-        starts = event("tool_execution_start", toolCallId="s", toolName=d.REVIEW_TOOL, args=review_args("verifier"))
-        starts += event("tool_execution_start", toolCallId="s", toolName=d.REVIEW_TOOL, args=review_args())
-        end = event("tool_execution_end", toolCallId="s", toolName=d.REVIEW_TOOL, isError=False, durationMs=3, result={})
-        tracker = self.tracked(starts, end, end)
-        self.assertTrue(tracker.call_errors)
-
-    def test_a_refused_call_after_the_review_does_not_replace_its_text(self):
-        # The session passes, so the text it reports has to be the review and not Pi's complaint about the extra call.
-        tracker = self.tracked(review_call(review_args(), text="THE REVIEW", call_id="a"),
-                               review_call({}, ran=False, text="Validation failed for tool", call_id="b"))
-        self.assertEqual((tracker.good_calls, tracker.call_errors, tracker.review_text), (1, [], "THE REVIEW"))
-
-    def test_the_review_text_is_the_last_call_that_ran(self):
-        refused = review_call({}, ran=False, text="Validation failed for tool", call_id="a")
-        first = review_call(review_args(), text="FIRST", call_id="b")
-        second = review_call(review_args(), text="SECOND", call_id="c")
-        self.assertEqual(self.tracked(refused, first).review_text, "FIRST")
-        self.assertEqual(self.tracked(first, second).review_text, "SECOND")
-
-    def test_when_no_call_ran_the_review_text_says_why_the_last_one_was_refused(self):
-        tracker = self.tracked(review_call({}, ran=False, text="refused once", call_id="a"),
-                               review_call({}, ran=False, text="refused again", call_id="b"))
-        self.assertEqual(tracker.review_text, "refused again")
-
-    def test_a_call_error_fails_a_run_that_otherwise_completed(self):
-        self.assertEqual(d.RunResult(stopped_by="completed", review_calls=1, call_errors=["x"]).exit_status(), 1)
-        self.assertEqual(d.RunResult(stopped_by="completed", review_calls=1, failures=["x"]).exit_status(), 1)
-        self.assertEqual(d.RunResult(stopped_by="timeout", review_calls=1, failures=["x"]).exit_status(), 3)
-
-
-class EventKeeperTests(unittest.TestCase):
-    def test_streamed_updates_are_left_out_and_the_rest_is_kept_in_order(self):
-        keeper = d.EventKeeper()
-        for item in ({"type": "turn_start"}, {"type": "message_update", "delta": "a"}, {"type": "message_end", "n": 1},
-                     {"type": "message_update", "delta": "b"}, {"type": "turn_end"}):
-            keeper.add(item)
-        self.assertEqual([e["type"] for e in keeper.kept()], ["turn_start", "message_end", "turn_end"])
-
-    def test_past_the_limit_events_are_counted_and_the_list_ends_by_saying_how_many(self):
-        sample = {"type": "message_end", "text": "x" * 40}
-        keeper = d.EventKeeper(limit=2 * len(json.dumps(sample)))
-        for _ in range(5):
-            keeper.add(sample)
-        kept = keeper.kept()
-        self.assertEqual([e["type"] for e in kept], ["message_end", "message_end", "events_left_out"])
-        self.assertEqual(kept[-1]["count"], 3)
-
-    def test_a_small_event_after_one_that_did_not_fit_is_left_out_too_so_the_list_has_no_holes(self):
-        keeper = d.EventKeeper(limit=300)
-        for item in ({"type": "turn_start"}, {"type": "message_end", "text": "x" * 400}, {"type": "tool_execution_start"},
-                     {"type": "turn_end"}):
-            keeper.add(item)
-        kept = keeper.kept()
-        self.assertEqual([e["type"] for e in kept], ["turn_start", "events_left_out"])
-        self.assertEqual(kept[-1]["count"], 3)
-
-    def test_nothing_is_added_when_nothing_was_left_out(self):
-        keeper = d.EventKeeper(limit=10_000)
-        keeper.add({"type": "turn_start"})
-        self.assertEqual(keeper.kept(), [{"type": "turn_start"}])
+        self.assertEqual(lib.fill_prompt("read {findings}", "b", "h", lib.C_FINDINGS_FILE), f"read {lib.C_FINDINGS_FILE}")
 
 
 class SessionTests(unittest.TestCase):
@@ -1797,10 +1048,10 @@ class SessionTests(unittest.TestCase):
                 data = {"findings": [{**FINDINGS["findings"][0], "verification": "confirmed"}]}
             values["findings_file"] = self.findings_file(data)
         values.update(changes)
-        return d.SessionSpec(**values)
+        return d.HarnessSpec(**values)
 
     def container_for(self, role="reasoning", **changes) -> FakeContainer:
-        findings = None if role == "reasoning" else d.C_FINDINGS_FILE
+        findings = None if role == "reasoning" else lib.C_FINDINGS_FILE
         values = {"calls": [review_call(review_args(role, findings=findings))], "results": (role,)}
         values.update(changes)
         return FakeContainer(values.pop("calls"), **values)
@@ -1814,7 +1065,7 @@ class SessionTests(unittest.TestCase):
                 self.assertEqual((result.review_type, result.review_id, result.change), (role, "review-1", "change-02"))
                 self.assertEqual([r["type"] for r in result.results], [role])
                 self.assertEqual(container.server["env"]["REVIEW_ID"], "review-1")
-                self.assertEqual(container.server["env"]["REVIEW_OUTPUT_DIR"], d.C_RESULTS)
+                self.assertEqual(container.server["env"]["REVIEW_OUTPUT_DIR"], lib.C_RESULTS)
                 self.assertIn(f'type "{role}"', container.command[-1])
                 self.assertFalse(container.scratch.exists())  # the results were read before the folders went
 
@@ -1825,14 +1076,14 @@ class SessionTests(unittest.TestCase):
         d.run_session(spec, spawn=container)
         self.assertEqual(list(container.findings), ["findings.json"])
         self.assertEqual(json.loads(container.findings["findings.json"]), FINDINGS)
-        (mount,) = [part for part in container.command if f"target={d.C_FINDINGS}," in part]
+        (mount,) = [part for part in container.command if f"target={lib.C_FINDINGS}," in part]
         self.assertTrue(mount.endswith(",readonly"))
         self.assertNotIn(str(spec.findings_file.parent), mount)
 
     def test_a_reasoning_session_has_no_findings_mount(self):
         container = self.container_for()
         d.run_session(self.spec(), spawn=container)
-        self.assertNotIn(d.C_FINDINGS, container.targets)
+        self.assertNotIn(lib.C_FINDINGS, container.targets)
 
     def test_a_call_of_the_wrong_type_fails_the_session(self):
         container = self.container_for("verifier", calls=[review_call(review_args())], results=("reasoning",))
@@ -1886,8 +1137,8 @@ class SessionTests(unittest.TestCase):
         container = self.container_for()
         d.run_session(self.spec(), spawn=container)
         self.assertTrue(container.database_existed)
-        path = d.harness_db_dir(self.root) / d.DB_FILE_NAME
-        self.assertEqual(mount_source(container.command, d.C_DB), path.parent)
+        path = d.harness_db_dir(self.root) / lib.DB_FILE_NAME
+        self.assertEqual(mount_source(container.command, lib.C_DB), path.parent)
         with contextlib.closing(sqlite3.connect(path)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM runs").fetchone(), (0,))
 
@@ -1912,11 +1163,11 @@ class SessionTests(unittest.TestCase):
             with self.subTest(host), mock.patch.dict(os.environ, host):
                 if not host:
                     os.environ.pop(name, None)
-                self.assertEqual(d.SessionSpec(model="m", reviewers={}, lmstudio_url="u").timeout, expected)
+                self.assertEqual(d.HarnessSpec(model="m", reviewers={}, lmstudio_url="u").timeout, expected)
 
     def test_a_request_timeout_the_reviewer_would_refuse_starts_no_container(self):
         with mock.patch.dict(os.environ, {"CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS": "soon"}), \
-                self.assertRaisesRegex(d.SessionError, "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"):
+                self.assertRaisesRegex(lib.SessionError, "CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS"):
             d.run_session(self.spec(timeout=900), spawn=self.container_for())
 
     def test_pi_runs_under_timeout_with_a_margin_after_the_sessions_own_limit(self):
@@ -1924,25 +1175,25 @@ class SessionTests(unittest.TestCase):
         d.run_session(self.spec(timeout=100), spawn=container)
         at = container.command.index("--entrypoint")
         self.assertEqual(container.command[at + 1], "/usr/bin/timeout")
-        self.assertEqual(container.command[at + 3:at + 5], [f"--kill-after={d.KILL_AFTER_SECONDS}", str(100 + d.BACKSTOP_MARGIN_SECONDS)])
+        self.assertEqual(container.command[at + 3:at + 5], [f"--kill-after={lib.KILL_AFTER_SECONDS}", str(100 + lib.BACKSTOP_MARGIN_SECONDS)])
 
     def test_the_relay_starts_first_and_then_becomes_pi(self):
         container = self.container_for()
         d.run_session(self.spec(), spawn=container)
-        at = container.command.index(d.C_VENV_PYTHON)
+        at = container.command.index(lib.C_VENV_PYTHON)
         self.assertEqual(container.command[at + 1:at + 4],
-                         [f"{d.C_CONFIG}/{d.RELAY_SCRIPT}", f"{d.C_CONFIG}/{d.RELAY_SETTINGS}", "pi"])
-        self.assertEqual(container.relay_script, (PI_DIR / d.RELAY_SCRIPT).read_bytes())
+                         [f"{lib.C_CONFIG}/{lib.RELAY_SCRIPT}", f"{lib.C_CONFIG}/{lib.RELAY_SETTINGS}", "pi"])
+        self.assertEqual(container.relay_script, Path(lib.relay.__file__).read_bytes())
 
     def test_pi_and_the_reviewer_call_the_relay_and_the_relay_calls_lm_studio(self):
         container = self.container_for()
         d.run_session(self.spec(lmstudio_url="http://alice:s3cret@host.docker.internal:5555/v1"), spawn=container)
-        relayed = f"http://127.0.0.1:{d.relay.DEFAULT_PORT}/v1"
+        relayed = f"http://127.0.0.1:{lib.relay.DEFAULT_PORT}/v1"
         self.assertEqual((container.model_url, container.server["env"]["CLAUDE_RUNWAY_LMSTUDIO_URL"]),
-                         (f"http://127.0.0.1:{d.relay.DEFAULT_PORT}/caller/v1", relayed))  # so the record tells them apart
+                         (f"http://127.0.0.1:{lib.relay.DEFAULT_PORT}/caller/v1", relayed))  # so the record tells them apart
         self.assertEqual(container.relay_settings, {
-            "upstream": "http://alice:s3cret@host.docker.internal:5555/v1", "port": d.relay.DEFAULT_PORT,
-            "record": f"{d.C_RESULTS}/{d.RELAY_RECORD}",
+            "upstream": "http://alice:s3cret@host.docker.internal:5555/v1", "port": lib.relay.DEFAULT_PORT,
+            "record": f"{lib.C_RESULTS}/{lib.RELAY_RECORD}",
             "stuckCheck": {"everyChars": 7500, "repeatedShare": 0.5, "maxRetry": 1, "repeatPenalty": 1.05}})
         self.assertNotIn("s3cret", " ".join(container.command))
         self.assertEqual(container.server["env"]["CLAUDE_RUNWAY_CODEBASE_REVIEWER_MACHINE_URL"],
@@ -1966,18 +1217,18 @@ class SessionTests(unittest.TestCase):
 
     def test_a_record_the_relay_could_not_write_is_kept_and_its_counts_are_not_used(self):
         record = json.dumps({"event": "request", "id": 1, "path": "/api/v0/chat/completions"}) + "\n"
-        with mock.patch.object(d, "relay_could_not_record", return_value=True):
+        with mock.patch.object(lib, "relay_could_not_record", return_value=True):
             result = d.run_session(self.spec(), spawn=self.container_for(record=record))
         self.assertEqual((result.record, result.relay_counts), (record, None))
-        self.assertIn(d.relay.RECORD_FAILED, result.stderr_tail[-1])
+        self.assertIn(lib.relay.RECORD_FAILED, result.stderr_tail[-1])
 
     def test_the_relay_saying_it_could_not_write_is_found_in_the_sessions_errors(self):
         stderr = self.folder / "err.log"
-        self.assertFalse(d.relay_could_not_record(stderr))
+        self.assertFalse(lib.relay_could_not_record(stderr))
         stderr.write_text("noise\n", encoding="utf-8")
-        self.assertFalse(d.relay_could_not_record(stderr))
-        stderr.write_text(f"noise\n{d.relay.RECORD_FAILED} (OSError)\nmore\n", encoding="utf-8")
-        self.assertTrue(d.relay_could_not_record(stderr))
+        self.assertFalse(lib.relay_could_not_record(stderr))
+        stderr.write_text(f"noise\n{lib.relay.RECORD_FAILED} (OSError)\nmore\n", encoding="utf-8")
+        self.assertTrue(lib.relay_could_not_record(stderr))
 
     def test_a_result_says_when_the_session_ended(self):
         before = time.time()
@@ -1991,7 +1242,7 @@ class SessionTests(unittest.TestCase):
     def test_two_sessions_never_share_a_container_name(self):
         names = set()
         for _ in range(2):
-            with mock.patch.object(d.time, "time", return_value=1000.0), d.prepared_session(self.spec()) as session:
+            with mock.patch.object(lib.time, "time", return_value=1000.0), d.prepared_session(self.spec()) as session:
                 names.add(session.name)
         self.assertEqual(len(names), 2)
 
@@ -2012,8 +1263,8 @@ class SessionTests(unittest.TestCase):
                 container = self.container_for()
                 values = {"model": "c", "reviewers": reviewers_for("reasoning"), "lmstudio_url": "http://h:1/v1", "cache": cache()}
                 values.update(changes)
-                with self.assertRaisesRegex(d.SessionError, message):
-                    d.run_session(d.SessionSpec(**values), spawn=container)
+                with self.assertRaisesRegex(lib.SessionError, message):
+                    d.run_session(d.HarnessSpec(**values), spawn=container)
                 self.assertEqual(container.runs, 0)
 
     def test_a_file_that_is_not_a_findings_file_never_reaches_a_container(self):
@@ -2022,7 +1273,7 @@ class SessionTests(unittest.TestCase):
             with self.subTest(name=name):
                 container = self.container_for("verifier")
                 path = self.findings_file(data, name)
-                with self.assertRaises(d.SessionError) as caught:
+                with self.assertRaises(lib.SessionError) as caught:
                     d.run_session(self.spec("verifier", findings_file=path), spawn=container)
                 self.assertIn(name, str(caught.exception))  # the user's own path, not the scratch copy's
                 self.assertNotIn(KEY_MARKER, str(caught.exception))
@@ -2031,11 +1282,11 @@ class SessionTests(unittest.TestCase):
     def test_a_classifier_needs_findings_that_carry_their_verification(self):
         spec = self.spec("classifier")
         unverified = self.findings_file(FINDINGS, "unverified.json")  # its own name: spec() writes a verified findings.json
-        with self.assertRaisesRegex(d.SessionError, "verification"):
+        with self.assertRaisesRegex(lib.SessionError, "verification"):
             d.run_session(dataclasses.replace(spec, findings_file=unverified), spawn=self.container_for("classifier"))
 
     def test_a_missing_findings_file_says_which(self):
-        with self.assertRaisesRegex(d.SessionError, "nowhere.json"):
+        with self.assertRaisesRegex(lib.SessionError, "nowhere.json"):
             d.run_session(self.spec("verifier", findings_file=self.folder / "nowhere.json"), spawn=self.container_for("verifier"))
 
     def test_a_stop_that_is_already_set_starts_no_container(self):
@@ -2055,7 +1306,7 @@ class SessionTests(unittest.TestCase):
             threading.Timer(0.2, stop.set).start()
             return process
 
-        with mock.patch.object(d, "_docker", docker):
+        with mock.patch.object(lib, "_docker", docker):
             result = d.run_session(self.spec(), stop=stop, spawn=spawn)
         self.assertEqual((result.stopped_by, result.exit_status(), result.failures), ("stopped", 3, []))
         self.assertIsNone(result.exit_code)
@@ -2065,139 +1316,12 @@ class SessionTests(unittest.TestCase):
     def test_a_container_that_may_be_left_is_reported_in_the_result(self):
         stop = threading.Event()
         container = self.container_for(hang=True, results=())
-        with mock.patch.object(d, "_docker", FakeDocker(listed=99)), mock.patch.object(d, "REMOVE_PAUSE_SECONDS", 0), \
+        with mock.patch.object(lib, "_docker", FakeDocker(listed=99)), mock.patch.object(lib, "REMOVE_PAUSE_SECONDS", 0), \
                 contextlib.redirect_stderr(io.StringIO()):
             result = d.run_session(self.spec(), stop=stop, spawn=container, on_event=lambda e, t: stop.set())
         self.assertEqual(result.stopped_by, "stopped")
         self.assertIn("docker ps -a", result.failures[0])
         self.assertTrue(result.container_unconfirmed)
-
-
-class ProcessGroupTests(unittest.TestCase):
-    """Who a terminal's Ctrl+C reaches: it signals the foreground process group."""
-
-    @unittest.skipIf(sys.platform == "win32", "POSIX process groups")
-    def test_an_isolated_child_is_in_a_group_of_its_own_and_the_default_one_is_not(self):
-        command = [sys.executable, "-I", "-c", "import os; print(os.getpgrp())"]
-        groups = {}
-        for name, spawn in (("default", d._spawn), ("isolated", d.spawn_isolated)):
-            with tempfile.TemporaryFile() as stderr_file:
-                process = spawn(command, stderr_file)
-                out, _ = process.communicate(timeout=60)
-            groups[name] = int(out)
-        self.assertEqual(groups["default"], os.getpgrp())
-        self.assertNotEqual(groups["isolated"], os.getpgrp())
-
-    def test_each_platform_gets_its_own_way_of_leaving_the_group(self):
-        with mock.patch.object(d.sys, "platform", "linux"):
-            self.assertEqual(d.own_process_group(), {"start_new_session": True})
-        # The constant exists only on Windows, so it is made for the other systems.
-        with mock.patch.object(d.sys, "platform", "win32"), \
-                mock.patch.object(d.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, create=True):
-            self.assertEqual(d.own_process_group(), {"creationflags": 0x200})
-
-    def test_the_cleanup_commands_run_outside_the_terminals_group(self):
-        with mock.patch.object(d.subprocess, "run") as ran:
-            d._docker("docker", "kill", "box")
-        for name, value in d.own_process_group().items():
-            self.assertEqual(ran.call_args.kwargs[name], value)
-
-    def test_every_git_that_sets_a_session_up_runs_outside_the_terminals_group(self):
-        # A Ctrl+C that ends one of these makes the session read as failed instead of stopped.
-        done = subprocess.CompletedProcess([], 0, "c" * 40, "")
-        change = changesets.Change("change-02", commit="c" * 40)
-        with tempfile.TemporaryDirectory() as parent, \
-                mock.patch.object(d.subprocess, "run", return_value=done) as ran:
-            changesets.cached_repo(Path(parent), change).mkdir()
-            d.build_change_repo(Path(parent), Path(parent), change)
-        commands = [call.args[0] for call in ran.call_args_list]
-        # One look in the cache for each of the two refs and the commit's parent, then init, fetch and checkout.
-        self.assertEqual(len(commands), 6, commands)
-        for call in ran.call_args_list:
-            for name, value in d.own_process_group().items():
-                self.assertEqual(call.kwargs.get(name), value, call.args[0])
-
-    def test_an_isolated_spawn_that_cannot_start_is_a_launch_error_too(self):
-        with tempfile.TemporaryFile() as stderr_file, self.assertRaises(d.LaunchError):
-            d.spawn_isolated([str(Path("no") / "such" / "docker")], stderr_file)
-
-
-class CleanUpTests(unittest.TestCase):
-    def stopped_run(self, process, order) -> "d.RunResult":
-        """A run stopped at its first event, with `order` recording the container's `kill` and `remove`."""
-        stop = threading.Event()
-        with tempfile.TemporaryDirectory() as tmp:
-            return d.run_capped(["docker"], d.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process,
-                                kill_container=lambda: order.append("kill"), remove_container=lambda: order.append("remove"),
-                                stderr_path=Path(tmp) / "e.log", stop=stop, on_event=lambda e: stop.set())
-
-    def test_the_client_is_killed_and_has_exited_before_the_container_is_killed_then_removed(self):
-        # `kill()` only asks. A client that is still alive could create the container after a removal found nothing.
-        order = []
-
-        class Process(FakeProcess):
-            def kill(self):
-                order.append("client killed")
-                self.stdout.close_stream()
-
-            def wait(self, timeout=None):
-                order.append("client exited")
-                return super().wait(timeout)
-
-        result = self.stopped_run(Process([turn()], hang=True), order)
-        self.assertEqual(order[:4], ["client killed", "client exited", "kill", "remove"])
-        self.assertEqual((result.stopped_by, result.failures, result.container_unconfirmed), ("stopped", [], False))
-
-    def test_a_client_that_does_not_exit_is_a_failure_and_its_container_is_still_removed(self):
-        order = []
-
-        class Process(FakeProcess):
-            def kill(self):
-                self.stdout.close_stream()
-
-        with contextlib.redirect_stderr(io.StringIO()) as said:
-            result = self.stopped_run(Process([turn()], hang=True, wait_times_out=True), order)
-        self.assertEqual(order, ["kill", "remove"])
-        (failure,) = result.failures
-        self.assertIn("did not exit", failure)
-        self.assertIn("docker ps -a", said.getvalue())
-        self.assertTrue(result.container_unconfirmed)  # although the removal itself reported nothing
-
-    def test_a_second_ctrl_c_while_waiting_for_the_client_still_kills_and_removes_the_container(self):
-        order = []
-
-        class Process(FakeProcess):
-            def kill(self):
-                self.stdout.close_stream()
-
-            def wait(self, timeout=None):
-                raise KeyboardInterrupt
-
-        with self.assertRaises(KeyboardInterrupt):
-            self.stopped_run(Process([turn()], hang=True), order)
-        self.assertEqual(order[:2], ["kill", "remove"])
-
-    def test_a_clean_run_removes_nothing(self):
-        removed = []
-        process = FakeProcess([event("agent_settled", aborted=False)])
-        with tempfile.TemporaryDirectory() as tmp:
-            d.run_capped(["docker"], d.CapTracker(10, 30, 600, FakeClock()), spawn=lambda c, e: process, kill_container=Recorder(process),
-                         remove_container=lambda: removed.append(True), stderr_path=Path(tmp) / "e.log")
-        self.assertEqual(removed, [])
-
-    def test_an_exit_from_the_containers_own_timeout_is_a_timeout(self):
-        result, _, _ = run([turn()], returncode=d.TIMEOUT_EXIT_CODE)
-        self.assertEqual((result.stopped_by, result.exit_status()), ("timeout", 3))
-
-    def test_a_removal_is_checked_and_retried_until_the_container_is_gone(self):
-        docker, waits = FakeDocker(listed=1), []
-        with mock.patch.object(d, "_docker", docker):
-            self.assertIsNone(d.remove_container("docker", "box", sleep=waits.append))
-        self.assertEqual(([c[0] for c in docker.commands], len(waits)), (["rm", "ps", "rm", "ps"], 1))
-
-    def test_a_docker_that_cannot_say_is_not_taken_as_gone(self):
-        with mock.patch.object(d, "_docker", return_value=None):
-            self.assertIn("box", d.remove_container("docker", "box", sleep=lambda s: None))
 
 
 class PromptFileTests(unittest.TestCase):
@@ -2219,7 +1343,7 @@ class PromptFileTests(unittest.TestCase):
         return path
 
     def problem(self, path: Path):
-        return d.prompt_file_problem(path, self.home, (self.root,))
+        return lib.prompt_file_problem(path, self.home, self.root, d.prompt_folders(self.root))
 
     def test_the_live_tests_prompts_folder_is_the_only_one_of_a_checkout(self):
         # Pinned: each folder added here is one more place a container can be given a file from.
@@ -2272,7 +1396,7 @@ class PromptFileTests(unittest.TestCase):
         before = {"rubric": [], "reviewers": [reviewer(promptFile=str(source), replyFormat="lines"), reviewer(name="two")]}
         config_dir = self.folder / "config"
         config_dir.mkdir()
-        after = d.copy_prompt_files(before, config_dir, (self.root,))
+        after = lib.copy_prompt_files(before, config_dir, self.root, d.prompt_folders(self.root))
         self.assertEqual(after["reviewers"][0]["promptFile"], "prompts/0.md")
         self.assertEqual((config_dir / "prompts" / "0.md").read_text(encoding="utf-8"), "Reply in lines.")
         self.assertEqual(after["reviewers"][0]["replyFormat"], "lines")  # the per-reviewer choice passes through
@@ -2281,15 +1405,15 @@ class PromptFileTests(unittest.TestCase):
     def test_a_session_built_by_hand_is_checked_where_the_copy_is_made(self):
         for value, message in ((str(self.file("harness/README.md")), "not under"), ("prompts/p.md", "relative"),
                                (str(self.root / "harness" / "live-tests" / "prompts" / "gone.md"), "cannot copy")):
-            with self.subTest(value=value), self.assertRaisesRegex(d.SessionError, message):
-                d.copy_prompt_files({"reviewers": [reviewer(promptFile=value)]}, self.folder, (self.root,))
+            with self.subTest(value=value), self.assertRaisesRegex(lib.SessionError, message):
+                lib.copy_prompt_files({"reviewers": [reviewer(promptFile=value)]}, self.folder, self.root, d.prompt_folders(self.root))
 
     def test_something_that_is_not_a_regular_file_is_refused_before_it_is_read(self):
         folder = self.root / "harness" / "live-tests" / "prompts" / "folder.md"
         folder.mkdir()
         self.assertEqual(self.problem(folder), "is not a regular file")
-        with self.assertRaisesRegex(d.SessionError, "not a regular file"):
-            d.copy_prompt_files({"reviewers": [reviewer(promptFile=str(folder))]}, self.folder, (self.root,))
+        with self.assertRaisesRegex(lib.SessionError, "not a regular file"):
+            lib.copy_prompt_files({"reviewers": [reviewer(promptFile=str(folder))]}, self.folder, self.root, d.prompt_folders(self.root))
         with self.assertRaisesRegex(ValueError, "not a regular file"):
             d.reviewers_from_config(folder)  # as the config itself
 
@@ -2304,8 +1428,8 @@ class PromptFileTests(unittest.TestCase):
                 d.reviewers_from_config(config_path)
 
         for name, call in (("promptFile in a config", lambda: with_the_checkout(config)),
-                           ("promptFile in a session", lambda: d.copy_prompt_files(
-                               {"reviewers": [reviewer(promptFile=str(pipe))]}, self.folder, (self.root,))),
+                           ("promptFile in a session", lambda: lib.copy_prompt_files(
+                               {"reviewers": [reviewer(promptFile=str(pipe))]}, self.folder, self.root, d.prompt_folders(self.root))),
                            ("the config", lambda: with_the_checkout(pipe))):
             with self.subTest(name):
                 raised: list = []
@@ -2313,7 +1437,7 @@ class PromptFileTests(unittest.TestCase):
                 def run(call=call, raised=raised):
                     try:
                         call()
-                    except (ValueError, d.SessionError) as error:
+                    except (ValueError, lib.SessionError) as error:
                         raised.append(str(error))
 
                 # A daemon thread with a limit: a read of the pipe would never return, and must fail this test, not hang it.
@@ -2329,84 +1453,13 @@ class PromptFileTests(unittest.TestCase):
             source = root / "harness" / "live-tests" / "prompts" / "p.md"
             source.parent.mkdir(parents=True)
             source.write_text("You review.", encoding="utf-8")
-            spec = d.SessionSpec(model="c", lmstudio_url="http://h:1/v1", cache=cache(),
+            spec = d.HarnessSpec(model="c", lmstudio_url="http://h:1/v1", cache=cache(),
                                  reviewers={"rubric": [], "reviewers": [reviewer(promptFile=str(source))]})
             container = FakeContainer([review_call(review_args())])
             result = d.run_session(spec, spawn=container)
         self.assertEqual(result.exit_status(), 0, result)
         self.assertEqual(container.prompt_files, {"0.md": "You review."})
         self.assertEqual(container.reviewers["reviewers"][0]["promptFile"], "prompts/0.md")
-
-
-class HarnessDatabaseTests(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
-        self.addCleanup(self._tmp.cleanup)
-        self.folder = Path(self._tmp.name) / "db"
-
-    def test_it_is_created_with_the_schema_and_no_record(self):
-        path = d.ensure_harness_db(self.folder)
-        with contextlib.closing(sqlite3.connect(path)) as connection:
-            self.assertEqual(connection.execute("SELECT COUNT(*) FROM runs").fetchone(), (0,))
-
-    def test_one_that_is_there_is_not_opened_at_all(self):
-        # A container of another session may be writing it, and the host must then not touch it.
-        self.folder.mkdir()
-        path = self.folder / d.DB_FILE_NAME
-        path.write_bytes(b"not even a database")
-        with mock.patch.object(reviewer_db_lib, "connect", side_effect=AssertionError("it was opened")), \
-                mock.patch.object(d.sqlite3, "connect", side_effect=AssertionError("it was opened")):
-            self.assertEqual(d.ensure_harness_db(self.folder), path)
-        self.assertEqual(path.read_bytes(), b"not even a database")
-
-    def test_one_that_cannot_be_created_is_a_session_error(self):
-        self.folder.write_text("a file where the folder goes", encoding="utf-8")
-        with self.assertRaisesRegex(d.SessionError, "cannot create the harness database"):
-            d.ensure_harness_db(self.folder)
-
-    def test_it_lives_in_a_folder_git_ignores(self):
-        ignored = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").split()
-        self.assertIn("/".join(d.HARNESS_DB_SUBDIR[:-1]) + "/", ignored)
-
-
-class ReadResultsTests(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.folder = Path(self._tmp.name) / "results"
-        self.folder.mkdir()
-
-    def test_finished_files_are_read_and_a_temporary_one_is_not(self):
-        (self.folder / "reasoning-1.json").write_text('{"type": "reasoning"}', encoding="utf-8")
-        (self.folder / ".reasoning-2.json.9.ab.tmp").write_text("{half", encoding="utf-8")
-        self.assertEqual(d.read_results(self.folder), ([{"type": "reasoning"}], []))
-
-    def test_a_file_that_cannot_be_read_is_reported(self):
-        (self.folder / "a.json").write_text("{half", encoding="utf-8")
-        (self.folder / "b.json").write_text("[1]", encoding="utf-8")
-        results, problems = d.read_results(self.folder)
-        self.assertEqual((results, len(problems)), ([], 2))
-
-    def test_a_record_that_is_a_link_is_not_followed(self):
-        outside = Path(self._tmp.name) / "outside.txt"
-        outside.write_text(KEY_MARKER, encoding="utf-8")
-        try:
-            (self.folder / d.RELAY_RECORD).symlink_to(outside)
-        except OSError as error:
-            self.skipTest(f"cannot create a symlink here: {error}")
-        text, problem = d.read_record(self.folder)
-        self.assertIsNone(text)
-        self.assertIn(d.RELAY_RECORD, problem)
-
-    def test_a_link_in_the_folder_is_not_followed(self):
-        outside = Path(self._tmp.name) / "outside.json"
-        outside.write_text(json.dumps({"type": "reasoning", "secret": KEY_MARKER}), encoding="utf-8")
-        try:
-            (self.folder / "reasoning-1.json").symlink_to(outside)
-        except OSError as error:
-            self.skipTest(f"cannot create a symlink here: {error}")
-        results, problems = d.read_results(self.folder)
-        self.assertEqual((results, len(problems)), ([], 1))
 
 
 class TypeOptionTests(unittest.TestCase):
@@ -2430,8 +1483,8 @@ class TypeOptionTests(unittest.TestCase):
         code, out, err = self.run_main("--type", "verifier", "--findings-file", str(self.findings), "--config", str(self.config))
         self.assertEqual(code, 0, err)
         command = shlex.split(out)
-        self.assertIsNotNone(mount_source(command, d.C_FINDINGS))
-        self.assertIn(f'"findings_file": "{d.C_FINDINGS_FILE}"', command[-1])
+        self.assertIsNotNone(mount_source(command, lib.C_FINDINGS))
+        self.assertIn(f'"findings_file": "{lib.C_FINDINGS_FILE}"', command[-1])
 
     def test_the_flags_that_do_not_go_together_are_usage_errors(self):
         for argv in (["--type", "verifier"], ["--type", "verifier", "--findings-file", str(self.findings)],
@@ -2459,7 +1512,7 @@ class TypeOptionTests(unittest.TestCase):
         self.assertEqual(asked, ["m"])  # the first problem ends the run
         asked.clear()
         with mock.patch.object(d, "host_model_check", side_effect=lambda url, model: asked.append(model)), \
-                mock.patch.object(d, "run_session", side_effect=d.SessionError("not run")), contextlib.redirect_stderr(io.StringIO()):
+                mock.patch.object(d, "run_session", side_effect=lib.SessionError("not run")), contextlib.redirect_stderr(io.StringIO()):
             d.main(["--model", "m", "--cache", str(cache()), "--type", "verifier", "--findings-file", str(self.findings),
                     "--config", str(self.config)])
         self.assertEqual(asked, ["m", "verifier-model"])
@@ -2525,13 +1578,13 @@ class ContextAndUnderstandingTests(SessionTests):
     def test_the_files_are_copied_in_and_the_call_must_name_them(self):
         spec = self.spec(context_file=self.extra_file("about.json", self.CONTEXT),
                          understanding_file=self.extra_file("seen.json", self.UNDERSTANDING))
-        given = {"context_file": d.C_CONTEXT_FILE, "understanding_file": d.C_UNDERSTANDING_FILE}
+        given = {"context_file": lib.C_CONTEXT_FILE, "understanding_file": lib.C_UNDERSTANDING_FILE}
         container = self.container_for(calls=[review_call(review_args(**given))])
         result = d.run_session(spec, spawn=container)
         self.assertEqual(result.exit_status(), 0, result)
         self.assertEqual(sorted(container.findings), ["context.json", "understanding.json"])
         self.assertEqual(json.loads(container.findings["context.json"]), self.CONTEXT)
-        for path in (d.C_CONTEXT_FILE, d.C_UNDERSTANDING_FILE):
+        for path in (lib.C_CONTEXT_FILE, lib.C_UNDERSTANDING_FILE):
             self.assertIn(path, container.command[-1])
 
     def test_a_call_that_leaves_a_file_out_is_not_the_sessions_call(self):
@@ -2552,12 +1605,12 @@ class ContextAndUnderstandingTests(SessionTests):
                            ("understanding_file", self.extra_file("seen.json", self.UNDERSTANDING))):
             with self.subTest(name=name):
                 spec = dataclasses.replace(self.understand_spec(), **{name: path})
-                with self.assertRaisesRegex(d.SessionError, "takes no"):
+                with self.assertRaisesRegex(lib.SessionError, "takes no"):
                     d.run_session(spec, spawn=FakeContainer([]))
 
     def test_an_understanding_file_the_review_tool_could_not_read_is_refused_by_its_own_name(self):
         bad = self.extra_file("seen.json", {"groups": "none"})
-        with self.assertRaisesRegex(d.SessionError, re.escape(repr(str(bad)))):  # the reader shows a path with `repr`
+        with self.assertRaisesRegex(lib.SessionError, re.escape(repr(str(bad)))):  # the reader shows a path with `repr`
             d.run_session(self.spec(understanding_file=bad), spawn=FakeContainer([]))
 
     def test_a_context_file_with_keys_or_values_it_does_not_have_is_refused(self):
@@ -2571,14 +1624,14 @@ class ContextAndUnderstandingTests(SessionTests):
         for name, data in cases.items():
             with self.subTest(name=name):
                 bad = self.extra_file("about.json", data)
-                with self.assertRaisesRegex(d.SessionError, re.escape(repr(str(bad)))) as raised:  # the reader shows a path with `repr`
+                with self.assertRaisesRegex(lib.SessionError, re.escape(repr(str(bad)))) as raised:  # the reader shows a path with `repr`
                     d.run_session(self.spec(context_file=bad), spawn=FakeContainer([]))
                 self.assertNotIn("the answer", str(raised.exception))
 
     def test_a_context_file_with_everything_a_context_file_has_is_taken(self):
         full = {"description": "d", "issue": "i", "changes": [
             {"file": "a", "language": "text", "see_also": [{"file": "b", "lines": [1, 2]}]}]}
-        d.copy_context_file(self.extra_file("about.json", full), self.folder / "copy")
+        lib.copy_context_file(self.extra_file("about.json", full), self.folder / "copy")
         self.assertEqual(json.loads((self.folder / "copy" / "context.json").read_text(encoding="utf-8")), full)
 
     def test_the_command_refuses_a_file_or_type_the_session_cannot_take(self):
@@ -2595,11 +1648,11 @@ class ContextAndUnderstandingTests(SessionTests):
                 self.assertIn(said, err.getvalue())
 
     def test_a_caller_prompt_of_ones_own_names_the_files_it_is_given(self):
-        made = d.caller_prompt("{type}\n{params}", "verifier", context=True, understanding=True)
-        prompt = d.fill_prompt(made, HEAD, d.C_FINDINGS_FILE, d.C_CONTEXT_FILE, d.C_UNDERSTANDING_FILE)
+        made = lib.caller_prompt("{type}\n{params}", "verifier", context=True, understanding=True)
+        prompt = lib.fill_prompt(made, BASE, HEAD, lib.C_FINDINGS_FILE, lib.C_CONTEXT_FILE, lib.C_UNDERSTANDING_FILE)
         params = json.loads(prompt.split("\n", 1)[1])
-        expected = d.ExpectedCall("verifier", HEAD, d.C_FINDINGS_FILE, context_file=d.C_CONTEXT_FILE,
-                                  understanding_file=d.C_UNDERSTANDING_FILE)
+        expected = lib.ExpectedCall("verifier", BASE, HEAD, lib.C_FINDINGS_FILE, context_file=lib.C_CONTEXT_FILE,
+                                  understanding_file=lib.C_UNDERSTANDING_FILE)
         self.assertEqual(expected.mismatches({"type": "verifier", "params": params}), [])
 
 

@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional, Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi", Path(__file__).resolve().parent):
+for _directory in (REPO_ROOT / "libs", Path(__file__).resolve().parent):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -46,7 +46,7 @@ import orchestrator_memory as memory  # noqa: E402
 import orchestrator_models as models  # noqa: E402
 import orchestrator_pipeline as pipeline  # noqa: E402
 import orchestrator_recover as recovery  # noqa: E402
-import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]  (harness/pi is put on sys.path just above)
+import pi_session_lib  # noqa: E402
 
 # How a run ended, and the exit code each gives. The first two and "stopped" are the pipeline's own words.
 COMPLETE = "complete"
@@ -367,7 +367,7 @@ def run_controlled(work: Callable[[], object], folder: Path, stop: threading.Eve
     `stop` for a stop request in `folder` or a stop signal. A second Ctrl+C does not interrupt: the run is already ending,
     and breaking into its cleanup is how containers and models get left behind.
 
-    The sessions must be started outside the terminal's process group (`pi_driver.spawn_isolated`), or a Ctrl+C reaches
+    The sessions must be started outside the terminal's process group (`pi_session_lib.spawn_isolated`), or a Ctrl+C reaches
     their `docker` client before `stop` is set. It does not return until `work` has."""
     done = threading.Event()
     box: dict = {}
@@ -452,7 +452,7 @@ class SessionLedger:
     that, although the driver may have failed to remove the container on its way out. So any exception but `nothing_started`
     is a doubt, and so is a result that does not say."""
 
-    def __init__(self, runner: Callable, nothing_started: tuple = (pi_driver.SessionError,)):
+    def __init__(self, runner: Callable, nothing_started: tuple = (pi_session_lib.SessionError,)):
         self._runner = runner
         self._nothing_started = nothing_started
         self._lock = threading.Lock()
@@ -511,7 +511,7 @@ def list_harness_containers(docker: str = "docker", *, run: Callable = subproces
         command += ["--filter", f"name={prefix}"]
     try:
         done = run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
-                   timeout=pi_driver.DOCKER_COMMAND_TIMEOUT_SECONDS, **pi_driver.own_process_group())
+                   timeout=pi_session_lib.DOCKER_COMMAND_TIMEOUT_SECONDS, **pi_session_lib.own_process_group())
     except (OSError, subprocess.SubprocessError) as exc:
         return None, f"the harness containers cannot be listed ({type(exc).__name__}: {exc})"
     if done.returncode != 0:
@@ -576,7 +576,7 @@ def check_database(path: Path, notes: Iterable[SessionNote], doubts: Sequence[st
     for by the run id in its results file and by its review ID. Nothing is written, and a missing database is not made.
 
     ONE LIMIT: a container asked for just before its `docker` client was killed can appear after the listing (see
-    `pi_driver.stop_client`)."""
+    `pi_session_lib.stop_client`)."""
     reasons = list(doubts)
     names, problem = containers()
     if names is None:
@@ -668,7 +668,7 @@ def _recover(findings: Path, database: Path, base_url: str, checked: DatabaseChe
         return (), tuple(f"{name}: its requests were not added to the database, because {why}"
                          for name in recovery.waiting(findings))
     try:
-        return recovery.recover(findings, database, pi_driver.container_url(base_url))
+        return recovery.recover(findings, database, pi_session_lib.container_url(base_url))
     except Exception as exc:  # the run's own result must not be lost to this
         return (), (f"killed sessions were not added to the database ({type(exc).__name__}: {exc})",)
 

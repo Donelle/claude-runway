@@ -275,7 +275,7 @@ class CallerPromptTests(Base):
                 self.assert_one_problem(self.with_prompt(value), "testing.caller.promptFile", words)
 
     def test_a_file_in_the_checkout_but_outside_the_prompt_folder_is_refused(self):
-        self.assert_one_problem(self.with_prompt(str(configs.REPO_ROOT / "README.md")), "is in the checkout")
+        self.assert_one_problem(self.with_prompt(str(configs.REPO_ROOT / "README.md")), "but not under harness/live-tests/prompts/")
 
 
 class ReviewTests(Base):
@@ -533,7 +533,7 @@ class JudgePromptTests(Base):
 
     def test_a_file_in_the_checkout_but_outside_the_prompt_folder_is_refused(self):
         self.assert_one_problem(self.with_prompt(str(configs.REPO_ROOT / "README.md")), "testing.judge.promptFile",
-                                "is in the checkout")
+                                "but not under harness/live-tests/prompts/")
 
     def test_the_judge_command_is_told_why_a_named_file_cannot_be_used(self):
         settings, problems = configs.judge_settings(self.write(self.with_prompt("none.md")))

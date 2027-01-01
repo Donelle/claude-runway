@@ -99,6 +99,7 @@ import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[r
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_pipeline as pipeline  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
+import pi_session_lib  # noqa: E402
 from codebase_reviewer_config_lib import (ROLES, SAMPLING_SETTINGS, UNDERSTAND_ROLE, ConfigError, effort_of,  # noqa: E402
                                           read_settings, thinking_keys, validate_reviewers, validate_sampling,
                                           validate_temperature, validate_thinking)
@@ -477,7 +478,7 @@ def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
     if not isinstance(context, int) or isinstance(context, bool) or context < 1:
         problems.append(f"testing.caller.contextLength must be a whole number from 1 (got {context!r})")
         context = memory.CALLER_CONTEXT
-    written, text = _prompt_file(node, folder, problems, "promptFile", pi_driver.CALLER_PROMPT_PLACEHOLDERS,
+    written, text = _prompt_file(node, folder, problems, "promptFile", pi_session_lib.CALLER_PROMPT_PLACEHOLDERS,
                                  prefix="testing.caller")
     temperature = validate_temperature(node, "testing.caller", problems) if "temperature" in node else None
     sampling = validate_sampling(node, "testing.caller", problems)
@@ -500,7 +501,7 @@ def _prompt_file(section: object, folder: Path, problems: list, key: str, placeh
     label = f"{prefix}.{key} {written!r}"
     try:
         source = folder / os.path.expanduser(written)
-        why = pi_driver.prompt_file_problem(source, Path.home(), (REPO_ROOT,))
+        why = pi_driver.prompt_file_problem(source)
         if why:
             problems.append(f"{label} {why}")
             return "", ""

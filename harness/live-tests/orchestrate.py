@@ -92,6 +92,7 @@ import orchestrator_control as control  # noqa: E402  # pyright: ignore[reportMi
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_models as models  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
+import pi_session_lib  # noqa: E402
 import plan_check  # noqa: E402  # pyright: ignore[reportMissingImports]
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError  # noqa: E402
 from reasoning_reviewer_lib import output_limit_for  # noqa: E402
@@ -161,7 +162,7 @@ class Setup:
     change_list: Optional[Path] = None  # None: `harness/live-tests/change_set.json`
     findings_dir: Optional[Path] = None  # None: `harness/live-tests/findings/`
     logs_dir: Path = HERE / "logs"
-    database: Path = field(default_factory=lambda: pi_driver.harness_db_dir(REPO_ROOT) / pi_driver.DB_FILE_NAME)
+    database: Path = field(default_factory=lambda: pi_driver.harness_db_dir(REPO_ROOT) / pi_session_lib.DB_FILE_NAME)
     cache: Path = pi_driver.CHANGE_CACHE  # the fetched commits of the change set
     lock_path: Optional[Path] = None  # None: the machine's one lock
     lmstudio_url: str = LMSTUDIO_URL
@@ -255,7 +256,7 @@ class Precheck:
     budget: Optional[memory.Budget] = None
 
 
-def _asked(setup: Setup, command: list, *, timeout: float = pi_driver.DOCKER_COMMAND_TIMEOUT_SECONDS, **more) -> tuple:
+def _asked(setup: Setup, command: list, *, timeout: float = pi_session_lib.DOCKER_COMMAND_TIMEOUT_SECONDS, **more) -> tuple:
     """`(whether it succeeded, the first line it said)` of a `docker` or `git` command."""
     try:
         done = setup.process(command, capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
@@ -321,8 +322,8 @@ def precheck(setup: Setup, memory_gb: Optional[float], wanted: Optional[Sequence
         failed(f"there is no image {setup.image}: build it with `docker build -t {setup.image} harness/pi`")
     if containers == []:  # with a container there, or none that can be listed, the database is left alone
         try:
-            ok(f"the database {pi_driver.ensure_harness_db(setup.database.parent)}")
-        except (pi_driver.SessionError, OSError) as exc:
+            ok(f"the database {pi_session_lib.ensure_db(setup.database.parent)}")
+        except (pi_session_lib.SessionError, OSError) as exc:
             failed(str(exc))
     try:
         result.listed = setup.listed()
@@ -411,20 +412,20 @@ def say_session_limit(setup: Setup, test: configs.LiveTest, limit: float, source
 
 def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, timeout: float) -> Callable:
     """The pipeline's `run_session`: one request as one Pi session on the change its review is of."""
-    url = pi_driver.container_url(setup.lmstudio_url)
+    url = pi_session_lib.container_url(setup.lmstudio_url)
 
     def run_session(request, stop: threading.Event) -> object:
         change = request.review.key.split("/")[0]
         # What the change is for. A verifier is shown none of it, except a sentence an understanding quoted, so it is given the
         # file only with an understanding. A classifier only checks a finding against the rubric.
-        told = request.stage in pi_driver.FROM_THE_DIFF or (
+        told = request.stage in pi_session_lib.FROM_THE_DIFF or (
             request.stage == STAGE_VERIFIER and request.understanding_file is not None)
         context = test.contexts.get(change) if told else None
         prompt = None
         if test.caller_prompt:
-            prompt = pi_driver.caller_prompt(test.caller_prompt, request.stage, context=context is not None,
+            prompt = pi_session_lib.caller_prompt(test.caller_prompt, request.stage, context=context is not None,
                                              understanding=request.understanding_file is not None)
-        spec = pi_driver.SessionSpec(
+        spec = pi_driver.HarnessSpec(
             model=test.caller, reviewers=request.reviewers, lmstudio_url=url, review_type=request.stage,
             change=change, cache=setup.cache, findings_file=request.findings_file, context_file=context,
             understanding_file=request.understanding_file,
@@ -433,7 +434,7 @@ def session_runner(setup: Setup, test: configs.LiveTest, demand: memory.Demand, 
             caller_sampling=_with_effort(test.caller_sampling, test.caller_effort),
             prompt=prompt)
         # Isolated: a Ctrl+C here must reach only this process, or the `docker` client ends before the stop is seen.
-        return setup.session(spec, stop=stop, spawn=pi_driver.spawn_isolated)
+        return setup.session(spec, stop=stop, spawn=pi_session_lib.spawn_isolated)
 
     return run_session
 

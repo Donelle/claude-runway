@@ -25,7 +25,7 @@ from classifier_reviewer_lib import (  # noqa: E402
     Rating,
 )
 from codebase_reviewer_config_lib import Reviewer, RubricEntry  # noqa: E402
-from pi_driver import RunResult  # noqa: E402
+from pi_session_lib import RunResult  # noqa: E402
 from reasoning_reviewer_lib import Alternate, Finding, ReasoningReview, ReplyCount, ReviewerResult  # noqa: E402
 from reviewer_scheduler_lib import ReviewerOutcome  # noqa: E402
 from verifier_reviewer_lib import (  # noqa: E402

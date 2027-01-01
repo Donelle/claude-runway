@@ -21,7 +21,8 @@ for _part in ("tests", "libs", "harness/pi", "harness/orchestrator"):
 import openai_lib  # noqa: E402
 import orchestrator_recover as recovery  # noqa: E402
 import pi_driver  # noqa: E402
-import relay  # noqa: E402
+import pi_session_lib  # noqa: E402
+import pi_relay as relay  # noqa: E402
 import reviewer_db_lib  # noqa: E402
 import reviewer_native_tools_lib as native  # noqa: E402
 from classifier_reviewer_lib import classify_findings  # noqa: E402
@@ -103,7 +104,7 @@ class RecoverTests(unittest.TestCase):
         self.assertEqual(self.rows("SELECT stage, wall_s FROM stages"), [("reasoning", 60.0)])
         self.assertEqual(self.rows("SELECT host FROM machines"), [("gpu-box",)])
         base, head = pi_driver.changesets.BASE_REF, pi_driver.changesets.HEAD_REF
-        self.assertEqual(self.rows("SELECT repo, base_ref, head_ref, branch FROM runs"), [(pi_driver.C_REPO, base, head, head)])
+        self.assertEqual(self.rows("SELECT repo, base_ref, head_ref, branch FROM runs"), [(pi_session_lib.C_REPO, base, head, head)])
 
     def test_its_event_goes_to_the_harness_metrics_and_the_setting_is_put_back(self):
         self.save()

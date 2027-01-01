@@ -33,6 +33,7 @@ import orchestrate  # noqa: E402
 import orchestrator_control as control  # noqa: E402
 import orchestrator_report as reports  # noqa: E402
 import pi_driver  # noqa: E402
+import pi_session_lib  # noqa: E402
 import reviewer_db_lib  # noqa: E402
 from reasoning_reviewer_lib import Finding  # noqa: E402
 from reviewer_files_lib import finding_to_dict, findings_document, read_findings_file  # noqa: E402
@@ -178,7 +179,7 @@ class Sessions:
                 "VALUES (?, 'mcp', ?, 0, 1, 1, 'finished', ?)",
                 (run_id, spec.review_type, json.dumps({"review_id": spec.review_id})))
             connection.commit()
-        return pi_driver.RunResult(
+        return pi_driver.HarnessResult(
             change=spec.change, review_type=spec.review_type, review_id=spec.review_id, stopped_by="completed",
             review_calls=1, elapsed_seconds=2.0,
             results=[{"type": spec.review_type, "run_id": run_id, "review_id": spec.review_id,
@@ -207,7 +208,7 @@ class Base(unittest.TestCase):
         self.root = Path(folder.name).resolve()
         self.lm = fake.FakeLMStudio(fake.EXAMPLE_SIZES)
         self.docker = Docker(self.public)
-        self.database = self.root / "logs" / "db" / pi_driver.DB_FILE_NAME
+        self.database = self.root / "logs" / "db" / pi_session_lib.DB_FILE_NAME
         self.sessions = Sessions(self.database)
         self.said: list = []
         self.checked_models: list = []
@@ -305,11 +306,11 @@ class CompleteRunTests(Base):
         self.assertEqual(self.run_command("run", "three", "--memory-gb", "64", "--timeout", "45"), 0, self.text())
         folder = self.run_folder()
         for spec, spawn in zip(self.sessions.specs, self.sessions.spawns, strict=True):
-            self.assertIs(spawn, pi_driver.spawn_isolated)
+            self.assertIs(spawn, pi_session_lib.spawn_isolated)
             self.assertEqual((spec.model, spec.change, spec.timeout, spec.cache),
                              ("gemma", "change-02", 45, self.cache))
             self.assertEqual(spec.review_id, f"{folder.name}-change-02-r1")
-            self.assertEqual(spec.lmstudio_url, pi_driver.container_url(fake.URL))
+            self.assertEqual(spec.lmstudio_url, pi_session_lib.container_url(fake.URL))
             self.assertEqual(spec.context_length, 16384)
             self.assertTrue(spec.keep_events)  # so a session that fails can be explained
             self.assertEqual(len(spec.reviewers["reviewers"]), 1)
@@ -330,7 +331,7 @@ class CompleteRunTests(Base):
         self.config("prompted", {"caller": {"model": "gemma", "promptFile": "caller.md"}})
         self.assertEqual(self.run_config("prompted"), 0, self.text())
         for spec in self.sessions.specs:
-            self.assertEqual(spec.prompt, pi_driver.caller_prompt("type={type} params={params}", spec.review_type))
+            self.assertEqual(spec.prompt, pi_session_lib.caller_prompt("type={type} params={params}", spec.review_type))
         self.assertEqual(self.report()["run"]["caller_prompt"]["file"], "caller.md")
         self.assertIn("Caller prompt: caller.md (sha256 ", self.markdown())
 
@@ -480,7 +481,7 @@ class NotCleanRunTests(Base):
     def test_a_failed_reviewer_is_reported_and_never_counted_as_nothing_found(self):
         def during(spec, stop):
             if spec.reviewers["reviewers"][0]["name"] == "second":
-                return pi_driver.RunResult(stopped_by="timeout", record=record, relay_counts={"requests": 6, "replies": 5})
+                return pi_session_lib.RunResult(stopped_by="timeout", record=record, relay_counts={"requests": 6, "replies": 5})
 
         record = "".join(json.dumps(line) + "\n" for number in range(6) for line in (
             {"at": 100.0 + number, "event": "request", "id": number, "path": "/api/v0/chat/completions", "body": "{}"},
@@ -519,7 +520,7 @@ class NotCleanRunTests(Base):
         self.assert_ran_cleanly()
 
     def test_every_reasoning_reviewer_failing_counts_nothing(self):
-        self.sessions.during = lambda spec, stop: pi_driver.RunResult(stopped_by="error")
+        self.sessions.during = lambda spec, stop: pi_session_lib.RunResult(stopped_by="error")
         self.assertEqual(self.run_config(), 1, self.text())
         report = self.report()
         for score in (report["reviews"][0]["scores"]["before"], report["reviews"][0]["scores"]["after"],
@@ -530,7 +531,7 @@ class NotCleanRunTests(Base):
     def test_an_unconfirmed_container_leaves_the_database_unread(self):
         def during(spec, stop):
             if spec.review_type == "classifier":
-                return pi_driver.RunResult(stopped_by="error", container_unconfirmed=True)
+                return pi_session_lib.RunResult(stopped_by="error", container_unconfirmed=True)
 
         self.sessions.during = during
         self.assertEqual(self.run_config(), 1, self.text())
@@ -598,7 +599,7 @@ class StoppedRunTests(Base):
         def during(spec, stop):
             stopper.start()
             self.assertTrue(stop.wait(WAIT_SECONDS), "the stop never reached the session")
-            return pi_driver.RunResult(stopped_by="stopped")
+            return pi_session_lib.RunResult(stopped_by="stopped")
 
         self.sessions.during = during
         self.assertEqual(self.run_config(), 3, self.text())
@@ -624,7 +625,7 @@ class StoppedRunTests(Base):
             self.docker.containers = ["claude-runway-pi-1"]
             stopper.start()
             self.assertTrue(stop.wait(WAIT_SECONDS))
-            return pi_driver.RunResult(stopped_by="stopped", container_unconfirmed=True)
+            return pi_session_lib.RunResult(stopped_by="stopped", container_unconfirmed=True)
 
         self.sessions.during = during
         self.run_config()
@@ -636,7 +637,7 @@ class StoppedRunTests(Base):
         def during(spec, stop):
             signal.raise_signal(signal.SIGINT)
             self.assertTrue(stop.wait(WAIT_SECONDS))
-            return pi_driver.RunResult(stopped_by="stopped")
+            return pi_session_lib.RunResult(stopped_by="stopped")
 
         self.sessions.during = during
         self.assertEqual(self.run_config(), 3, self.text())
@@ -711,7 +712,7 @@ class StandaloneRunTests(Base):
         self.assert_failed(self.run_config("verify"), reports.QUOTES, "dropped (its quote is not there): the real bug")
 
     def test_a_session_that_fails_fails_the_checks(self):
-        self.sessions.during = lambda spec, stop: pi_driver.RunResult(review_type=spec.review_type, stopped_by="error")
+        self.sessions.during = lambda spec, stop: pi_session_lib.RunResult(review_type=spec.review_type, stopped_by="error")
         self.assert_failed(self.run_config("verify"), reports.NO_STAGE_ERRORS, "there is no verification result")
 
     def test_a_classifier_run_twice(self):

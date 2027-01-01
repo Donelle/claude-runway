@@ -63,7 +63,7 @@ To compare the two reply formats for a model, run a reasoning config once with e
 
 ## Caller model prompt files
 
-By default every calling model is told the same few sentences (`DEFAULT_PROMPT` and `FINDINGS_PROMPT` in [pi_driver.py](../../pi/pi_driver.py)). A model that needs it put differently gets a file of its own through `testing.caller.promptFile`. The file must hold `{type}` and `{params}`: the harness fills in the review type and that session's arguments, so one file serves every stage. Inside the checkout it must be under `prompts/`. The report names the file and a hash of its text, so results from different wordings can be told apart.
+By default every calling model is told the same few sentences (`DEFAULT_PROMPT` and `FINDINGS_PROMPT` in [pi_session_lib.py](../../../libs/pi_session_lib.py)). A model that needs it put differently gets a file of its own through `testing.caller.promptFile`. The file must hold `{type}` and `{params}`: the harness fills in the review type and that session's arguments, so one file serves every stage. Inside the checkout it must be under `prompts/`. The report names the file and a hash of its text, so results from different wordings can be told apart.
 
 The config setting is described in [the live tests](../README.md#a-config).
 

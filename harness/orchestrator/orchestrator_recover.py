@@ -1,7 +1,7 @@
 """Adds to the harness database what a killed session's reviewer could not: its requests, from the relay's record.
 
 A reviewer holds its requests in memory and writes them when its run closes, so a session that was timed out or stopped
-leaves the database with nothing. Its record (`harness/pi/relay.py`) has every request and reply. This writes them with
+leaves the database with nothing. Its record (`libs/pi_relay.py`) has every request and reply. This writes them with
 the reviewer's own writer, at the record's times, as one run whose `source` is `SOURCE`, filed under the repository,
 diff range and branch every harness session reviews.
 
@@ -32,7 +32,8 @@ for _directory in (_HARNESS.parent / "libs", _HARNESS / "pi"):
 
 import openai_lib  # noqa: E402
 import pi_driver  # type: ignore # noqa: E402
-import relay  # type: ignore # noqa: E402
+import pi_session_lib  # noqa: E402
+import pi_relay as relay  # type: ignore # noqa: E402
 import reviewer_db_lib  # noqa: E402
 from classifier_reviewer_lib import _probability  # noqa: E402
 from codebase_reviewer_config_lib import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER, ConfigError, validate_reviewers  # noqa: E402
@@ -151,7 +152,7 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
     ended = max(result.get("ended_at") or 0.0, *(line["at"] for line in lines))
     now = [started]  # the recorder reads the time from here, so each row has the time the record gives it
     recorder = reviewer_db_lib.RunRecorder(source=SOURCE, review_type=stage, settings={"review_id": asked_for["review_id"]},
-                                           repo=pi_driver.C_REPO, base_ref=pi_driver.changesets.BASE_REF,
+                                           repo=pi_session_lib.C_REPO, base_ref=pi_driver.changesets.BASE_REF,
                                            head_ref=pi_driver.changesets.HEAD_REF,
                                            branch=pi_driver.changesets.HEAD_REF,  # what git calls a checked-out tag
                                            lmstudio_url=machine_url, db_path=database, clock=lambda: now[0],
