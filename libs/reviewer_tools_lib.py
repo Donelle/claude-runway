@@ -74,6 +74,7 @@ from typing import Callable, Container, Optional, Sequence
 
 from reasoning_reviewer_lib import ReviewError
 from runway_defaults import (
+    REVIEWER_BAD_ARGUMENTS,
     REVIEWER_COMPARE,
     REVIEWER_FIND_MENTIONS,
     REVIEWER_GREP,
@@ -151,12 +152,14 @@ class _Limited:
 
 @dataclass(frozen=True)
 class ToolResult:
-    """What a tool call returned: the text, whether it was cut to fit, whether it is an error message, and whether any tool ran."""
+    """What a tool call returned: the text, whether it was cut to fit, whether it is an error message, whether anything was looked
+    up, and, for a call refused because of how it was written, why (`refused_for`), so a caller never reads the text to find out."""
 
     text: str
     truncated: bool = False
     error: bool = False
-    ran: bool = True  # False when there is no tool of that name (a user's own tool): the call is not counted as a lookup
+    ran: bool = True  # False when nothing was looked up: no tool of that name (a user's own tool), or a call refused for its form
+    refused_for: str = ""  # REVIEWER_BAD_ARGUMENTS for a call whose arguments were refused before anything was read, else ""
 
 
 def _one_line(path: str) -> str:
@@ -310,7 +313,7 @@ class ToolExecutor:
             if args is None:
                 args = {}
             if not isinstance(args, dict):
-                return _error(f"the arguments of {name} must be an object of named values (got {type(args).__name__})")
+                return _refused(f"the arguments of {name} must be an object of named values (got {type(args).__name__})")
             return tool(args)
         except LookupFailed as exc:
             return _error(f"{name}: {exc}")
@@ -391,17 +394,9 @@ class ToolExecutor:
         """`(clean path, None)` for a file in `commit`'s tree (the head by default), else `("", why not)`. The reasons are
         separate so a loop (or a person reading the log) can tell a typo from a path that is not allowed."""
         commit = commit or self.head
-        if not isinstance(path, str) or not path.strip():
-            return "", "path must be a non-empty string"
-        if "\0" in path:
-            return "", "path contains a NUL character"
-        if path.startswith("/") or _WINDOWS_DRIVE.match(path):
-            return "", f"{path!r} is outside the repository: give a path relative to the repository root"
-        clean = posixpath.normpath(path[2:] if path.startswith("./") else path)
-        if clean == ".." or clean.startswith("../"):
-            return "", f"{path!r} is outside the repository"
-        if clean == ".":
-            return "", f"{path!r} is the repository root, a directory, not a file"
+        clean, problem = _clean_path(path)
+        if problem is not None:
+            return "", problem
         try:
             tracked = self.tracked_paths(commit)
         except LookupFailed as exc:
@@ -419,6 +414,17 @@ class ToolExecutor:
         if listed is not None and listed.returncode == 0:
             return "", f"{clean!r} is tracked but is not in the commit under review ({self.head[:12]}): it was added or removed since"
         return "", f"{clean!r} is not a tracked file of this repository"
+
+    def has_file(self, path: object) -> bool:
+        """Whether `path` is a tracked file after the change or before it. True when git cannot say, so that a caller that asks
+        before a lookup makes the lookup, whose error then says what went wrong."""
+        clean, problem = _clean_path(path)
+        if problem is not None:
+            return False
+        try:
+            return any(clean in self.tracked_paths(commit) for commit in (self.head, self.base) if commit is not None)
+        except LookupFailed:
+            return True
 
     def _exists(self, clean: str, commit: str) -> bool:
         """Whether `clean` is a file of `commit`, for wording an error: a list that cannot be read is just 'not known to'."""
@@ -489,19 +495,12 @@ class ToolExecutor:
         return self.base, f"[version: before, the code as it was before the change ({self.base[:12]})]\n", None
 
     def _tool_read_file(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, REVIEWER_READ_FILE, {"path", "start_line", "end_line", "version"})
+        start, end, problem = _path_and_lines(args, REVIEWER_READ_FILE, {"path", "start_line", "end_line", "version"})
         if problem:
-            return _error(problem)
-        if "path" not in args:
-            return _error(f"{REVIEWER_READ_FILE} needs a 'path'")
+            return _refused(problem)
         commit, stamp, problem = self._version(REVIEWER_READ_FILE, args)
         if problem:
-            return _error(problem)
-        start = args.get("start_line", 1)
-        end = args.get("end_line")
-        for label, value in (("start_line", start), ("end_line", end)):
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 1):
-                return _error(f"{label} must be a whole number of 1 or more (got {value!r})")
+            return _bad_version(args, problem)
         text, problem = self._read(args["path"], commit)
         if text is None:
             return _error(problem or "the file cannot be read")
@@ -513,8 +512,6 @@ class ToolExecutor:
         if start > len(lines):
             return _error(f"start_line {start} is past the end of the file, which has {len(lines)} line(s)")
         last = min(end if end is not None else len(lines), len(lines))
-        if last < start:
-            return _error(f"end_line {end} is before start_line {start}")
         capped = min(last, start + MAX_READ_LINES - 1)
         shown, cut = _cut(_numbered(lines[start - 1 : capped], start), MAX_TOOL_RESULT_CHARS - len(stamp))
         truncated = cut or capped < last or has_line_cut(shown)
@@ -526,23 +523,23 @@ class ToolExecutor:
     def _tool_grep(self, args: dict) -> ToolResult:
         problem = _unexpected(args, REVIEWER_GREP, {"pattern", "path_glob", "version"})
         if problem:
-            return _error(problem)
+            return _refused(problem)
         commit, stamp, problem = self._version(REVIEWER_GREP, args)
         if problem:
-            return _error(problem)
+            return _bad_version(args, problem)
         pattern, glob = args.get("pattern"), args.get("path_glob") or ""
         if not isinstance(pattern, str) or not pattern:
-            return _error("grep needs a non-empty 'pattern'")
+            return _refused("grep needs a non-empty 'pattern'")
         if len(pattern) > MAX_GREP_PATTERN_CHARS or "\0" in pattern or "\n" in pattern:
-            return _error(f"the pattern must be one line of at most {MAX_GREP_PATTERN_CHARS} characters")
+            return _refused(f"the pattern must be one line of at most {MAX_GREP_PATTERN_CHARS} characters")
         if not isinstance(glob, str) or len(glob) > MAX_GLOB_CHARS or "\0" in glob:
-            return _error("path_glob must be a short string")
+            return _refused("path_glob must be a short string")
         # A glob is a path pattern, nothing else: `:(...)` is git's own pathspec syntax and `..` leaves the repo.
         if glob.startswith((":", "/")) or ".." in glob.split("/") or _WINDOWS_DRIVE.match(glob):
-            return _error(f"path_glob {glob!r} must be a plain pattern relative to the repository root, for example 'libs/*.py'")
+            return _refused(f"path_glob {glob!r} must be a plain pattern relative to the repository root, for example 'libs/*.py'")
         problem = _misread_in_any_mode(pattern)
         if problem:
-            return _error(problem)
+            return _refused(problem)
         # A model writes `*` for "everywhere", but in a git glob it stops at the first `/` and would search the top folder only.
         paths = [f":(glob){glob}"] if glob not in ("", "*") else []
 
@@ -558,7 +555,7 @@ class ToolExecutor:
         if not self._pcre:
             problem = _misread_without_pcre(pattern)
             if problem:
-                return _error(problem)
+                return _refused(problem)
             done = search("-E")
         if done is None:
             return _error("grep timed out or git is not available")
@@ -694,7 +691,7 @@ class ToolExecutor:
     def _tool_list_changes(self, args: dict) -> ToolResult:
         problem = _unexpected(args, REVIEWER_LIST_CHANGES, set())
         if problem:
-            return _error(problem)
+            return _refused(problem)
         if self._listed is not None:
             return self._listed
         changes = self.changes()
@@ -811,12 +808,9 @@ class ToolExecutor:
         return out, cut, complete
 
     def _tool_compare(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, REVIEWER_COMPARE, {"path", "start_line", "end_line"})
-        if problem or "path" not in args:
-            return _error(problem or f"{REVIEWER_COMPARE} needs a 'path'")
-        start, end, problem = _line_range(args)
+        start, end, problem = _path_and_lines(args, REVIEWER_COMPARE, {"path", "start_line", "end_line"})
         if problem:
-            return _error(problem)
+            return _refused(problem)
         old, new, problem = self._locate(args["path"])
         if problem:
             return _error(problem)
@@ -949,12 +943,12 @@ class ToolExecutor:
     def _tool_find_mentions(self, args: dict) -> ToolResult:
         problem = _unexpected(args, REVIEWER_FIND_MENTIONS, {"text"})
         if problem:
-            return _error(problem)
+            return _refused(problem)
         text = args.get("text")
         if not isinstance(text, str) or not text.strip():
-            return _error(f"{REVIEWER_FIND_MENTIONS} needs a non-empty 'text': the exact name to look for")
+            return _refused(f"{REVIEWER_FIND_MENTIONS} needs a non-empty 'text': the exact name to look for")
         if len(text) > MAX_GREP_PATTERN_CHARS or "\0" in text or "\n" in text:
-            return _error(f"the text must be one line of at most {MAX_GREP_PATTERN_CHARS} characters")
+            return _refused(f"the text must be one line of at most {MAX_GREP_PATTERN_CHARS} characters")
         mentions = self._count_mentions(text)
         if not mentions.before and not mentions.after:
             return ToolResult(f"no line holds {text!r}, before or after the change (the text is matched exactly, capitals included)")
@@ -964,12 +958,9 @@ class ToolExecutor:
     # -- who last touched some lines -------------------------------------------------------------------------------------
 
     def _tool_history(self, args: dict) -> ToolResult:
-        problem = _unexpected(args, REVIEWER_HISTORY, {"path", "start_line", "end_line"})
-        if problem or "path" not in args:
-            return _error(problem or f"{REVIEWER_HISTORY} needs a 'path'")
-        start, end, problem = _line_range(args)
+        start, end, problem = _path_and_lines(args, REVIEWER_HISTORY, {"path", "start_line", "end_line"})
         if problem:
-            return _error(problem)
+            return _refused(problem)
         old, new, problem = self._locate(args["path"])
         if problem:
             return _error(problem)
@@ -1160,8 +1151,46 @@ def _line_range(args: dict) -> "tuple[int, Optional[int], Optional[str]]":
     return start, end, None
 
 
+def _clean_path(path: object) -> "tuple[str, Optional[str]]":
+    """`(clean path, None)`, or `("", why not)` for one that cannot name a file of any repository. Only the text is looked at."""
+    if not isinstance(path, str) or not path.strip():
+        return "", "path must be a non-empty string"
+    if "\0" in path:
+        return "", "path contains a NUL character"
+    if path.startswith("/") or _WINDOWS_DRIVE.match(path):
+        return "", f"{path!r} is outside the repository: give a path relative to the repository root"
+    clean = posixpath.normpath(path[2:] if path.startswith("./") else path)
+    if clean == ".." or clean.startswith("../"):
+        return "", f"{path!r} is outside the repository"
+    if clean == ".":
+        return "", f"{path!r} is the repository root, a directory, not a file"
+    return clean, None
+
+
+def _path_and_lines(args: dict, tool: str, allowed: set) -> "tuple[int, Optional[int], Optional[str]]":
+    """`(start_line, end_line or None, why not)` for a tool that takes a path and lines of it, with every check of its arguments
+    that needs nothing read. The `version` is checked by `_version`."""
+    problem = _unexpected(args, tool, allowed)
+    if problem is None and "path" not in args:
+        problem = f"{tool} needs a 'path'"
+    if problem is None:
+        problem = _clean_path(args["path"])[1]
+    return (1, None, problem) if problem is not None else _line_range(args)
+
+
 def _error(text: str) -> ToolResult:
     return ToolResult(text, error=True)
+
+
+def _refused(text: str) -> ToolResult:
+    """The result of a call whose arguments cannot be used, found before anything was read."""
+    return ToolResult(text, error=True, ran=False, refused_for=REVIEWER_BAD_ARGUMENTS)
+
+
+def _bad_version(args: dict, problem: str) -> ToolResult:
+    """The result for a `version` that `_version` has a problem with. One that is a version, in a run that has none before the
+    change, is a well-formed call that has no answer."""
+    return _error(problem) if args["version"] in VERSIONS else _refused(problem)
 
 
 def _says_no_pcre(done: _Limited) -> bool:

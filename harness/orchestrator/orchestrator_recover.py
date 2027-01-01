@@ -6,8 +6,8 @@ the reviewer's own writer, at the record's times, as one run whose `source` is `
 diff range and branch every harness session reviews.
 
 What the record cannot say is left empty: which chunk a request was for, how long each lookup took, the findings, the
-understand stage's answers (and its figures in the metrics store), whether a reply could be read, why a saved answer was
-refused and whether the model was asked again. A lookup that cut its own result is not marked as cut, and a result there
+understand stage's answers (and its figures in the metrics store), whether a reply could be read, why an answer or a
+lookup was refused and whether the model was asked again. A lookup that cut its own result is not marked as cut, and a result there
 was no room to show was never sent, so it has size 0 and is not marked as an error.
 
 Only call it when no session's container is left: a write from the host while a container writes the database has

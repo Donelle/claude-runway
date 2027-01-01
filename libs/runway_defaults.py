@@ -63,6 +63,8 @@ REVIEWER_FIND_MENTIONS = f"{REVIEWER_TOOL_PREFIX}find_mentions"
 REVIEWER_HISTORY = f"{REVIEWER_TOOL_PREFIX}history"
 # The understand stage's way to save an answer. The executor does not run it (`reviewer_answers_lib`).
 REVIEWER_RECORD_ANSWER = f"{REVIEWER_TOOL_PREFIX}record_answer"
+# What a lookup whose arguments cannot be used is refused for: the executor says it and the tool loop records it.
+REVIEWER_BAD_ARGUMENTS = "arguments"
 # What a `record_answer` call answers, and the most differences of a change one conversation lists.
 REVIEWER_QUESTIONS = ("before", "now", "intended", "relied_on")
 REVIEWER_MAX_DIFFERENCES = 8

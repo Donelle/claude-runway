@@ -128,7 +128,7 @@ Each name a model sees starts with `mcp__codebase-reviewer__`, as in `mcp__codeb
 
 1. The reply holds a tool call: a name and arguments.
 2. The session checks the call limit (`maxToolCalls`, default 5) and that the name is on this conversation's menu.
-3. The executor runs it. A bad argument, an unknown name or a failed lookup becomes error text, never a crash.
+3. The executor runs it. A bad argument, an unknown name or a failed lookup becomes error text, never a crash. A call refused before anything was looked up does not count towards the limit, up to `maxToolCalls` of them in a conversation.
 4. The result is added to the conversation under the call's id, cut to fit the share of the context kept for results (`contextShare`, default 0.25).
 5. The request goes again. When calls or room run out, the next request has no `tools` and says to answer now.
 
