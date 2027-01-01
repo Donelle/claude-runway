@@ -57,6 +57,8 @@ would not be read as meant is an error, never an empty answer:
   * A backspace character is refused: it is what a single-backslash `\\b` in a JSON request decodes to.
   * A `$` that something must follow, or a `^` that text comes before, is refused: it means the end or the start of a line,
     so the pattern can never match, and the model meant the character (`\\$`, `\\^`).
+  * `$` matches at the end of a CRLF line too. git hands over a line without its `\\n` only, so `-P` is told that `\\r\\n` ends
+    a line, and `-E`, which cannot be told, is given `\\r?$` for each `$` anchor.
 
 One limit: whether `\\w`, `\\b`, `\\d` and `\\s` count a character outside ASCII depends on the locale of the process that
 runs git.
@@ -163,6 +165,13 @@ _TEXT_AFTER_END = re.compile(
     r")"
 )
 _TEXT_BEFORE_START = re.compile(r"[^\\^$.|?*+()\[\]{}\x01\x02]\^")
+
+# grep reads a line without its `\n`, so a line of a CRLF file ends in `\r` and a plain `$` would not match there. Put in front
+# of a `-P` pattern, this makes `\r\n` end a line too.
+_ANY_LINE_END = "(*ANYCRLF)"
+# What `git grep -E` is given has no such switch, so its `$` is rewritten: an escape and a bracket expression are matched
+# first so that a `$` inside them is left alone (a backslash inside brackets is an ordinary character there).
+_ERE_TOKEN = re.compile(r"\\.|\[\^?\]?(?:\[[:.=].*?[:.=]\]|[^\]])*\]|\$")
 
 
 @dataclass(frozen=True)
@@ -571,7 +580,8 @@ class ToolExecutor:
         paths = [f":(glob){glob}"] if glob not in ("", "*") else []
 
         def search(mode: str) -> Optional[_Limited]:
-            command = ["grep", "-n", "-I", mode, "--no-color", "-e", pattern, commit, "--", *paths]
+            sent = _ANY_LINE_END + pattern if mode == "-P" else _ends_before_cr(pattern)
+            command = ["grep", "-n", "-I", mode, "--no-color", "-e", sent, commit, "--", *paths]
             return self._git_limited(command, MAX_GREP_OUTPUT_BYTES)
 
         done = None
@@ -593,7 +603,9 @@ class ToolExecutor:
             return ToolResult(stamp + "no matches")
         if done.returncode != 0:
             reason = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
-            return _error(f"grep failed: {reason[0][:200] if reason else 'git grep returned an error'}")
+            # git repeats a pattern it cannot compile: the model is shown the one it sent.
+            said = reason[0].replace(_ANY_LINE_END, "", 1)[:200] if reason else "git grep returned an error"
+            return _error(f"grep failed: {said}")
         prefix = f"{commit}:"
         lines = [clip_line(raw[len(prefix):] if raw.startswith(prefix) else raw) for raw in done.stdout.decode("utf-8", errors="replace").split("\n") if raw]
         shown = lines[:GREP_MAX_LINES]
@@ -1270,6 +1282,11 @@ def _misplaced_anchor(pattern: str) -> Optional[str]:
             "(in JSON, \\\\^ with two backslashes)"
         )
     return None
+
+
+def _ends_before_cr(pattern: str) -> str:
+    """`pattern` for `git grep -E`, with each `$` anchor also matching before a CRLF line's `\r`."""
+    return _ERE_TOKEN.sub(lambda token: "\r?$" if token.group() == "$" else token.group(), pattern)
 
 
 def _misread_without_pcre(pattern: str) -> Optional[str]:

@@ -451,6 +451,42 @@ class RegexSyntax(unittest.TestCase):
             self.assertFalse(result.error, f"{pattern!r}: {result.text}")
             self.assertIn(f"a.txt:{number}:", result.text, pattern)
 
+    def line_end_executor(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        content = "total cost\ncost $5 more\n\nend }\n"
+        # `-text`: a git set to convert line endings would otherwise commit both files with LF.
+        files = {".gitattributes": "* -text\n", "crlf.txt": content.replace("\n", "\r\n"), "lf.txt": content}
+        return tools.ToolExecutor(root, build_repo_with(root, files))
+
+    def assert_end_of_line_matches_both_endings(self):
+        for pattern, number in (
+            ("cost$", 1), ("^total cost$", 1), ("cost$|zzz", 1), ("(cost)$", 1), ("co[s]t$", 1), ("^$", 3), (r"\}$", 4),
+            ("cost [$]5", 2), (r"cost \$5", 2),
+        ):
+            result = self.ex.run(GREP, {"pattern": pattern})
+            self.assertFalse(result.error, f"{pattern!r}: {result.text}")
+            for name in ("crlf.txt", "lf.txt"):
+                self.assertIn(f"{name}:{number}:", result.text, pattern)
+
+    def test_an_end_of_line_matches_in_a_file_with_either_ending(self):
+        self.ex = self.line_end_executor()
+        # The files really are stored differently: git did not convert the CRLF one.
+        self.assertIn("\r", self.ex.run(READ, {"path": "crlf.txt"}).text)
+        self.assert_end_of_line_matches_both_endings()
+
+    def test_an_end_of_line_matches_in_a_file_with_either_ending_without_pcre(self):
+        self.ex = self.line_end_executor()
+        modes = self.without_pcre()
+        self.assert_end_of_line_matches_both_endings()
+        self.assertIn("-E", modes)
+
+    def test_a_pattern_that_does_not_compile_is_reported_as_it_was_sent(self):
+        result = self.ex.run(GREP, {"pattern": "(unclosed"})
+        self.assertIn("(unclosed", result.text)
+        self.assertNotIn("ANYCRLF", result.text)
+
     def test_a_bad_pattern_holding_gits_build_flag_does_not_switch_pcre_off(self):
         # git repeats a pattern that does not compile in its error, so the words are there on a git that has PCRE2.
         self.assert_refused("(USE_LIBPCRE", "grep failed")
