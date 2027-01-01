@@ -504,8 +504,31 @@ def read_sessions(folder: Path) -> tuple:
             problems.append(f"{path.name} cannot be read ({type(exc).__name__}: {exc})")
             continue
         session.update(_session_counts(result, session["stage"], session["reviewer"]))
+        if isinstance(result, dict) and "servers_not_offered" in result:
+            session["servers_not_offered"] = result["servers_not_offered"]
         sessions.append(session)
     return sessions, problems
+
+
+def server_table(names: Sequence[str], sessions: Sequence[dict]) -> list:
+    """One row for each MCP server the config gives the calling model: in how many of the sessions that ran its tools were never
+    offered to it, and for how many that is not known. Names only, since an entry can hold a secret."""
+    told = [session["servers_not_offered"] for session in sessions if "servers_not_offered" in session]
+    return [{"server": name, "sessions": len(told), "not_offered": sum(1 for missing in told if missing and name in missing),
+             "unknown": sum(1 for missing in told if missing is None)} for name in names]
+
+
+def _server_lines(rows: Sequence[Mapping]) -> list:
+    lines = []
+    for row in rows:
+        said = f"MCP server {row['server']!r}: "
+        if row["not_offered"]:
+            lines.append(f"{said}none of its tools reached the calling model in {row['not_offered']} of {row['sessions']} session(s)"
+                         + (f" (not known for {row['unknown']})" if row["unknown"] else ""))
+        elif row["unknown"]:  # silence would read as "its tools were there"
+            lines.append(f"{said}whether its tools reached the calling model is not known for {row['unknown']} of "
+                         f"{row['sessions']} session(s)")
+    return lines
 
 
 def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> list:
@@ -682,6 +705,7 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
             "caller_temperature": test.caller_temperature,
             "caller_sampling": sampling_keys(test.caller_sampling),  # only what the config sets
             "caller_thinking": dict(test.caller_thinking),
+            "caller_mcp_servers": server_table(list(test.caller_mcp_servers), sessions),
             # None for the driver's own prompt. The hash tells two wordings of one file apart.
             "caller_prompt": {"file": test.caller_prompt_file,
                               "sha256": hashlib.sha256(test.caller_prompt.encode("utf-8")).hexdigest()}
@@ -873,10 +897,12 @@ def _count_text(row: Mapping, key: str) -> str:
 
 def render(report: dict) -> str:
     run, counts, found = report["run"], report["counts"], report["totals"]
+    added = run.get("caller_mcp_servers") or []  # a report from before there were any has no key
+    servers = [f"MCP servers: {', '.join(row['server'] for row in added)}"] if added else []
     lines = [f"# Harness run: {one_line(run['config'])}", "",
              f"**{run['status']}** (exit {run['exit_code']}) in {run['seconds']:g} s. Stages: {', '.join(run['stages'])}. "
              f"Calling model: {one_line(run['caller'])} (temperature {_temperature_text(run['caller_temperature'])}"
-             f"{''.join(f', {text}' for text in [*sampling_texts(run['caller_sampling']), *thinking_texts(run.get('caller_thinking') or {})])})."
+             f"{''.join(f', {text}' for text in [*sampling_texts(run['caller_sampling']), *thinking_texts(run.get('caller_thinking') or {}), *servers])})."
              f"{_prompt_text(run['caller_prompt'])} {counts['reviews']} review(s): "
              f"{', '.join(run['changes'])}, {run['runs']} run(s) each. Session limit: {run['session_timeout_seconds']:g} s "
              f"(from {one_line(run['session_timeout_source'])}).", "",
@@ -884,7 +910,7 @@ def render(report: dict) -> str:
              f"Every session runs on the calling model ({one_line(run['caller'])}), which calls the review tool. The tool "
              "then asks the reviewer's own model. So a tool call that was refused is the calling model's, even where the "
              "error is listed under a reviewer."]
-    wrong =[report["error"], *report["check_failures"], *report["reasons"], *report["report_problems"]]
+    wrong =[report["error"], *report["check_failures"], *report["reasons"], *report["report_problems"], *_server_lines(added)]
     if any(wrong):
         lines += ["", "## What went wrong", *(f"- {one_line(item, 600)}" for item in wrong if item)]
     fixed = STAGE_REASONING not in run["stages"]

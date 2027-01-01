@@ -34,6 +34,7 @@ import orchestrator_control as control  # noqa: E402
 import orchestrator_memory as memory  # noqa: E402
 import orchestrator_pipeline as pipeline  # noqa: E402
 import pi_driver  # noqa: E402
+import pi_session_lib  # noqa: E402
 import reviewer_db_lib  # noqa: E402
 import shared_db_check  # noqa: E402
 
@@ -214,7 +215,7 @@ class RunFolderTests(Base):
     def test_the_longest_review_id_a_folder_can_give_is_one_the_review_tool_takes(self):
         folder = control.make_run_folder(self.root, "a" * 300)
         review_id = f"{folder.name}-999-change-6-r999"
-        self.assertEqual(pi_driver.read_settings({"REVIEW_ID": review_id}).review_id, review_id)
+        self.assertEqual(pi_session_lib.read_settings({"REVIEW_ID": review_id}).review_id, review_id)
 
     def test_state_keeps_what_was_written_before_and_knows_when_it_is_final(self):
         control.write_state(self.root, control.RUNNING, pid=7)
@@ -394,20 +395,20 @@ class SessionLedgerTests(Base):
         return ledger
 
     def test_a_session_that_confirms_its_container_gone_leaves_no_doubt(self):
-        ledger = self.run_one(lambda r, s: pi_driver.RunResult(results=[{"run_id": "a"}, {"no": "id"}, "junk"]))
+        ledger = self.run_one(lambda r, s: pi_session_lib.RunResult(results=[{"run_id": "a"}, {"no": "id"}, "junk"]))
         self.assertEqual(ledger.doubts(), [])
         self.assertEqual(ledger.notes[0].run_ids, ("a",))
         self.assertTrue(ledger.started_any)
 
     def test_an_unconfirmed_container_is_a_doubt(self):
-        ledger = self.run_one(lambda r, s: pi_driver.RunResult(container_unconfirmed=True))
+        ledger = self.run_one(lambda r, s: pi_session_lib.RunResult(container_unconfirmed=True))
         self.assertIn("could not be confirmed gone", ledger.doubts()[0])
 
     def test_a_result_that_does_not_say_is_a_doubt(self):
         self.assertEqual(len(self.run_one(lambda r, s: object()).doubts()), 1)
 
     def test_a_session_that_never_started_leaves_nothing(self):
-        for error in (pi_driver.SessionError("no tags"), pi_driver.LaunchError("no docker"), pi_driver.ChangeRepoError("x")):
+        for error in (pi_session_lib.SessionError("no tags"), pi_session_lib.LaunchError("no docker"), pi_driver.ChangeRepoError("x")):
             def runner(r, s, error=error):
                 raise error
 
@@ -437,7 +438,7 @@ class SessionLedgerTests(Base):
             assert ledger is not None
             self.assertIn("still running", ledger.doubts()[0])
             self.assertTrue(ledger.started_any)
-            return pi_driver.RunResult()
+            return pi_session_lib.RunResult()
 
         ledger = control.SessionLedger(runner)
         ledger(request(), threading.Event())
@@ -463,7 +464,7 @@ class ContainerListTests(Base):
         self.assertIn("--all", command)
         for prefix in control.CONTAINER_PREFIXES:
             self.assertIn(f"name={prefix}", command)
-        for name, value in pi_driver.own_process_group().items():
+        for name, value in pi_session_lib.own_process_group().items():
             self.assertEqual(kwargs[name], value)
 
     def test_a_docker_that_cannot_say_is_never_an_empty_list(self):
@@ -474,10 +475,10 @@ class ContainerListTests(Base):
             self.assertIn("cannot be listed", problem)
 
     def test_the_prefixes_are_the_ones_the_containers_are_named_with(self):
-        for prefix, function in zip(control.CONTAINER_PREFIXES, (pi_driver.prepared_session, shared_db_check.run_trial),
-                                    strict=True):
-            source = inspect.getsource(getattr(function, "__wrapped__", function))
-            self.assertIn(f'name = f"{prefix}{{', source)
+        session, trial = control.CONTAINER_PREFIXES
+        self.assertEqual(session, f"{pi_driver.CONTAINER_NAME_PREFIX}-")
+        self.assertIn('name = f"{spec.name_prefix}-{', inspect.getsource(inspect.unwrap(pi_session_lib.prepared_session)))
+        self.assertIn(f'name = f"{trial}{{', inspect.getsource(shared_db_check.run_trial))
 
 
 class DatabaseCheckTests(Base):
@@ -617,7 +618,7 @@ class Sessions:
             add_record(self.database, run_id, request.review.review_id)
         section = {"chunks": 1, "errors": [], "warnings": [],
                    "reviewers": [{"name": request.reviewer, "requests": 1, "readable": 1, "findings": []}]}
-        return pi_driver.RunResult(
+        return pi_session_lib.RunResult(
             review_type=request.stage, stopped_by="completed", review_calls=1,
             results=[{"type": request.stage, "run_id": run_id, "review_id": request.review.review_id,
                       request.stage: section}])
@@ -688,7 +689,7 @@ class RunReviewTests(Base):
 
     def test_an_unconfirmed_container_keeps_the_database_unread(self):
         def during(request, stop):
-            return pi_driver.RunResult(stopped_by="error", container_unconfirmed=True)
+            return pi_session_lib.RunResult(stopped_by="error", container_unconfirmed=True)
 
         self.sessions.during = during
         result = self.run_it()
@@ -706,7 +707,7 @@ class RunReviewTests(Base):
 
     def test_sessions_that_cannot_start_leave_the_database_readable(self):
         def during(request, stop):
-            raise pi_driver.SessionError("no tags")
+            raise pi_session_lib.SessionError("no tags")
 
         self.sessions.during = during
         result = self.run_it()
@@ -741,7 +742,7 @@ class RunReviewTests(Base):
         def during(request, stop):
             control.request_stop(self.folder)
             self.assertTrue(stop.wait(WAIT_SECONDS))
-            return pi_driver.RunResult(stopped_by="stopped")
+            return pi_session_lib.RunResult(stopped_by="stopped")
 
         self.sessions.during = during
         arguments = self.arguments()

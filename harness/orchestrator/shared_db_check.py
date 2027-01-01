@@ -47,6 +47,7 @@ for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi"):
         sys.path.insert(0, str(_directory))
 
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]  (harness/pi is put on sys.path just above)
+import pi_session_lib  # noqa: E402
 
 DEFAULT_WRITERS = 6
 DEFAULT_RECORDS = 25
@@ -57,7 +58,7 @@ DEFAULT_TIMEOUT_SECONDS = 300
 DOCKER_COULD_NOT_RUN = (125, 126, 127)
 # The key of each synthetic run's settings that says which writer saved which record.
 MARKER = "shared_db_check"
-C_LIBS = f"{pi_driver.C_REVIEWER}/libs"
+C_LIBS = f"{pi_session_lib.C_REVIEWER}/libs"
 
 # What one writer runs, passed with `python -c`, so the container needs no mount beyond `libs/` and the database folder. It
 # waits until every writer is up (each leaves a file in the shared folder), because containers start some time apart, and
@@ -108,15 +109,15 @@ def writer_command(*, docker: str, image: str, name: str, libs: Path, database_d
     return [
         docker, "run", "--rm", "--init", "--name", name, "--network", "none",
         "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-        *pi_driver.user_arguments(),
+        *pi_session_lib.user_arguments(),
         "--env", "HOME=/tmp",  # the recorder also writes under ~/.claude, which here is thrown away with the container
         "--env", f"CHECK_LIBS={C_LIBS}",
-        "--env", f"CHECK_BARRIER={pi_driver.C_DB}",
-        "--env", f"CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB={pi_driver.C_DB}/{pi_driver.DB_FILE_NAME}",
+        "--env", f"CHECK_BARRIER={pi_session_lib.C_DB}",
+        "--env", f"CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB={pi_session_lib.C_DB}/{pi_session_lib.DB_FILE_NAME}",
         "--mount", f"type=bind,source={libs},target={C_LIBS},readonly",
-        "--mount", f"type=bind,source={database_dir},target={pi_driver.C_DB}",
-        "--entrypoint", pi_driver.C_TIMEOUT, image, f"--kill-after={pi_driver.KILL_AFTER_SECONDS}", str(timeout),
-        pi_driver.C_VENV_PYTHON, "-c", WRITER, str(index), str(writers), str(records),
+        "--mount", f"type=bind,source={database_dir},target={pi_session_lib.C_DB}",
+        "--entrypoint", pi_session_lib.C_TIMEOUT, image, f"--kill-after={pi_session_lib.KILL_AFTER_SECONDS}", str(timeout),
+        pi_session_lib.C_VENV_PYTHON, "-c", WRITER, str(index), str(writers), str(records),
     ]
 
 
@@ -148,13 +149,13 @@ def run_trial(
     None when it is gone, else what to tell the user. A container is known to be gone only when its client ended with 0, or its
     removal was confirmed and a client that had to be killed has exited. `unaccounted` holds the others, each with what to tell
     the user, from before its client starts: while it holds any, one may still be writing, and the database is not read.
-    (A removal is a look at one moment: see `pi_driver.stop_client` for what can appear after it.) Raises CannotRun."""
-    remove = remove or (lambda name: pi_driver.remove_container(docker, name))
+    (A removal is a look at one moment: see `pi_session_lib.stop_client` for what can appear after it.) Raises CannotRun."""
+    remove = remove or (lambda name: pi_session_lib.remove_container(docker, name))
     unaccounted = {} if unaccounted is None else unaccounted
     unstopped: dict = {}  # containers whose client would not exit, each with what to tell the user: no removal settles one
 
     def stop_client(name: str, process) -> None:
-        if not pi_driver.stop_client(process):
+        if not pi_session_lib.stop_client(process):
             unstopped[name] = (f"the docker client of {name} did not exit when killed, so it may still start the container; "
                                "check `docker ps -a`")
 
@@ -167,8 +168,8 @@ def run_trial(
 
     try:
         # Before any container starts, and closed again at once: the host does not hold it open while they write.
-        database = pi_driver.ensure_harness_db(database_dir)
-    except pi_driver.SessionError as exc:
+        database = pi_session_lib.ensure_db(database_dir)
+    except pi_session_lib.SessionError as exc:
         raise CannotRun(str(exc)) from exc
     run_id = uuid.uuid4().hex[:8]
     result = TrialResult(expected=writers * records)
@@ -194,7 +195,7 @@ def run_trial(
             for name, process, _stderr in running:
                 try:
                     # The container's own `timeout` fires first; this only covers a docker client that does not end.
-                    code = process.wait(timeout=timeout + pi_driver.DOCKER_COMMAND_TIMEOUT_SECONDS)
+                    code = process.wait(timeout=timeout + pi_session_lib.DOCKER_COMMAND_TIMEOUT_SECONDS)
                 except subprocess.TimeoutExpired:
                     stop_client(name, process)
                     code = None

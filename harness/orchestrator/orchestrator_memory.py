@@ -50,7 +50,7 @@ GIB = 1024 ** 3
 
 CALLER = "caller"  # the role of the model Pi calls the review tool with
 # The context the calling model is loaded with when a config gives none (`testing.caller.contextLength`). It is the
-# driver's own default for Pi's model entry (`pi_driver.DEFAULT_CONTEXT_LENGTH`; a test keeps the two equal, without this
+# driver's own default for Pi's model entry (`pi_session_lib.DEFAULT_CONTEXT_LENGTH`; a test keeps the two equal, without this
 # module importing the driver).
 CALLER_CONTEXT = 16384
 

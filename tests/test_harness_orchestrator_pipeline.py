@@ -36,7 +36,7 @@ from reviewer_understand_merge_lib import merge_understandings  # noqa: E402
 from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 from fake_lmstudio import FakeLmStudio  # noqa: E402
 from lmstudio_model_loader_lib import ModelLoader  # noqa: E402
-from pi_driver import RunResult  # noqa: E402
+from pi_session_lib import RunResult  # noqa: E402
 from reasoning_reviewer_lib import Finding  # noqa: E402
 
 CALLER = "caller"

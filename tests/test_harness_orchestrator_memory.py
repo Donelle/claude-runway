@@ -24,7 +24,7 @@ for _directory in (TESTS_DIR, REPO_ROOT / "harness" / "pi", REPO_ROOT / "libs",
 
 import fake_lmstudio_harness as fake  # noqa: E402
 import orchestrator_memory as m  # noqa: E402
-import pi_driver  # noqa: E402
+import pi_session_lib  # noqa: E402
 from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 from fake_lmstudio_harness import CALLER, EXAMPLE_REVIEWERS, EXAMPLE_SIZES, GIB, URL, config, gib  # noqa: E402
 
@@ -349,7 +349,7 @@ class TheDemand(unittest.TestCase):
                 self.assertEqual(m.demand_from_config(shared, CALLER, caller_context=asked).needs[CALLER].context, loaded)
 
     def test_the_calling_context_is_the_drivers_own_default(self):
-        self.assertEqual(m.CALLER_CONTEXT, pi_driver.DEFAULT_CONTEXT_LENGTH)
+        self.assertEqual(m.CALLER_CONTEXT, pi_session_lib.DEFAULT_CONTEXT_LENGTH)
 
     def test_a_calling_model_with_no_reviewer_of_its_own(self):
         demand = m.demand_from_config(config([("only", "llama", "reasoning")]), "caller-only")

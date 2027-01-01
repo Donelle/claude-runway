@@ -1,4 +1,4 @@
-"""Tests for harness/pi/relay.py, the recording relay a harness session's container runs. A stub server on this machine
+"""Tests for libs/pi_relay.py, the recording relay a Pi session's container runs. A stub server on this machine
 stands in for LM Studio; nothing else is reached."""
 
 import contextlib
@@ -17,12 +17,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
 
-PI_DIR = Path(__file__).resolve().parents[1] / "harness" / "pi"
-sys.path.insert(0, str(PI_DIR))
-sys.path.insert(0, str(PI_DIR.parents[1] / "libs"))
+LIBS = Path(__file__).resolve().parents[1] / "libs"
+sys.path.insert(0, str(LIBS))
 
 import openai_lib  # noqa: E402
-import relay  # noqa: E402
+import pi_relay as relay  # noqa: E402
 from codebase_reviewer_config_lib import StuckCheck  # noqa: E402
 
 WAIT_SECONDS = 10
@@ -281,7 +280,7 @@ class LauncherTests(unittest.TestCase):
                        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
                        "os.killpg(0, signal.SIGTERM)\n"
                        "sys.exit(3)\n")
-            done = subprocess.run([sys.executable, str(PI_DIR / "relay.py"), str(settings), sys.executable, "-c", command],
+            done = subprocess.run([sys.executable, str(LIBS / "pi_relay.py"), str(settings), sys.executable, "-c", command],
                                   capture_output=True, text=True, timeout=60, start_new_session=True)
             self.assertEqual((done.returncode, done.stdout), (3, '{"ok": true}\n'), done.stderr)
             self.assertEqual(relay.reviewer_counts(record.read_text(encoding="utf-8")), {"requests": 1, "replies": 1})
@@ -331,7 +330,7 @@ class TheCheckIsAlwaysOn(unittest.TestCase):
                        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
                        "os.killpg(0, signal.SIGTERM)\n"
                        "sys.exit(3)\n")
-            done = subprocess.run([sys.executable, str(PI_DIR / "relay.py"), str(settings), sys.executable, "-c", command],
+            done = subprocess.run([sys.executable, str(LIBS / "pi_relay.py"), str(settings), sys.executable, "-c", command],
                                   capture_output=True, text=True, timeout=60, start_new_session=True)
             self.assertEqual(done.returncode, 3, done.stderr)
             stats = json.loads(done.stdout)["stats"]
@@ -663,6 +662,19 @@ class ReviewerCountsTests(unittest.TestCase):
     def test_a_half_written_last_line_is_skipped(self):
         got = self.counts({"event": "request", "id": 1, "path": REVIEWER_PATH}, tail='{"event": "reply", "id": 1, "sta')
         self.assertEqual(got, {"requests": 1, "replies": 0})
+
+    def test_the_tools_the_calling_model_was_offered_are_those_of_all_its_requests(self):
+        def asked(number: int, path: str, *names: str) -> str:
+            body = json.dumps({"tools": [{"type": "function", "function": {"name": name}} for name in names]})
+            return json.dumps({"event": "request", "id": number, "path": path, "body": body}) + "\n"
+
+        record = (asked(1, CALLER_PATH, "read") + asked(2, REVIEWER_PATH, "the-reviewers-own")
+                  + asked(3, CALLER_PATH, "read", "mcp__late__tool"))  # a server that was not ready for the first request
+        self.assertEqual(relay.caller_tools(record + '{"event": "request", "id": 4, "pa'), {"read", "mcp__late__tool"})
+        self.assertEqual(relay.caller_tools(json.dumps({"event": "request", "id": 1, "path": CALLER_PATH, "body": "{}"})), set())
+        # No request of the calling model says nothing about what it was offered, which is not "no tools".
+        for record in ("", asked(1, REVIEWER_PATH, "x")):
+            self.assertIsNone(relay.caller_tools(record))
 
     def test_an_empty_record_is_no_requests(self):
         self.assertEqual(relay.reviewer_counts(""), {"requests": 0, "replies": 0})

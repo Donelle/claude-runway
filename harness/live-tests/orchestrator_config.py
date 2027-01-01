@@ -30,7 +30,9 @@ context of 16384 (`orchestrator_memory.CALLER_CONTEXT`) and the driver's own pro
 machine, so it is not a setting here. `sessionTimeoutSeconds`, optional, is how long one session may take, a whole number
 of 1 or more; it replaces the command line's `--timeout`, and with neither it is the reviewer's request timeout
 (`codebase_reviewer_config_lib.read_request_timeout`). `caller.promptFile`, relative to the config's folder, is what the calling model is
-told instead of that prompt; it must hold `{type}` and `{params}`, which are filled in for each session.
+told instead of that prompt; it must hold `{type}` and `{params}`, which are filled in for each session. `caller.mcpServers`,
+optional, names more MCP servers for that model, in the shape of Pi's `mcp.json` (`pi_session_lib.mcp_servers_problems` says
+what is refused); every session of the run has them.
 `judge` is the model that judges a finished
 run (`orchestrate.py judge`, `orchestrator_judge.py`) and how: `model`, the `contextLength` it is loaded with
 and `promptFile`, in the same way as the caller's but with no placeholders, the prompt it is given. These three are
@@ -67,8 +69,8 @@ tool's findings-file format and with nothing in it that says which finding is ri
 that have such a file. For a verifier run, `findings/expected.json` says which findings grounding has to drop (a wrong
 quote); it is read here, on the host, and a session is given only a copy of the one findings file.
 
-The reviewers are read the way the Pi driver reads them, which refuses what a container would not have (`translator`,
-`definitionFile`, a `promptFile` that must not be copied into it). `testing` and `stages` never reach a session.
+Everything but `testing` is read by `pi_session_lib.read_config`, which refuses what a container would not have
+(`translator`, `definitionFile`, a `promptFile` that must not be copied into it). `testing` and `stages` never reach a session.
 
 `load` gives a `LiveTest` or raises `NotRunnable` with every reason it can find. What depends on this machine (a model not
 downloaded, or too large) is `model_problems`, so a config can be judged with no LM Studio.
@@ -78,7 +80,6 @@ Standard library only, apart from the harness's own modules and libs.
 
 import json
 import os
-import stat
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -92,13 +93,14 @@ for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi",
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-from runway_defaults import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
+from runway_defaults import MCP_SERVERS_KEY, STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
 import change_set_lib as changesets  # pyright: ignore[reportMissingImports] # noqa: E402
 import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[reportMissingImports]
 # The three below are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
 import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
 import orchestrator_pipeline as pipeline  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
+import pi_session_lib  # noqa: E402
 from codebase_reviewer_config_lib import (ROLES, SAMPLING_SETTINGS, UNDERSTAND_ROLE, ConfigError, effort_of,  # noqa: E402
                                           read_settings, thinking_keys, validate_reviewers, validate_sampling,
                                           validate_temperature, validate_thinking)
@@ -109,12 +111,10 @@ from verifier_reviewer_lib import flatten  # noqa: E402
 FINDINGS = HERE / "findings"
 EXPECTED_FILE = "expected.json"
 BASELINES_SUFFIX = ".baselines.json"
-REVIEWER_KEYS = ("reviewers", "rubric", "stuckCheck")
-CONFIG_KEYS = (*REVIEWER_KEYS, "stages", "testing")
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge", "sessionTimeoutSeconds")
 SAMPLING_KEYS = tuple(key for key, _name in SAMPLING_SETTINGS)
 THINKING_KEYS = ("thinking", "reasoningEffort")
-CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature", *SAMPLING_KEYS, *THINKING_KEYS)
+CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature", *SAMPLING_KEYS, *THINKING_KEYS, MCP_SERVERS_KEY)
 JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature", *SAMPLING_KEYS,
               *THINKING_KEYS, "findings")
 FINDINGS_ENTRY_KEYS = ("key", "defects")
@@ -150,6 +150,7 @@ class CallerSettings:
     sampling: Mapping = field(default_factory=dict)  # the sampling settings set, by request argument name
     thinking: Mapping = field(default_factory=dict)  # `thinking` and `reasoningEffort`, as written
     effort: Optional[str] = None  # the `reasoning_effort` they send; None: none
+    mcp_servers: Mapping = field(default_factory=dict)  # `mcpServers`, as written
 
 
 @dataclass(frozen=True)
@@ -218,6 +219,8 @@ class LiveTest:
     # `{(stage, reviewer name): maxOutputTokens}` for the active reviewers that set one, read with the samplings. No classifier
     # is listed: its request asks for a few tokens whatever the setting says.
     output_limits: Mapping = field(default_factory=dict)
+    # `testing.caller.mcpServers`, as written: more MCP servers for the calling model, in every session.
+    caller_mcp_servers: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
@@ -273,16 +276,9 @@ def find(wanted: str, configs_dir: Path = CONFIGS) -> Path:
 
 def _read(path: Path) -> dict:
     try:
-        # `stat`, not `is_file`, which on Python 3.14 answers False for a file that may not be looked at. Asked first
-        # because reading a named pipe waits for a writer, possibly for ever.
-        if not stat.S_ISREG(path.stat().st_mode):
-            raise NotRunnable([f"invalid: {path} is not a regular file"])
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise NotRunnable([f"invalid: cannot read {path} ({type(exc).__name__}: {exc})"]) from exc
-    if not isinstance(data, dict):
-        raise NotRunnable([f"invalid: {path} is not a JSON object"])
-    return data
+        return pi_session_lib.read_config_file(path)
+    except ValueError as exc:
+        raise NotRunnable([f"invalid: {exc}"]) from exc
 
 
 def _whole_number(testing: dict, key: str, problems: list) -> int:
@@ -455,8 +451,8 @@ def _testing(data: dict, known_changes: tuple, problems: list) -> tuple:
 
 
 def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
-    """`testing.caller` of a config's content. `model` is required and `contextLength`, `promptFile`, `temperature` and
-    the sampling settings are optional; a problem is added for each key that is missing or wrong."""
+    """`testing.caller` of a config's content. `model` is required and `contextLength`, `promptFile`, `temperature`, the
+    sampling settings and `mcpServers` are optional; a problem is added for each key that is missing or wrong."""
     testing = data.get("testing")
     if not isinstance(testing, dict) or "caller" not in testing:
         problems.append("no testing.caller.model: the config must name the model Pi calls the review tool with")
@@ -477,13 +473,16 @@ def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
     if not isinstance(context, int) or isinstance(context, bool) or context < 1:
         problems.append(f"testing.caller.contextLength must be a whole number from 1 (got {context!r})")
         context = memory.CALLER_CONTEXT
-    written, text = _prompt_file(node, folder, problems, "promptFile", pi_driver.CALLER_PROMPT_PLACEHOLDERS,
+    written, text = _prompt_file(node, folder, problems, "promptFile", pi_session_lib.CALLER_PROMPT_PLACEHOLDERS,
                                  prefix="testing.caller")
     temperature = validate_temperature(node, "testing.caller", problems) if "temperature" in node else None
     sampling = validate_sampling(node, "testing.caller", problems)
     thinking = validate_thinking(node, "testing.caller", problems) or {}
+    servers = node.get(MCP_SERVERS_KEY, {})
+    wrong = pi_session_lib.mcp_servers_problems(servers)
+    problems += [f"testing.caller.{MCP_SERVERS_KEY}: {problem}" for problem in wrong]
     return CallerSettings(model.strip(), context, written, text, temperature, sampling or {}, thinking_keys(thinking),
-                          effort_of(thinking.get("thinking"), thinking.get("reasoning_effort")))
+                          effort_of(thinking.get("thinking"), thinking.get("reasoning_effort")), {} if wrong else servers)
 
 
 def _prompt_file(section: object, folder: Path, problems: list, key: str, placeholders: tuple = (),
@@ -500,7 +499,7 @@ def _prompt_file(section: object, folder: Path, problems: list, key: str, placeh
     label = f"{prefix}.{key} {written!r}"
     try:
         source = folder / os.path.expanduser(written)
-        why = pi_driver.prompt_file_problem(source, Path.home(), (REPO_ROOT,))
+        why = pi_driver.prompt_file_problem(source)
         if why:
             problems.append(f"{label} {why}")
             return "", ""
@@ -523,34 +522,6 @@ def _prompt_file(section: object, folder: Path, problems: list, key: str, placeh
         problems.append(f"{label} holds a NUL character, which cannot be passed to Pi")
         return "", ""
     return written, text
-
-
-def _written_stages(data: dict, problems: list) -> Optional[tuple]:
-    """The stages the config selects, in the order they run; None when it selects none itself (or not usably)."""
-    if "stages" not in data:
-        return None
-    value = data["stages"]
-    if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
-        problems.append(f"invalid: stages must be a non-empty list from {', '.join(ROLES)} (got {value!r})")
-        return None
-    unknown = [item for item in value if item not in ROLES]
-    if unknown:
-        problems.append(f"invalid: stages names unknown stage(s) {', '.join(map(repr, unknown))}")
-    if len(set(value)) != len(value):
-        problems.append("invalid: stages lists a stage more than once")
-    return tuple(role for role in ROLES if role in value) or None
-
-
-def _first_active_role(data: dict) -> str:
-    """A role some active reviewer has, as written. The driver's loader wants one that is there, and which one does not
-    matter here: this module says for itself which stages are missing."""
-    entries = data.get("reviewers")
-    for entry in entries if isinstance(entries, list) else []:
-        if isinstance(entry, dict) and entry.get("active", True) and isinstance(entry.get("type"), list):
-            for role in ROLES:
-                if role in entry["type"]:
-                    return role
-    return ROLES[0]
 
 
 def _fixed_findings(folder: Path, stage: str, changes: tuple, problems: list) -> dict:
@@ -630,12 +601,13 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     """The live test of the config at `path`. Raises NotRunnable with every reason that can be found. `runs`, when
     given, replaces the config's `testing.runs`. `understand=False` leaves the understand stage out."""
     path = Path(path).resolve()
-    data = _read(path)
-    problems: list = []
-    unknown = sorted(set(data) - set(CONFIG_KEYS))
-    if unknown:
-        # The driver's loader drops what it does not know without a word, so a misspelt key would just be ignored.
-        problems.append(f"invalid: unknown key(s) {', '.join(map(repr, unknown))} (allowed: {', '.join(CONFIG_KEYS)})")
+    # Everything but `testing` is read as any caller of the library reads it; `testing` is read here.
+    try:
+        config = pi_driver.read_config(path)
+    except ValueError as exc:
+        raise NotRunnable([f"invalid: {exc}"]) from exc
+    data, doc = config.data, config.reviewers
+    problems: list = list(config.problems)
     try:
         change_set = changesets.load_change_set(change_list)
         known = tuple(change.change_id for change in change_set)
@@ -644,39 +616,28 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     changes, config_runs, max_running, session_timeout = _testing(data, known, problems)
     runs = config_runs if runs is None else runs
     caller = _caller(data, path.parent, problems)
-    written = _written_stages(data, problems)
 
-    doc: Optional[dict] = None
-    stages: tuple = written or ()
+    stages: tuple = config.stages
     temperatures: dict = {}
     samplings: dict = {}
     thinkings: dict = {}
     output_limits: dict = {}
     request_timeouts: dict = {}
-    try:
-        doc = pi_driver.reviewers_from_config(path, _first_active_role(data))
-        config = validate_reviewers(json.loads(json.dumps(doc)), path=str(path))
-    except (ValueError, OSError, ConfigError) as exc:  # ConfigError is the config library's own, not a ValueError
-        problems.append(f"invalid: {exc}")
-    else:
+    settings = config.settings
+    if settings is not None:
         temperatures = {(role, reviewer.name): reviewer.temperature
-                        for role in ROLES for reviewer in config.active_reviewers(role)}
+                        for role in ROLES for reviewer in settings.active_reviewers(role)}
         samplings = {(role, reviewer.name): reviewer.sampling()
-                     for role in ROLES for reviewer in config.active_reviewers(role)}
+                     for role in ROLES for reviewer in settings.active_reviewers(role)}
         thinkings = {(role, reviewer.name): reviewer.thinking_settings()
-                     for role in ROLES for reviewer in config.active_reviewers(role)}
+                     for role in ROLES for reviewer in settings.active_reviewers(role)}
         output_limits = {(role, reviewer.name): reviewer.max_output_tokens
-                         for role in ROLES if role != STAGE_CLASSIFIER for reviewer in config.active_reviewers(role)
+                         for role in ROLES if role != STAGE_CLASSIFIER for reviewer in settings.active_reviewers(role)
                          if reviewer.max_output_tokens is not None}
-        active = tuple(role for role in ROLES if config.active_reviewers(role))
-        stages = written or active
-        for role in stages:
-            if role not in active:
-                problems.append(f"stage {role!r} is selected, but no active reviewer has that type")
         if not understand:
             stages = tuple(role for role in stages if role != UNDERSTAND_ROLE)
         request_timeouts = {reviewer.name: reviewer.timeout_seconds
-                            for role in ROLES if role in stages for reviewer in config.active_reviewers(role)
+                            for role in ROLES if role in stages for reviewer in settings.active_reviewers(role)
                             if reviewer.timeout_seconds is not None}
     if UNDERSTAND_ROLE in stages and STAGE_REASONING not in stages:
         problems.append(f"stage {UNDERSTAND_ROLE!r} needs the 'reasoning' stage: a run without it starts from fixed findings")
@@ -713,7 +674,7 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
                     caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures, contexts,
                     session_timeout, request_timeouts, caller_sampling=caller.sampling, samplings=samplings,
                     thinkings=thinkings, caller_thinking=caller.thinking, caller_effort=caller.effort,
-                    output_limits=output_limits)
+                    output_limits=output_limits, caller_mcp_servers=caller.mcp_servers)
 
 
 def remembering(estimator: Callable) -> Callable:

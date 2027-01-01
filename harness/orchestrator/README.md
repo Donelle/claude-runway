@@ -132,7 +132,7 @@ The pipeline's tests use the review tool itself with only the model calls stubbe
   `run_controlled` runs the work in a worker thread while the main thread watches for the request. Ctrl+C, `SIGTERM` and
   (not on Windows) `SIGHUP` set the same stop signal; a second Ctrl+C does not interrupt the cleanup. A stop during a
   model load takes effect when the load returns.
-- **Sessions must be started with `pi_driver.spawn_isolated`.** Otherwise a terminal's Ctrl+C also reaches the `docker`
+- **Sessions must be started with `pi_session_lib.spawn_isolated`.** Otherwise a terminal's Ctrl+C also reaches the `docker`
   client, which exits at once, often before the session sees the stop: on macOS, 2 of 5 stopped sessions were then judged
   failed. With it, 5 of 5 were judged stopped.
 - **The harness database is read only when nothing suggests a container may still be writing it:** every session

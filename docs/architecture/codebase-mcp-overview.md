@@ -197,7 +197,7 @@ In order:
 
 1. [orchestrate.py](../../harness/live-tests/orchestrate.py) reads a config from [configs/](../../harness/live-tests/configs/). The config says which stages run and which reviewers each has.
 2. It loads the models into LM Studio.
-3. For one reviewer in one stage, [pi_driver.py](../../harness/pi/pi_driver.py) starts a Pi container. It gets a reviewers file holding **only that reviewer**, and a prompt that says to call `review` with one `type` and its parameters.
+3. For one reviewer in one stage, [pi_driver.py](../../harness/pi/pi_driver.py) starts a Pi container, through [pi_session_lib.py](../../libs/pi_session_lib.py), which runs the session. It gets a reviewers file holding **only that reviewer**, and a prompt that says to call `review` with one `type` and its parameters.
 4. The calling model in Pi reads the prompt and calls `review` over MCP.
 5. The reviewer server in the container sends the requests to the reviewer model. That model is not inside the container: it runs in LM Studio on the host.
 6. When every reviewer of a stage is done, the orchestrator combines their results and passes them to the next stage as a file.
@@ -214,19 +214,18 @@ All of this repeats for each change and each run in the config. A judge model th
 ### Inside the container
 
 - Pi is given its own read-only tools (`read`, `grep`, `find`, `ls`) and every MCP tool of the reviewer server. Pi's `grep` and the reviewer's `grep` are different tools.
-- The reviewer server is the only MCP server the container has.
-- [relay.py](../../harness/pi/relay.py) stands between the container and LM Studio. It records each request and reply, and stops a reply that goes in circles.
+- The reviewer server is the only MCP server the container has, unless the config adds more.
+- [pi_relay.py](../../libs/pi_relay.py) stands between the container and LM Studio. It records each request and reply, and stops a reply that goes in circles.
 
 ### Giving the calling model more MCP servers
 
-What adding an MCP server to a harness session has to deal with:
+A config adds them with `testing.caller.mcpServers`: see [More MCP servers for the calling model](../../harness/live-tests/README.md#more-mcp-servers-for-the-calling-model). How it works:
 
-- Pi starts only the servers in the `mcp.json` the driver writes (`mcp_file` in [pi_driver.py](../../harness/pi/pi_driver.py)).
-- A server's tools are offered only if Pi's `--tools` argument lists `mcp__<server>__*` (`pi_arguments` in the same file). Registering the server is not enough.
+- Pi starts only the servers in the `mcp.json` a session is given (`mcp_file` in [pi_session_lib.py](../../libs/pi_session_lib.py)).
+- A server's tools are offered only if Pi's `--tools` argument lists `mcp__<server>__*` (`pi_arguments` in the same file). Registering the server is not enough. Its `exposure` has to be `direct` as well. A session writes all three for each server.
 - The [container image](../../harness/pi/Dockerfile) holds Node 24, git, ripgrep and a Python 3.12 environment with `mcp[cli]`, `openai` and `requests`. Of this repository only `libs/` and `mcpservers/` are mounted.
 - The container has a network, so a server in it can reach services outside it.
-- Every tool call of a session counts towards its cap (30 by default), and a session over it is stopped.
-- The config reader refuses a key it does not know, so a new setting has to be added to it.
+- Pi says nothing about a server that did not start. The session's record of requests shows which tools the model was offered, and the run report names a server that never had one among them.
 - The calling model calls a tool only if its prompt asks for it, and the caller prompts ask for `review` alone.
 
 See the [orchestrator](../../harness/orchestrator/README.md) and [Pi driver](../../harness/pi/README.md) pages.

@@ -78,6 +78,22 @@ class Base(unittest.TestCase):
             self.assertIn(word, found[0])
 
 
+class CallerMcpServersTests(Base):
+    def test_they_are_taken_as_written_and_a_config_without_them_has_none(self):
+        servers = {"notes": {"command": "npx", "args": ["-y", "notes"]}, "far": {"url": "https://host/mcp"}}
+        self.assertEqual(self.load(a_config({"caller": {"model": "gemma", "mcpServers": servers}})).caller_mcp_servers, servers)
+        self.assertEqual(self.load(a_config()).caller_mcp_servers, {})
+
+    def test_each_mistake_refuses_the_config_and_repeats_no_value(self):
+        for servers in (None, [], {"reviewer": {"command": "x"}}, {"a b": {"command": "x"}}, {"x": {"env": {"T": "s3cret"}}},
+                        {"x": {"command": "c", "url": "s3cret"}}, {"x": {"command": "c", "args": "s3cret"}},
+                        {"x": {"url": "u", "type": "sse"}}):
+            with self.subTest(servers=servers):
+                data = a_config({"caller": {"model": "gemma", "mcpServers": servers}})
+                self.assert_one_problem(data, "testing.caller.mcpServers: ")
+                self.assertNotIn("s3cret", self.problems(data)[0])
+
+
 class LoadTests(Base):
     def test_the_defaults_are_every_change_once_one_session_at_a_time(self):
         test = self.load(a_config())
@@ -275,7 +291,7 @@ class CallerPromptTests(Base):
                 self.assert_one_problem(self.with_prompt(value), "testing.caller.promptFile", words)
 
     def test_a_file_in_the_checkout_but_outside_the_prompt_folder_is_refused(self):
-        self.assert_one_problem(self.with_prompt(str(configs.REPO_ROOT / "README.md")), "is in the checkout")
+        self.assert_one_problem(self.with_prompt(str(configs.REPO_ROOT / "README.md")), "but not under harness/live-tests/prompts/")
 
 
 class ReviewTests(Base):
@@ -533,7 +549,7 @@ class JudgePromptTests(Base):
 
     def test_a_file_in_the_checkout_but_outside_the_prompt_folder_is_refused(self):
         self.assert_one_problem(self.with_prompt(str(configs.REPO_ROOT / "README.md")), "testing.judge.promptFile",
-                                "is in the checkout")
+                                "but not under harness/live-tests/prompts/")
 
     def test_the_judge_command_is_told_why_a_named_file_cannot_be_used(self):
         settings, problems = configs.judge_settings(self.write(self.with_prompt("none.md")))
@@ -686,7 +702,7 @@ class JudgeNodeProblemTests(Base):
 
 class ConfigLibraryErrorTests(Base):
     def test_the_config_librarys_own_error_is_a_reason_and_not_a_crash(self):
-        with mock.patch.object(configs, "validate_reviewers", side_effect=configs.ConfigError("refused late")):
+        with mock.patch.object(configs.pi_session_lib, "validate_reviewers", side_effect=configs.ConfigError("refused late")):
             self.assertIn("invalid: refused late", self.problems(a_config()))
 
 

@@ -151,7 +151,7 @@ an example with one reviewer of each kind and one rubric entry:
 
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
-| `caller` | The model Pi calls the review tool with, an object: `model` (required), `contextLength` (what it is loaded with and what Pi is told its window is; a reviewer on the same model that asks for more wins) and `promptFile` (a `.md` file, relative to the config's folder, with what the calling model is told: [Caller model prompt files](prompts/README.md#caller-model-prompt-files)) and `temperature` (a number of 0 or more, no maximum, written into Pi's model entry as `samplingParams.temperature`), and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules, written into `samplingParams` as `top_k`, `top_p`, `repeat_penalty` and `presence_penalty`; one left out is not sent), and `thinking` and `reasoningEffort` (the reviewers' rules, written into `samplingParams` as `reasoning_effort`, which the check made of the model before the run sends too); any other key is refused | required; `contextLength` 16384, `promptFile` the driver's own prompt, `temperature` none sent, so LM Studio's own setting applies and the report says "default" |
+| `caller` | The model Pi calls the review tool with, an object: `model` (required), `contextLength` (what it is loaded with and what Pi is told its window is; a reviewer on the same model that asks for more wins) and `promptFile` (a `.md` file, relative to the config's folder, with what the calling model is told: [Caller model prompt files](prompts/README.md#caller-model-prompt-files)) and `temperature` (a number of 0 or more, no maximum, written into Pi's model entry as `samplingParams.temperature`), and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules, written into `samplingParams` as `top_k`, `top_p`, `repeat_penalty` and `presence_penalty`; one left out is not sent), and `thinking` and `reasoningEffort` (the reviewers' rules, written into `samplingParams` as `reasoning_effort`, which the check made of the model before the run sends too), and `mcpServers` ([more MCP servers](#more-mcp-servers-for-the-calling-model) whose tools it may use); any other key is refused | required; `contextLength` 16384, `promptFile` the driver's own prompt, `temperature` none sent, so LM Studio's own setting applies and the report says "default" |
 | `changes` | The changes of [the change set](../README.md#the-change-set) to review | every change in `change_set.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it. A model asked at temperature 0 gives the same answers each time, so repeats show variance only for a model asked above 0 (a reasoning or verifier reviewer's `temperature`; a classifier's does not change its answer) or a calling model not set to 0 | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
@@ -161,8 +161,9 @@ an example with one reviewer of each kind and one rubric entry:
 The memory budget belongs to the machine, so it is not a config setting (see [../orchestrator/README.md](../orchestrator/README.md)). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
 (at the top or under `testing`); a `translator`, `definitionFile` or a `promptFile` the Pi driver will not copy into a
-container; no `caller.model`; an unknown change; a selected stage with no active reviewer; fixed findings that are missing
-or that the review tool would refuse; or anything the review tool's own validator refuses. `list` also says what depends
+container; no `caller.model`; a `caller.mcpServers` mistake listed under
+[More MCP servers for the calling model](#more-mcp-servers-for-the-calling-model); an unknown change; a selected stage
+with no active reviewer; fixed findings that are missing or that the review tool would refuse; or anything the review tool's own validator refuses. `list` also says what depends
 on the machine: a model that is not downloaded or does not fit the memory budget, or one already loaded with too little
 context, or a `caller.model` that LM Studio does not list as reporting `tool_use` (the calling model has to call the `review`
 tool; the message names `testing.caller.model` and the model; a model with no `capabilities` listed counts as not reporting
@@ -172,6 +173,46 @@ it). `list` loads nothing. `run` refuses the same before it loads anything.
 **To try other models**, copy a config, change the model ids to ones `lms ls` shows, and run it. A model's id is what LM
 Studio lists, and it can change when a second build of the same model is installed, so name the build in the config's file
 name.
+
+### More MCP servers for the calling model
+
+`testing.caller.mcpServers` gives the calling model other tools beside `review`, in every session of the run. It is an object
+of servers by name, in the shape of Pi's `mcp.json`. An entry of Claude Desktop, Claude Code or Cursor can be copied as it is; one of VS Code,
+Codex or OpenCode has to be converted first:
+
+```json
+"caller": {
+  "model": "<model id>",
+  "promptFile": "../prompts/<file>.md",
+  "mcpServers": {
+    "notes": { "command": "npx", "args": ["-y", "<package>"] },
+    "docs": { "url": "https://<host>/mcp" }
+  }
+}
+```
+
+- **The prompt has to ask for the tool.** The harness's own prompt asks for `review` alone, so the config needs a
+  `promptFile` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)). Pi names a tool
+  `mcp__<server>__<tool>`, with a `-` in the server's name written as `_`.
+- **Two kinds of server:** a program in the container (`command`, and `args`, `env`, `cwd`) or one reached over streamable HTTP
+  (`url`, and `headers`). Pi takes no `sse` server.
+- **A program has to be in the [image](../pi/Dockerfile)** (`npx`, `uv`, the Python in `/opt/venv` with `mcp[cli]`, `openai` and
+  `requests`) or be fetched by `npx` or `uvx`, again for each session, since each has a new container.
+- **A server on this machine** is at `host.docker.internal`; `localhost` is the container.
+- **No variable of this machine reaches the container,** so `${NAME}` in an entry is empty there.
+- **`exposure` is `direct` unless the entry says otherwise.** Pi's own default, `codemode`, and `deferred` do not declare a
+  server's tools to the model, which then cannot call them here.
+- **Pi says nothing about a server it cannot start or use.** The session goes on without it. The report then says in how many sessions
+  none of a server's tools reached the calling model, under "What went wrong"; the run's result does not change. Pi waits about
+  10 seconds for a server before the first request, and one that is ready later has its tools in the later requests only.
+- **What a server can reach.** It runs in the session's container: it can read everything mounted there, with LM Studio's URL and any
+  password in it, and write the results and the harness database. One that reaches the network can show the model the commit
+  that fixed the defect under review.
+
+A config is refused when a server is named `reviewer` (the review server's own name), a name holds anything but letters, digits, `_`
+and `-`, two names differ only in `-` and `_`, an entry has neither or both of `command` and `url`, `args` is not a list of
+strings, or `type` is not one Pi takes. The message never repeats a value, since `env` and `headers` can hold a secret, and the
+report holds the servers' names only.
 
 ## Time limits
 
@@ -344,7 +385,7 @@ defect**: a finding's lines say where a model looked, not what it claimed. The j
 zero, and a count from a stage that lost a reviewer is marked partial.
 
 It also says how each model was asked. The first line gives the calling model's temperature ("default" when the config sets
-none) and the sampling settings it sets; the Reviewers table gives each reviewer's temperature, with a line under it for
+none), the sampling settings it sets and the names of the MCP servers it adds; the Reviewers table gives each reviewer's temperature, with a line under it for
 each reviewer that sets other sampling settings, and an "Output limits" line for each that sets `maxOutputTokens` (classifiers
 aside). `judge.json` and `judge.md` name the judge's.
 

@@ -1,0 +1,80 @@
+{
+  "stages": [
+    "understand",
+    "reasoning"
+  ],
+  "rubric": [],
+  "reviewers": [
+    {
+      "name": "understand-1",
+      "model": "openai/gpt-oss-20b",
+      "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
+      "active": true,
+      "type": [
+        "understand"
+      ],
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 131072,
+      "temperature": 0.2
+    },
+    {
+      "name": "understand-2",
+      "model": "qwen/qwen3.5-9b",
+      "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
+      "active": true,
+      "type": [
+        "understand"
+      ],
+      "contextShare": 0.6,
+      "loadOnDemand": true,
+      "contextLength": 131072,
+      "temperature": 0.1,
+      "topK": 20,
+      "topP": 0.95
+    },
+    {
+      "name": "reasoning",
+      "model": "qwen/qwen3.8-27b",
+      "promptFile": "../prompts/reasoning-qwen3.md",
+      "active": true,
+      "type": [
+        "reasoning"
+      ],
+      "loadOnDemand": true,
+      "contextLength": 132768,
+      "contextShare": 0.4,
+      "maxToolCalls": 100,
+      "temperature": 0.2,
+      "topK": 64,
+      "topP": 0.95
+    }
+  ],
+  "testing": {
+    "changes": [
+      "change-02"
+    ],
+    "runs": 1,
+    "maxRunning": 2,
+    "sessionTimeoutSeconds": 900,
+    "caller": {
+      "model": "qwen3-4b-instruct-2507-mlx",
+      "promptFile": "../prompts/caller-qwen3.md",
+      "temperature": 0
+    },
+    "judge": {
+      "model": "google/gemma-4-12b",
+      "temperature": 1.0,
+      "topK": 64,
+      "topP": 0.95,
+      "contextLength": 132768,
+      "timeoutSeconds": 180,
+      "promptFile": "../prompts/judge-gemma-4.md",
+      "findings": [
+        {
+          "key": "change-02"
+        }
+      ]
+    }
+  }
+}

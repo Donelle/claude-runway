@@ -27,6 +27,7 @@ for _directory in (REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness"
         sys.path.insert(0, str(_directory))
 
 import pi_driver  # noqa: E402
+import pi_session_lib  # noqa: E402
 import shared_db_check as check  # noqa: E402
 
 
@@ -53,7 +54,7 @@ class HostWriters:
         self.commands.append(command)
         self.events.append("spawn")
         mounts = mounts_of(command)
-        database_dir, libs = mounts[pi_driver.C_DB][0], mounts[check.C_LIBS][0]
+        database_dir, libs = mounts[pi_session_lib.C_DB][0], mounts[check.C_LIBS][0]
         at = command.index("-c")
         script, arguments = self.script or command[at + 1], command[at + 2:]
         if int(arguments[0]) in self.exit_early:
@@ -61,7 +62,7 @@ class HostWriters:
         environment = {
             **os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home),
             "CLAUDE_RUNWAY_METRICS_DB": str(self.home / "metrics.db"), "CLAUDE_RUNWAY_SAVINGS_DB": str(self.home / "savings.db"),
-            "CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB": str(database_dir / pi_driver.DB_FILE_NAME),
+            "CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB": str(database_dir / pi_session_lib.DB_FILE_NAME),
             "CHECK_LIBS": str(libs), "CHECK_BARRIER": str(database_dir), "CHECK_BARRIER_SECONDS": "60",
         }
         process = subprocess.Popen([sys.executable, "-c", script, *arguments], stdout=subprocess.DEVNULL, stderr=stderr_file,
@@ -86,7 +87,7 @@ class Base(unittest.TestCase):
         self.home = self.folder / "home"
         self.home.mkdir()
         # These tests need no Docker: one that would reach it fails here, instead of running a real `docker rm`.
-        guard = mock.patch.object(pi_driver, "_docker", side_effect=AssertionError("a test reached docker"))
+        guard = mock.patch.object(pi_session_lib, "_docker", side_effect=AssertionError("a test reached docker"))
         guard.start()
         self.addCleanup(guard.stop)
 
@@ -105,15 +106,15 @@ class CommandTests(unittest.TestCase):
     def test_a_writer_sees_only_the_libs_read_only_and_the_database_folder(self):
         mounts = mounts_of(self.command())
         self.assertEqual({target: read_only for target, (_source, read_only) in mounts.items()},
-                         {check.C_LIBS: True, pi_driver.C_DB: False})
-        self.assertEqual(mounts[pi_driver.C_DB][0], Path("/x/db"))  # the folder, never the database file in it
+                         {check.C_LIBS: True, pi_session_lib.C_DB: False})
+        self.assertEqual(mounts[pi_session_lib.C_DB][0], Path("/x/db"))  # the folder, never the database file in it
 
     def test_it_has_no_network_runs_under_timeout_and_names_its_database_in_the_mounted_folder(self):
         command = self.command()
         text = " ".join(command[:command.index("-c")])
         for expected in ("--rm", "--network none", "--cap-drop ALL", "HOME=/tmp",
-                         f"CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB={pi_driver.C_DB}/{pi_driver.DB_FILE_NAME}",
-                         f"--entrypoint {pi_driver.C_TIMEOUT} img --kill-after={pi_driver.KILL_AFTER_SECONDS} 300"):
+                         f"CLAUDE_RUNWAY_CODEBASE_REVIEWER_DB={pi_session_lib.C_DB}/{pi_session_lib.DB_FILE_NAME}",
+                         f"--entrypoint {pi_session_lib.C_TIMEOUT} img --kill-after={pi_session_lib.KILL_AFTER_SECONDS} 300"):
             self.assertIn(expected, text)
         self.assertEqual(command[-3:], ["2", "6", "25"])
 
@@ -124,7 +125,7 @@ class TrialTests(Base):
         result = self.trial(writers)
         self.assertEqual((result.saved, result.integrity, result.exit_codes), (12, "ok", [0, 0, 0]), result.writer_errors)
         self.assertTrue(result.passed)
-        with contextlib.closing(sqlite3.connect(self.folder / "db" / pi_driver.DB_FILE_NAME)) as connection:
+        with contextlib.closing(sqlite3.connect(self.folder / "db" / pi_session_lib.DB_FILE_NAME)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM runs").fetchone(), (12,))  # no record of the host's own
         self.assertEqual(len({command[command.index("--name") + 1] for command in writers.commands}), 3)
 
@@ -251,7 +252,7 @@ class ContainerThatCannotBeRemovedTests(Base):
         """`(exit code or None for Ctrl+C, stdout and stderr, trial folders left)`; every removal answers `removal`."""
         out, err = io.StringIO(), io.StringIO()
         logs = self.folder / "logs"
-        with mock.patch.object(check.pi_driver, "remove_container", removal), contextlib.redirect_stdout(out), \
+        with mock.patch.object(check.pi_session_lib, "remove_container", removal), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
             try:
                 code = check.main(["--folder", str(logs), "--writers", "2", "--records", "2", "--trials", "1"], spawn=spawn)
@@ -375,7 +376,7 @@ class MainTests(Base):
     def run_main(self, *argv, spawn=None):
         out, err = io.StringIO(), io.StringIO()
         # A writer that does not exit 0 has its container removed; here every removal succeeds.
-        with mock.patch.object(check.pi_driver, "remove_container", return_value=None), contextlib.redirect_stdout(out), \
+        with mock.patch.object(check.pi_session_lib, "remove_container", return_value=None), contextlib.redirect_stdout(out), \
                 contextlib.redirect_stderr(err):
             code = check.main(["--folder", str(self.folder / "logs"), "--writers", "2", "--records", "2", *argv],
                               spawn=spawn or HostWriters(self.home))
@@ -395,7 +396,7 @@ class MainTests(Base):
 
     def test_no_docker_is_exit_2(self):
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(check.pi_driver, "_docker", return_value=None):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.object(check.pi_session_lib, "_docker", return_value=None):
             code = check.main(["--folder", str(self.folder / "logs"), "--docker", "no-such-docker-xyz", "--trials", "1"])
         self.assertEqual(code, 2, out.getvalue())
         self.assertIn("could not start", err.getvalue())
@@ -412,7 +413,7 @@ class MainTests(Base):
         seen: list = []
 
         def interrupted(database_dir, **kwargs):
-            pi_driver.ensure_harness_db(database_dir)  # as far as a trial gets before its first container
+            pi_session_lib.ensure_db(database_dir)  # as far as a trial gets before its first container
             seen.append(database_dir)
             raise KeyboardInterrupt
 

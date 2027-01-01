@@ -1,4 +1,4 @@
-"""A recording relay to LM Studio, run inside a session's container: `relay.py SETTINGS.json COMMAND...`.
+"""A recording relay to LM Studio, run inside a Pi session's container: `relay.py SETTINGS.json COMMAND...`.
 
 Pi and the reviewer are pointed at it instead of at LM Studio. It forwards each request and appends a line to the record
 for the request, and another for its reply (or for why none came), at the moment each happens. So what was sent and
@@ -22,11 +22,11 @@ SETTINGS.json holds `upstream` (LM Studio's URL as the container sees it), `port
 arguments, because the URL can carry a user name and password. The relay listens, then forks: the child serves, in its
 own process, and the parent becomes COMMAND, so the port is open before the command can use it.
 
-A record it cannot write does not stop the forwarding: it says `RECORD_FAILED` on stderr, and the driver then takes the
-record as incomplete.
+A record it cannot write does not stop the forwarding: it says `RECORD_FAILED` on stderr, and `pi_session_lib` then
+takes the record as incomplete.
 
-Standard library only: it runs on the container image's Python. The harness imports it on the host for `relay_url`,
-`reviewer_calls` and `reviewer_counts`.
+Standard library only: it runs on the container image's Python. `pi_session_lib` copies it into each session
+and imports it on the host for `relay_url` and for reading a record.
 """
 
 import base64
@@ -105,6 +105,23 @@ def reviewer_calls(record: str) -> list:
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
     return [(request, answers.get(number)) for number, request in asked.items()]
+
+
+def caller_tools(record: str) -> Optional[set]:
+    """The names of the tools the calling model was offered, over all its requests in a record's text: a server that starts late
+    has its tools in the later ones only. None when the record holds no request of its."""
+    names: Optional[set] = None
+    for line in record.splitlines():
+        try:
+            entry = json.loads(line)
+            path = urllib.parse.urlsplit(entry["path"]).path if entry["event"] == REQUEST else ""
+            if not (path.startswith(CALLER_PREFIX + "/") and path.endswith("/chat/completions")):
+                continue
+            offered = {tool["function"]["name"] for tool in json.loads(entry["body"]).get("tools") or []}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+        names = (names or set()) | offered
+    return names
 
 
 def reviewer_counts(record: str) -> dict:
@@ -307,7 +324,7 @@ class _Asked(NamedTuple):
 
 
 class _Handler(BaseHTTPRequestHandler):
-    server: "Relay"
+    server: "Relay"  # pyright: ignore[reportIncompatibleVariableOverride]
     # 1.1, so that a chunked reply can be passed on chunked: a caller then sees one that LM Studio broke off as broken.
     protocol_version = "HTTP/1.1"
 
@@ -346,7 +363,7 @@ class _Handler(BaseHTTPRequestHandler):
                                body=body.decode("utf-8", "replace"))
         asked = self._watched(body)
         collect = asked is not None and asked.get("stream") is not True
-        if collect:  # the reply is asked for in pieces, and handed to the caller whole
+        if asked is not None and collect:  # the reply is asked for in pieces, and handed to the caller whole
             body = json.dumps({**asked, "stream": True, "stream_options": {"include_usage": True}}).encode("utf-8")
         upstream = self.server.upstream
         connect = http.client.HTTPSConnection if upstream.scheme == "https" else http.client.HTTPConnection
@@ -439,10 +456,15 @@ class _Handler(BaseHTTPRequestHandler):
             return None
         return asked if isinstance(asked, dict) and not asked.get("logprobs") else None
 
+    def _check(self) -> Check:
+        """The check, for a reply that is being watched, which is never done without one (`_watched`)."""
+        assert self.server.check is not None
+        return self.server.check
+
     def _read(self, asked: _Asked) -> "tuple[_Pieces, RepeatedLines, str, Optional[float], float]":
         """Reads a streamed reply to its end, or to where it goes in circles, and hangs up there. Returns what it added up
         to, the watcher of its lines, why it was stopped ("" when it was not), when its first piece came and when it ended."""
-        check = self.server.check
+        check = self._check()
         pieces, looks = _Pieces(), RepeatedLines(check.every_chars, check.repeated_share)
         first: Optional[float] = None
         stopped = ""
@@ -460,13 +482,13 @@ class _Handler(BaseHTTPRequestHandler):
             asked.hang_up()  # what ends the generation
         return pieces, looks, stopped, first, time.monotonic()
 
-    def _jolt(self, number: int, attempt: int, request: dict, messages: list, kept: str, why: str,
+    def _jolt(self, number: int, attempt: int, request: dict, messages: list, kept: Optional[str], why: str,
               written: str) -> dict:
         """Records that a reply was stopped, and returns the request that asks for it again: the caller's, with the messages
         so far, what the model had written before its first repeated line, and the note, and with the check's repeat penalty."""
         added = [{"role": "assistant", "content": kept}, {"role": "user", "content": JOLT_NOTE}]
         messages.extend(added)
-        penalty = self.server.check.repeat_penalty
+        penalty = self._check().repeat_penalty
         changed = {} if penalty is None else {"repeat_penalty": penalty}
         self.server.record.add(event=RETRY, id=number, attempt=attempt, why=why, body=written, added=added, **changed)
         return {**request, "messages": messages, **changed}
@@ -476,7 +498,7 @@ class _Handler(BaseHTTPRequestHandler):
         pieces, looks, stopped, first, ended = self._read(asked)
         messages = list(request["messages"]) if isinstance(request.get("messages"), list) else None
         attempts, given_up_on = 0, ""
-        while stopped and messages is not None and attempts < self.server.check.max_retry and not gave_up.is_set():
+        while stopped and messages is not None and attempts < self._check().max_retry and not gave_up.is_set():
             attempts += 1
             written = json.dumps(pieces.reply(_stats(pieces, request, stopped, asked.sent, first, ended), stopped))
             again = self._jolt(number, attempts, request, messages, looks.kept, stopped, written)
@@ -521,7 +543,7 @@ class _Handler(BaseHTTPRequestHandler):
         follows in the same stream; with no attempt left, or a new one that fails, the stream is ended early. Raises what
         `_forward` expects of a first stream that breaks or a caller that has gone."""
         reply = asked.reply
-        check = self.server.check
+        check = self._check()
         parts: list = []
         messages = list(request["messages"]) if isinstance(request.get("messages"), list) else None
         attempts, given_up_on = 0, ""
