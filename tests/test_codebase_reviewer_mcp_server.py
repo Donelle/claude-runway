@@ -50,13 +50,13 @@ def _reviewers(**over) -> dict:
     data = {
         "rubric": [{"name": "r1", "level": "low", "definition": "d", "score": 0.4}],
         "reviewers": [
-            {"name": "quoting", "model": "model-a", "prompt": "p", "active": True, "type": ["reasoning"], "loadOnDemand": False},
+            {"name": "quoting", "model": "model-a", "prompt": "p", "active": True, "type": "reasoning", "loadOnDemand": False},
             {
                 "name": "judge",
                 "model": "model-b",
                 "prompt": "p",
                 "active": True,
-                "type": ["classifier"],
+                "type": "classifier",
                 "loadOnDemand": True,
                 "contextLength": 8192,
             },
@@ -181,9 +181,9 @@ class ListReviewers(unittest.TestCase):
 
     def _two_reasoning(self, prompt_b="p", model_b="model-a"):
         return _reviewers(reviewers=[
-            {"name": "one", "model": "model-a", "prompt": "p", "active": True, "type": ["reasoning"], "loadOnDemand": False,
+            {"name": "one", "model": "model-a", "prompt": "p", "active": True, "type": "reasoning", "loadOnDemand": False,
              "contextLength": 16384},
-            {"name": "two", "model": model_b, "prompt": prompt_b, "active": True, "type": ["reasoning"], "loadOnDemand": False,
+            {"name": "two", "model": model_b, "prompt": prompt_b, "active": True, "type": "reasoning", "loadOnDemand": False,
              "contextLength": 16384},
         ])
 
@@ -218,7 +218,7 @@ class ListReviewers(unittest.TestCase):
     def test_a_prompt_file_that_vanishes_after_validation_does_not_make_list_reviewers_raise(self):
         lens = self.dir / "lens.md"
         lens.write_text("look at injection\n", encoding="utf-8")
-        data = _reviewers(reviewers=[{"name": "a", "model": "m", "promptFile": str(lens), "active": True, "type": ["reasoning"], "loadOnDemand": False}])
+        data = _reviewers(reviewers=[{"name": "a", "model": "m", "promptFile": str(lens), "active": True, "type": "reasoning", "loadOnDemand": False}])
         real_load = self.mod.load_reviewers_file
 
         def load_then_lose_the_file(path):
@@ -314,7 +314,7 @@ class ReviewTool(unittest.TestCase):
             "rubric": [],
             "reviewers": [
                 {"name": "quoting", "model": "model-a", "prompt": "look at quoting", "active": True,
-                 "type": ["reasoning"], "loadOnDemand": False, "replyFormat": "json"},
+                 "type": "reasoning", "loadOnDemand": False, "replyFormat": "json"},
             ],
         }
         path = self.dir / "reviewers.json"
@@ -588,9 +588,9 @@ class ReviewTool(unittest.TestCase):
             ]})
 
         data = {"rubric": [], "reviewers": [
-            {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": ["reasoning"], "loadOnDemand": False,
+            {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": "reasoning", "loadOnDemand": False,
              "replyFormat": "json"},
-            {"name": "checker", "model": "model-b", "prompt": "check", "active": True, "type": ["verifier"], "loadOnDemand": False},
+            {"name": "checker", "model": "model-b", "prompt": "check", "active": True, "type": "verifier", "loadOnDemand": False},
         ]}
         fake = FakeLmStudio(loaded=["model-a", "model-b"])
         with self._env(REVIEWERS_FILE=self._reviewers_file(data)), mock.patch.object(
@@ -610,9 +610,9 @@ class ReviewTool(unittest.TestCase):
 
     def test_a_verifier_model_that_is_not_loaded_is_an_error_not_a_traceback(self):
         data = {"rubric": [], "reviewers": [
-            {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": ["reasoning"], "loadOnDemand": False,
+            {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": "reasoning", "loadOnDemand": False,
              "replyFormat": "json"},
-            {"name": "checker", "model": "model-b", "prompt": "check", "active": True, "type": ["verifier"], "loadOnDemand": False},
+            {"name": "checker", "model": "model-b", "prompt": "check", "active": True, "type": "verifier", "loadOnDemand": False},
         ]}
         fake = FakeLmStudio(loaded=["model-a"])
         with self._env(REVIEWERS_FILE=self._reviewers_file(data)), mock.patch.object(
@@ -669,10 +669,10 @@ class ReviewTool(unittest.TestCase):
             {"name": "injection", "level": "high", "score": 0.6, "definition": "input reaches a shell"},
             {"name": "crash", "level": "moderate", "score": 0.6, "definition": "valid input raises"},
         ], "reviewers": [
-            {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": ["reasoning"], "loadOnDemand": False,
+            {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": "reasoning", "loadOnDemand": False,
              "replyFormat": "json"},
-            {"name": "checker", "model": "model-b", "prompt": "check", "active": True, "type": ["verifier"], "loadOnDemand": False},
-            {"name": "sorter", "model": "model-c", "prompt": "sort", "active": True, "type": ["classifier"], "loadOnDemand": False},
+            {"name": "checker", "model": "model-b", "prompt": "check", "active": True, "type": "verifier", "loadOnDemand": False},
+            {"name": "sorter", "model": "model-c", "prompt": "sort", "active": True, "type": "classifier", "loadOnDemand": False},
         ]}
         fake = FakeLmStudio(loaded=["model-a", "model-b", "model-c"])
         with self._env(REVIEWERS_FILE=self._reviewers_file(data)), mock.patch.object(
@@ -690,9 +690,9 @@ class ReviewTool(unittest.TestCase):
 
     def test_a_classifier_model_that_is_not_loaded_is_an_error_not_a_traceback(self):
         data = {"rubric": [{"name": "injection", "level": "high", "score": 0.6, "definition": "input reaches a shell"}], "reviewers": [
-            {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": ["reasoning"], "loadOnDemand": False,
+            {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": "reasoning", "loadOnDemand": False,
              "replyFormat": "json"},
-            {"name": "sorter", "model": "model-c", "prompt": "sort", "active": True, "type": ["classifier"], "loadOnDemand": False},
+            {"name": "sorter", "model": "model-c", "prompt": "sort", "active": True, "type": "classifier", "loadOnDemand": False},
         ]}
         fake = FakeLmStudio(loaded=["model-a"])
         with self._env(REVIEWERS_FILE=self._reviewers_file(data)), mock.patch.object(
@@ -732,9 +732,9 @@ class ReviewTool(unittest.TestCase):
                                              "claim": "shell injection", "failing_input": "cmd='a; b'", "quote": "os.system(cmd)"}]})
 
         data = {"rubric": [], "reviewers": [
-            {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": ["reasoning"], "loadOnDemand": False,
+            {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": "reasoning", "loadOnDemand": False,
              "replyFormat": "json"},
-            {"name": "checker", "model": "model-b", "prompt": "check", "active": True, "type": ["verifier"], "loadOnDemand": False},
+            {"name": "checker", "model": "model-b", "prompt": "check", "active": True, "type": "verifier", "loadOnDemand": False},
         ]}
         fake = FakeLmStudio(loaded=["model-a", "model-b"])
         with self._env(REVIEWERS_FILE=self._reviewers_file(data)), mock.patch.object(
@@ -878,12 +878,12 @@ class ServerRunWithStubbedModels(unittest.TestCase):
         data = {
             "rubric": [{"name": "injection", "level": "high", "score": 0.6, "definition": "input reaches a shell"}],
             "reviewers": [
-                {"name": "checker", "model": "model-b", "prompt": "check", "active": True, "type": ["verifier"], "loadOnDemand": False},
-                {"name": "sorter", "model": "model-c", "prompt": "sort", "active": True, "type": ["classifier"], "loadOnDemand": False},
+                {"name": "checker", "model": "model-b", "prompt": "check", "active": True, "type": "verifier", "loadOnDemand": False},
+                {"name": "sorter", "model": "model-c", "prompt": "sort", "active": True, "type": "classifier", "loadOnDemand": False},
             ],
         }
         if finder:
-            data["reviewers"].insert(0, {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": ["reasoning"],
+            data["reviewers"].insert(0, {"name": "finder", "model": "model-a", "prompt": "look", "active": True, "type": "reasoning",
                                          "loadOnDemand": False, "replyFormat": "json"})
         path = self.dir / name
         path.write_text(json.dumps(data), encoding="utf-8")
@@ -1189,7 +1189,7 @@ class TheUnderstandType(ServerRunWithStubbedModels):
     def setUp(self):
         super().setUp()
         data = json.loads(Path(self.reviewers_file(finder=True)).read_text(encoding="utf-8"))
-        data["reviewers"].insert(0, {"name": "reader", "model": "model-u", "prompt": "understand", "active": True, "type": ["understand"],
+        data["reviewers"].insert(0, {"name": "reader", "model": "model-u", "prompt": "understand", "active": True, "type": "understand",
                                      "loadOnDemand": False})
         path = self.dir / "with-understand.json"
         path.write_text(json.dumps(data), encoding="utf-8")

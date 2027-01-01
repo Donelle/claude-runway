@@ -132,7 +132,7 @@ RUBRIC = [{"name": "wrong-result", "level": "moderate", "score": 0.5, "definitio
 
 
 def reviewer(role: str = "reasoning", **changes) -> dict:
-    return {"name": role, "model": f"{role}-model", "prompt": "p", "active": True, "type": [role], "loadOnDemand": False, **changes}
+    return {"name": role, "model": f"{role}-model", "prompt": "p", "active": True, "type": role, "loadOnDemand": False, **changes}
 
 
 def reviewers_for(role: str) -> dict:
@@ -296,7 +296,7 @@ class ReviewersFileTests(unittest.TestCase):
         data = d.reviewers_file("some-model", 4096, True)
         (reviewer,) = data["reviewers"]
         self.assertEqual((reviewer["model"], reviewer["contextLength"], reviewer["loadOnDemand"], reviewer["type"]),
-                         ("some-model", 4096, True, ["reasoning"]))
+                         ("some-model", 4096, True, "reasoning"))
 
     def test_the_built_file_is_accepted_by_the_servers_own_validator(self):
         # The function's own output, as is. This once added the missing `rubric` key itself before validating, which hid
@@ -355,7 +355,7 @@ class ConfigTests(unittest.TestCase):
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
 
-    REVIEWER = {"name": "g", "model": "m1", "prompt": "p", "active": True, "type": ["reasoning"], "loadOnDemand": True, "contextLength": 8192}
+    REVIEWER = {"name": "g", "model": "m1", "prompt": "p", "active": True, "type": "reasoning", "loadOnDemand": True, "contextLength": 8192}
 
     def test_the_stuck_check_section_is_kept(self):
         path = self.write({"reviewers": [self.REVIEWER], "stuckCheck": {"everyChars": 2000}})
@@ -375,17 +375,17 @@ class ConfigTests(unittest.TestCase):
     def test_a_verifier_or_classifier_alone_is_accepted_for_its_own_type_only(self):
         rubric = [{"name": "r", "level": "low", "score": 0.5, "definition": "d"}]
         for role in ("verifier", "classifier"):
-            path = self.write({"rubric": rubric, "reviewers": [{**self.REVIEWER, "type": [role]}]})
+            path = self.write({"rubric": rubric, "reviewers": [{**self.REVIEWER, "type": role}]})
             with self.subTest(role=role):
-                self.assertEqual(d.reviewers_from_config(path, role)["reviewers"][0]["type"], [role])
+                self.assertEqual(d.reviewers_from_config(path, role)["reviewers"][0]["type"], role)
                 other = "classifier" if role == "verifier" else "verifier"
                 with self.assertRaisesRegex(ValueError, f"no active {other} reviewer"):
                     d.reviewers_from_config(path, other)
 
     def test_an_understand_reviewer_converts_for_its_own_type(self):
-        path = self.write({"reviewers": [{**self.REVIEWER, "name": "u", "type": ["understand"]}, self.REVIEWER]})
+        path = self.write({"reviewers": [{**self.REVIEWER, "name": "u", "type": "understand"}, self.REVIEWER]})
         converted = d.reviewers_from_config(path, "understand")
-        self.assertIn(["understand"], [reviewer["type"] for reviewer in converted["reviewers"]])
+        self.assertIn("understand", [reviewer["type"] for reviewer in converted["reviewers"]])
 
     def test_every_real_config_converts_for_each_type_it_has_a_reviewer_of(self):
         configs = [c for c in sorted((REPO_ROOT / "harness" / "live-tests" / "configs").glob("*.json")) if ".baselines." not in c.name]
@@ -393,7 +393,7 @@ class ConfigTests(unittest.TestCase):
         seen: set = set()
         for config in configs:
             data = json.loads(config.read_text(encoding="utf-8"))
-            roles = {role for r in data["reviewers"] if r.get("active", True) for role in r["type"]}
+            roles = {r["type"] for r in data["reviewers"] if r.get("active", True)}
             for role in sorted(roles):
                 with self.subTest(config=config.name, role=role):
                     d.reviewers_from_config(config, role)
@@ -403,39 +403,39 @@ class ConfigTests(unittest.TestCase):
     def test_only_a_classifier_session_is_given_the_rubric_and_a_classifier(self):
         # A full pipeline config's rubric holds the change list's claims, so a reasoning or verifier session must not hold it.
         rubric = [{"name": "F1", "level": "high", "score": 0.5, "definition": "the claim"}]
-        classifier = {**self.REVIEWER, "name": "c", "model": "m3", "type": ["classifier"]}
-        both = {**self.REVIEWER, "name": "vc", "model": "m2", "type": ["verifier", "classifier"]}
-        path = self.write({"rubric": rubric, "reviewers": [self.REVIEWER, both, classifier]})
+        classifier = {**self.REVIEWER, "name": "c", "model": "m3", "type": "classifier"}
+        verifier = {**self.REVIEWER, "name": "v", "model": "m2", "type": "verifier"}
+        path = self.write({"rubric": rubric, "reviewers": [self.REVIEWER, verifier, classifier]})
         whole = d.reviewers_from_config(path, "reasoning")
         self.assertEqual(whole["rubric"], rubric)  # the config as a whole is unchanged: the orchestrator reads it this way
         for role in ("reasoning", "verifier"):
             with self.subTest(role=role):
                 got = d.session_reviewers(whole, role)
                 self.assertEqual(got["rubric"], [])
-                self.assertNotIn("classifier", {r for entry in got["reviewers"] for r in entry["type"]})
+                self.assertNotIn("classifier", {entry["type"] for entry in got["reviewers"]})
                 self.assertNotIn("c", [entry["name"] for entry in got["reviewers"]])
                 self.assertNotIn("m3", lib.models_in(got))
                 validate_reviewers(json.loads(json.dumps(got)))  # and the review tool accepts what is left
-        self.assertEqual([r["name"] for r in d.session_reviewers(whole, "verifier")["reviewers"]], ["g", "vc"])
+        self.assertEqual([r["name"] for r in d.session_reviewers(whole, "verifier")["reviewers"]], ["g", "v"])
         got = d.session_reviewers(whole, "classifier")
         self.assertEqual(got["rubric"], rubric)
-        self.assertEqual([entry["type"] for entry in got["reviewers"]], [["reasoning"], ["verifier", "classifier"], ["classifier"]])
+        self.assertEqual([entry["type"] for entry in got["reviewers"]], ["reasoning", "verifier", "classifier"])
         self.assertEqual(whole["rubric"], rubric)  # nothing was changed in place
 
 
     def test_models_in_can_be_narrowed_to_one_type(self):
-        data = {"reviewers": [{**self.REVIEWER, "model": "a"}, {**self.REVIEWER, "model": "b", "type": ["verifier"]}]}
+        data = {"reviewers": [{**self.REVIEWER, "model": "a"}, {**self.REVIEWER, "model": "b", "type": "verifier"}]}
         self.assertEqual((lib.models_in(data, "verifier"), lib.models_in(data, "reasoning")), (["b"], ["a"]))
 
     def test_a_config_with_no_active_reasoning_reviewer_is_refused(self):
         # The driver asks for review type "reasoning", which needs a reasoning reviewer, so the server would refuse it
         # with a plain "Error:" result, which a run would then have reported as a pass.
-        for reviewers in ([{**self.REVIEWER, "type": ["verifier"]}], [{**self.REVIEWER, "active": False}]):
+        for reviewers in ([{**self.REVIEWER, "type": "verifier"}], [{**self.REVIEWER, "active": False}]):
             with self.subTest(reviewers=reviewers), self.assertRaisesRegex(ValueError, "no active reasoning reviewer"):
                 d.reviewers_from_config(self.write({"reviewers": reviewers}))
 
     def test_a_config_whose_reasoning_reviewer_sits_beside_others_is_accepted(self):
-        verifier = {**self.REVIEWER, "name": "v", "type": ["verifier"]}
+        verifier = {**self.REVIEWER, "name": "v", "type": "verifier"}
         result = d.reviewers_from_config(self.write({"reviewers": [self.REVIEWER, verifier]}))
         self.assertEqual([r["name"] for r in result["reviewers"]], ["g", "v"])
 

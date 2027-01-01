@@ -28,13 +28,13 @@ part cannot live in the env block):
       ],
       "reviewers": [
         {"name": "quoting", "model": "<served model id>", "prompt": "...",
-         "active": true, "type": ["reasoning", "verifier"], "loadOnDemand": false},
+         "active": true, "type": "reasoning", "loadOnDemand": false},
         {"name": "classifier", "model": "<served model id>",
          "promptFile": "optional/path/to/a/prompt.md",
-         "active": true, "type": ["classifier"], "contextLength": 32768},
+         "active": true, "type": "classifier", "contextLength": 32768},
         {"name": "lines", "model": "<served model id>", "prompt": "...",
          "replyFormat": "lines", "translator": "optional/path/to/a/script.py",
-         "active": true, "type": ["reasoning"], "loadOnDemand": false}
+         "active": true, "type": "reasoning", "loadOnDemand": false}
       ]
     }
 
@@ -114,7 +114,7 @@ LEVELS = ("low", "moderate", "high")
 # rubric entry). Each stage depends on the one before it, except that `understand`
 # is optional: with none active the later stages run as they always did.
 ROLES = (STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER, STAGE_CLASSIFIER)
-# The one role that cannot be combined with another in a reviewer's `type`.
+# The understand stage's role, by the name the code that treats it apart uses.
 UNDERSTAND_ROLE = STAGE_UNDERSTAND
 
 # How a reasoning reviewer's reply is read. `lines` is the default: plain
@@ -207,7 +207,7 @@ class Reviewer:
     # The inline `prompt` text; "" when the reviewer uses only `promptFile`.
     prompt: str
     active: bool
-    roles: tuple
+    role: str
     load_on_demand: bool
     # Used only when the server loads the model itself (load_on_demand).
     context_length: Optional[int] = None
@@ -299,7 +299,7 @@ class ReviewersConfig:
 
     def active_reviewers(self, role: Optional[str] = None) -> list:
         """Active reviewers, in file order, optionally only those with `role`."""
-        return [r for r in self.reviewers if r.active and (role is None or role in r.roles)]
+        return [r for r in self.reviewers if r.active and (role is None or r.role == role)]
 
 
 @dataclass(frozen=True)
@@ -566,22 +566,18 @@ def _readable_file(
     return str(resolved)
 
 
-def _validate_roles(raw: dict, where: str, problems: list) -> Optional[tuple]:
-    roles_raw = raw.get("type")
-    if not isinstance(roles_raw, list) or not roles_raw:
+def _validate_role(raw: dict, where: str, problems: list) -> Optional[str]:
+    role = raw.get("type")
+    if isinstance(role, list):
         problems.append(
-            f"{where}: 'type' is required and must be a non-empty list of {', '.join(ROLES)} (got {roles_raw!r})"
+            f"{where}: 'type' must be a string, not a list (got {role!r}): write one of {', '.join(ROLES)}. "
+            "A reviewer has one type, so give each role its own entry"
         )
         return None
-    bad = [r for r in roles_raw if r not in ROLES]
-    if bad:
-        problems.append(f"{where}: 'type' has unknown role(s) {bad!r}; allowed: {', '.join(ROLES)}")
+    if role not in ROLES:
+        problems.append(f"{where}: 'type' is required and must be one of {', '.join(ROLES)} (got {role!r})")
         return None
-    if len(set(roles_raw)) != len(roles_raw):
-        problems.append(f"{where}: 'type' lists a role more than once ({roles_raw!r})")
-        return None
-    # Stage order, not the order the user happened to write.
-    return tuple(r for r in ROLES if r in roles_raw)
+    return role
 
 
 def _validate_prompt_sources(raw: dict, base_dir: Path, where: str, problems: list) -> Optional[tuple]:
@@ -866,7 +862,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
         reply_format = _validate_reply_format(raw, where, problems)
         translator = _validate_translator(raw, base_dir, where, problems)
         active = _required_bool(raw, "active", where, problems)
-        roles = _validate_roles(raw, where, problems)
+        role = _validate_role(raw, where, problems)
         load_on_demand = _validate_load_on_demand(raw, where, problems)
         tools = _validate_tools(raw, where, problems)
         context_share = _validate_context_share(raw, where, problems)
@@ -900,7 +896,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
             and reply_format is not None
             and translator is not None
             and active is not None
-            and roles is not None
+            and role is not None
             and load_on_demand is not None
             and tools is not None
             and context_share is not None
@@ -919,7 +915,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
                     prompt=prompt_sources[0],
                     prompt_file=prompt_sources[1],
                     active=active,
-                    roles=roles,
+                    role=role,
                     load_on_demand=load_on_demand,
                     context_length=context_length,
                     reply_format=reply_format,
@@ -938,16 +934,9 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
 
 
 def _check_understand(entries: list, problems: list) -> None:
-    """What the `understand` stage needs of its reviewers, found before any model is asked. At most two are active, one to cover
-    the other and give a second opinion, since the merge of their answers is defined for that; and a reviewer that is also
-    another type would be asked for answers its prompt was not written for."""
-    for reviewer in entries:
-        if UNDERSTAND_ROLE in reviewer.roles and len(reviewer.roles) > 1:
-            problems.append(
-                f"reviewer {reviewer.name!r}: 'understand' cannot be combined with another type (got {list(reviewer.roles)!r}); "
-                "give the understand reviewer an entry of its own"
-            )
-    active = [r for r in entries if r.active and UNDERSTAND_ROLE in r.roles]
+    """What the `understand` stage needs of its reviewers, found before any model is asked: at most two are active, one to
+    cover the other and give a second opinion, since the merge of their answers is defined for that."""
+    active = [r for r in entries if r.active and r.role == UNDERSTAND_ROLE]
     if len(active) > 2:
         names = ", ".join(repr(r.name) for r in active)
         problems.append(f"reviewers {names}: {len(active)} understand reviewers are active; at most two may be")
@@ -981,7 +970,7 @@ def _check_cross_references(entries: list, rubric: list, problems: list) -> None
     _check_understand(entries, problems)
     if not rubric:
         for reviewer in entries:
-            if reviewer.active and STAGE_CLASSIFIER in reviewer.roles:
+            if reviewer.active and reviewer.role == STAGE_CLASSIFIER:
                 problems.append(
                     f"reviewer {reviewer.name!r} is an active classifier but 'rubric' has no entries to classify against"
                 )
@@ -1197,7 +1186,7 @@ def advisories(config: ReviewersConfig) -> list:
                 "will raise the same findings: give each its own lens, or drop all but one."
             )
     for reviewer in config.active_reviewers(STAGE_VERIFIER):
-        if reviewer.prompt_file and tuple(reviewer.roles) == (STAGE_VERIFIER,):
+        if reviewer.prompt_file:
             notes.append(
                 f"Reviewer {reviewer.name!r} is a verifier with a 'promptFile', which replaces the built-in verifier instructions, so "
                 "its file has to tell the model how to verify and to reply with the JSON verdict (verdict, failing_input, "
@@ -1205,7 +1194,7 @@ def advisories(config: ReviewersConfig) -> list:
                 + "."
             )
     for reviewer in config.active_reviewers():
-        if reviewer.context_length is None and any(role in _TOOL_ROLES for role in reviewer.roles):
+        if reviewer.context_length is None and reviewer.role in _TOOL_ROLES:
             notes.append(
                 f"Reviewer {reviewer.name!r} has no 'contextLength', so its room is the assumed "
                 "8,192 tokens, and tool results may use only a share of that: set 'contextLength' to the length "
@@ -1226,7 +1215,7 @@ def reasoning_support_warnings(
     listed: dict = {}
     for reviewer in config.active_reviewers():
         effort = reviewer.effort_sent()
-        if effort is None or (roles is not None and not any(role in reviewer.roles for role in roles)):
+        if effort is None or (roles is not None and reviewer.role not in roles):
             continue
         if reviewer.model not in listed:
             listed[reviewer.model] = reasoning_options(reviewer.model)
@@ -1270,12 +1259,12 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
         state = "active" if r.active else "inactive"
         load = "loaded on demand" + (f", context {r.context_length}" if r.context_length else "") if r.load_on_demand else "must already be loaded"
         extras = ""
-        if STAGE_REASONING in r.roles:
+        if r.role == STAGE_REASONING:
             if r.reply_format != DEFAULT_REPLY_FORMAT:
                 extras += f"; reply format: {r.reply_format}"
             if r.translator:
                 extras += f"; translator: {r.translator}"
-        if any(role in _TOOL_ROLES for role in r.roles):
+        if r.role in _TOOL_ROLES:
             extras += (
                 f"; up to {r.max_tool_calls} tool calls, up to {r.context_share:g} of its room for what they return and its thinking"
             )
@@ -1289,7 +1278,7 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
             extras += f"; maxOutputTokens: {r.max_output_tokens}"
         if r.timeout_seconds is not None:
             extras += f"; request timeout: {r.timeout_seconds:g}s"
-        lines.append(f"  - {r.name}: {state}, {'/'.join(r.roles)}, model {r.model} ({load}); prompt: {_prompt_source(r)}{extras}")
+        lines.append(f"  - {r.name}: {state}, {r.role}, model {r.model} ({load}); prompt: {_prompt_source(r)}{extras}")
     return "\n".join(lines)
 
 

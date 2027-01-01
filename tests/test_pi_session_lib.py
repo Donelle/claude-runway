@@ -840,7 +840,7 @@ class AnyCallerTests(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     def spec(self, **changes) -> lib.SessionSpec:
-        reviewer = {"name": "r", "model": "m", "prompt": "p", "active": True, "type": ["reasoning"], "loadOnDemand": False}
+        reviewer = {"name": "r", "model": "m", "prompt": "p", "active": True, "type": "reasoning", "loadOnDemand": False}
         values = {"model": "caller", "reviewers": {"rubric": [], "reviewers": [reviewer]}, "lmstudio_url": "http://h:1/v1",
                   "repo": self.root / "their-repo", "base_ref": "origin/main", "head_ref": "topic", "code": self.root / "code",
                   "database": self.root / "their-db", "image": "their-image:1", "name_prefix": "their-review", **changes}
@@ -1022,7 +1022,7 @@ class ReadConfigTests(unittest.TestCase):
 
     @staticmethod
     def reviewer(role: str = "reasoning", **changes) -> dict:
-        return {"name": role, "model": f"{role}-model", "prompt": "p", "active": True, "type": [role], "loadOnDemand": False, **changes}
+        return {"name": role, "model": f"{role}-model", "prompt": "p", "active": True, "type": role, "loadOnDemand": False, **changes}
 
     def read(self, data, **given) -> lib.ReviewConfig:
         path = self.folder / "config.json"

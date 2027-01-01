@@ -119,8 +119,8 @@ def by_claim(table):
     return chooser
 
 
-def reviewer(name="quoting", model="model-a", roles=("reasoning",), on_demand=False, reply_format="json"):
-    return Reviewer(name=name, model=model, prompt="look at it", active=True, roles=tuple(roles), load_on_demand=on_demand,
+def reviewer(name="quoting", model="model-a", role="reasoning", on_demand=False, reply_format="json"):
+    return Reviewer(name=name, model=model, prompt="look at it", active=True, role=role, load_on_demand=on_demand,
                     context_length=None, reply_format=reply_format)
 
 
@@ -383,7 +383,7 @@ class ReasoningAndVerifierRecording(IsolatedEnv):
         self.assertNotIn("raised no finding", text)
 
     def test_the_session_log_shows_grounding_and_each_verifiers_verdict_with_its_reasoning(self):
-        config = ReviewersConfig(rubric=(), reviewers=(reviewer("v", model="model-v", roles=("verifier",)),))
+        config = ReviewersConfig(rubric=(), reviewers=(reviewer("v", model="model-v", role="verifier"),))
         kept = Finding(file="a.py", line_start=1, line_end=1, cls="output", claim="constant", failing_input="any", quote="x = 1",
                        reviewers=("quoting",))
         dropped = Finding(file="a.py", line_start=1, line_end=1, cls="output", claim="invented", failing_input="any",
@@ -402,7 +402,7 @@ class ReasoningAndVerifierRecording(IsolatedEnv):
         self.assertLess(text.index("grounding | 1 of 2"), text.index("verifier | v (model-v)"))
 
     def _verify_with_reply(self, reply, session_id):
-        config = ReviewersConfig(rubric=(), reviewers=(reviewer("v", model="model-v", roles=("verifier",)),))
+        config = ReviewersConfig(rubric=(), reviewers=(reviewer("v", model="model-v", role="verifier"),))
         kept = Finding(file="a.py", line_start=1, line_end=1, cls="output", claim="constant", failing_input="any", quote="x = 1",
                        reviewers=("quoting",))
         rec = db.RunRecorder(source="test", review_type="verifier", session_id=session_id)
@@ -471,7 +471,7 @@ class ReasoningAndVerifierRecording(IsolatedEnv):
         self.assertTrue(list(db.log_dir(self.db_path).glob("*.log")))
 
     def test_the_verifier_records_one_request_per_finding(self):
-        config = ReviewersConfig(rubric=(), reviewers=(reviewer("v", model="model-v", roles=("verifier",)),))
+        config = ReviewersConfig(rubric=(), reviewers=(reviewer("v", model="model-v", role="verifier"),))
         finding = Finding(file="a.py", line_start=1, line_end=1, cls="output", claim="constant", failing_input="any", quote="x = 1",
                           reviewers=["quoting"])
         verdict = json.dumps({"verdict": "confirm", "failing_input": "any", "wrong_result": "1", "reasoning": "yes"})
@@ -536,8 +536,8 @@ class SettingsRecording(IsolatedEnv):
     """Each stage keeps its reviewer's settings with the setup, so that the report does not pool different ones."""
 
     def test_the_reasoning_verifier_and_classifier_stages_keep_their_reviewers_settings(self):
-        quiet = dataclasses.replace(reviewer("q", roles=("reasoning", "verifier", "classifier")), thinking=False)
-        config = ReviewersConfig(rubric=(RubricEntry("crash", "high", "valid input raises", 0.5),), reviewers=(quiet,))
+        quiet = tuple(dataclasses.replace(reviewer("q", role=role), thinking=False) for role in ("reasoning", "verifier", "classifier"))
+        config = ReviewersConfig(rubric=(RubricEntry("crash", "high", "valid input raises", 0.5),), reviewers=quiet)
         model = ModelLoader(BASE, http=FakeLmStudio(loaded=["model-a"]))
         finding = Finding(file="a.py", line_start=1, line_end=1, cls="crash", claim="c", failing_input="i", quote="x = 1",
                           reviewers=["q"])
@@ -558,7 +558,7 @@ class ServerRecordsEveryReview(IsolatedEnv):
 
     def _reviewers_file(self, on_demand=False):
         data = {"rubric": [], "reviewers": [{"name": "quoting", "model": "model-a", "prompt": "look at quoting", "active": True,
-                                             "type": ["reasoning"], "loadOnDemand": on_demand, "replyFormat": "json"}]}
+                                             "type": "reasoning", "loadOnDemand": on_demand, "replyFormat": "json"}]}
         path = self.dir / "reviewers.json"
         path.write_text(json.dumps(data), encoding="utf-8")
         return str(path)
@@ -696,9 +696,9 @@ class ClassifierRecording(IsolatedEnv):
         return Finding(file=file, line_start=start, line_end=end, cls=cls, claim=claim, failing_input="any", quote="x = 1",
                        reviewers=["quoting"])
 
-    def classify(self, chooser, findings, *, statuses=None, record=True, extra_roles=()):
+    def classify(self, chooser, findings, *, statuses=None, record=True):
         config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(
-            reviewer("sorter", model="model-s", roles=("classifier", *extra_roles)),))
+            reviewer("sorter", model="model-s", role="classifier"),))
         rec = db.RunRecorder(source="test", review_type="classifier")
         with rec:
             review = classify_findings(config, ModelLoader(BASE, http=FakeLmStudio(loaded=["model-s"]), observer=rec),
@@ -774,8 +774,8 @@ class ClassifierRecording(IsolatedEnv):
             self.assertNotIn(private, text)
 
     def test_two_classifiers_that_split_are_averaged_and_recorded_with_each_answer(self):
-        config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(reviewer("s1", model="model-s", roles=("classifier",)),
-                                                              reviewer("s2", model="model-t", roles=("classifier",))))
+        config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(reviewer("s1", model="model-s", role="classifier"),
+                                                              reviewer("s2", model="model-t", role="classifier")))
         rec = db.RunRecorder(source="test", review_type="classifier")
         by_model = {"model-s": "injection", "model-t": "crash"}
         client = ProbabilityClient(lambda model, content: 0.9 if entry_of(content) == by_model[model] else 0.05)
@@ -794,8 +794,8 @@ class ClassifierRecording(IsolatedEnv):
         self.assertNotIn("disputes", meta)
 
     def test_an_average_over_classifiers_is_stored_as_it_is(self):
-        config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(reviewer("s1", model="model-s", roles=("classifier",)),
-                                                              reviewer("s2", model="model-t", roles=("classifier",))))
+        config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(reviewer("s1", model="model-s", role="classifier"),
+                                                              reviewer("s2", model="model-t", role="classifier")))
         rec = db.RunRecorder(source="test", review_type="classifier")
         client = ProbabilityClient(lambda model, content: ({"model-s": 0.9, "model-t": 0.7}[model] if entry_of(content) == "injection" else 0.05))
         with rec:
@@ -813,7 +813,7 @@ class ClassifierRecording(IsolatedEnv):
 
     def test_a_reply_whose_probability_could_not_be_read_still_records_its_token_counts(self):
         client = self.first_token_client("The", SimpleNamespace(prompt_tokens=123, completion_tokens=3))
-        config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(reviewer("sorter", model="model-s", roles=("classifier",)),))
+        config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(reviewer("sorter", model="model-s", role="classifier"),))
         rec = db.RunRecorder(source="test", review_type="classifier")
         with rec:
             classify_findings(config, ModelLoader(BASE, http=FakeLmStudio(loaded=["model-s"]), observer=rec), client, [self.finding()], 1,
@@ -833,7 +833,7 @@ class ClassifierRecording(IsolatedEnv):
 
     def test_what_a_model_began_a_reply_with_reaches_the_caller_but_not_the_database_or_the_log(self):
         client = self.first_token_client("SECRET-FIRST-TOKEN")
-        config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(reviewer("sorter", model="model-s", roles=("classifier",)),))
+        config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(reviewer("sorter", model="model-s", role="classifier"),))
         rec = db.RunRecorder(source="test", review_type="classifier")
         with rec:
             review = classify_findings(config, ModelLoader(BASE, http=FakeLmStudio(loaded=["model-s"]), observer=rec), client, [self.finding()],
@@ -861,7 +861,7 @@ class ClassifierRecording(IsolatedEnv):
         self.assertEqual(self.rows("SELECT COUNT(*) AS n FROM classifications")[0]["n"], 0)
 
     def test_with_no_classifier_active_the_findings_are_recorded_as_unchecked_and_the_stage_is_not_counted(self):
-        config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(reviewer("sorter", model="model-s", roles=("classifier",)),))
+        config = ReviewersConfig(rubric=self.RUBRIC, reviewers=(reviewer("sorter", model="model-s", role="classifier"),))
         config = ReviewersConfig(rubric=config.rubric, reviewers=(Reviewer(**{**vars(config.reviewers[0]), "active": False}),))
         rec = db.RunRecorder(source="test", review_type="classifier")
         with rec:
@@ -905,8 +905,9 @@ class ClassifierRecording(IsolatedEnv):
     def test_a_review_through_the_tool_records_its_classifications(self):
         mod = _load_server()
         data = {"rubric": [{"name": "injection", "level": "high", "score": 0.6, "definition": "input reaches a shell"}], "reviewers": [
-            {"name": "quoting", "model": "model-a", "prompt": "look", "active": True, "type": ["reasoning", "verifier", "classifier"],
-             "loadOnDemand": False, "replyFormat": "json"}]}
+            {"name": name, "model": "model-a", "prompt": "look", "active": True, "type": role, "loadOnDemand": False,
+             "replyFormat": "json"}
+            for name, role in (("quoting", "reasoning"), ("checking", "verifier"), ("sorting", "classifier"))]}
         path = self.dir / "reviewers.json"
         path.write_text(json.dumps(data), encoding="utf-8")
         verdict = json.dumps({"verdict": "confirmed", "failing_input": "any", "wrong_result": "1", "reasoning": "yes"})

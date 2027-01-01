@@ -10,9 +10,7 @@
       "model": "google/gemma-4-e4b",
       "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
       "active": true,
-      "type": [
-        "understand"
-      ],
+      "type": "understand",
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 32768,
@@ -27,9 +25,7 @@
       "model": "qwen/qwen3.8-27b",
       "promptFile": "../prompts/reasoning-qwen3.md",
       "active": true,
-      "type": [
-        "reasoning"
-      ],
+      "type": "reasoning",
       "loadOnDemand": true,
       "contextLength": 132768,
       "contextShare": 0.4,

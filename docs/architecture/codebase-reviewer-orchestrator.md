@@ -155,7 +155,7 @@ The pipeline's tests use the review tool itself with only the model calls stubbe
 
 Some machines cannot hold every model a review run needs. The planner works out, before anything is loaded, which models
 to load, when, and which can stay loaded from one stage to the next, so that the least data is loaded. A model used by
-several roles (a reasoning reviewer that is also the classifier, say) is one loaded copy.
+several roles (by a reasoning reviewer and a classifier, say) is one loaded copy.
 
 - **Stay loaded while the run works, and are counted against the budget:** the calling model (every session needs it),
   any model that was loaded before the run, and reviewers with `loadOnDemand: false`, which must already be loaded.

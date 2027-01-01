@@ -5,9 +5,8 @@ in what groups, and when each `loadOnDemand` model is loaded and unloaded.
 The rules (from the design this implements):
 
   - STAGES run in order: every reasoning reviewer, then every verifier, then
-    every classifier, because each stage needs the one before it. A reviewer
-    with several roles takes part in each of its stages. A stage nobody is
-    active in is skipped.
+    every classifier, because each stage needs the one before it. A stage nobody
+    is active in is skipped.
   - PARALLELISM within a stage is up to `max_reviewers` at once (`1` runs them
     one at a time).
   - GROUPING: reviewers that share a model are scheduled together, so a model is

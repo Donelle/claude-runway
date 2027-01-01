@@ -69,7 +69,7 @@ def _valid_reviewers() -> dict:
     return {
         "rubric": [{"name": "r1", "level": "low", "definition": "d", "score": 0.4}],
         "reviewers": [
-            {"name": "q", "model": "m", "prompt": "p", "active": True, "type": ["reasoning"], "loadOnDemand": False}
+            {"name": "q", "model": "m", "prompt": "p", "active": True, "type": "reasoning", "loadOnDemand": False}
         ],
     }
 

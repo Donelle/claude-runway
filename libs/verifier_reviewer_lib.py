@@ -414,12 +414,12 @@ A "confirmed" without both a failing_input and a wrong_result is not accepted.""
 def build_verifier_prompt(reviewer: Reviewer) -> str:
     """The system prompt for one verifier: its own prompt (lens), then how to verify, then the reply format.
 
-    A verifier whose only type is `verifier` and that has a `promptFile` gets the file and nothing else (`instructions_from_file`):
+    A verifier that has a `promptFile` gets the file and nothing else (`instructions_from_file`):
     the file carries how to verify and how to reply, the way a reasoning reviewer's file carries its reply instructions, so the
     prompt can be changed per model without touching the server. (The reply is still read by `parse_verdict`, so the file has to
-    describe that JSON verdict.) Any other verifier, including one that shares its file with a reasoning role, is as it always was."""
+    describe that JSON verdict.) Any other verifier gets its prompt followed by the built-in instructions."""
     own = load_prompt(reviewer)
-    if instructions_from_file(reviewer, STAGE_VERIFIER):
+    if instructions_from_file(reviewer):
         return own
     return "\n\n".join([own, VERIFY_INSTRUCTIONS, VERIFY_OUTPUT_FORMAT])
 

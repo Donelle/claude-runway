@@ -374,7 +374,7 @@ class CompleteRunTests(Base):
                          {entry["name"]: {"repeatPenalty": 1.1} if entry["name"] == tuned["name"] else {}
                           for entry in data["reviewers"]})
         self.assertIn("Calling model: gemma (temperature default, topK: 20, topP: 0.95).", self.markdown())
-        self.assertIn(f"Sampling settings:\n- {tuned['type'][0]} {tuned['name']}: repeatPenalty: 1.1", self.markdown())
+        self.assertIn(f"Sampling settings:\n- {tuned['type']} {tuned['name']}: repeatPenalty: 1.1", self.markdown())
 
     def test_with_no_sampling_settings_the_report_says_nothing_of_them(self):
         self.assertEqual(self.run_config(), 0, self.text())
@@ -391,7 +391,7 @@ class CompleteRunTests(Base):
         self.assertEqual({row["reviewer"]: row["thinking"] for row in self.report()["reviewers"]},
                          {entry["name"]: {"thinking": False} if entry["name"] == quiet["name"] else {}
                           for entry in data["reviewers"]})
-        self.assertIn(f"Thinking settings:\n- {quiet['type'][0]} {quiet['name']}: thinking: false", self.markdown())
+        self.assertIn(f"Thinking settings:\n- {quiet['type']} {quiet['name']}: thinking: false", self.markdown())
 
     def test_the_report_names_the_output_limits_of_the_reviewers_that_set_one_but_no_classifiers(self):
         path = self.config("capped")
