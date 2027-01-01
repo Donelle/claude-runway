@@ -49,12 +49,18 @@ said "no matches" on macOS. A wrong "no matches" tells a verifier a symbol is ab
 would not be read as meant is an error, never an empty answer:
 
   * `-P` (PCRE2) reads those shorthands the same wherever git has it. Only when git says it was built without it
-    (`USE_LIBPCRE` in its error, for a fixed pattern too: git repeats a bad pattern in its error, so those words alone may
-    be the model's own) does the executor use `-E`, and then it REFUSES a pattern with a shorthand (a backslash before a
-    letter, a digit, a backquote or a quote) instead of rewriting it: a wrong rewrite would be the same silent miss.
+    (`USE_LIBPCRE` in its error, and the same for a probe pattern that is certainly valid: git repeats a bad pattern in its
+    error, so those words alone may be the model's own) does the executor use `-E`, and then it REFUSES a pattern with a
+    shorthand (a backslash before a letter, a digit, a backquote or a quote) instead of rewriting it: a wrong rewrite would
+    be the same silent miss. Such a git still runs a `-P` pattern that holds no regex character, as plain text, so the probe
+    must hold one.
   * `\\<` and `\\>` are refused in both: PCRE reads them as a literal `<` and `>`.
   * `{,n}` is refused in both: not every regex library reads it as a repeat, and one that does not looks for the text.
   * A backspace character is refused: it is what a single-backslash `\\b` in a JSON request decodes to.
+  * A `$` that something must follow, or a `^` that text comes before, is refused: it means the end or the start of a line,
+    so the pattern can never match, and the model meant the character (`\\$`, `\\^`).
+  * `$` matches at the end of a CRLF line too. git hands over a line without its `\\n` only, so each `$` anchor is sent as
+    one that also matches before the `\\r`: `(?=\\r?$)` with `-P`, `\\r?$` with `-E`.
 
 One limit: whether `\\w`, `\\b`, `\\d` and `\\s` count a character outside ASCII depends on the locale of the process that
 runs git.
@@ -137,6 +143,44 @@ _ESCAPE = re.compile(r"\\(.)")
 _NO_PCRE = b"USE_LIBPCRE"
 # A repeat count with no lower bound, `{,3}`. Only that whole shape: `[({,]` is an ordinary set of characters.
 _NO_LOWER_BOUND = re.compile(r"\{ *, *\d+ *\}")
+
+# Finding a `$` or `^` that can never match (`_misplaced_anchor`). The pattern is first reduced: what takes one character
+# without being that character (a class, `.`, `\w`) becomes _ANY_CHAR, and an escape that may take none (`\b`, `\A`) or that
+# is not worth reading (`\x41`) becomes _UNREAD, which neither check counts as text.
+_ANY_CHAR = "\x01"
+_UNREAD = "\x02"
+# A character class, escapes already reduced: `[^x]`, `[$]`, `[]$]`, `[[:digit:]$]`.
+_CLASS = re.compile(r"\[\^?\]?(?:\[:\^?[a-z]+:\]|[^\]])*\]")
+# What opens a group: `(?:`, `(?=`, `(?<name>`, `(?i:`, `(*atomic:`. Its punctuation is not text in front of a `^`.
+_GROUP_OPENER = re.compile(r"\(\?(?:[=!>|]|<[=!]|P?<\w+>|'\w+'|[a-zA-Z^-]*:)|\(\*[A-Za-z_]*:")
+# What cannot be judged is left out, and the rest of the pattern is still checked. `\Q` to `\E` (or to the end) is text as it
+# stands; a comment is nothing; inside a group that must NOT match, never matching is what lets the rest match; and from a
+# flag that has spaces and comments ignored, what is next to what cannot be told.
+_QUOTE_OR_ESCAPE = re.compile(r"\\Q(.*?)(?:\\E|\Z)|\\(.)")
+_COMMENT = re.compile(r"\(\?#[^)]*\)")
+_NEGATIVE_OPENER = re.compile(r"\(\?<?!|\(\*n(?:la|lb|egative_[a-z]+):")
+_FREE_SPACING = re.compile(r"\(\?[a-zA-Z^-]*x")
+# A `$` with something after it that must take a character: text, any one character, a group of nothing but text (`$(HOME)`),
+# or a `{` that is not a repeat count (`${HOME}`). Not when `?`, `*` or `{` may make it take none.
+_TEXT_AFTER_END = re.compile(
+    r"\$(?:"
+    r"[^\\^$.|?*+()\[{\x02](?![?*{])"
+    r"|\.(?![?*{])"
+    r"|\([^\\^$.|?*+()\[\]{}\x01\x02]+\)(?![?*{])"
+    r"|(?!\{ *(?:\d+ *(?:, *\d* *)?|, *\d+ *)\})\{(?![?*{])"
+    r")"
+)
+_TEXT_BEFORE_START = re.compile(r"[^\\^$.|?*+()\[\]{}\x01\x02]\^")
+
+# grep reads a line without its `\n`, so a line of a CRLF file ends in `\r` and a plain `$` would not match there. Each `$`
+# anchor is rewritten to match before that `\r` too. Only the anchor: telling PCRE that `\r\n` ends a line would also keep `.`
+# from crossing a `\r` in the middle of one. Text is matched first so that a `$` inside it is left alone: quoted text, an
+# escape, a class and a comment for `-P`; an escape and a bracket expression for `-E`, where a backslash inside brackets is an
+# ordinary character. A `$` with a repeat mark is left for git to judge.
+_PCRE_TOKEN = re.compile(r"\\Q.*?(?:\\E|\Z)|\\c.|\\.|\[\^?\]?(?:\[:\^?[a-z]+:\]|\\.|[^\]\\])*\]|\(\?#[^)]*\)|\$(?![?*+{])")
+_PCRE_LINE_END = r"(?=\r?$)"
+_ERE_TOKEN = re.compile(r"\\.|\[\^?\]?(?:\[[:.=].*?[:.=]\]|[^\]])*\]|\$")
+_ERE_LINE_END = "\r?$"  # an extended regular expression has no `\r`: the character itself
 
 
 @dataclass(frozen=True)
@@ -474,8 +518,9 @@ class ToolExecutor:
 
     def _git_lacks_pcre(self) -> bool:
         """Whether git refuses `-P` for a pattern that is certainly valid. Asked before giving up on PCRE, because the
-        error for a pattern that does not compile repeats the pattern, which may itself hold the words looked for."""
-        probe = self._git_limited(["grep", "-q", "-P", "-e", "x", self.head, "--"], 1000)
+        error for a pattern that does not compile repeats the pattern, which may itself hold the words looked for. The
+        pattern must hold a regex character: git runs one that does not as plain text, with or without PCRE."""
+        probe = self._git_limited(["grep", "-q", "-P", "-e", "x+", self.head, "--"], 1000)
         return probe is not None and _says_no_pcre(probe)
 
     # -- the tools ------------------------------------------------------------------------------------------------------
@@ -545,7 +590,11 @@ class ToolExecutor:
         paths = [f":(glob){glob}"] if glob not in ("", "*") else []
 
         def search(mode: str) -> Optional[_Limited]:
-            command = ["grep", "-n", "-I", mode, "--no-color", "-e", pattern, commit, "--", *paths]
+            if mode == "-P":
+                sent = _ends_before_cr(pattern, _PCRE_TOKEN, _PCRE_LINE_END)
+            else:
+                sent = _ends_before_cr(pattern, _ERE_TOKEN, _ERE_LINE_END)
+            command = ["grep", "-n", "-I", mode, "--no-color", "-e", sent, commit, "--", *paths]
             return self._git_limited(command, MAX_GREP_OUTPUT_BYTES)
 
         done = None
@@ -567,7 +616,8 @@ class ToolExecutor:
             return ToolResult(stamp + "no matches")
         if done.returncode != 0:
             reason = done.stderr.decode("utf-8", errors="replace").strip().splitlines()
-            return _error(f"grep failed: {reason[0][:200] if reason else 'git grep returned an error'}")
+            said = _with_own_pattern(reason[0], pattern)[:200] if reason else "git grep returned an error"
+            return _error(f"grep failed: {said}")
         prefix = f"{commit}:"
         lines = [clip_line(raw[len(prefix):] if raw.startswith(prefix) else raw) for raw in done.stdout.decode("utf-8", errors="replace").split("\n") if raw]
         shown = lines[:GREP_MAX_LINES]
@@ -1211,7 +1261,65 @@ def _misread_in_any_mode(pattern: str) -> Optional[str]:
     # Escapes are blanked first, so the literal text `\{,3}` is not taken for a repeat count.
     if _NO_LOWER_BOUND.search(_ESCAPE.sub("_", pattern)):
         return "grep does not take {,n}: write {0,n}"
+    return _misplaced_anchor(pattern)
+
+
+def _reduced_escape(match: re.Match) -> str:
+    quoted, escaped = match.groups()
+    if quoted is not None:
+        return "a" if quoted else _UNREAD
+    if escaped in "wWdDsS":
+        return _ANY_CHAR
+    # A backslash before anything else that is not a letter or a digit is that character itself.
+    return _UNREAD if escaped.isalnum() else "a"
+
+
+def _without_negative_groups(reduced: str) -> str:
+    """`reduced` (escapes and classes gone, so every parenthesis opens or closes a group) with each group that must not match
+    replaced by _UNREAD."""
+    while opener := _NEGATIVE_OPENER.search(reduced):
+        depth, end = 1, opener.end()
+        while end < len(reduced) and depth:
+            depth += {"(": 1, ")": -1}.get(reduced[end], 0)
+            end += 1
+        reduced = reduced[: opener.start()] + _UNREAD + reduced[end:]
+    return reduced
+
+
+def _misplaced_anchor(pattern: str) -> Optional[str]:
+    """Why a `$` or a `^` in `pattern` can never match, or None. grep reads one line at a time, so nothing can follow the end of a
+    line or come before its start, and a model that meant the character would be told the text is absent. One in a branch or group
+    of a pattern that can match another way is refused too: "matches" for the rest would still hide it. Where it is not certain,
+    the pattern is searched as it is."""
+    reduced = _CLASS.sub(_ANY_CHAR, _QUOTE_OR_ESCAPE.sub(_reduced_escape, pattern))
+    reduced = _COMMENT.sub("", reduced)
+    if spacing := _FREE_SPACING.search(reduced):
+        reduced = reduced[: spacing.start()]
+    reduced = _GROUP_OPENER.sub("|", _without_negative_groups(reduced))
+    if _TEXT_AFTER_END.search(reduced):
+        return (
+            "$ means end of line, so nothing can follow it and this can never match; for the character itself write \\$ "
+            "(in JSON, \\\\$ with two backslashes)"
+        )
+    if _TEXT_BEFORE_START.search(reduced):
+        return (
+            "^ means start of line, so nothing can come before it and this can never match; for the character itself write \\^ "
+            "(in JSON, \\\\^ with two backslashes)"
+        )
     return None
+
+
+def _ends_before_cr(pattern: str, token: re.Pattern, line_end: str) -> str:
+    """`pattern` with each `$` anchor that `token` finds replaced by `line_end`, which also matches before a CRLF line's `\\r`."""
+    return token.sub(lambda found: line_end if found.group() == "$" else found.group(), pattern)
+
+
+def _with_own_pattern(reason: str, pattern: str) -> str:
+    """git's error line with the pattern the model sent in place of the one git was given, which it quotes when a pattern
+    does not compile (`fatal: -e option, '<pattern>': <why>`). A line that quotes nothing is returned as it is."""
+    head, quoted, why = reason.rpartition("': ")
+    start, opened, _ = head.partition("'")
+    return f"{start}'{pattern}': {why}" if quoted and opened else reason
 
 
 def _misread_without_pcre(pattern: str) -> Optional[str]:

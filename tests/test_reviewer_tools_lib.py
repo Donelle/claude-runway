@@ -339,14 +339,15 @@ class RegexSyntax(unittest.TestCase):
         self.ex = tools.ToolExecutor(root, build_repo_with(root, {"m.py": self.FILE}))
 
     def without_pcre(self):
-        """Makes the executor's git refuse `-P` as a build without PCRE2 does; returns the modes it was asked to run."""
+        """Makes the executor's git refuse `-P` as a build without PCRE2 does; returns the modes it was asked to run.
+        Such a build still runs a pattern with no regex character, as plain text (`compile_regexp` in git's grep.c)."""
         modes: list = []
         real = self.ex._git_limited
 
         def fake(args, max_bytes):
             if args[0] == "grep":
                 modes.append("-P" if "-P" in args else "-E")
-                if "-P" in args:
+                if "-P" in args and set("$()*+.?[\\^{|") & set(args[args.index("-e") + 1]):
                     return tools._Limited(128, b"", self.NO_PCRE, False)
             return real(args, max_bytes)
 
@@ -403,6 +404,145 @@ class RegexSyntax(unittest.TestCase):
         for pattern in ("count[ {,]", r"zzz\{,3}"):
             result = self.ex.run(GREP, {"pattern": pattern})
             self.assertFalse(result.error, f"{pattern!r}: {result.text}")
+
+    # Each line holds the text a model would be looking for with the pattern it got wrong.
+    ANCHORS = "a $in b\ny = x^2\necho ${HOME} $(PWD) $name $5 a.$b\ntotal cost\ndef f(x):\ntotal price\n"
+
+    def anchors_executor(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        return tools.ToolExecutor(root, build_repo_with(root, {"a.txt": self.ANCHORS}))
+
+    def assert_anchor_refused(self, patterns, needle):
+        self.ex = self.anchors_executor()
+        for pattern in patterns:
+            self.assert_refused(pattern, needle, "can never match")
+            self.assertEqual(self.ex.run(GREP, {"pattern": pattern}).refused_for, "arguments", pattern)
+
+    def test_an_end_of_line_with_something_after_it_is_refused(self):
+        self.assert_anchor_refused(
+            (
+                "'$in':", "$in", "a $in", "$$in", "$in?", "$in|zzz", "zzz|$in", "(?:$in)", "$ b", r"$\.b", r"$\{HOME\}",
+                "$5", "$}", "$]", "${HOME}", "${name}", "$(PWD)", r"$\w+", r"$\d", "$[a-z]+", "$[$]", "$.", "$.+",
+                # What cannot be judged elsewhere in the pattern does not hide it.
+                "$in(?!x)", "(?!x)$in", "(?!(x)y)$in", r"$in\Qfoo\E", r"\Qfoo\E$in", r"$name(?!\w)", r"(?<![\w])$name",
+                "$in(?#c)", "$(?#c)in", "$in(?x)", "(*nla:x)$in", "(*negative_lookbehind:x)$in",
+            ),
+            r"write \$",
+        )
+
+    def test_a_start_of_line_with_text_before_it_is_refused(self):
+        self.assert_anchor_refused(
+            ("x^2", "a ^b", r"\.^b", "a|x^2", "(x^2)", "[$]x^2", "x^2(?<!y)", "(?!y)x^2", "x(?#c)^2", r"x^2\Qy"), r"write \^"
+        )
+
+    def test_an_anchor_that_can_match_is_searched_as_before(self):
+        ex = self.anchors_executor()
+        for pattern, number in (
+            (r"\$in", 1), ("[$]in", 1), ("'?[$]in", 1), (r"x\^2", 2), (r"\$\{HOME\}", 3), (r"\$\(PWD\)", 3),
+            ("cost$", 4), ("cost$|zzz", 4), ("(cost$)", 4), ("(?:cost)$", 4), ("cost$$", 4),
+            ("^def", 5), ("zzz|^def", 5), ("(^def)", 5), ("(?:^def)", 5), ("(?i)^DEF", 5), ("(?i:^DEF)", 5),
+            ("(?<word>^def)", 5), ("(*atomic:^def)", 5), ("z*^def", 5), ("[^x]ef", 5), ("[^]x]ef", 5),
+            ("[[:alpha:]^]ef", 5), (r"\b^def", 5),
+            # What follows the `$` may be nothing.
+            ("cost$x?", 4), ("cost$z*", 4), (r"cost$\s*", 4), ("cost$[a-z]*", 4), ("cost$.{0,2}", 4), ("cost$(x)?", 4),
+            ("cost$(?=)", 4), (r"cost$\b", 4),
+            # A group that must not match.
+            ("(?!a^)total cost", 4), ("total(?!$x) cost", 4), ("(?<!a^)total cost", 4), ("(*nla:a^)total cost", 4),
+            # Layout that changes what is next to what.
+            ("(?x) cost$ # the end", 4), ("cost$(?#x$y)", 4), (r"\Q$in\E", 1), (r"\Qcost\E$", 4), (r"cost$\Q\E", 4),
+            ("total(?!(x)$y) cost", 4),
+        ):
+            result = ex.run(GREP, {"pattern": pattern})
+            self.assertFalse(result.error, f"{pattern!r}: {result.text}")
+            self.assertIn(f"a.txt:{number}:", result.text, pattern)
+
+    def line_end_executor(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        content = "total cost\ncost $5 more\n\nend }\n"
+        # `-text`: a git set to convert line endings would otherwise commit both files with LF.
+        files = {".gitattributes": "* -text\n", "crlf.txt": content.replace("\n", "\r\n"), "lf.txt": content}
+        return tools.ToolExecutor(root, build_repo_with(root, files))
+
+    def assert_end_of_line_matches_both_endings(self):
+        for pattern, number in (
+            ("cost$", 1), ("^total cost$", 1), ("cost$|zzz", 1), ("(cost)$", 1), ("co[s]t$", 1), ("^$", 3), (r"\}$", 4),
+            ("cost [$]5", 2), (r"cost \$5", 2),
+        ):
+            result = self.ex.run(GREP, {"pattern": pattern})
+            self.assertFalse(result.error, f"{pattern!r}: {result.text}")
+            for name in ("crlf.txt", "lf.txt"):
+                self.assertIn(f"{name}:{number}:", result.text, pattern)
+
+    def test_an_end_of_line_matches_in_a_file_with_either_ending(self):
+        self.ex = self.line_end_executor()
+        # The files really are stored differently: git did not convert the CRLF one.
+        self.assertIn("\r", self.ex.run(READ, {"path": "crlf.txt"}).text)
+        self.assert_end_of_line_matches_both_endings()
+
+    def test_an_end_of_line_matches_in_a_file_with_either_ending_without_pcre(self):
+        self.ex = self.line_end_executor()
+        modes = self.without_pcre()
+        self.assert_end_of_line_matches_both_endings()
+        self.assertIn("-E", modes)
+
+    def test_without_pcre_a_plain_word_is_found_before_and_after_the_switch(self):
+        self.ex = self.line_end_executor()
+        modes = self.without_pcre()
+        self.assertIn("lf.txt:1:", self.ex.run(GREP, {"pattern": "total"}).text)
+        self.assertEqual(modes, ["-P"])
+        self.assertIn("lf.txt:1:", self.ex.run(GREP, {"pattern": "cost$"}).text)
+        self.assertIn("lf.txt:1:", self.ex.run(GREP, {"pattern": "total"}).text)
+        # The search, the probe and the -E search for `cost$`, then -E straight away.
+        self.assertEqual(modes, ["-P", "-P", "-P", "-E", "-E"])
+
+    def test_a_pattern_with_no_end_of_line_crosses_a_lone_carriage_return(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        files = {".gitattributes": "* -text\n", "m.txt": "aa\rbb\n"}
+        ex = tools.ToolExecutor(root, build_repo_with(root, files))
+        self.assertIn("m.txt:1:", ex.run(GREP, {"pattern": "aa.bb"}).text)
+
+    def test_an_end_of_line_pattern_crosses_a_lone_carriage_return(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        files = {".gitattributes": "* -text\n", "m.txt": "key a\rb end\r\nkey end\n"}
+        ex = tools.ToolExecutor(root, build_repo_with(root, files))
+        for pattern, numbers in (
+            ("^key.*end$", (1, 2)), ("a.b end$", (1,)), ("(?<=end$)", (1, 2)), ("(?:end$|zzz)", (1, 2)), ("[d]$", (1, 2)),
+            (r"end\Q\E$", (1, 2)), ("(?x) end $ # the $ end", (1, 2)),
+        ):
+            result = ex.run(GREP, {"pattern": pattern})
+            self.assertFalse(result.error, f"{pattern!r}: {result.text}")
+            for number in numbers:
+                self.assertIn(f"m.txt:{number}:", result.text, pattern)
+        # A repeat mark on a `$` is left for git to refuse, as it does a `$` with no rewrite.
+        self.assertTrue(ex.run(GREP, {"pattern": "$?end"}).error)
+
+    def test_a_dollar_that_is_text_does_not_change_what_ends_a_line(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        files = {".gitattributes": "* -text\n", "m.txt": "price $\r\nplain $x\r\nmid $\rtail\n"}
+        ex = tools.ToolExecutor(root, build_repo_with(root, files))
+        # `.` takes the `\r` after the `$`, as it does with no `$` in the pattern.
+        for pattern, numbers in (("[$].", (1, 2, 3)), (r"\$.", (1, 2, 3)), (r"\Q$\E.", (1, 2, 3)), (r"(?#$)\x24.", (1, 2, 3)), (r"\$.*tail", (3,))):
+            result = ex.run(GREP, {"pattern": pattern})
+            for number in numbers:
+                self.assertIn(f"m.txt:{number}:", result.text, pattern)
+
+    def test_a_pattern_that_does_not_compile_is_reported_as_it_was_sent(self):
+        for pcre in (True, False):
+            self.ex._pcre = pcre
+            for pattern in ("(unclosed", "(cost$"):
+                result = self.ex.run(GREP, {"pattern": pattern})
+                self.assertTrue(result.error, pattern)
+                self.assertIn(f"'{pattern}': ", result.text)
 
     def test_a_bad_pattern_holding_gits_build_flag_does_not_switch_pcre_off(self):
         # git repeats a pattern that does not compile in its error, so the words are there on a git that has PCRE2.
