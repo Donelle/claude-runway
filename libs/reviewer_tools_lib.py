@@ -154,9 +154,13 @@ _UNREAD = "\x02"
 _CLASS = re.compile(r"\[\^?\]?(?:\[:\^?[a-z]+:\]|[^\]])*\]")
 # What opens a group: `(?:`, `(?=`, `(?<name>`, `(?i:`, `(*atomic:`. Its punctuation is not text in front of a `^`.
 _GROUP_OPENER = re.compile(r"\(\?(?:[=!>|]|<[=!]|P?<\w+>|'\w+'|[a-zA-Z^-]*:)|\(\*[A-Za-z_]*:")
-# Where an anchor cannot be judged, so the pattern is searched as it is: a comment, or a flag that has spaces and comments
-# ignored, changes what is next to what; and inside a group that must NOT match, never matching is what lets the rest match.
-_NOT_JUDGED = re.compile(r"\(\?(?:#|<?!|[a-zA-Z^-]*x)|\(\*n(?:la|lb|egative_)")
+# What cannot be judged is left out, and the rest of the pattern is still checked. `\Q` to `\E` (or to the end) is text as it
+# stands; a comment is nothing; inside a group that must NOT match, never matching is what lets the rest match; and from a
+# flag that has spaces and comments ignored, what is next to what cannot be told.
+_QUOTE_OR_ESCAPE = re.compile(r"\\Q(.*?)(?:\\E|\Z)|\\(.)")
+_COMMENT = re.compile(r"\(\?#[^)]*\)")
+_NEGATIVE_OPENER = re.compile(r"\(\?<?!|\(\*n(?:la|lb|egative_[a-z]+):")
+_FREE_SPACING = re.compile(r"\(\?[a-zA-Z^-]*x")
 # A `$` with something after it that must take a character: text, any one character, a group of nothing but text (`$(HOME)`),
 # or a `{` that is not a repeat count (`${HOME}`). Not when `?`, `*` or `{` may make it take none.
 _TEXT_AFTER_END = re.compile(
@@ -1260,11 +1264,25 @@ def _misread_in_any_mode(pattern: str) -> Optional[str]:
 
 
 def _reduced_escape(match: re.Match) -> str:
-    escaped = match.group(1)
+    quoted, escaped = match.groups()
+    if quoted is not None:
+        return "a" if quoted else _UNREAD
     if escaped in "wWdDsS":
         return _ANY_CHAR
     # A backslash before anything else that is not a letter or a digit is that character itself.
     return _UNREAD if escaped.isalnum() else "a"
+
+
+def _without_negative_groups(reduced: str) -> str:
+    """`reduced` (escapes and classes gone, so every parenthesis opens or closes a group) with each group that must not match
+    replaced by _UNREAD."""
+    while opener := _NEGATIVE_OPENER.search(reduced):
+        depth, end = 1, opener.end()
+        while end < len(reduced) and depth:
+            depth += {"(": 1, ")": -1}.get(reduced[end], 0)
+            end += 1
+        reduced = reduced[: opener.start()] + _UNREAD + reduced[end:]
+    return reduced
 
 
 def _misplaced_anchor(pattern: str) -> Optional[str]:
@@ -1272,12 +1290,11 @@ def _misplaced_anchor(pattern: str) -> Optional[str]:
     line or come before its start, and a model that meant the character would be told the text is absent. One in a branch or group
     of a pattern that can match another way is refused too: "matches" for the rest would still hide it. Where it is not certain,
     the pattern is searched as it is."""
-    if "Q" in _ESCAPE.findall(pattern):  # after \Q the characters are literal text
-        return None
-    reduced = _CLASS.sub(_ANY_CHAR, _ESCAPE.sub(_reduced_escape, pattern))
-    if _NOT_JUDGED.search(reduced):
-        return None
-    reduced = _GROUP_OPENER.sub("|", reduced)
+    reduced = _CLASS.sub(_ANY_CHAR, _QUOTE_OR_ESCAPE.sub(_reduced_escape, pattern))
+    reduced = _COMMENT.sub("", reduced)
+    if spacing := _FREE_SPACING.search(reduced):
+        reduced = reduced[: spacing.start()]
+    reduced = _GROUP_OPENER.sub("|", _without_negative_groups(reduced))
     if _TEXT_AFTER_END.search(reduced):
         return (
             "$ means end of line, so nothing can follow it and this can never match; for the character itself write \\$ "

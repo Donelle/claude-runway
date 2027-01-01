@@ -425,12 +425,17 @@ class RegexSyntax(unittest.TestCase):
             (
                 "'$in':", "$in", "a $in", "$$in", "$in?", "$in|zzz", "zzz|$in", "(?:$in)", "$ b", r"$\.b", r"$\{HOME\}",
                 "$5", "$}", "$]", "${HOME}", "${name}", "$(PWD)", r"$\w+", r"$\d", "$[a-z]+", "$[$]", "$.", "$.+",
+                # What cannot be judged elsewhere in the pattern does not hide it.
+                "$in(?!x)", "(?!x)$in", "(?!(x)y)$in", r"$in\Qfoo\E", r"\Qfoo\E$in", r"$name(?!\w)", r"(?<![\w])$name",
+                "$in(?#c)", "$(?#c)in", "$in(?x)", "(*nla:x)$in", "(*negative_lookbehind:x)$in",
             ),
             r"write \$",
         )
 
     def test_a_start_of_line_with_text_before_it_is_refused(self):
-        self.assert_anchor_refused(("x^2", "a ^b", r"\.^b", "a|x^2", "(x^2)", "[$]x^2"), r"write \^")
+        self.assert_anchor_refused(
+            ("x^2", "a ^b", r"\.^b", "a|x^2", "(x^2)", "[$]x^2", "x^2(?<!y)", "(?!y)x^2", "x(?#c)^2", r"x^2\Qy"), r"write \^"
+        )
 
     def test_an_anchor_that_can_match_is_searched_as_before(self):
         ex = self.anchors_executor()
@@ -446,7 +451,8 @@ class RegexSyntax(unittest.TestCase):
             # A group that must not match.
             ("(?!a^)total cost", 4), ("total(?!$x) cost", 4), ("(?<!a^)total cost", 4), ("(*nla:a^)total cost", 4),
             # Layout that changes what is next to what.
-            ("(?x) cost$ # the end", 4), ("cost$(?#x$y)", 4), (r"\Q$in\E", 1),
+            ("(?x) cost$ # the end", 4), ("cost$(?#x$y)", 4), (r"\Q$in\E", 1), (r"\Qcost\E$", 4), (r"cost$\Q\E", 4),
+            ("total(?!(x)$y) cost", 4),
         ):
             result = ex.run(GREP, {"pattern": pattern})
             self.assertFalse(result.error, f"{pattern!r}: {result.text}")
