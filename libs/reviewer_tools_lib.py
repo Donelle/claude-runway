@@ -59,9 +59,8 @@ would not be read as meant is an error, never an empty answer:
   * A backspace character is refused: it is what a single-backslash `\\b` in a JSON request decodes to.
   * A `$` that something must follow, or a `^` that text comes before, is refused: it means the end or the start of a line,
     so the pattern can never match, and the model meant the character (`\\$`, `\\^`).
-  * `$` matches at the end of a CRLF line too. git hands over a line without its `\\n` only, so for a pattern with a `$` anchor,
-    `-P` is told that `\\r\\n` ends a line (a lone `\\r` then ends one as well), and `-E`, which cannot be told, is given
-    `\\r?$` for each `$` anchor.
+  * `$` matches at the end of a CRLF line too. git hands over a line without its `\\n` only, so each `$` anchor is sent as
+    one that also matches before the `\\r`: `(?=\\r?$)` with `-P`, `\\r?$` with `-E`.
 
 One limit: whether `\\w`, `\\b`, `\\d` and `\\s` count a character outside ASCII depends on the locale of the process that
 runs git.
@@ -173,14 +172,15 @@ _TEXT_AFTER_END = re.compile(
 )
 _TEXT_BEFORE_START = re.compile(r"[^\\^$.|?*+()\[\]{}\x01\x02]\^")
 
-# grep reads a line without its `\n`, so a line of a CRLF file ends in `\r` and a plain `$` would not match there. Put in front
-# of a `-P` pattern, this makes `\r\n` end a line too. Only for a pattern with a `$` anchor, not a `$` that is text (`\$`,
-# `[$]`): it also makes a lone `\r` a line end, which `.` then does not match, and a git built without PCRE would no longer run
-# a plain word as plain text.
-_ANY_LINE_END = "(*ANYCRLF)"
-# What `git grep -E` is given has no such switch, so its `$` is rewritten: an escape and a bracket expression are matched
-# first so that a `$` inside them is left alone (a backslash inside brackets is an ordinary character there).
+# grep reads a line without its `\n`, so a line of a CRLF file ends in `\r` and a plain `$` would not match there. Each `$`
+# anchor is rewritten to match before that `\r` too. Only the anchor: telling PCRE that `\r\n` ends a line would also keep `.`
+# from crossing a `\r` in the middle of one. Text is matched first so that a `$` inside it is left alone: quoted text, an
+# escape, a class and a comment for `-P`; an escape and a bracket expression for `-E`, where a backslash inside brackets is an
+# ordinary character. A `$` with a repeat mark is left for git to judge.
+_PCRE_TOKEN = re.compile(r"\\Q.*?(?:\\E|\Z)|\\c.|\\.|\[\^?\]?(?:\[:\^?[a-z]+:\]|\\.|[^\]\\])*\]|\(\?#[^)]*\)|\$(?![?*+{])")
+_PCRE_LINE_END = r"(?=\r?$)"
 _ERE_TOKEN = re.compile(r"\\.|\[\^?\]?(?:\[[:.=].*?[:.=]\]|[^\]])*\]|\$")
+_ERE_LINE_END = "\r?$"  # an extended regular expression has no `\r`: the character itself
 
 
 @dataclass(frozen=True)
@@ -590,10 +590,10 @@ class ToolExecutor:
         paths = [f":(glob){glob}"] if glob not in ("", "*") else []
 
         def search(mode: str) -> Optional[_Limited]:
-            if mode == "-E":
-                sent = _ends_before_cr(pattern)
+            if mode == "-P":
+                sent = _ends_before_cr(pattern, _PCRE_TOKEN, _PCRE_LINE_END)
             else:
-                sent = _ANY_LINE_END + pattern if "$" in _without_text(pattern) else pattern
+                sent = _ends_before_cr(pattern, _ERE_TOKEN, _ERE_LINE_END)
             command = ["grep", "-n", "-I", mode, "--no-color", "-e", sent, commit, "--", *paths]
             return self._git_limited(command, MAX_GREP_OUTPUT_BYTES)
 
@@ -1274,12 +1274,6 @@ def _reduced_escape(match: re.Match) -> str:
     return _UNREAD if escaped.isalnum() else "a"
 
 
-def _without_text(pattern: str) -> str:
-    """`pattern` with its escapes, quoted text, character classes and comments reduced, so that a `$` or `^` left in it is an
-    anchor."""
-    return _COMMENT.sub("", _CLASS.sub(_ANY_CHAR, _QUOTE_OR_ESCAPE.sub(_reduced_escape, pattern)))
-
-
 def _without_negative_groups(reduced: str) -> str:
     """`reduced` (escapes and classes gone, so every parenthesis opens or closes a group) with each group that must not match
     replaced by _UNREAD."""
@@ -1297,7 +1291,8 @@ def _misplaced_anchor(pattern: str) -> Optional[str]:
     line or come before its start, and a model that meant the character would be told the text is absent. One in a branch or group
     of a pattern that can match another way is refused too: "matches" for the rest would still hide it. Where it is not certain,
     the pattern is searched as it is."""
-    reduced = _without_text(pattern)
+    reduced = _CLASS.sub(_ANY_CHAR, _QUOTE_OR_ESCAPE.sub(_reduced_escape, pattern))
+    reduced = _COMMENT.sub("", reduced)
     if spacing := _FREE_SPACING.search(reduced):
         reduced = reduced[: spacing.start()]
     reduced = _GROUP_OPENER.sub("|", _without_negative_groups(reduced))
@@ -1314,9 +1309,9 @@ def _misplaced_anchor(pattern: str) -> Optional[str]:
     return None
 
 
-def _ends_before_cr(pattern: str) -> str:
-    """`pattern` for `git grep -E`, with each `$` anchor also matching before a CRLF line's `\r`."""
-    return _ERE_TOKEN.sub(lambda token: "\r?$" if token.group() == "$" else token.group(), pattern)
+def _ends_before_cr(pattern: str, token: re.Pattern, line_end: str) -> str:
+    """`pattern` with each `$` anchor that `token` finds replaced by `line_end`, which also matches before a CRLF line's `\\r`."""
+    return token.sub(lambda found: line_end if found.group() == "$" else found.group(), pattern)
 
 
 def _with_own_pattern(reason: str, pattern: str) -> str:

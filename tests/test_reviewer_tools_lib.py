@@ -507,6 +507,23 @@ class RegexSyntax(unittest.TestCase):
         ex = tools.ToolExecutor(root, build_repo_with(root, files))
         self.assertIn("m.txt:1:", ex.run(GREP, {"pattern": "aa.bb"}).text)
 
+    def test_an_end_of_line_pattern_crosses_a_lone_carriage_return(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        files = {".gitattributes": "* -text\n", "m.txt": "key a\rb end\r\nkey end\n"}
+        ex = tools.ToolExecutor(root, build_repo_with(root, files))
+        for pattern, numbers in (
+            ("^key.*end$", (1, 2)), ("a.b end$", (1,)), ("(?<=end$)", (1, 2)), ("(?:end$|zzz)", (1, 2)), ("[d]$", (1, 2)),
+            (r"end\Q\E$", (1, 2)), ("(?x) end $ # the $ end", (1, 2)),
+        ):
+            result = ex.run(GREP, {"pattern": pattern})
+            self.assertFalse(result.error, f"{pattern!r}: {result.text}")
+            for number in numbers:
+                self.assertIn(f"m.txt:{number}:", result.text, pattern)
+        # A repeat mark on a `$` is left for git to refuse, as it does a `$` with no rewrite.
+        self.assertTrue(ex.run(GREP, {"pattern": "$?end"}).error)
+
     def test_a_dollar_that_is_text_does_not_change_what_ends_a_line(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
