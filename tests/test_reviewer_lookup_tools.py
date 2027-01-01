@@ -771,7 +771,7 @@ class TheToolLoop(ChangeSet):
 
     def session(self, menu=None, book=None, max_calls=2, own=(GREP,), budget=60_000):
         menu = own if menu is None else menu  # `own`: a plain conversation's menu
-        rev = cfglib.Reviewer(name="r", model="m", prompt="p", active=True, roles=("reasoning",), load_on_demand=False,
+        rev = cfglib.Reviewer(name="r", model="m", prompt="p", active=True, role="reasoning", load_on_demand=False,
                               context_length=None, max_tool_calls=max_calls)
         return native.NativeToolSession(rev, self.ex, budget, menu, book)
 
@@ -909,7 +909,7 @@ class TheToolLoop(ChangeSet):
 
     def test_a_call_to_a_tool_of_the_users_own_always_counts(self):
         own = {"name": "read_ticket", "description": "Reads a ticket.", "parameters": {"type": "object", "properties": {"path": {"type": "string"}}}}
-        rev = cfglib.Reviewer(name="r", model="m", prompt="p", active=True, roles=("understand",), load_on_demand=False,
+        rev = cfglib.Reviewer(name="r", model="m", prompt="p", active=True, role="understand", load_on_demand=False,
                               context_length=None, tools=(own,))
         for arguments in ('{"path": "issue"}', "[1]", "{not json"):
             with self.subTest(arguments=arguments):

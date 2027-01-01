@@ -37,9 +37,7 @@
       "model": "openai/gpt-oss-20b",
       "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
       "active": true,
-      "type": [
-        "understand"
-      ],
+      "type": "understand",
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 131072,
@@ -52,9 +50,7 @@
       "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
       "promptFile": "../prompts/reasoning-qwen3.md",
       "active": true,
-      "type": [
-        "reasoning"
-      ],
+      "type": "reasoning",
       "loadOnDemand": true,
       "contextLength": 132768,
       "contextShare": 0.4
@@ -64,9 +60,7 @@
       "model": "gemma-4-12b-coder-fable5-composer2.5",
       "promptFile": "../prompts/verifier-base.md",
       "active": true,
-      "type": [
-        "verifier"
-      ],
+      "type": "verifier",
       "loadOnDemand": true,
       "contextLength": 31072,
       "temperature": 0.2,
@@ -77,9 +71,7 @@
       "model": "mellum2.1-12b-a2.5b-thinking",
       "promptFile": "../prompts/verifier-base.md",
       "active": true,
-      "type": [
-        "verifier"
-      ],
+      "type": "verifier",
       "contextShare": 0.6,
       "loadOnDemand": true,
       "contextLength": 31072,
@@ -90,9 +82,7 @@
       "model": "granite-3.3-8b-instruct",
       "prompt": "You check whether a reported defect falls under a category's definition.",
       "active": true,
-      "type": [
-        "classifier"
-      ],
+      "type": "classifier",
       "loadOnDemand": true,
       "contextLength": 16384
     }

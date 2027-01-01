@@ -118,7 +118,7 @@ def reviewers_file(model: str, context_length: int, load_on_demand: bool) -> dic
                 "model": model,
                 "prompt": "You review a Python change for real defects: wrong results, crashes on valid input, injection, resource leaks.",
                 "active": True,
-                "type": [STAGE_REASONING],
+                "type": STAGE_REASONING,
                 "loadOnDemand": load_on_demand,
                 "contextLength": context_length,
             }
@@ -149,17 +149,13 @@ def reviewers_from_config(path: Path, review_type: str = STAGE_REASONING) -> dic
 
 def session_reviewers(reviewers: dict, review_type: str) -> dict:
     """The reviewers file one session of `review_type` is given, from a whole config's (`reviewers_from_config`). A classifier
-    session gets it as it is. Any other session gets no rubric and no classifier role: a config's rubric can describe the
+    session gets it as it is. Any other session gets no rubric and no classifier: a config's rubric can describe the
     known defects, and only a classifier session may hold them. The review tool refuses an active classifier with no rubric, so
-    the role is taken out of every reviewer, and a reviewer left with no role is dropped. The orchestrator makes each session's
-    file itself; this is for a session started on its own."""
+    the classifiers are left out. The orchestrator makes each session's file itself; this is for a session started on its own."""
     if review_type == STAGE_CLASSIFIER:
         return reviewers
-    entries = [{**entry, "type": [role for role in entry["type"] if role != STAGE_CLASSIFIER]}
-               if isinstance(entry, dict) and isinstance(entry.get("type"), list) else entry
-               for entry in reviewers["reviewers"]]
     return {**reviewers, "rubric": [],
-            "reviewers": [entry for entry in entries if not (isinstance(entry, dict) and entry.get("type") == [])]}
+            "reviewers": [entry for entry in reviewers["reviewers"] if entry["type"] != STAGE_CLASSIFIER]}
 
 
 def unsafe_log(path: Path, home: Path) -> Optional[str]:

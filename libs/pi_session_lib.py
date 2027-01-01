@@ -664,7 +664,7 @@ def read_config(path: Path, off_limits: Optional[Path] = None, prompt_folders: S
 
 
 def has_active(reviewers: dict, review_type: str) -> bool:
-    return any(r.get("active", True) and review_type in r["type"] for r in reviewers["reviewers"])
+    return any(r.get("active", True) and r["type"] == review_type for r in reviewers["reviewers"])
 
 
 def container_url(host_url: str, alias: str = CONTAINER_HOST_ALIAS) -> str:
@@ -685,7 +685,7 @@ def container_url(host_url: str, alias: str = CONTAINER_HOST_ALIAS) -> str:
 def models_in(reviewers: dict, review_type: Optional[str] = None) -> list:
     """The distinct models of the active reviewers (of `review_type`, when given), in file order."""
     return list(dict.fromkeys(r["model"] for r in reviewers["reviewers"]
-                              if r.get("active", True) and (review_type is None or review_type in r["type"])))
+                              if r.get("active", True) and (review_type is None or r["type"] == review_type)))
 
 
 def models_file(model: str, context_length: int, lmstudio_url: str, temperature: Optional[float] = None,

@@ -134,7 +134,7 @@ class TheRealCommandRunner(unittest.TestCase):
 class TheSettingsEachModelIsAskedWith(unittest.TestCase):
     def test_each_distinct_role_and_reasoning_effort_of_a_models_reviewers_is_kept(self):
         def entry(name, kind, **settings):
-            return {"name": name, "model": "a", "prompt": "p", "active": True, "type": [kind], "loadOnDemand": True, **settings}
+            return {"name": name, "model": "a", "prompt": "p", "active": True, "type": kind, "loadOnDemand": True, **settings}
 
         config = validate_reviewers({
             "rubric": [{"name": "r", "level": "low", "definition": "d", "score": 0.5}],

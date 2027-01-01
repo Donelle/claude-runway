@@ -70,13 +70,18 @@ def probability(client, model, system, content, **options):
     return 0.9
 
 
-def reviewer(name, model="model-a", roles=("reasoning",), on_demand=False):
-    return Reviewer(name=name, model=model, prompt="look at it", active=True, roles=tuple(roles), load_on_demand=on_demand,
+def reviewer(name, model="model-a", role="reasoning", on_demand=False):
+    return Reviewer(name=name, model=model, prompt="look at it", active=True, role=role, load_on_demand=on_demand,
                     context_length=None, reply_format="json")
 
 
+def each(name, *roles, **settings) -> list:
+    """One reviewer for each of `roles`."""
+    return [reviewer(name, role=role, **settings) for role in roles]
+
+
 def one_model_config():
-    return ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("all", roles=("reasoning", "verifier", "classifier")),))
+    return ReviewersConfig(rubric=RUBRIC, reviewers=(*each("all", "reasoning", "verifier", "classifier"),))
 
 
 class SpyRecorder(NullRecorder):
@@ -143,7 +148,7 @@ class ThinkingSupport(unittest.TestCase):
     def _notes(self, review_type, lmstudio_reasoning):
         config = ReviewersConfig(rubric=RUBRIC, reviewers=(
             replace(reviewer("thinker", model="model-t"), thinking=False),
-            replace(reviewer("checker", model="model-v", roles=("verifier",)), reasoning_effort="low"),
+            replace(reviewer("checker", model="model-v", role="verifier"), reasoning_effort="low"),
         ))
         state = state_for(config, lmstudio=ModelLoader(BASE, http=FakeLmStudio(reasoning=lmstudio_reasoning)))
         orch._check_thinking_support(state, orch.RulesPolicy(review_type))
@@ -248,7 +253,7 @@ class ARunNeedsNoRecorder(unittest.TestCase):
             self.assertTrue(lines[1].startswith(opening), (review_type, lines[1]))
 
     def test_a_failing_review_raises_its_own_error_not_an_attribute_error(self):
-        config = ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("v", roles=("verifier",)),))  # no reasoning reviewer
+        config = ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("v", role="verifier"),))  # no reasoning reviewer
         with self.assertRaises(ReviewError) as raised:
             orch.run_orchestrated(self.default_state(config), orch.RulesPolicy("reasoning"))
         self.assertIn("no active reasoning reviewer", str(raised.exception))
@@ -327,7 +332,7 @@ class ModelsAreCheckedBeforeAnyStep(unittest.TestCase):
     """The resident models are checked up front, classifier's first, so a model that is not loaded is reported at once."""
 
     config = ReviewersConfig(rubric=RUBRIC, reviewers=(
-        reviewer("r"), reviewer("v", model="model-v", roles=("verifier",)), reviewer("c", model="model-c", roles=("classifier",))))
+        reviewer("r"), reviewer("v", model="model-v", role="verifier"), reviewer("c", model="model-c", role="classifier")))
 
     def run_type(self, review_type):
         state = state_for(config=self.config, lmstudio=loader("model-a"))
@@ -495,7 +500,7 @@ class TheLoopEnforcesTheInvariants(unittest.TestCase):
         self.assertEqual(state.recorder.closed, [("errored", "RuntimeError: disk gone")])
 
     def test_the_recorder_closes_as_refused_after_a_review_error(self):
-        config = ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("v", roles=("verifier",)),))  # no reasoning reviewer
+        config = ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("v", role="verifier"),))  # no reasoning reviewer
         state = state_for(config=config)
         with self.assertRaises(ReviewError):
             orch.run_orchestrated(state, orch.RulesPolicy("reasoning"))
@@ -519,7 +524,7 @@ class StageRunsAloneOnSuppliedFindings(unittest.TestCase):
         return reply
 
     def verifier_config(self):
-        return ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("finder"), reviewer("v", roles=("verifier",))))
+        return ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("finder"), reviewer("v", role="verifier")))
 
     def test_the_verifier_runs_grounding_and_the_verifiers_and_never_the_reasoning_stage(self):
         seen: list = []
@@ -588,7 +593,7 @@ class StageRunsAloneOnSuppliedFindings(unittest.TestCase):
         # A full classifier review checks the verifier's models first (and refuses when one is missing); a run that supplies the
         # findings never uses them, so only the classifier's own model has to be there.
         config = ReviewersConfig(rubric=RUBRIC, reviewers=(
-            reviewer("r"), reviewer("v", model="model-v", roles=("verifier",)), reviewer("c", model="model-c", roles=("classifier",))))
+            reviewer("r"), reviewer("v", model="model-v", role="verifier"), reviewer("c", model="model-c", role="classifier")))
         state = state_for(config=config, lmstudio=loader("model-c"))
         orch.supply_findings(state, FindingsInput((supplied_finding("first constant", "x = 1", 1),), ("confirmed",)), "classifier")
         text = orch.run_orchestrated(state, orch.RulesPolicy("classifier"))
@@ -596,7 +601,7 @@ class StageRunsAloneOnSuppliedFindings(unittest.TestCase):
 
     def test_the_verifier_whose_model_is_not_loaded_is_still_refused_before_any_request(self):
         seen: list = []
-        config = ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("v", model="model-v", roles=("verifier",)),))  # no reasoning reviewer
+        config = ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("v", model="model-v", role="verifier"),))  # no reasoning reviewer
         state = state_for(config=config, lmstudio=loader("model-a"), complete=self.asked(seen))
         orch.supply_findings(state, FindingsInput((supplied_finding("first constant", "x = 1", 1),)), "verifier")
         with self.assertRaises(ModelLoadError) as raised:
@@ -606,7 +611,7 @@ class StageRunsAloneOnSuppliedFindings(unittest.TestCase):
         self.assertEqual(state.recorder.closed[0][0], "refused")
 
     def test_no_reasoning_reviewer_is_needed_when_the_findings_are_supplied(self):
-        config = ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("v", roles=("verifier",)),))
+        config = ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("v", role="verifier"),))
         state = state_for(config=config)
         orch.supply_findings(state, FindingsInput((supplied_finding("first constant", "x = 1", 1),)), "verifier")
         self.assertIn("1 confirmed", orch.run_orchestrated(state, orch.RulesPolicy("verifier")))
@@ -679,7 +684,7 @@ class StructuredResultsOfARun(unittest.TestCase):
         self.assertEqual(results["steps"], ["reason"])
 
     def test_a_run_from_supplied_findings_has_no_section_for_the_stage_it_did_not_run(self):
-        state = state_for(config=ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("v", roles=("verifier",)),)))
+        state = state_for(config=ReviewersConfig(rubric=RUBRIC, reviewers=(reviewer("v", role="verifier"),)))
         orch.supply_findings(state, FindingsInput((supplied_finding("first constant", "x = 1", 1), supplied_finding("invented", "z = 9", 2))),
                              "verifier")
         orch.run_orchestrated(state, orch.RulesPolicy("verifier"))
@@ -746,8 +751,9 @@ class TheHeadIsPinnedForEveryType(IsolatedEnv):
         assert spec is not None and spec.loader is not None
         self.mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.mod)
-        data = {"rubric": [], "reviewers": [{"name": "all", "model": "model-a", "prompt": "look", "active": True,
-                                             "type": ["reasoning", "verifier"], "loadOnDemand": False, "replyFormat": "json"}]}
+        data = {"rubric": [], "reviewers": [
+            {"name": name, "model": "model-a", "prompt": "look", "active": True, "type": role, "loadOnDemand": False,
+             "replyFormat": "json"} for name, role in (("finder", "reasoning"), ("checker", "verifier"))]}
         self.reviewers = self.dir / "reviewers.json"
         self.reviewers.write_text(json.dumps(data), encoding="utf-8")
 
@@ -801,7 +807,7 @@ def understanding_of(*, failed=False) -> UnderstandingReview:
 
 def config_with_understander():
     return ReviewersConfig(rubric=RUBRIC, reviewers=(
-        reviewer("u", roles=("understand",)), reviewer("all", roles=("reasoning", "verifier", "classifier"))))
+        reviewer("u", role="understand"), *each("all", "reasoning", "verifier", "classifier")))
 
 
 class TheUnderstandStep(unittest.TestCase):
@@ -879,7 +885,7 @@ class TheUnderstandStep(unittest.TestCase):
 
     def test_a_reasoning_model_that_is_not_loaded_is_found_before_the_understand_stage_runs(self):
         config = ReviewersConfig(rubric=RUBRIC, reviewers=(
-            reviewer("u", model="model-u", roles=("understand",)), reviewer("all", model="model-r", roles=("reasoning", "verifier", "classifier"))))
+            reviewer("u", model="model-u", role="understand"), *each("all", "reasoning", "verifier", "classifier", model="model-r")))
         for review_type in ("reasoning", "verifier", "classifier"):
             with self.subTest(review_type):
                 state = state_for(config=config, lmstudio=loader("model-u"))  # the reasoning model is not loaded
@@ -898,7 +904,7 @@ class TheUnderstandStep(unittest.TestCase):
             return complete(client, model, system, text, **options)
 
         config = ReviewersConfig(rubric=RUBRIC, reviewers=(
-            reviewer("u", roles=("understand",)), reviewer("all", roles=("reasoning", "verifier"))))
+            reviewer("u", role="understand"), *each("all", "reasoning", "verifier")))
         state = state_for(config=config, complete=complete_and_keep)
         evidence = "  a.py (after) lines 1-2:\n        1 x = 1\n        2 y = 2\n"
         with mock.patch.object(orch, "understand_step", return_value=understanding_of()), \

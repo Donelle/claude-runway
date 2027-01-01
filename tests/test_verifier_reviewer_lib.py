@@ -82,13 +82,13 @@ SOURCE = "\n".join(
 ) + "\n"
 
 
-def rv(name, model="model-a", roles=("verifier",), *, prompt="check it", active=True, on_demand=False, context=None) -> Reviewer:
+def rv(name, model="model-a", role="verifier", *, prompt="check it", active=True, on_demand=False, context=None) -> Reviewer:
     return Reviewer(
         name=name,
         model=model,
         prompt=prompt,
         active=active,
-        roles=tuple(r for r in ("reasoning", "verifier", "classifier") if r in roles),
+        role=role,
         load_on_demand=on_demand,
         context_length=context,
         prompt_file="",
@@ -579,7 +579,7 @@ class ADeletedFile(unittest.TestCase):
     def test_a_verified_review_given_no_reader_reads_the_old_text_at_the_executors_base(self):
         found = json.dumps({"findings": [{"file": "compat.py", "line_start": 4, "line_end": 4, "class": "injection", "claim": "c",
                                           "failing_input": "f", "quote": "def is_string(x):"}]})
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b"))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b"))
         for base, kept, dropped in (("HEAD~1", [("compat.py", True)], 0), (None, [], 1)):
             with self.subTest(base=base):
                 stub = StubComplete(lambda model, system, content: verdict("confirmed") if model == "model-b" else found)
@@ -782,7 +782,7 @@ class VerifyFindings(unittest.TestCase):
         self.assertIn("v2 rejected: a guard exists", text)
 
     def test_with_no_verifier_active_the_grounded_findings_pass_through_unchecked_and_nothing_is_loaded(self):
-        config = cfg(rv("r", roles=("reasoning",)), rv("off", roles=("verifier",), active=False))
+        config = cfg(rv("r", role="reasoning"), rv("off", role="verifier", active=False))
         result, stub, fake = self._verify(config, lambda *a: verdict(), [fnd(), fnd(quote="not in the file", claim="made up")])
         self.assertEqual([(v.status, v.note) for v in result.verified], [(UNCHECKED, "no verifier is active")])
         self.assertEqual(len(result.ungrounded), 1)  # grounding still runs
@@ -909,7 +909,7 @@ class VerifyFindings(unittest.TestCase):
         self.assertIn("every request failed", result.outcomes[0].error)
         self.assertEqual({0: "confirmed"}, {n: d.verdict for n, d in result.outcomes[1].value.decisions.items()})
         # Without a verifier there is nothing to keep, and without a grounded finding nothing was asked.
-        none_active, _, _ = self._verify(cfg(rv("r", roles=("reasoning",))), replies, [fnd()])
+        none_active, _, _ = self._verify(cfg(rv("r", role="reasoning")), replies, [fnd()])
         self.assertEqual(none_active.outcomes, [])
         nothing_grounded, _, _ = self._verify(cfg(rv("v1", "model-a")), replies, [fnd(quote="not in the file")])
         self.assertEqual(nothing_grounded.outcomes, [])
@@ -942,7 +942,7 @@ class RunVerifiedReview(unittest.TestCase):
         return replies
 
     def test_reasoning_then_grounding_then_the_verifiers(self):
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"))
         result, stub = self._run(config, self._replies(verdict("confirmed")))
         self.assertEqual(result.reasoning.finding_count, 2)
         review = result.verification
@@ -959,7 +959,7 @@ class RunVerifiedReview(unittest.TestCase):
         # The production path: the diff of the run is where the old lines come from, and nobody passes them in by hand.
         replaced = ("diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -4 +4 @@\n"
                     "-    return subprocess.run(cmd)\n+    return subprocess.run(cmd, shell=True)\n")
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"))
         stub = StubComplete(self._replies(verdict("confirmed")))
         run_verified_review(config, ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a", "model-b"))), object(), replaced, "/unused",
                             "HEAD", 3, complete=stub, read_file=reader({"a.py": SOURCE}))
@@ -969,7 +969,7 @@ class RunVerifiedReview(unittest.TestCase):
         self.assertIn("    4 >     return subprocess.run(cmd, shell=True)", verifier_message)
 
     def test_a_verifier_of_a_finding_on_added_lines_is_shown_no_old_code(self):
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"))
         stub = StubComplete(self._replies(verdict("confirmed")))
         run_verified_review(config, ModelLoader(BASE, http=FakeLmStudio(loaded=("model-a", "model-b"))), object(), self.DIFF, "/unused",
                             "HEAD", 3, complete=stub, read_file=reader({"a.py": SOURCE}))
@@ -977,12 +977,12 @@ class RunVerifiedReview(unittest.TestCase):
         self.assertNotIn("Code before the change", verifier_message)
 
     def test_a_verifier_that_rejects_removes_the_finding(self):
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"))
         result, _ = self._run(config, self._replies(verdict("rejected", "", "", "constant")))
         self.assertEqual(result.verification.kept, [])
 
     def test_a_verifier_model_that_is_not_loaded_is_reported_before_the_reasoning_stage_starts(self):
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"))
         fake = FakeLmStudio(loaded=("model-a",))
         stub = StubComplete(self._replies(verdict()))
         with self.assertRaises(ModelNotLoadedError):
@@ -991,13 +991,13 @@ class RunVerifiedReview(unittest.TestCase):
         self.assertEqual(stub.calls, [])
 
     def test_with_no_verifier_the_result_says_the_findings_are_grounded_but_not_verified(self):
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"))
         result, _ = self._run(config, self._replies(verdict()))
         self.assertEqual([v.status for v in result.verification.verified], [UNCHECKED])
         self.assertIn("NOT VERIFIED", format_verified_review(result))
 
     def test_no_active_reasoning_reviewer_is_the_reasoning_stages_error(self):
-        config = cfg(rv("checker", "model-b", roles=("verifier",)))
+        config = cfg(rv("checker", "model-b", role="verifier"))
         with self.assertRaises(ReviewError):
             self._run(config, self._replies(verdict()))
 

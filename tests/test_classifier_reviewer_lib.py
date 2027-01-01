@@ -60,10 +60,10 @@ RUBRIC = (
 NOT_A_FIT = 0.05
 
 
-def rv(name, model="model-a", roles=("classifier",), *, prompt="check it", active=True, on_demand=False, context=None) -> Reviewer:
+def rv(name, model="model-a", role="classifier", *, prompt="check it", active=True, on_demand=False, context=None) -> Reviewer:
     return Reviewer(
         name=name, model=model, prompt=prompt, active=active,
-        roles=tuple(r for r in ("reasoning", "verifier", "classifier") if r in roles),
+        role=role,
         load_on_demand=on_demand, context_length=context, prompt_file="", reply_format="json",
     )
 
@@ -366,7 +366,7 @@ class ClassifyFindings(unittest.TestCase):
         self.assertTrue(any("finding 1/1" in e and "no probability for crash" in e for e in review.errors))
 
     def test_with_no_classifier_active_the_findings_carry_no_level_and_nothing_is_loaded_or_asked(self):
-        config = cfg(rv("c1", active=False), rv("other", roles=("verifier",)))
+        config = cfg(rv("c1", active=False), rv("other", role="verifier"))
         review, stub, _ = self._run(config, probs(), [fnd(), fnd(claim="second")], statuses=["confirmed", "unchecked"])
         self.assertEqual([c.status for c in review.classified], [UNCHECKED, UNCHECKED])
         self.assertEqual([c.verification for c in review.classified], ["confirmed", "unchecked"])
@@ -495,8 +495,8 @@ class RunClassifiedReview(unittest.TestCase):
         return replies
 
     def _config(self):
-        return cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)),
-                   rv("sorter", "model-c", roles=("classifier",)))
+        return cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"),
+                   rv("sorter", "model-c", role="classifier"))
 
     def test_reasoning_then_grounding_then_verification_then_only_what_stands_is_classified(self):
         result, stub, probability = self._run(self._config(), probs(injection=0.9))
@@ -510,8 +510,8 @@ class RunClassifiedReview(unittest.TestCase):
         self.assertEqual(len(result.verified.verification.ungrounded), 1)
 
     def test_a_disputed_finding_is_classified_too_and_keeps_its_verification_status(self):
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)),
-                     rv("skeptic", "model-d", roles=("verifier",)), rv("sorter", "model-c", roles=("classifier",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"),
+                     rv("skeptic", "model-d", role="verifier"), rv("sorter", "model-c", role="classifier"))
 
         def replies(model, system, content):
             if "checking ONE reported defect" in system and "Claim: runs the input in a shell" in content:
@@ -526,7 +526,7 @@ class RunClassifiedReview(unittest.TestCase):
                          [("runs the input in a shell", CLASSIFIED, "disputed")])
 
     def test_with_no_classifier_active_the_review_still_returns_the_verified_findings_and_says_so(self):
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"))
         result, stub, probability = self._run(config, probs())
         self.assertEqual(probability.calls, [])
         self.assertEqual([c.status for c in result.classification.classified], [UNCHECKED])
@@ -558,8 +558,8 @@ class RunClassifiedReview(unittest.TestCase):
         self.assertIn("    checker: failing input: cmd='a; b' -> runs b", text)
 
     def test_a_disputed_finding_keeps_what_each_verifier_said(self):
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)),
-                     rv("skeptic", "model-d", roles=("verifier",)), rv("sorter", "model-c", roles=("classifier",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"),
+                     rv("skeptic", "model-d", role="verifier"), rv("sorter", "model-c", role="classifier"))
 
         def replies(model, system, content):
             if "checking ONE reported defect" in system and "Claim: runs the input in a shell" in content:
@@ -576,7 +576,7 @@ class RunClassifiedReview(unittest.TestCase):
         self.assertIn("    skeptic rejected: constant command", text)
 
     def test_a_finding_without_a_rubric_level_keeps_its_verifier_evidence_too(self):
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"))
         result, _, _ = self._run(config, probs())
         text = format_classified_review(result)
         self.assertIn("## No rubric level (1)", text)
@@ -602,8 +602,8 @@ class RunClassifiedReview(unittest.TestCase):
         self.assertIn("injection [high], average probability 0.70 over 1 classifier(s); also fits crash (took the higher level)", text)
 
     def test_two_classifiers_that_split_leave_the_finding_unclassified_and_the_averages_show_why(self):
-        config = cfg(rv("finder", "model-a", roles=("reasoning",)), rv("checker", "model-b", roles=("verifier",)),
-                     rv("sorter", "model-c", roles=("classifier",)), rv("sorter2", "model-b", roles=("classifier",)))
+        config = cfg(rv("finder", "model-a", role="reasoning"), rv("checker", "model-b", role="verifier"),
+                     rv("sorter", "model-c", role="classifier"), rv("sorter2", "model-b", role="classifier"))
         values = lambda model, s, c: (0.9 if entry_of(c) == ("injection" if model == "model-c" else "crash") else NOT_A_FIT)  # noqa: E731
         result, _, _ = self._run(config, values)
         text = format_classified_review(result)

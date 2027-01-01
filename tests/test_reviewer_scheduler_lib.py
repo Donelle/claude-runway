@@ -32,13 +32,13 @@ from reviewer_scheduler_lib import (  # noqa: E402
 BASE = "http://localhost:1234/v1"
 
 
-def rv(name, model, roles=("reasoning",), *, on_demand=False, active=True, context=None) -> Reviewer:
+def rv(name, model, role="reasoning", *, on_demand=False, active=True, context=None) -> Reviewer:
     return Reviewer(
         name=name,
         model=model,
         prompt="p",
         active=active,
-        roles=tuple(r for r in ("reasoning", "verifier", "classifier") if r in roles),
+        role=role,
         load_on_demand=on_demand,
         context_length=context,
     )
@@ -48,24 +48,22 @@ def cfg(*reviewers) -> ReviewersConfig:
     return ReviewersConfig(rubric=(), reviewers=tuple(reviewers))
 
 
+def each(name, model, *roles, **settings) -> list:
+    """One reviewer for each of `roles`, all on `model`."""
+    return [rv(name, model, role, **settings) for role in roles]
+
+
 class PlanStages(unittest.TestCase):
     def test_stages_run_reasoning_then_verifier_then_classifier(self):
         config = cfg(
-            rv("c", "m3", ["classifier"]),
-            rv("v", "m2", ["verifier"]),
-            rv("r", "m1", ["reasoning"]),
+            rv("c", "m3", "classifier"),
+            rv("v", "m2", "verifier"),
+            rv("r", "m1", "reasoning"),
         )
         self.assertEqual([s.role for s in plan_stages(config)], ["reasoning", "verifier", "classifier"])
 
-    def test_a_reviewer_with_several_roles_takes_part_in_each_stage(self):
-        config = cfg(rv("both", "m1", ["reasoning", "verifier"]), rv("c", "m2", ["classifier"]))
-        stages = plan_stages(config)
-        self.assertEqual([s.role for s in stages], ["reasoning", "verifier", "classifier"])
-        self.assertEqual([r.name for r in stages[0].reviewers()], ["both"])
-        self.assertEqual([r.name for r in stages[1].reviewers()], ["both"])
-
     def test_inactive_reviewers_are_left_out_and_empty_stages_are_skipped(self):
-        config = cfg(rv("off", "m1", ["reasoning"], active=False), rv("v", "m2", ["verifier"]))
+        config = cfg(rv("off", "m1", "reasoning", active=False), rv("v", "m2", "verifier"))
         self.assertEqual([s.role for s in plan_stages(config)], ["verifier"])
 
     def test_no_active_reviewers_means_no_stages(self):
@@ -90,7 +88,7 @@ class PlanStages(unittest.TestCase):
         self.assertTrue(stage.on_demand[0].load_on_demand)
 
     def test_roles_argument_limits_the_stages(self):
-        config = cfg(rv("both", "m", ["reasoning", "verifier"]))
+        config = cfg(*each("both", "m", "reasoning", "verifier"))
         self.assertEqual([s.role for s in plan_stages(config, roles=["verifier"])], ["verifier"])
 
     def test_carry_over_puts_held_models_first_and_is_otherwise_stable(self):
@@ -107,7 +105,7 @@ class PlanStages(unittest.TestCase):
         self.assertEqual([g.model for g in order_for_carry_over(groups, ["C"], ["A", "C"])], ["C", "B", "A"])
 
     def test_describe_plan_shows_stages_models_and_how_they_load(self):
-        text = describe_plan(plan_stages(cfg(rv("r", "A"), rv("c", "B", ["classifier"], on_demand=True))))
+        text = describe_plan(plan_stages(cfg(rv("r", "A"), rv("c", "B", "classifier", on_demand=True))))
         self.assertIn("1. reasoning", text)
         self.assertIn("model A (already loaded): r", text)
         self.assertIn("2. classifier", text)
@@ -148,11 +146,11 @@ class RunStages(unittest.TestCase):
 
     def test_stages_run_in_order_and_a_stage_finishes_before_the_next_starts(self):
         config = cfg(
-            rv("c", "m3", ["classifier"]),
-            rv("v1", "m2", ["verifier"]),
-            rv("v2", "m2", ["verifier"]),
-            rv("r1", "m1", ["reasoning"]),
-            rv("r2", "m1", ["reasoning"]),
+            rv("c", "m3", "classifier"),
+            rv("v1", "m2", "verifier"),
+            rv("v2", "m2", "verifier"),
+            rv("r1", "m1", "reasoning"),
+            rv("r2", "m1", "reasoning"),
         )
         report, _, rec = self._run(config, recorder=Recorder(delay=0.02))
         roles = [role for role, _ in rec.started]
@@ -163,10 +161,6 @@ class RunStages(unittest.TestCase):
         report, _, _ = self._run(cfg(rv("a", "A"), rv("b", "B")))
         self.assertEqual([o.value for o in report.outcomes], ["reasoning:a", "reasoning:b"])
         self.assertTrue(all(o.error is None for o in report.outcomes))
-
-    def test_a_reviewer_with_several_roles_runs_in_each_stage(self):
-        report, _, rec = self._run(cfg(rv("both", "A", ["reasoning", "verifier"])))
-        self.assertEqual(rec.started, [("reasoning", "both"), ("verifier", "both")])
 
     def test_max_reviewers_one_runs_them_one_at_a_time(self):
         config = cfg(*(rv(f"r{i}", f"m{i % 3 + 1}") for i in range(6)))
@@ -210,7 +204,7 @@ class RunStages(unittest.TestCase):
 
 class ResidentModelsMustBeLoaded(unittest.TestCase):
     def test_a_resident_model_that_is_not_loaded_stops_the_run_before_anything_runs(self):
-        config = cfg(rv("a", "A"), rv("b", "B", ["verifier"]))
+        config = cfg(rv("a", "A"), rv("b", "B", "verifier"))
         fake = FakeLmStudio(loaded=["A"])
         rec = Recorder()
         with self.assertRaises(ModelNotLoadedError) as ctx:
@@ -249,7 +243,7 @@ class LoadAndUnload(unittest.TestCase):
         return out
 
     def test_no_load_or_unload_when_no_reviewer_is_load_on_demand(self):
-        config = cfg(rv("a", "A"), rv("v", "B", ["verifier"]))
+        config = cfg(rv("a", "A"), rv("v", "B", "verifier"))
         fake = FakeLmStudio(loaded=["A", "B"])
         run_stages(config, ModelLoader(BASE, http=fake), Recorder(), 3)
         self.assertEqual(self._events(fake), [])
@@ -273,8 +267,8 @@ class LoadAndUnload(unittest.TestCase):
         # Reasoning uses X, verifier uses Y, classifier uses X again: X must
         # be unloaded in between (the next stage does not use it).
         config = cfg(
-            rv("r", "X", ["reasoning", "classifier"], on_demand=True),
-            rv("v", "Y", ["verifier"], on_demand=True),
+            *each("r", "X", "reasoning", "classifier", on_demand=True),
+            rv("v", "Y", "verifier", on_demand=True),
         )
         fake = FakeLmStudio()
         run_stages(config, ModelLoader(BASE, http=fake), Recorder(), 3)
@@ -284,13 +278,13 @@ class LoadAndUnload(unittest.TestCase):
         )
 
     def test_a_model_the_next_stage_also_uses_stays_loaded(self):
-        config = cfg(rv("both", "X", ["reasoning", "verifier"], on_demand=True))
+        config = cfg(*each("both", "X", "reasoning", "verifier", on_demand=True))
         fake = FakeLmStudio()
         run_stages(config, ModelLoader(BASE, http=fake), Recorder(), 3)
         self.assertEqual(self._events(fake), [("load", "X"), ("unload", "X")])
 
     def test_it_stays_loaded_across_all_three_stages_and_is_unloaded_last(self):
-        config = cfg(rv("all", "X", ["reasoning", "verifier", "classifier"], on_demand=True))
+        config = cfg(*each("all", "X", "reasoning", "verifier", "classifier", on_demand=True))
         fake = FakeLmStudio()
         loaded_during: list = []
 
@@ -323,8 +317,8 @@ class LoadAndUnload(unittest.TestCase):
         # Stage 1 holds Y (the next stage uses it); stage 2 lists X before Y in
         # file order, but Y must go first or X and Y would both be loaded.
         config = cfg(
-            rv("first", "X", ["verifier"], on_demand=True),
-            rv("second", "Y", ["reasoning", "verifier"], on_demand=True),
+            rv("first", "X", "verifier", on_demand=True),
+            *each("second", "Y", "reasoning", "verifier", on_demand=True),
         )
         fake = FakeLmStudio()
         peak = []
@@ -344,8 +338,8 @@ class LoadAndUnload(unittest.TestCase):
         # next stage, but Y has to load first, and the machine holds one model:
         # X must not still be loaded then (or Y's reviewer fails for memory).
         config = cfg(
-            rv("x", "X", ["reasoning", "verifier"], on_demand=True),
-            rv("y", "Y", ["reasoning"], on_demand=True),
+            *each("x", "X", "reasoning", "verifier", on_demand=True),
+            rv("y", "Y", "reasoning", on_demand=True),
         )
         fake = FakeLmStudio(capacity=1)
         report = run_stages(config, ModelLoader(BASE, http=fake), Recorder(), 1)
@@ -356,8 +350,8 @@ class LoadAndUnload(unittest.TestCase):
         # Same shape: running Y first and X last lets X stay loaded straight
         # into the verifier stage, one load of X instead of two.
         config = cfg(
-            rv("x", "X", ["reasoning", "verifier"], on_demand=True),
-            rv("y", "Y", ["reasoning"], on_demand=True),
+            *each("x", "X", "reasoning", "verifier", on_demand=True),
+            rv("y", "Y", "reasoning", on_demand=True),
         )
         fake = FakeLmStudio(capacity=1)
         run_stages(config, ModelLoader(BASE, http=fake), Recorder(), 1)
@@ -368,8 +362,8 @@ class LoadAndUnload(unittest.TestCase):
         # stage's Y has to load. Displacing X fails, so Y is skipped with an
         # error instead of being loaded on top of it.
         config = cfg(
-            rv("x", "X", ["reasoning", "verifier"], on_demand=True),
-            rv("y", "Y", ["verifier"], on_demand=True),
+            *each("x", "X", "reasoning", "verifier", on_demand=True),
+            rv("y", "Y", "verifier", on_demand=True),
         )
         fake = FakeLmStudio(capacity=1)
 
@@ -387,7 +381,7 @@ class LoadAndUnload(unittest.TestCase):
 
     def test_a_model_the_user_loaded_is_never_unloaded_even_when_a_reviewer_is_on_demand(self):
         fake = FakeLmStudio(loaded=["compression-model"])
-        config = cfg(rv("od", "compression-model", on_demand=True), rv("other", "X", ["verifier"], on_demand=True))
+        config = cfg(rv("od", "compression-model", on_demand=True), rv("other", "X", "verifier", on_demand=True))
         run_stages(config, ModelLoader(BASE, http=fake), Recorder(), 3)
         self.assertEqual(self._events(fake), [("load", "X"), ("unload", "X")])
         self.assertIn("compression-model", fake.loaded)
@@ -407,7 +401,7 @@ class LoadAndUnload(unittest.TestCase):
     def test_everything_loaded_is_unloaded_when_a_later_step_raises(self):
         fake = FakeLmStudio()
         loader = ModelLoader(BASE, http=fake)
-        config = cfg(rv("a", "X", ["reasoning", "verifier"], on_demand=True))
+        config = cfg(*each("a", "X", "reasoning", "verifier", on_demand=True))
         calls = {"n": 0}
 
         def run(reviewer, role):
