@@ -507,6 +507,18 @@ class RegexSyntax(unittest.TestCase):
         ex = tools.ToolExecutor(root, build_repo_with(root, files))
         self.assertIn("m.txt:1:", ex.run(GREP, {"pattern": "aa.bb"}).text)
 
+    def test_a_dollar_that_is_text_does_not_change_what_ends_a_line(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        files = {".gitattributes": "* -text\n", "m.txt": "price $\r\nplain $x\r\nmid $\rtail\n"}
+        ex = tools.ToolExecutor(root, build_repo_with(root, files))
+        # `.` takes the `\r` after the `$`, as it does with no `$` in the pattern.
+        for pattern, numbers in (("[$].", (1, 2, 3)), (r"\$.", (1, 2, 3)), (r"\Q$\E.", (1, 2, 3)), (r"(?#$)\x24.", (1, 2, 3)), (r"\$.*tail", (3,))):
+            result = ex.run(GREP, {"pattern": pattern})
+            for number in numbers:
+                self.assertIn(f"m.txt:{number}:", result.text, pattern)
+
     def test_a_pattern_that_does_not_compile_is_reported_as_it_was_sent(self):
         for pcre in (True, False):
             self.ex._pcre = pcre
