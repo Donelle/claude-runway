@@ -339,14 +339,15 @@ class RegexSyntax(unittest.TestCase):
         self.ex = tools.ToolExecutor(root, build_repo_with(root, {"m.py": self.FILE}))
 
     def without_pcre(self):
-        """Makes the executor's git refuse `-P` as a build without PCRE2 does; returns the modes it was asked to run."""
+        """Makes the executor's git refuse `-P` as a build without PCRE2 does; returns the modes it was asked to run.
+        Such a build still runs a pattern with no regex character, as plain text (`compile_regexp` in git's grep.c)."""
         modes: list = []
         real = self.ex._git_limited
 
         def fake(args, max_bytes):
             if args[0] == "grep":
                 modes.append("-P" if "-P" in args else "-E")
-                if "-P" in args:
+                if "-P" in args and set("$()*+.?[\\^{|") & set(args[args.index("-e") + 1]):
                     return tools._Limited(128, b"", self.NO_PCRE, False)
             return real(args, max_bytes)
 
@@ -482,10 +483,31 @@ class RegexSyntax(unittest.TestCase):
         self.assert_end_of_line_matches_both_endings()
         self.assertIn("-E", modes)
 
+    def test_without_pcre_a_plain_word_is_found_before_and_after_the_switch(self):
+        self.ex = self.line_end_executor()
+        modes = self.without_pcre()
+        self.assertIn("lf.txt:1:", self.ex.run(GREP, {"pattern": "total"}).text)
+        self.assertEqual(modes, ["-P"])
+        self.assertIn("lf.txt:1:", self.ex.run(GREP, {"pattern": "cost$"}).text)
+        self.assertIn("lf.txt:1:", self.ex.run(GREP, {"pattern": "total"}).text)
+        # The search, the probe and the -E search for `cost$`, then -E straight away.
+        self.assertEqual(modes, ["-P", "-P", "-P", "-E", "-E"])
+
+    def test_a_pattern_with_no_end_of_line_crosses_a_lone_carriage_return(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        files = {".gitattributes": "* -text\n", "m.txt": "aa\rbb\n"}
+        ex = tools.ToolExecutor(root, build_repo_with(root, files))
+        self.assertIn("m.txt:1:", ex.run(GREP, {"pattern": "aa.bb"}).text)
+
     def test_a_pattern_that_does_not_compile_is_reported_as_it_was_sent(self):
-        result = self.ex.run(GREP, {"pattern": "(unclosed"})
-        self.assertIn("(unclosed", result.text)
-        self.assertNotIn("ANYCRLF", result.text)
+        for pcre in (True, False):
+            self.ex._pcre = pcre
+            for pattern in ("(unclosed", "(cost$"):
+                result = self.ex.run(GREP, {"pattern": pattern})
+                self.assertTrue(result.error, pattern)
+                self.assertIn(f"'{pattern}': ", result.text)
 
     def test_a_bad_pattern_holding_gits_build_flag_does_not_switch_pcre_off(self):
         # git repeats a pattern that does not compile in its error, so the words are there on a git that has PCRE2.
