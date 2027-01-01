@@ -659,7 +659,7 @@ def main(argv: list) -> None:
         settings = json.load(handle)
     server = Relay(settings["upstream"], settings["record"], settings["port"], check_from(settings))
     command = argv[1:]
-    if os.fork() == 0:
+    if os.fork() == 0: # type: ignore
         # The command's standard output is the session's event stream, so nothing of the relay's may reach it.
         quiet = os.open(os.devnull, os.O_RDWR)
         os.dup2(quiet, 0)
