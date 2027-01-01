@@ -21,8 +21,8 @@ Standard library only, apart from the harness's own modules.
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence
 
-import orchestrator_report as reports  # first: it puts `harness/orchestrator/`, where the next one is, on sys.path
-import orchestrator_control as control  # isort: skip  # pyright: ignore[reportMissingImports]
+import orchestrator_report as reports  # first: it puts `libs/`, where the next one is, on sys.path
+import codebase_reviewer_control_lib as control  # isort: skip
 
 PARTIAL_WHY = reports.PARTIAL_WHY
 

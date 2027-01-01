@@ -41,7 +41,7 @@ A `<config-name>` is a config's file name without `.json`. Several are recorded 
    7. **Record,** once they agree:
       ```bash
       PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
-      $PYTHON harness/live-tests/orchestrate.py record <run-folder> # --porcelain
+      $PYTHON harness/orchestrator/orchestrate.py record <run-folder> # --porcelain
       ```
       Exit code `0`: written. `2`: not recorded; give its reason. A line naming models with no known build is worth repeating.
 

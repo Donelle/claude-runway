@@ -26,7 +26,7 @@ stages to run (left out: every stage an active reviewer has), and `testing`:
 
 `caller` is the model Pi calls the review tool with and how: `model`, which is required, the `contextLength` it is loaded
 with and `promptFile`, both optional. The rest default to every change in the change list, 1 run, 1 session at a time, a
-context of 16384 (`orchestrator_memory.CALLER_CONTEXT`) and the driver's own prompt. The memory budget belongs to the
+context of 16384 (`codebase_reviewer_memory_lib.CALLER_CONTEXT`) and the driver's own prompt. The memory budget belongs to the
 machine, so it is not a setting here. `sessionTimeoutSeconds`, optional, is how long one session may take, a whole number
 of 1 or more; it replaces the command line's `--timeout`, and with neither it is the reviewer's request timeout
 (`codebase_reviewer_config_lib.read_request_timeout`). `caller.promptFile`, relative to the config's folder, is what the calling model is
@@ -87,18 +87,15 @@ from typing import Callable, Mapping, Optional, Sequence, Union
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
-CONFIGS = HERE / "configs"
-for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "orchestrator", HERE / "libs"):
+for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi", HERE / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 from runway_defaults import MCP_SERVERS_KEY, STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
 import change_set_lib as changesets  # pyright: ignore[reportMissingImports] # noqa: E402
 import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[reportMissingImports]
-# The three below are in `harness/orchestrator/` and `harness/pi/`, which are put on sys.path just above.
-import orchestrator_memory as memory  # noqa: E402  # pyright: ignore[reportMissingImports]
-import orchestrator_pipeline as pipeline  # noqa: E402  # pyright: ignore[reportMissingImports]
+import codebase_reviewer_memory_lib as memory  # noqa: E402
+import codebase_reviewer_pipeline_lib as pipeline  # noqa: E402
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_session_lib  # noqa: E402
 from codebase_reviewer_config_lib import (ROLES, SAMPLING_SETTINGS, UNDERSTAND_ROLE, ConfigError, effort_of,  # noqa: E402
@@ -108,7 +105,8 @@ from reasoning_reviewer_lib import ReviewError  # noqa: E402
 from reviewer_files_lib import read_findings_file  # noqa: E402
 from verifier_reviewer_lib import flatten  # noqa: E402
 
-FINDINGS = HERE / "findings"
+CONFIGS = changesets.LIVE_TESTS / "configs"
+FINDINGS = changesets.LIVE_TESTS / "findings"
 EXPECTED_FILE = "expected.json"
 BASELINES_SUFFIX = ".baselines.json"
 TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge", "sessionTimeoutSeconds")
@@ -125,9 +123,11 @@ ALL = "all"
 OPTIONAL_JUDGE_KEYS = ("maxReplyTokens", "timeoutSeconds")
 # A prompt is passed to Pi as one command-line argument.
 MAX_CALLER_PROMPT_BYTES = 20_000
-# The longest a run folder's name is made (`orchestrator_control.make_run_folder`: date and time, the config's name cut to
+# The longest a run folder's name is made (`codebase_reviewer_control_lib.make_run_folder`: date and time, the config's name cut to
 # 80 characters, a number), with room to spare. Review IDs start with it.
 LONGEST_RUN_FOLDER_NAME = 110
+# Where a person chose the calling model, for the refusal of one that cannot call the review tool.
+CALLER_NAMED_BY = "testing.caller.model, or --caller of plan_check.py"
 
 
 class NotRunnable(Exception):
@@ -694,9 +694,9 @@ def remembering(estimator: Callable) -> Callable:
 def model_problems(test: LiveTest, listed: Mapping, budget: memory.Budget, estimator: Callable) -> list:
     """Why this machine cannot run `test` as things stand: a model that is not downloaded or does not fit in the budget,
     one already loaded (or required to be) in a way that will not do, or a calling model that does not report `tool_use`.
-    Empty when it can. It loads nothing. `listed` is `orchestrator_memory.list_models`'s answer."""
+    Empty when it can. It loads nothing. `listed` is `codebase_reviewer_memory_lib.list_models`'s answer."""
     try:
-        memory.survey(test.demand(), budget, listed, estimator)
+        memory.survey(test.demand(), budget, listed, estimator, caller_named_by=CALLER_NAMED_BY)
     except memory.PlanRefused as exc:
         return list(exc.problems)
     return []

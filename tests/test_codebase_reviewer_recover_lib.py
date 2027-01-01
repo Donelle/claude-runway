@@ -1,5 +1,5 @@
-"""Tests for harness/orchestrator/orchestrator_recover.py: a killed session's requests, from the relay's record into the
-harness database. Temporary folders and databases only."""
+"""Tests for libs/codebase_reviewer_recover_lib.py: a killed session's requests, from the relay's record into the
+reviewer's database. Temporary folders and databases only."""
 
 import contextlib
 import json
@@ -15,12 +15,11 @@ from pathlib import Path
 from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-for _part in ("tests", "libs", "harness/pi", "harness/orchestrator"):
+for _part in ("tests", "libs"):
     sys.path.insert(0, str(REPO_ROOT / _part))
 
 import openai_lib  # noqa: E402
-import orchestrator_recover as recovery  # noqa: E402
-import pi_driver  # noqa: E402
+import codebase_reviewer_recover_lib as recovery  # noqa: E402
 import pi_session_lib  # noqa: E402
 import pi_relay as relay  # noqa: E402
 import reviewer_db_lib  # noqa: E402
@@ -68,6 +67,7 @@ class RecoverTests(unittest.TestCase):
         self.findings = Path(folder.name) / "findings"
         self.database = Path(folder.name) / "db" / "codebase-reviewer.db"
         self.database.parent.mkdir()
+        self.metrics = Path(folder.name) / "metrics" / "the-metrics.db"  # not beside the database
         reviewer_db_lib.connect(self.database).close()
         self.sessions = self.findings / "change-01" / "run-1" / "sessions"
         self.sessions.mkdir(parents=True)
@@ -87,7 +87,8 @@ class RecoverTests(unittest.TestCase):
             return connection.execute(sql).fetchall()
 
     def recover(self) -> tuple:
-        return recovery.recover(self.findings, self.database, MACHINE)
+        return recovery.recover(self.findings, self.database, MACHINE,
+                                recovery.RecordedAs("the-base", "the-head", "the-branch", self.metrics))
 
     def test_a_killed_sessions_requests_are_written_with_the_records_times(self):
         self.save()
@@ -103,22 +104,22 @@ class RecoverTests(unittest.TestCase):
         self.assertEqual(self.rows("SELECT round, tool, result_chars FROM tool_calls"), [(1, "mcp__codebase-reviewer__read_file", 8)])
         self.assertEqual(self.rows("SELECT stage, wall_s FROM stages"), [("reasoning", 60.0)])
         self.assertEqual(self.rows("SELECT host FROM machines"), [("gpu-box",)])
-        base, head = pi_driver.changesets.BASE_REF, pi_driver.changesets.HEAD_REF
-        self.assertEqual(self.rows("SELECT repo, base_ref, head_ref, branch FROM runs"), [(pi_session_lib.C_REPO, base, head, head)])
+        self.assertEqual(self.rows("SELECT repo, base_ref, head_ref, branch FROM runs"),
+                         [(pi_session_lib.C_REPO, "the-base", "the-head", "the-branch")])
 
-    def test_its_event_goes_to_the_harness_metrics_and_the_setting_is_put_back(self):
+    def test_its_event_goes_to_the_callers_metrics_and_the_setting_is_put_back(self):
         self.save()
         elsewhere = str(self.database.parent / "mine.db")
         with mock.patch.dict(os.environ, {"CLAUDE_RUNWAY_METRICS_DB": elsewhere}):
             self.recover()
             self.assertEqual(os.environ["CLAUDE_RUNWAY_METRICS_DB"], elsewhere)
-        self.assertTrue((self.database.parent / recovery.METRICS_FILE_NAME).is_file())
+        self.assertTrue(self.metrics.is_file())
         self.assertFalse(Path(elsewhere).exists())
 
     def test_answers_that_are_not_known_are_not_counted_in_the_metrics(self):
         self.save("understand-01-r1", stage="understand")
         self.recover()
-        with contextlib.closing(sqlite3.connect(self.database.parent / recovery.METRICS_FILE_NAME)) as connection:
+        with contextlib.closing(sqlite3.connect(self.metrics)) as connection:
             tables = [name for name, in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
             events = " ".join(str(row) for name in tables for row in connection.execute(f'SELECT * FROM "{name}"'))
         self.assertIn('"requests": 2', events)

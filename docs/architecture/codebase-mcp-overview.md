@@ -195,7 +195,7 @@ sequenceDiagram
 
 In order:
 
-1. [orchestrate.py](../../harness/live-tests/orchestrate.py) reads a config from [configs/](../../harness/live-tests/configs/). The config says which stages run and which reviewers each has.
+1. [orchestrate.py](../../harness/orchestrator/orchestrate.py) reads a config from [configs/](../../harness/live-tests/configs/). The config says which stages run and which reviewers each has.
 2. It loads the models into LM Studio.
 3. For one reviewer in one stage, [pi_driver.py](../../harness/pi/pi_driver.py) starts a Pi container, through [pi_session_lib.py](../../libs/pi_session_lib.py), which runs the session. It gets a reviewers file holding **only that reviewer**, and a prompt that says to call `review` with one `type` and its parameters.
 4. The calling model in Pi reads the prompt and calls `review` over MCP.
@@ -208,7 +208,7 @@ All of this repeats for each change and each run in the config. A judge model th
 
 | Name | Where | What it orders |
 |---|---|---|
-| The harness orchestrator | [harness/orchestrator/](../../harness/orchestrator/README.md), run by `orchestrate.py` | Containers: one for each reviewer and stage. |
+| The session orchestrator | [codebase_reviewer_pipeline_lib.py](../../libs/codebase_reviewer_pipeline_lib.py) and the libraries beside it ([how it works](codebase-reviewer-orchestrator.md)), run by the harness's `orchestrate.py` | Containers: one for each reviewer and stage. |
 | The server's orchestrator | [reviewer_orchestrator_lib.py](../../libs/reviewer_orchestrator_lib.py) | The stages inside a single `review` call. |
 
 ### Inside the container
@@ -228,7 +228,7 @@ A config adds them with `testing.caller.mcpServers`: see [More MCP servers for t
 - Pi says nothing about a server that did not start. The session's record of requests shows which tools the model was offered, and the run report names a server that never had one among them.
 - The calling model calls a tool only if its prompt asks for it, and the caller prompts ask for `review` alone.
 
-See the [orchestrator](../../harness/orchestrator/README.md) and [Pi driver](../../harness/pi/README.md) pages.
+See the [orchestrator](codebase-reviewer-orchestrator.md) and [Pi driver](../../harness/pi/README.md) pages.
 
 ## Where the code is
 

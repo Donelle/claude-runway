@@ -26,8 +26,8 @@ for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orche
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
-import orchestrator_memory as memory  # noqa: E402
-import orchestrator_models as models  # noqa: E402
+import codebase_reviewer_memory_lib as memory  # noqa: E402
+import codebase_reviewer_models_lib as models  # noqa: E402
 import plan_check  # noqa: E402
 from fake_lmstudio_harness import CALLER, EXAMPLE_REVIEWERS, EXAMPLE_SIZES, GIB, URL, gib  # noqa: E402
 

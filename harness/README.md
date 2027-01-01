@@ -8,14 +8,14 @@ A development tool, not product code, and how the local review quality is measur
 
 ```
 docker build -t claude-runway-pi:dev harness/pi                         # once
-.venv/bin/python harness/live-tests/orchestrate.py list                 # which tests can run here
-.venv/bin/python harness/live-tests/orchestrate.py run <config name>
+.venv/bin/python harness/orchestrator/orchestrate.py list                 # which tests can run here
+.venv/bin/python harness/orchestrator/orchestrate.py run <config name>
 ```
 
 | Where | What it holds |
 | :--- | :--- |
-| [`live-tests/`](live-tests/README.md) | the tests (one config each), the change set (`change_set.json`, read by `libs/change_set_lib.py`) and the command line, `orchestrate.py` |
-| [`orchestrator/`](orchestrator/README.md) | model loading, running each review's sessions, combining results, run control |
+| [`live-tests/`](live-tests/README.md) | the tests' data: one config each, the change set (`change_set.json`), prompts, fixed findings and context files, and `logs/` |
+| [`orchestrator/`](orchestrator/README.md) | the command line (`orchestrate.py`), the config loader, report, judge and baselines, a preview of a run's model load plan, the shared-database check, and the Windows checklist |
 | [`pi/`](pi/README.md) | one review session in a container, driven by Pi |
 | [`live-tests/prompts/`](live-tests/prompts/README.md) | ready-made reviewer prompt files and the model builds the tests run |
 
@@ -23,13 +23,13 @@ docker build -t claude-runway-pi:dev harness/pi                         # once
 
 `pi/pi_driver.py` runs Pi (a coding agent) in a throwaway Docker container (through [pi_session_lib.py](../libs/pi_session_lib.py)), gives it the reviewer's MCP server and asks it to call the `review` tool on a change of the change set (below), so the path a real caller takes is tested and not only the libraries. One run is one session of one review type (understand, reasoning, verifier or classifier), and can be given what the change is for (`--context-file`) and a saved [understanding](live-tests/README.md#the-understand-stage) (`--understanding-file`). It limits turns and time, leaves `~/.claude` and `~/.pi` untouched, and writes nothing in the checkout except the harness database, `live-tests/logs/db/` (and a `--log` file you ask for). `pi/score_run.py` lists the findings of a reasoning run's output and counts the ones on a clean change. `orchestrator/shared_db_check.py` checks that containers can share that database on this machine. See [pi/README.md](pi/README.md).
 
-## Every reviewer in its own session: `orchestrator/`
+## Every reviewer in its own session
 
-An orchestrator that runs every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `live-tests/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report that lists every finding. It has been run live on a Mac and on Windows. See [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md).
+An orchestrator, in `libs/`, that runs every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `orchestrator/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report that lists every finding. It has been run live on a Mac and on Windows. See [Codebase reviewer orchestrator](../docs/architecture/codebase-reviewer-orchestrator.md), [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md).
 
 ## The live tests: `live-tests/`
 
-Each config in `live-tests/configs/` is a test, run by the orchestrator above through `live-tests/orchestrate.py`; `/cr-gh-run-harness` does the choosing and running from Claude Code. See [live-tests/README.md](live-tests/README.md).
+Each config in `live-tests/configs/` is a test, run by the orchestrator above through `orchestrator/orchestrate.py`; `/cr-gh-run-harness` does the choosing and running from Claude Code. See [live-tests/README.md](live-tests/README.md).
 
 ## The judge: what each finding states
 
@@ -53,7 +53,7 @@ A finding's lines say where a model looked, not what it claimed, so a finding on
 - **Run it** after a run has ended (it loads the judge model, so it takes the machine's lock and cannot overlap a run):
 
   ```
-  .venv/bin/python harness/live-tests/orchestrate.py judge <run folder, or its name under live-tests/logs/> [--judge-model M] [--allow-same-model] [--timeout S]
+  .venv/bin/python harness/orchestrator/orchestrate.py judge <run folder, or its name under live-tests/logs/> [--judge-model M] [--allow-same-model] [--timeout S]
                                                          [--baselines FILE]
   ```
 
@@ -64,7 +64,7 @@ A finding's lines say where a model looked, not what it claimed, so a finding on
 ## The change set
 
 The harness reviews real commits of public repositories whose defects are known because a later commit fixed them. The list is
-[`live-tests/change_set.json`](live-tests/change_set.json), and `live-tests/libs/change_set_lib.py` reads it.
+[`live-tests/change_set.json`](live-tests/change_set.json), and `orchestrator/libs/change_set_lib.py` reads it.
 
 **What a change is.** One commit, reviewed against its parent. It either introduced a defect, and then the list has, for each
 one, what was wrong in one sentence, the commit that fixed it, that commit's message and the lines it changed, numbered as in the
@@ -108,7 +108,7 @@ count that needs no judging is the findings on clean changes.
 in its parent, and the fix must be about it. Then:
 
 1. Clone the repository in full and run `change_set_lib.py lines <clone> <reviewed commit> <fix commit> [file ...]` (in
-   `live-tests/libs/`), which prints the `lines` of the entry. Name the code files to leave out tests and docs. When the fix brings back a file
+   `orchestrator/libs/`), which prints the `lines` of the entry. Name the code files to leave out tests and docs. When the fix brings back a file
    the reviewed commit deleted there are no lines to print: list the file under `deleted`, instead of `lines` or beside it.
 2. Add the entry with the next `change-NN`, an unused `F` id, and the repository's licence. Do not use `change-07` or `F6`
    again: that entry was removed because its defect was already in the parent commit.

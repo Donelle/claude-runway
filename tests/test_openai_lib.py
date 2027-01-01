@@ -356,10 +356,10 @@ class TheServersTextIsKeptAsSentAndRedactedWhereItIsShown(unittest.TestCase):
         self.assertNotIn(self.SECRET, log)
 
     def test_the_harness_classifier_check_redacts_it(self):
-        import orchestrator_models
+        import codebase_reviewer_models_lib
         error = HttpError(400, {"error": f"too long; the prompt held api_key={self.SECRET}"})
         with mock.patch("lmstudio_client.build_client", return_value=RecordingClient(error)):
-            problem = orchestrator_models.check_yes_no("http://x/v1", "m")
+            problem = codebase_reviewer_models_lib.check_yes_no("http://x/v1", "m")
         assert problem is not None
         self.assertNotIn(self.SECRET, problem)
         self.assertNotIn(self.SECRET[:20], problem)
@@ -407,12 +407,12 @@ class ReviewersDoNotImportCompression(unittest.TestCase):
         """A direct import is not the only way in: a reviewer module could reach compression through something it
         imports. Import each in a fresh interpreter and check what got loaded."""
         # orchestrate.py is the harness's command line: importing it imports the rest of the harness it runs.
-        for rel in REVIEWER_SIDE + ("harness/live-tests/orchestrate.py",):
+        for rel in REVIEWER_SIDE + ("harness/orchestrator/orchestrate.py",):
             name = os.path.splitext(os.path.basename(rel))[0]
             with self.subTest(module=rel):
                 code = (
                     "import sys\n"
-                    f"sys.path[:0] = [{LIBS!r}, {os.path.join(ROOT, 'harness', 'live-tests')!r}, {os.path.join(ROOT, 'mcpservers')!r}]\n"
+                    f"sys.path[:0] = [{LIBS!r}, {os.path.join(ROOT, 'harness', 'orchestrator')!r}, {os.path.join(ROOT, 'mcpservers')!r}]\n"
                     f"import {name}\n"
                     "assert 'local_compress_lib' not in sys.modules, 'local_compress_lib was loaded'\n"
                 )

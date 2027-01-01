@@ -1,4 +1,4 @@
-"""Tests of the harness orchestrator's run control (`harness/orchestrator/orchestrator_control.py`).
+"""Tests of the orchestrator's run control (`libs/codebase_reviewer_control_lib.py`).
 
 A whole run uses the REAL model driver and pipeline over a fake LM Studio, with a fake session runner that writes its
 record into a real reviewer database, as a container would. Docker is a function. The lock is tested with a second real
@@ -6,7 +6,6 @@ process. No network, Docker or LM Studio.
 """
 
 import contextlib
-import inspect
 import io
 import json
 import os
@@ -25,25 +24,33 @@ from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi"):
+for _directory in (TESTS_DIR, REPO_ROOT / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
-import orchestrator_control as control  # noqa: E402
-import orchestrator_memory as memory  # noqa: E402
-import orchestrator_pipeline as pipeline  # noqa: E402
-import pi_driver  # noqa: E402
+import codebase_reviewer_control_lib as control  # noqa: E402
+import codebase_reviewer_memory_lib as memory  # noqa: E402
+import codebase_reviewer_pipeline_lib as pipeline  # noqa: E402
+import codebase_reviewer_recover_lib as recovery  # noqa: E402
 import pi_session_lib  # noqa: E402
 import reviewer_db_lib  # noqa: E402
-import shared_db_check  # noqa: E402
 
 # How long a test waits for another thread or process before it fails rather than hang.
 WAIT_SECONDS = 20
+PREFIXES = ("one-caller-", "its-other-")  # what a caller names its containers
+
+
+class CallersOwnError(pi_session_lib.SessionError):
+    """A caller's own reason that a session never started."""
 
 
 def no_containers():
     return [], ""
+
+
+def recorded_as(database):
+    return recovery.RecordedAs("the-base", "the-head", "the-branch", database.parent / "the-metrics.db")
 
 
 class Base(unittest.TestCase):
@@ -78,7 +85,7 @@ def add_record(database: Path, run_id: str, review_id: str) -> None:
 HOLDER = textwrap.dedent("""
     import subprocess, sys, time
     sys.path.insert(0, sys.argv[1])
-    import orchestrator_control as control
+    import codebase_reviewer_control_lib as control
     lock = control.MachineLock(sys.argv[2])
     lock.acquire()
     lock.name_run(sys.argv[3])
@@ -99,11 +106,11 @@ HOLDER_PYTHON = (getattr(sys, "_base_executable", None) or sys.executable) if sy
 class MachineLockTests(Base):
     def setUp(self):
         super().setUp()
-        self.path = self.root / "locks" / "harness.lock"
+        self.path = self.root / "locks" / "review.lock"
 
     def holder(self, folder, child=""):
         process = subprocess.Popen(
-            [HOLDER_PYTHON, "-I", "-c", HOLDER, str(REPO_ROOT / "harness" / "orchestrator"), str(self.path), str(folder), child],
+            [HOLDER_PYTHON, "-I", "-c", HOLDER, str(REPO_ROOT / "libs"), str(self.path), str(folder), child],
             stdout=subprocess.PIPE, text=True)
         self.addCleanup(self.end, process)
         assert process.stdout is not None
@@ -408,7 +415,7 @@ class SessionLedgerTests(Base):
         self.assertEqual(len(self.run_one(lambda r, s: object()).doubts()), 1)
 
     def test_a_session_that_never_started_leaves_nothing(self):
-        for error in (pi_session_lib.SessionError("no tags"), pi_session_lib.LaunchError("no docker"), pi_driver.ChangeRepoError("x")):
+        for error in (pi_session_lib.SessionError("no tags"), pi_session_lib.LaunchError("no docker"), CallersOwnError("x")):
             def runner(r, s, error=error):
                 raise error
 
@@ -455,15 +462,14 @@ class ContainerListTests(Base):
                 raise raises
             return subprocess.CompletedProcess(command, returncode, stdout, stderr)
 
-        return control.list_harness_containers("docker", run=run), calls
+        return control.list_containers(PREFIXES, "docker", run=run), calls
 
-    def test_every_harness_container_is_asked_for_running_or_not_outside_the_terminals_group(self):
-        (names, problem), calls = self.listing("claude-runway-pi-1\n\nclaude-runway-db-check-2\n")
-        self.assertEqual((names, problem), (["claude-runway-pi-1", "claude-runway-db-check-2"], ""))
+    def test_every_container_of_the_caller_is_asked_for_running_or_not_outside_the_terminals_group(self):
+        (names, problem), calls = self.listing("one-caller-1\n\nits-other-2\n")
+        self.assertEqual((names, problem), (["one-caller-1", "its-other-2"], ""))
         command, kwargs = calls[0]
         self.assertIn("--all", command)
-        for prefix in control.CONTAINER_PREFIXES:
-            self.assertIn(f"name={prefix}", command)
+        self.assertEqual([value for value in command if value.startswith("name=")], [f"name={prefix}" for prefix in PREFIXES])
         for name, value in pi_session_lib.own_process_group().items():
             self.assertEqual(kwargs[name], value)
 
@@ -473,12 +479,6 @@ class ContainerListTests(Base):
             (names, problem), _ = self.listing(**answer)
             self.assertIsNone(names, answer)
             self.assertIn("cannot be listed", problem)
-
-    def test_the_prefixes_are_the_ones_the_containers_are_named_with(self):
-        session, trial = control.CONTAINER_PREFIXES
-        self.assertEqual(session, f"{pi_driver.CONTAINER_NAME_PREFIX}-")
-        self.assertIn('name = f"{spec.name_prefix}-{', inspect.getsource(inspect.unwrap(pi_session_lib.prepared_session)))
-        self.assertIn(f'name = f"{trial}{{', inspect.getsource(shared_db_check.run_trial))
 
 
 class DatabaseCheckTests(Base):
@@ -560,7 +560,8 @@ class KilledSessionsTests(Base):
             (sessions / f"{name}.json").write_text(json.dumps({"result": result}), encoding="utf-8")
 
     def add(self, checked):
-        return control._recover(self.root / "findings", self.root / "db", "http://127.0.0.1:1234/v1", checked)
+        return control._recover(self.root / "findings", self.root / "db", "http://127.0.0.1:1234/v1", checked,
+                                recorded_as(self.root / "db"))
 
     def test_a_session_left_out_because_of_the_database_is_said(self):
         for checked in (control.DatabaseCheck(False, ("unsure",)), control.DatabaseCheck(True, integrity="row 1 missing")):
@@ -643,7 +644,7 @@ class RunReviewTests(Base):
         values = dict(
             reviews=[pipeline.Review("change-6/run-1", "rid-1")], reviewers_doc=fake.reviewers_data(REVIEWERS),
             inventory=self.inventory(), base_url=fake.URL, estimator=fake.estimator, run_session=self.sessions,
-            database=self.database, containers=no_containers, stop=self.stop, tell=self.tell, http=self.lm)
+            database=self.database, containers=no_containers, recorded_as=recorded_as(self.database), stop=self.stop, tell=self.tell, http=self.lm)
         values.update(over)
         return values
 
@@ -829,7 +830,7 @@ class DeadRunTests(Base):
 class StopRunTests(Base):
     def setUp(self):
         super().setUp()
-        self.lock = control.MachineLock(self.root / "harness.lock")
+        self.lock = control.MachineLock(self.root / "review.lock")
 
     def folder(self, name):
         folder = self.root / name

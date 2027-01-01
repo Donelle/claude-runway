@@ -1,9 +1,9 @@
-"""Which models to load, and when: the pure half of the harness's model planning.
+"""Which models to load, and when: the pure half of a review run's model planning.
 
 Some machines cannot hold every model a review run needs at once. Given the models each stage needs and a rule that says
 which sets of models fit, `plan_loads` returns the loads and unloads that serve every stage in order while loading the
-fewest bytes (then the fewest times). It does no I/O: sizes and the rule come from `orchestrator_memory`, and
-`orchestrator_models` carries a plan out.
+fewest bytes (then the fewest times). It does no I/O: sizes and the rule come from `codebase_reviewer_memory_lib`, and
+`codebase_reviewer_models_lib` carries a plan out.
 
 Only models the run may load and unload are given to it. A model that stays loaded whatever happens (the calling model, one
 the person had loaded) is left out of the stages, and the rule already accounts for its memory.
@@ -23,13 +23,13 @@ WHY SUCH A NARROW STEP LOSES NOTHING. Take any valid schedule and change it with
   (c) an eviction that space does not require can be skipped: with more resident, everything the smaller set could do is
       still possible, because a model can always be evicted later for nothing;
   (d) running work as soon as its model is resident changes nothing about what is loaded.
-What is left is exactly the search's step. (b) and (c) need the rule to be monotone. `tests/test_harness_orchestrator_planner.py`
+What is left is exactly the search's step. (b) and (c) need the rule to be monotone. `tests/test_codebase_reviewer_planner_lib.py`
 checks the result against a search that takes none of these shortcuts.
 
 WHEN EVERYTHING FITS AT ONCE the plan is a single phase that loads it all (`all_fit`). The plan is for one pass through the
-stages, which is one review: the harness's pipeline runs each review through all its stages before the next, and asks for
+stages, which is one review: the pipeline runs each review through all its stages before the next, and asks for
 a plan again for each. Running one stage for every review before the next would load no more than this plan (any schedule
-takes at least one review through all its stages, so it cannot load less than the best plan for one), and the harness does
+takes at least one review through all its stages, so it cannot load less than the best plan for one), and the pipeline does
 not do that, so that each review is whole before the next starts.
 
 Standard library only.

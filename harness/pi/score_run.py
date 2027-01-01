@@ -32,9 +32,9 @@ from pathlib import Path
 from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# `change_set_lib` (in harness/live-tests/libs/) is the only harness module this uses, and it depends on nothing else there.
-if str(REPO_ROOT / "harness" / "live-tests" / "libs") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / "harness" / "live-tests" / "libs"))
+# `change_set_lib` (in harness/orchestrator/libs/) is the only harness module this uses, and it depends on nothing else there.
+if str(REPO_ROOT / "harness" / "orchestrator" / "libs") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "harness" / "orchestrator" / "libs"))
 
 import change_set_lib as changesets  # noqa: E402
 

@@ -1,9 +1,9 @@
-"""Adds to the harness database what a killed session's reviewer could not: its requests, from the relay's record.
+"""Adds to the reviewer's database what a killed session's reviewer could not: its requests, from the relay's record.
 
 A reviewer holds its requests in memory and writes them when its run closes, so a session that was timed out or stopped
 leaves the database with nothing. Its record (`libs/pi_relay.py`) has every request and reply. This writes them with
-the reviewer's own writer, at the record's times, as one run whose `source` is `SOURCE`, filed under the repository,
-diff range and branch every harness session reviews.
+the reviewer's own writer, at the record's times, as one run whose `source` is `SOURCE`, filed under the repository
+path every session sees and the diff range and branch the caller gives (`RecordedAs`).
 
 What the record cannot say is left empty: which chunk a request was for, how long each lookup took, the findings, the
 understand stage's answers (and its figures in the metrics store), whether a reply could be read, why an answer or a
@@ -19,31 +19,33 @@ import copy
 import json
 import os
 import sqlite3
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Iterator, Optional
 
-_HARNESS = Path(__file__).resolve().parents[1]
-for _directory in (_HARNESS.parent / "libs", _HARNESS / "pi"):
-    if str(_directory) not in sys.path:
-        sys.path.insert(0, str(_directory))
-
-import openai_lib  # noqa: E402
-import pi_driver  # type: ignore # noqa: E402
-import pi_session_lib  # noqa: E402
-import pi_relay as relay  # type: ignore # noqa: E402
-import reviewer_db_lib  # noqa: E402
-from classifier_reviewer_lib import _probability  # noqa: E402
-from codebase_reviewer_config_lib import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER, ConfigError, validate_reviewers  # noqa: E402
-from orchestrator_pipeline import RECORD_SUFFIX  # noqa: E402
-from reasoning_reviewer_lib import prompt_hash_of  # noqa: E402
-from reviewer_native_tools_lib import OFF_MENU, read_sent_result, sent_chars  # noqa: E402
+import openai_lib
+import pi_session_lib
+import pi_relay as relay
+import reviewer_db_lib
+from classifier_reviewer_lib import _probability
+from codebase_reviewer_config_lib import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER, ConfigError, validate_reviewers
+from codebase_reviewer_pipeline_lib import RECORD_SUFFIX
+from reasoning_reviewer_lib import prompt_hash_of
+from reviewer_native_tools_lib import OFF_MENU, read_sent_result, sent_chars
 
 SOURCE = "relay-record"  # `runs.source` of a run written here
-METRICS_FILE_NAME = "metrics.db"  # beside the harness database, where the containers write their reviews' events too
 _METRICS_ENV_VAR = "CLAUDE_RUNWAY_METRICS_DB"
+
+
+@dataclass(frozen=True)
+class RecordedAs:
+    """What the caller's sessions record their runs under, so that a run added here joins them."""
+
+    base_ref: str
+    head_ref: str
+    branch: str  # what git calls the checked-out commit in a session's repository
+    metrics_db: Path  # the metrics store the sessions write their events to
 
 
 @dataclass(frozen=True)
@@ -131,10 +133,11 @@ def _already_written(database: Path, review_id: str, stage: str, reviewer: str) 
 
 
 @contextlib.contextmanager
-def _harness_metrics(database: Path) -> Iterator[None]:
-    """A closing run also adds an event to the metrics store: the harness's, never the person's own under `~/.claude`."""
+def _metrics_sent_to(metrics_db: Path) -> Iterator[None]:
+    """A closing run also adds an event to the metrics store: the one the caller's sessions use, which need not be the
+    one this process's environment names."""
     before = os.environ.get(_METRICS_ENV_VAR)
-    os.environ[_METRICS_ENV_VAR] = str(database.parent / METRICS_FILE_NAME)
+    os.environ[_METRICS_ENV_VAR] = str(metrics_db)
     try:
         yield
     finally:
@@ -144,7 +147,8 @@ def _harness_metrics(database: Path) -> Iterator[None]:
             os.environ[_METRICS_ENV_VAR] = before
 
 
-def _write(database: Path, machine_url: str, asked_for: dict, result: dict, calls: list) -> Optional[str]:
+def _write(database: Path, machine_url: str, recorded_as: RecordedAs, asked_for: dict, result: dict,
+           calls: list) -> Optional[str]:
     """Writes one session's run; its ID, or None when the database did not take it."""
     stage, reviewer = asked_for["stage"], asked_for["reviewer"]
     started = calls[0][0]["at"]
@@ -152,9 +156,8 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
     ended = max(result.get("ended_at") or 0.0, *(line["at"] for line in lines))
     now = [started]  # the recorder reads the time from here, so each row has the time the record gives it
     recorder = reviewer_db_lib.RunRecorder(source=SOURCE, review_type=stage, settings={"review_id": asked_for["review_id"]},
-                                           repo=pi_session_lib.C_REPO, base_ref=pi_driver.changesets.BASE_REF,
-                                           head_ref=pi_driver.changesets.HEAD_REF,
-                                           branch=pi_driver.changesets.HEAD_REF,  # what git calls a checked-out tag
+                                           repo=pi_session_lib.C_REPO, base_ref=recorded_as.base_ref,
+                                           head_ref=recorded_as.head_ref, branch=recorded_as.branch,
                                            lmstudio_url=machine_url, db_path=database, clock=lambda: now[0],
                                            count_understanding=False)
     bodies = [_object(request.get("body")) for request, _answer in calls]
@@ -190,7 +193,7 @@ def _write(database: Path, machine_url: str, asked_for: dict, result: dict, call
     recorder.add_stage(stage, started, ended, (asked_for["model"],))
     now[0] = ended
     how = _text(result.get("stopped_by")) or "unknown"
-    with _harness_metrics(database):
+    with _metrics_sent_to(recorded_as.metrics_db):
         recorder.close(reviewer_db_lib.INCOMPLETE,
                        error=f"the session ended ({how}) before the reviewer saved its run; added from the relay's record")
     with contextlib.closing(sqlite3.connect(database.resolve().as_uri() + "?mode=rw", uri=True)) as connection:
@@ -221,7 +224,7 @@ def waiting(findings: Path) -> tuple:
     return tuple(names)
 
 
-def recover(findings: Path, database: Path, machine_url: str) -> tuple:
+def recover(findings: Path, database: Path, machine_url: str, recorded_as: RecordedAs) -> tuple:
     """`(added, problems)` for the sessions saved under `findings` that have no review result and whose record holds
     requests the database does not. `machine_url` is LM Studio as the containers reach it, which says which machine ran
     the models. One session that cannot be added is a problem and the others still are."""
@@ -238,7 +241,7 @@ def recover(findings: Path, database: Path, machine_url: str) -> tuple:
             who = (asked_for["review"], asked_for["stage"], asked_for["reviewer"])
             if not calls or _already_written(database, asked_for["review_id"], who[1], who[2]):
                 continue
-            run_id = _write(database, machine_url, asked_for, result, calls)
+            run_id = _write(database, machine_url, recorded_as, asked_for, result, calls)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, sqlite3.Error, ConfigError) as exc:
             problems.append(f"{path.name}: its requests were not added to the database ({type(exc).__name__}: {exc})")
             continue

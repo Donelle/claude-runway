@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for harness/live-tests/libs/change_set_lib.py: the list of real changes, the cache of their commits, the lines a fix
+"""Tests for harness/orchestrator/libs/change_set_lib.py: the list of real changes, the cache of their commits, the lines a fix
 changed, and the clean changes.
 
 No Docker, no LM Studio, no network: the shipped list is read as it is, and everything that runs git works on a small
@@ -26,7 +26,7 @@ from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 HARNESS = REPO_ROOT / "harness"
-for _directory in (REPO_ROOT / "libs", HARNESS / "live-tests" / "libs"):
+for _directory in (REPO_ROOT / "libs", HARNESS / "orchestrator" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
@@ -376,7 +376,7 @@ class CleanChanges(unittest.TestCase):
 
 class StandsAlone(unittest.TestCase):
     def test_the_module_imports_nothing_but_the_standard_library(self):
-        tree = ast.parse((HARNESS / "live-tests" / "libs" / "change_set_lib.py").read_text(encoding="utf-8"))
+        tree = ast.parse((HARNESS / "orchestrator" / "libs" / "change_set_lib.py").read_text(encoding="utf-8"))
         imported = {alias.name.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.Import) for alias in node.names}
         imported |= {node.module.split(".")[0] for node in ast.walk(tree) if isinstance(node, ast.ImportFrom) and node.module}
         self.assertEqual(sorted(imported - set(sys.stdlib_module_names)), [])

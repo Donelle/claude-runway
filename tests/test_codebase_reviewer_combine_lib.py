@@ -1,4 +1,4 @@
-"""Tests of the harness orchestrator's combining half (`harness/orchestrator/orchestrator_combine.py`): which sessions can
+"""Tests of the orchestrator's combining half (`libs/codebase_reviewer_combine_lib.py`): which sessions can
 be used, and how a stage's usable results become one. Every results file here is built with the real
 `reviewer_files_lib` section functions and every session result is the driver's own `RunResult`, so neither format can
 drift. No network, Docker or LM Studio.
@@ -10,11 +10,11 @@ from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi"):
+for _directory in (TESTS_DIR, REPO_ROOT / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-import orchestrator_combine as combine  # noqa: E402
+import codebase_reviewer_combine_lib as combine  # noqa: E402
 import reviewer_files_lib as files  # noqa: E402
 from classifier_reviewer_lib import (  # noqa: E402
     MAX_CLASSIFIED_FINDINGS,

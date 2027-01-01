@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for harness/orchestrator/orchestrator_models.py: carrying a model load plan out, and the model checks.
+"""Tests for libs/codebase_reviewer_models_lib.py: carrying a model load plan out, and the model checks.
 
 The driver runs the REAL `ModelLoader` against a fake LM Studio that tracks what is loaded, can be told to fail, and
 records the two things the driver must never do (unload an instance it did not load; send a request to a model that is
@@ -25,13 +25,13 @@ from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator"):
+for _directory in (TESTS_DIR, REPO_ROOT / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import fake_lmstudio_harness as fake  # noqa: E402
-import orchestrator_memory as memory  # noqa: E402
-import orchestrator_models as m  # noqa: E402
+import codebase_reviewer_memory_lib as memory  # noqa: E402
+import codebase_reviewer_models_lib as m  # noqa: E402
 from fake_lmstudio_harness import CALLER, EXAMPLE_REVIEWERS, EXAMPLE_SIZES, URL, config, gib  # noqa: E402
 
 

@@ -1,4 +1,4 @@
-"""Tests of the harness's judge (`harness/live-tests/orchestrator_judge.py`): which findings it reads, what it is asked, how its
+"""Tests of the harness's judge (`harness/orchestrator/orchestrator_judge.py`): which findings it reads, what it is asked, how its
 replies are read, what each finding turns out to be, which defects were found, and how its answer is set beside the rubric's. The model is a fake `ask`; the command is covered in
 `test_harness_orchestrator_cli.py`. No network, Docker or LM Studio.
 """
@@ -12,8 +12,8 @@ from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "live-tests", REPO_ROOT / "harness" / "live-tests" / "libs"):
+for _directory in (REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi",
+                   REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "orchestrator" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 

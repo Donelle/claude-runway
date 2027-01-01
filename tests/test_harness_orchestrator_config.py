@@ -1,4 +1,4 @@
-"""Tests of the harness orchestrator's config loader (`harness/live-tests/orchestrator_config.py`).
+"""Tests of the harness orchestrator's config loader (`harness/orchestrator/orchestrator_config.py`).
 
 Configs are written to a temporary folder, and every config in the repository is read as well. No network, Docker or LM
 Studio: what LM Studio has is given as data, and estimates come from the fake.
@@ -15,17 +15,17 @@ from unittest import mock
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
-for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "pi",
-                   REPO_ROOT / "harness" / "live-tests", REPO_ROOT / "harness" / "live-tests" / "libs"):
+for _directory in (TESTS_DIR, REPO_ROOT / "libs", REPO_ROOT / "harness" / "pi",
+                   REPO_ROOT / "harness" / "orchestrator", REPO_ROOT / "harness" / "orchestrator" / "libs"):
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
 import change_set_lib as changesets  # noqa: E402
 import fake_lmstudio_harness as fake  # noqa: E402
 import orchestrator_config as configs  # noqa: E402
-import orchestrator_control as control  # noqa: E402
-import orchestrator_memory as memory  # noqa: E402
-import orchestrator_pipeline as pipeline  # noqa: E402
+import codebase_reviewer_control_lib as control  # noqa: E402
+import codebase_reviewer_memory_lib as memory  # noqa: E402
+import codebase_reviewer_pipeline_lib as pipeline  # noqa: E402
 import pi_driver  # noqa: E402
 import reviewer_files_lib as reviewer_files  # noqa: E402
 from verifier_reviewer_lib import git_file_reader, ground_findings  # noqa: E402
