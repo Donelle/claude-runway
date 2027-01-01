@@ -599,6 +599,15 @@ def tool_prefix(server: str) -> str:
     return f"mcp__{server.replace('-', '_')}__"
 
 
+def servers_without_a_tool(servers: Iterable[str], tools: Iterable[str]) -> list:
+    """The `servers` none of whose tools is among `tools`, in the order given. A tool is its server's with the longest prefix it
+    starts with: `mcp__a__b__ping` is a tool of `a__b`, not of `a`."""
+    names = [MCP_SERVER_NAME, *servers]
+    owners = {max((name for name in names if tool.startswith(tool_prefix(name))), key=lambda name: len(tool_prefix(name)), default=None)
+              for tool in tools}
+    return [name for name in names[1:] if name not in owners]
+
+
 def mcp_servers_problems(servers: object) -> list:
     """What is wrong with the MCP servers a caller adds to a session, `{name: entry}` in the shape of Pi's `mcp.json`; empty when
     they can be written. Pi drops an entry it cannot use without a word, so the usual mistakes are said here, before anything
@@ -705,7 +714,7 @@ def display_url(url: str) -> str:
 
 def user_arguments() -> list:
     """`docker run`'s `--user` for this system. On Linux the files a container writes into a mounted folder would be root's
-    and the driver could not remove them. Windows has no such ids (and Docker Desktop maps ownership itself)."""
+    and could not be removed. Windows has no such ids (and Docker Desktop maps ownership itself)."""
     getuid, getgid = getattr(os, "getuid", None), getattr(os, "getgid", None)
     if getuid is None or getgid is None:
         return []
@@ -750,16 +759,21 @@ def unsafe_mounts(mounts: Mounts, home: Path, code: Path, database: Path, off_li
     """Reasons a mount list must not be used; empty when it is fine.
 
     No mount may overlap `~/.claude`, `~/.pi` or `off_limits` (when there is one): be that folder, a folder above it (which
-    contains it) or a folder inside it. Two things may lie inside `off_limits` all the same. The reviewer's own code, `libs/`
-    and `mcpservers/` of `code`, read-only, because the MCP server cannot run without them. And `database`, writable, as the
-    database mount only: not a folder above it or inside it. All three must be real folders: a symlink in their place (or,
+    contains it) or a folder inside it. Two things may lie strictly inside `off_limits` all the same. The reviewer's own code,
+    `libs/` and `mcpservers/` of `code`, read-only, because the MCP server cannot run without them. And `database`, writable, as
+    the database mount only: not a folder above it or inside it. All three must be real folders: a symlink in their place (or,
     inside `off_limits`, above the database folder) could point anywhere, and Docker would mount whatever it points to."""
     code = code.resolve()
     root = off_limits.resolve() if off_limits is not None else None
-    if root is not None and off_limits is not None and _within(database, off_limits):
-        expected = root / database.relative_to(off_limits)  # not resolved, so a link on the way down is seen
-    else:
-        expected = database.resolve()
+    expected = database.resolve()
+    if root is not None:
+        spelled = database.absolute()
+        # The outermost folder on the way down that IS `off_limits`, however it is spelled. What lies below it is not resolved,
+        # so that a link there is seen.
+        for folder in (*reversed(spelled.parents), spelled):
+            if folder.resolve() == root:
+                expected = root / spelled.relative_to(folder)
+                break
     forbidden = {"~/.claude": (home / ".claude").resolve(), "~/.pi": (home / ".pi").resolve()}
     if root is not None:
         forbidden = {"the folder a session must not see": root, **forbidden}
@@ -771,9 +785,10 @@ def unsafe_mounts(mounts: Mounts, home: Path, code: Path, database: Path, off_li
         problems.append(f"{mounts.db} is not the session's own database folder ({expected})")
     for host, inside, writable in mounts.as_list():
         resolved = host.resolve()
+        excepted = root is not None and root in resolved.parents and (
+            (resolved in (code / "libs", code / "mcpservers") and not writable) or (inside == C_DB and resolved == expected))
         for label, path in forbidden.items():
-            if path == root and ((resolved in (code / "libs", code / "mcpservers") and not writable)
-                                 or (inside == C_DB and resolved == expected)):
+            if excepted and path == root:
                 continue
             if resolved == path or path in resolved.parents or resolved in path.parents:
                 problems.append(f"{host} overlaps {label} ({path})")
@@ -1281,6 +1296,12 @@ def prepared_session(spec: SessionSpec):
     """Builds one session's files and `docker run` command and removes the files again on the way out. Nothing is started and
     the database is not touched. Raises SessionError."""
     check_spec(spec)
+    # Here and not in `check_spec`, which a caller may ask before it has made the repository. Docker takes no relative path.
+    if not (spec.repo.is_absolute() and spec.repo.is_dir()):
+        raise SessionError(f"repo must be the absolute path of a folder that is there (got {str(spec.repo)!r})")
+    for name in ("code", "database"):
+        if not getattr(spec, name).is_absolute():
+            raise SessionError(f"{name} must be an absolute path (got {str(getattr(spec, name))!r})")
     scratch = Path(tempfile.mkdtemp(prefix=f"{spec.name_prefix}-"))
     try:
         mounts = prepare_scratch(scratch, spec)
@@ -1343,8 +1364,7 @@ def run_session(spec: SessionSpec, *, stop: Optional[threading.Event] = None,
             result.relay_counts = relay.reviewer_counts(result.record)
         if spec.mcp_servers:
             tools = relay.caller_tools(result.record) if result.record is not None and not problem else None
-            result.servers_not_offered = None if tools is None else [
-                name for name in spec.mcp_servers if not any(tool.startswith(tool_prefix(name)) for tool in tools)]
+            result.servers_not_offered = None if tools is None else servers_without_a_tool(spec.mcp_servers, tools)
         if result.stopped_by == "completed":
             result.failures += session_failures(tracker, result.results, spec.review_type)
         return result

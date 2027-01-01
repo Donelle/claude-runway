@@ -681,6 +681,17 @@ class SetUpOfAHarnessSessionTests(unittest.TestCase):
         self.assertIn("/".join(d.HARNESS_DB_SUBDIR[:-1]) + "/", ignored)
 
 
+class HarnessHidesItsCheckoutTests(unittest.TestCase):
+    def test_a_session_with_a_mount_inside_the_checkout_is_refused(self):
+        # The scratch folders are put inside the stand-in checkout, which the harness's own sessions must not see.
+        with fake_root() as root:
+            (root / "tmp").mkdir()
+            spec = d.HarnessSpec(model="m", reviewers=d.reviewers_file("m", 8192, False), lmstudio_url="http://x/v1", cache=cache())
+            with mock.patch.object(tempfile, "tempdir", str(root / "tmp")), \
+                    self.assertRaisesRegex(lib.SessionError, "the folder a session must not see"):
+                d.run_session(spec, spawn=self.fail)
+
+
 class ChangeRepositoryTests(unittest.TestCase):
     """The repository the container reviews: only the change and its parent, built from the cache."""
 

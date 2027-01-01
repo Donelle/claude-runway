@@ -108,7 +108,8 @@ class FakeContainer:
         self.scratch = config.parent
         self.reviewers = json.loads((config / "reviewers.json").read_text(encoding="utf-8"))
         self.prompt_files = {p.name: p.read_text(encoding="utf-8") for p in sorted((config / "prompts").glob("*"))}
-        self.server = json.loads((agent / "mcp.json").read_text(encoding="utf-8"))["mcpServers"][lib.MCP_SERVER_NAME]
+        self.servers = json.loads((agent / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+        self.server = self.servers[lib.MCP_SERVER_NAME]
         self.model_url = json.loads((agent / "models.json").read_text(encoding="utf-8"))["providers"][lib.PROVIDER]["baseUrl"]
         self.relay_settings = json.loads((config / lib.RELAY_SETTINGS).read_text(encoding="utf-8"))
         self.relay_script = (config / lib.RELAY_SCRIPT).read_bytes()

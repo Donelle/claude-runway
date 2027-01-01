@@ -309,11 +309,6 @@ def build_change_repo(parent: Path, cache: Path, change: changesets.Change) -> P
 # ---------------------------------------------------------------------------
 
 
-# ---------------------------------------------------------------------------
-# One session
-# ---------------------------------------------------------------------------
-
-
 @dataclass(frozen=True, kw_only=True)
 class HarnessSpec(sessions.SessionSpec):
     """A session on a change of the change set: what the library asks for, with the harness's own folders, refs and names filled

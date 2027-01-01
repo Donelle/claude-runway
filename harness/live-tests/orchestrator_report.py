@@ -519,9 +519,16 @@ def server_table(names: Sequence[str], sessions: Sequence[dict]) -> list:
 
 
 def _server_lines(rows: Sequence[Mapping]) -> list:
-    return [f"MCP server {row['server']!r}: none of its tools reached the calling model in {row['not_offered']} of "
-            f"{row['sessions']} session(s)" + (f" (not known for {row['unknown']})" if row["unknown"] else "")
-            for row in rows if row["not_offered"]]
+    lines = []
+    for row in rows:
+        said = f"MCP server {row['server']!r}: "
+        if row["not_offered"]:
+            lines.append(f"{said}none of its tools reached the calling model in {row['not_offered']} of {row['sessions']} session(s)"
+                         + (f" (not known for {row['unknown']})" if row["unknown"] else ""))
+        elif row["unknown"]:  # silence would read as "its tools were there"
+            lines.append(f"{said}whether its tools reached the calling model is not known for {row['unknown']} of "
+                         f"{row['sessions']} session(s)")
+    return lines
 
 
 def reviewer_table(demand: memory.Demand, sessions: Sequence[dict], outcome) -> list:

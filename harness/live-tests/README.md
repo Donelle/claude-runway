@@ -176,7 +176,8 @@ name.
 ### More MCP servers for the calling model
 
 `testing.caller.mcpServers` gives the calling model other tools beside `review`, in every session of the run. It is an object
-of servers by name, in the shape of Pi's `mcp.json`, so an entry of another MCP client can be copied as it is:
+of servers by name, in the shape of Pi's `mcp.json`. An entry of Claude Desktop, Claude Code or Cursor can be copied as it is; one of VS Code,
+Codex or OpenCode has to be converted first:
 
 ```json
 "caller": {

@@ -871,9 +871,57 @@ class AnyCallerTests(unittest.TestCase):
                 container = FakeContainer([review_call(review_args(head="topic", base_ref="origin/main"))], record=record)
                 result = lib.run_session(self.spec(mcp_servers=servers), spawn=container)
                 self.assertEqual((result.servers_not_offered, result.exit_status()), (expected, 0))
+                self.assertEqual({name: entry.get("command") for name, entry in container.servers.items() if name != "reviewer"},
+                                 {"my-notes": "x", "gone": "y"})
         self.assertIn("mcp__my_notes__*,mcp__gone__*", container.command[container.command.index("--tools") + 1])
         result = lib.run_session(self.spec(), spawn=FakeContainer([]))
         self.assertEqual(result.servers_not_offered, [])  # none asked for, so none is missing
+
+    def test_a_record_the_relay_could_not_finish_says_nothing_about_the_servers(self):
+        container = FakeContainer([review_call(review_args(head="topic", base_ref="origin/main"))], record=self.offered("read"))
+        with mock.patch.object(lib, "relay_could_not_record", return_value=True):
+            result = lib.run_session(self.spec(mcp_servers={"notes": {"command": "x"}}), spawn=container)
+        self.assertIsNone(result.servers_not_offered)
+
+    def test_a_tool_belongs_to_the_server_with_the_longest_name_it_starts_with(self):
+        for tools, missing in ((["mcp__a__b__ping"], ["a", "a_"]), (["mcp__a___ping"], ["a", "a__b"]),
+                               (["mcp__a__ping", "mcp__a__b__ping"], ["a_"]), (["mcp__reviewer__review"], ["a", "a__b", "a_"])):
+            with self.subTest(tools=tools):
+                self.assertEqual(lib.servers_without_a_tool(["a", "a__b", "a_"], tools), missing)
+
+    def test_a_repository_that_is_not_an_absolute_folder_and_relative_paths_are_refused(self):
+        for changes in ({"repo": Path("their-repo")}, {"repo": self.root / "nope"}, {"code": Path("code")},
+                        {"database": Path("their-db")}):
+            with self.subTest(changes=changes), self.assertRaisesRegex(lib.SessionError, "absolute"):
+                lib.run_session(self.spec(**changes), spawn=self.fail)
+
+    def test_the_database_exception_is_only_for_a_folder_inside_the_hidden_one(self):
+        hidden = self.root / "work" / "hidden"
+        for name in ("libs", "mcpservers", "db"):
+            (hidden / name).mkdir(parents=True)
+        for database in (hidden, hidden.parent):
+            with self.subTest(database=database.name), self.assertRaisesRegex(lib.SessionError, "the folder a session must not see"):
+                lib.run_session(self.spec(code=hidden, database=database, off_limits=hidden), spawn=self.fail)
+
+    def test_a_link_on_the_way_to_the_database_is_seen_however_the_path_is_spelled(self):
+        hidden = self.root / "work" / "hidden"
+        for name in ("work/hidden/libs", "work/hidden/mcpservers", "elsewhere/db"):
+            (self.root / name).mkdir(parents=True)
+        try:
+            (hidden / "linked").symlink_to(self.root / "elsewhere", target_is_directory=True)
+            (self.root / "alias").symlink_to(self.root / "work", target_is_directory=True)
+        except OSError as error:  # Windows without the symlink privilege
+            self.skipTest(f"cannot create a symlink here: {error}")
+        for database in (hidden / "linked" / "db", self.root / "alias" / "hidden" / "linked" / "db"):
+            with self.subTest(database=str(database)), self.assertRaisesRegex(lib.SessionError, "own database folder"):
+                lib.run_session(self.spec(code=hidden, database=database, off_limits=hidden), spawn=self.fail)
+
+    def test_a_hidden_folder_inside_the_reviewers_code_hides_that_code_too(self):
+        secret = self.root / "code" / "libs" / "secret"
+        secret.mkdir()
+        for hidden in (secret, secret.parent):
+            with self.subTest(hidden=hidden.name), self.assertRaisesRegex(lib.SessionError, "the folder a session must not see"):
+                lib.run_session(self.spec(off_limits=hidden), spawn=self.fail)
 
     def test_a_server_that_cannot_be_written_is_refused_before_anything_starts(self):
         with self.assertRaisesRegex(lib.SessionError, "mcp_servers: 'reviewer' is the review server's own name"):

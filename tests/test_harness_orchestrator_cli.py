@@ -432,8 +432,17 @@ class CompleteRunTests(Base):
         said = self.markdown()
         self.assertIn("Calling model: gemma (temperature default, MCP servers: notes, gone).", said)
         self.assertIn(f"- MCP server 'gone': none of its tools reached the calling model in 2 of {ran} session(s) (not known for 1)", said)
-        self.assertNotIn("MCP server 'notes'", said)
+        self.assertIn(f"- MCP server 'notes': whether its tools reached the calling model is not known for 1 of {ran} session(s)", said)
+        self.assertNotIn("MCP server 'notes': none", said)
         self.assertNotIn("s3cret", said + json.dumps(self.report()))
+
+    def test_a_server_no_session_could_tell_about_is_said_not_passed_over(self):
+        self.config("blind", {"caller": {"model": "gemma", "mcpServers": {"notes": {"command": "x"}}}})
+        self.sessions.not_offered = [None] * 10
+        self.assertEqual(self.run_config("blind"), 0, self.text())
+        ran = len(self.sessions.specs)
+        self.assertIn(f"- MCP server 'notes': whether its tools reached the calling model is not known for {ran} of {ran} session(s)",
+                      self.markdown())
 
     def test_a_report_from_before_a_config_could_name_servers_still_renders(self):
         self.config("plain")
