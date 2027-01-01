@@ -31,8 +31,7 @@ part cannot live in the env block):
          "active": true, "type": ["reasoning", "verifier"], "loadOnDemand": false},
         {"name": "classifier", "model": "<served model id>",
          "promptFile": "optional/path/to/a/prompt.md",
-         "active": true, "type": ["classifier"],
-         "loadOnDemand": true, "contextLength": 32768},
+         "active": true, "type": ["classifier"], "contextLength": 32768},
         {"name": "lines", "model": "<served model id>", "prompt": "...",
          "replyFormat": "lines", "translator": "optional/path/to/a/script.py",
          "active": true, "type": ["reasoning"], "loadOnDemand": false}
@@ -57,7 +56,8 @@ the classifiers' "does this finding fall under this definition?" answers need to
 for a finding to match that entry (`libs/classifier_reviewer_lib.py` applies it; this
 module validates it and reads an entry's definition with `load_definition`). The
 classifiers are never shown it.
-`contextLength` is used only when
+`loadOnDemand` (optional, default true): true when the server loads the model itself and unloads it afterwards, false when
+the model must already be loaded. `contextLength` is used only when
 `loadOnDemand` is true.
 
 A reasoning, verifier or understand reviewer is always shown the server's own tools (`runway_defaults`); they are not named
@@ -452,6 +452,15 @@ def _required_bool(raw: dict, key: str, where: str, problems: list) -> Optional[
     if isinstance(value, bool):
         return value
     problems.append(f"{where}: '{key}' is required and must be true or false (got {value!r})")
+    return None
+
+
+def _validate_load_on_demand(raw: dict, where: str, problems: list) -> Optional[bool]:
+    # Only a key that is not there takes the default: `null` is a value somebody wrote, and it is not a boolean.
+    value = raw.get("loadOnDemand", True)
+    if isinstance(value, bool):
+        return value
+    problems.append(f"{where}: 'loadOnDemand' must be true or false (got {value!r})")
     return None
 
 
@@ -858,7 +867,7 @@ def _validate_reviewers(reviewers: object, base_dir: Path, problems: list) -> li
         translator = _validate_translator(raw, base_dir, where, problems)
         active = _required_bool(raw, "active", where, problems)
         roles = _validate_roles(raw, where, problems)
-        load_on_demand = _required_bool(raw, "loadOnDemand", where, problems)
+        load_on_demand = _validate_load_on_demand(raw, where, problems)
         tools = _validate_tools(raw, where, problems)
         context_share = _validate_context_share(raw, where, problems)
         max_tool_calls = _validate_max_tool_calls(raw, where, problems)
