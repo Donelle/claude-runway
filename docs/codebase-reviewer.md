@@ -35,16 +35,47 @@ python tools/setup_project.py init /path/to/project --codebase-reviewer --review
 ```json
 {
   "rubric": [
-    { "name": "misleading-content", "level": "low", "definition": "a misleading message, comment or doc; nothing breaks.", "score": 2 },
-    { "name": "data-loss", "level": "high", "definition": "...", "definitionFile": "data-loss.md", "score": 4 }
+    {
+      "name": "misleading-content",
+      "level": "low",
+      "definition": "a misleading message, comment or doc; nothing breaks.",
+      "score": 2
+    },
+    {
+      "name": "data-loss",
+      "level": "high",
+      "definition": "...",
+      "definitionFile": "data-loss.md",
+      "score": 4
+    }
   ],
   "reviewers": [
-    { "name": "quoting", "model": "<served model id>", "prompt": "...", "active": true,
-      "type": ["reasoning", "verifier"], "loadOnDemand": false },
-    { "name": "classifier", "model": "<served model id>", "promptFile": "classifier.md", "active": true,
-      "type": ["classifier"], "contextLength": 32768 },
-    { "name": "odd-format", "model": "<served model id>", "promptFile": "odd-format.md", "active": true,
-      "type": ["reasoning"], "loadOnDemand": false, "replyFormat": "lines", "translator": "odd-format-to-lines.py" }
+    {
+      "name": "quoting",
+      "model": "<served model id>",
+      "prompt": "...",
+      "active": true,
+      "type": ["reasoning", "verifier"],
+      "loadOnDemand": false
+    },
+    {
+      "name": "classifier",
+      "model": "<served model id>",
+      "promptFile": "classifier.md",
+      "active": true,
+      "type": ["classifier"],
+      "contextLength": 32768
+    },
+    {
+      "name": "odd-format",
+      "model": "<served model id>",
+      "promptFile": "odd-format.md",
+      "active": true,
+      "type": ["reasoning"],
+      "loadOnDemand": false,
+      "replyFormat": "lines",
+      "translator": "odd-format-to-lines.py"
+    }
   ]
 }
 ```
@@ -304,8 +335,19 @@ Each request carries the tool definitions, and the system prompt gains a `## Too
 
 ```json
 "tools": [
-  {"name": "ticket_lookup", "description": "Returns the text of a ticket.",
-   "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}
+  {
+    "name": "ticket_lookup",
+    "description": "Returns the text of a ticket.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": ["id"]
+    }
+  }
 ]
 ```
 
