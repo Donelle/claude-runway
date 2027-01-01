@@ -16,10 +16,11 @@ on the model's layers and attention heads, which LM Studio does not list. Nothin
 either. The budget is the real protection against over-committing a machine, which is why a detected one
 is deliberately cautious.
 
-Standard library only, apart from the sibling libs. Commands and HTTP are arguments, so the tests need neither `lms`,
+Standard library only, apart from the sibling libs. Commands and HTTP are arguments, so the tests need neither
 `nvidia-smi` nor LM Studio.
 """
 
+import http.client
 import json
 import math
 import platform
@@ -58,8 +59,9 @@ COMMAND_TIMEOUT_SECONDS = 60
 LIST_TIMEOUT_SECONDS = 15.0
 LIST_PATH = "/api/v0/models"  # the list that says which models are loaded
 SIZES_PATH = "/api/v1/models"  # the list that gives each model's size
-# How often either list is asked for while LM Studio answers with a server error (HTTP 5xx), and the pause before each new
-# try. A real LM Studio answered 500 to a list asked for just as a load started, and was well again a moment later.
+# How often either list is asked for while LM Studio answers with a server error (HTTP 5xx), times out or cuts the
+# connection, and the pause before each new try. A real LM Studio answered 500 to a list asked for just as a load started,
+# and was well again a moment later.
 LIST_ATTEMPTS = 3
 LIST_RETRY_PAUSE_SECONDS = 0.5
 
@@ -106,11 +108,28 @@ def gib(count: Optional[int]) -> str:
     return "unknown" if count is None else f"{count / GIB:.2f} GiB"
 
 
+class _LeftOpenConnection(http.client.HTTPConnection):
+    """A connection that does not ask the server to close it after the reply. `urllib` always asks that, and LM Studio's
+    reply with its model sizes then often stops partway: on a Windows machine the request failed about a third of the
+    time, and not once in 30 without asking."""
+
+    def putheader(self, header, *values) -> None:
+        if header.lower() != "connection":
+            super().putheader(header, *values)
+
+
+class _LeftOpenHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_LeftOpenConnection, req)
+
+
 def urllib_http(method: str, url: str, body: Optional[dict], timeout: float) -> object:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {"Accept": "application/json", **({"Content-Type": "application/json"} if data is not None else {})}
     request = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    # For a GET only: a load or an unload is sent as it always was. Proxies and errors are `urllib`'s either way.
+    send = urllib.request.build_opener(_LeftOpenHandler).open if method == "GET" else urllib.request.urlopen
+    with send(request, timeout=timeout) as response:
         raw = response.read().decode("utf-8")
     return json.loads(raw) if raw.strip() else {}
 
@@ -126,10 +145,19 @@ def error_detail(exc: BaseException) -> str:
     return display_safe(str(exc)) or type(exc).__name__
 
 
+def _no_reply(exc: BaseException) -> bool:
+    """Whether a server that is there gave no complete reply: the request timed out, or the connection was cut. A refused
+    connection is not that: nothing is listening."""
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    return (isinstance(reason, (TimeoutError, ConnectionError, http.client.IncompleteRead))
+            and not isinstance(reason, ConnectionRefusedError))
+
+
 def listing_retried(http: Http) -> Http:
-    """`http`, except that a request for a model list that LM Studio answers with a server error is made again. Only those:
-    they change nothing, so asking twice is safe. Everything else, a load above all, is sent once. Without this, one
-    such answer ends the run, and on the loader's look before a load it passes for a refused load."""
+    """`http`, except that a request for a model list that LM Studio answers with a server error, or does not answer in
+    full, is made again. Only those: they change nothing, so asking twice is safe. Everything else, a load above all, is
+    sent once. Without this, one such failure ends the run, and on the loader's look before a load it passes for a refused
+    load."""
     def ask(method: str, url: str, body: Optional[dict], timeout: float) -> object:
         attempts = LIST_ATTEMPTS if method == "GET" and url.endswith((LIST_PATH, SIZES_PATH)) else 1
         for _ in range(attempts - 1):
@@ -137,6 +165,9 @@ def listing_retried(http: Http) -> Http:
                 return http(method, url, body, timeout)
             except urllib.error.HTTPError as exc:
                 if exc.code < 500:
+                    raise
+            except Exception as exc:
+                if not _no_reply(exc):
                     raise
             time.sleep(LIST_RETRY_PAUSE_SECONDS)
         return http(method, url, body, timeout)  # the last try: whatever it raises is the answer
@@ -253,11 +284,15 @@ def list_models(base_url: str, http: Http = urllib_http) -> dict:
     root = rest_root(base_url)
     try:
         payload = listing_retried(http)("GET", f"{root}{LIST_PATH}", None, LIST_TIMEOUT_SECONDS)
-        detailed = listing_retried(http)("GET", f"{root}{SIZES_PATH}", None, LIST_TIMEOUT_SECONDS)
     except Exception as exc:
         raise InventoryError(
             f"cannot list LM Studio's models at {root} ({error_detail(exc)}); is LM Studio's server running?"
         ) from exc
+    try:
+        detailed = listing_retried(http)("GET", f"{root}{SIZES_PATH}", None, LIST_TIMEOUT_SECONDS)
+    except Exception as exc:
+        raise InventoryError(
+            f"LM Studio listed its models, but not their sizes ({root}{SIZES_PATH}: {error_detail(exc)})") from exc
     data = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(data, list):
         raise InventoryError(f"LM Studio's model list at {root} has an unexpected shape")

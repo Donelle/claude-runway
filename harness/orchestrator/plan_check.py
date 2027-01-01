@@ -4,10 +4,10 @@
     .venv/bin/python harness/orchestrator/plan_check.py REVIEWERS_FILE --caller <model id>              # preview
     .venv/bin/python harness/orchestrator/plan_check.py REVIEWERS_FILE --caller <model id> --apply      # carry it out
 
-(.venv/Scripts/python.exe on Windows.) The PREVIEW prints the memory budget and where it came from, each model's estimate
-and where that came from, and every load and unload the plan makes. It loads nothing and sends no model a request; it only
-asks LM Studio what it has. `--apply` runs the real model driver through the whole plan, with NO review sessions, and after each step compares what LM Studio has loaded with what the driver
-believes. At the end only what was loaded before it started should be loaded.
+(.venv/Scripts/python.exe on Windows.) The PREVIEW prints the memory budget and where it came from, each model's estimate,
+and every load and unload the plan makes. It loads nothing and sends no model a request; it only asks LM Studio what it has.
+`--apply` runs the real model driver through the whole plan, with NO review sessions, and after each step compares what LM
+Studio has loaded with what the driver believes. At the end only what was loaded before it started should be loaded.
 
 REVIEWERS_FILE is in the codebase-reviewer's own format (`libs/codebase_reviewer_config_lib.py`). Model ids are LM Studio's
 (`lms ls`). Nothing is downloaded.
@@ -49,7 +49,7 @@ def work_by_phase(inventory: memory.Inventory, plan: planner.Plan) -> list:
     one list for each of the plan's phases. To the plan's own work it adds the work of the models that stay loaded, which
     runs when its stage comes up."""
     loadable = inventory.loadable()
-    sets = [list(plan.already), *(list(phase.serves) for phase in plan.phases)]
+    sets = [[], *(list(phase.serves) for phase in plan.phases)]
     planned = [{stage for stage, _model in work} for work in sets]  # the stages each set serves, as the planner has it
     for index, stage in enumerate(inventory.demand.stages):
         # The first set the stage has work in; with none, the one still loaded when the stage comes up.
@@ -146,7 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--memory-gb", type=float, help=f"the memory the models may use, in GiB (default: {memory.BUDGET_ENV_VAR}, "
                         "else a cautious figure detected on this machine)")
     parser.add_argument("--lmstudio-url", help="LM Studio's OpenAI-compatible URL (default: CLAUDE_RUNWAY_LMSTUDIO_URL, else its own default)")
-    parser.add_argument("--apply", action="store_true", help="carry the plan out: load, check and unload the models, with no sessions")
+    parser.add_argument("--apply", action="store_true", help="carry the plan out: load and unload the models, with no sessions")
     parser.add_argument("--record", type=Path, help="where --apply records each load and unload (a new file; default: a temporary one)")
     return parser
 

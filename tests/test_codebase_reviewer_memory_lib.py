@@ -8,8 +8,11 @@ Stdlib-only (unittest, no pytest).
     .venv/bin/python -m unittest discover -s tests
 """
 
+import http.client
+import http.server
 import subprocess
 import sys
+import threading
 import unittest
 import urllib.error
 from pathlib import Path
@@ -162,7 +165,7 @@ class ListingModels(unittest.TestCase):
                 raise OSError("connection reset")
             return {"data": [{"id": "a", "state": "not-loaded"}]}
 
-        with self.assertRaisesRegex(m.InventoryError, "connection reset"):
+        with self.assertRaisesRegex(m.InventoryError, "not their sizes .*/api/v1/models: connection reset"):
             m.list_models(URL, http)
         with self.assertRaisesRegex(m.InventoryError, "sizes .* unexpected shape"):
             m.list_models(URL, lambda method, url, *a: {"data": []} if url.endswith("/api/v0/models") else {"models": "x"})
@@ -226,12 +229,22 @@ class ListingModels(unittest.TestCase):
         self.assertEqual(len(asked), 3)
 
     def test_any_other_failure_is_not_asked_again(self):
-        for failure in (fake.http_error(404), OSError("connection refused"), TimeoutError("timed out")):
+        for failure in (fake.http_error(404), OSError("no route"), ConnectionRefusedError("refused"),
+                        urllib.error.URLError(ConnectionRefusedError("refused"))):
             with self.subTest(repr(failure)):
                 http, asked = self.answering(failure)
                 with self.assertRaises(m.InventoryError):
                     m.list_models(URL, http)
                 self.assertEqual(len(asked), 1)
+
+    def test_a_request_with_no_complete_reply_is_asked_again(self):
+        for failure in (TimeoutError("timed out"), ConnectionResetError("reset"), http.client.IncompleteRead(b""),
+                        urllib.error.URLError(TimeoutError("timed out"))):
+            with self.subTest(repr(failure)):
+                asking, asked = self.answering(failure, {"data": [{"id": "a"}]})
+                with mock.patch("time.sleep"):
+                    self.assertEqual(list(m.list_models(URL, asking)), ["a"])
+                self.assertEqual(len(asked), 2)
 
     def test_only_the_list_is_ever_asked_for_again(self):
         for method, path in (("POST", "/api/v1/models/load"), ("POST", "/api/v1/models/unload"),
@@ -266,6 +279,31 @@ class ListingModels(unittest.TestCase):
     def test_an_unexpected_shape_is_an_error(self):
         with self.assertRaisesRegex(m.InventoryError, "unexpected shape"):
             m.list_models(URL, lambda *a: {"data": "x"})
+
+
+class TheRealRequest(unittest.TestCase):
+    def test_a_get_does_not_ask_the_server_to_close_the_connection(self):
+        seen: list = []
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("Connection"))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Answer)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.handle_request)
+        thread.start()
+        with mock.patch.dict("os.environ", {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
+            self.assertEqual(m.urllib_http("GET", f"http://127.0.0.1:{server.server_port}/api/v1/models", None, 10), {})
+        thread.join()
+        self.assertEqual(seen, [None])
 
 
 class TheDemand(unittest.TestCase):

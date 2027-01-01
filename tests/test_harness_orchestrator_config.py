@@ -769,19 +769,6 @@ class ModelProblemTests(Base):
     def test_a_loaded_model_with_too_little_context(self):
         self.assertIn("context", self.problems_here(loaded=[("gemma", 2048)])[0])
 
-    def test_estimates_are_asked_for_once_for_each_model_and_context(self):
-        asked = []
-
-        def counting(model, context, size):
-            asked.append((model, context))
-            return fake.estimator(model, context, size)
-
-        remembered = configs.remembering(counting)
-        for _ in range(3):
-            self.problems_here(estimator=remembered)
-        self.assertEqual(len(asked), len(set(asked)))
-        self.assertEqual(len(asked), 3)
-
 
 class FixedFindingsTests(Base):
     """A config with no reasoning stage starts from `findings/<stage>/<change>.json`."""

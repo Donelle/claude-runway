@@ -101,7 +101,7 @@ Warnings alone do not make a run incomplete. A verifier with nothing grounded ha
 failure.
 
 The run itself ends early, as incomplete with what was done, if the model driver cannot go on or a result cannot be
-saved. If the driver's checks before the first session fail, nothing runs.
+saved. If the model driver fails before the first session, nothing runs and the run could not start.
 
 ### What is saved
 
@@ -164,11 +164,13 @@ reviewer that is also the classifier, say) is one loaded copy.
   `loadOnDemand: false`: the run loads it.
 - **A stage has only its own models loaded.** Anything else the run loaded goes when the stage starts, even when it would
   fit and a later stage uses it: the sizes are estimates, and a model that only waits can push a working one out of video
-  memory. A model the stage uses that is already loaded stays.
-- **When a stage's models do not all fit**, they are split into the fewest rounds that do: load a round, run its sessions,
-  unload it, load the next. The plan is for one review: the pipeline runs each review through all its stages before the
-  next, so a run of several reviews loads again for each of them, and a review that has finished is complete whatever
-  becomes of the next.
+  memory. A model the stage uses that is already loaded stays. One that the next stage uses too stays after its sessions
+  end, while it fits beside what the stage still needs, so it is not loaded twice.
+- **When a stage's models do not all fit**, they are split into the fewest rounds that do, and a round's models are loaded
+  together. A model whose sessions are finished is unloaded, and the next round's model is loaded as soon as it fits,
+  which can be before the rest of the round has finished. The plan is for one review: the pipeline runs each review through
+  all its stages before the next, so a run of several reviews loads again for each of them, and a review that has finished
+  is complete whatever becomes of the next.
 - **A reviewer's model that cannot fit** beside the models that stay refuses the run before anything is loaded, with the
   figures and the ways out.
 - **A calling model that does not report `tool_use`** in LM Studio's model list (or lists no `capabilities`) refuses the run
@@ -187,7 +189,7 @@ A skipped stage, a failed load and a model something else loaded all go through 
 | A model whose load failed turns out to be loaded, then or later in the run | Reports it as "may be left loaded" and does not unload it, since nothing shows the run loaded it |
 | An unload fails | Counts the model as still loaded, so its memory is never taken as free: beside it, loads only what still fits in the budget, and with no budget no other reviewer model. A calling model that is lost is still loaded again (within the budget, when there is one). The model's own work goes on, and the unload is tried again when the run ends |
 | No room is left for a reviewer | Reports that reviewer unavailable; nothing is loaded over the budget |
-| LM Studio answers a request for a model list with a server error (HTTP 5xx) | Asks for the list again, up to three times in all, half a second apart, before treating the request as failed. Only the lists are asked for again this way: a load or an unload is not |
+| A request for a model list gets a server error (HTTP 5xx), times out or is cut off | Asks for the list again, up to three times in all, half a second apart, before treating the request as failed. Only the lists are asked for again this way: a load or an unload is not |
 
 ## The memory budget
 
@@ -208,9 +210,9 @@ another source would win.
 
 **Choose the budget with care: it is the real protection against over-committing the machine.**
 
-- **Estimates are coarse.** A model is taken to need the size LM Studio lists for it, plus **1 GiB for every 16,384
-  tokens of context** (a context that is not known counts as 16,384). Nothing is loaded to find this out. The context part
-  is a rule of thumb: what a context really takes depends on the model's layers and attention heads, which LM Studio does
+- **Estimates are coarse.** A model is taken to need the size LM Studio's `/api/v1/models` lists for it, plus **1 GiB for
+  every 16,384 tokens of context** (a context that is not known counts as 16,384). Nothing is loaded to find this out. The
+  context part is a rule of thumb: what a context really takes depends on the model's layers and attention heads, which LM Studio does
   not list.
 - **No model is tried before it is used.** One that never ends its turn, or a classifier that cannot answer yes or no,
   shows up as failed or timed-out sessions during the run.

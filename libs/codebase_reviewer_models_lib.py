@@ -1,7 +1,8 @@
 """Loads and unloads LM Studio models for a review run, following the planner.
 
 It takes one stage at a time, the earliest with work left, and has only that stage's models loaded (beside those that stay
-for the whole run), in as few rounds as fit. It does not follow a fixed plan: at every step it looks at what LM Studio
+for the whole run), in as few rounds as fit. A model the next stage uses too stays after its work is done, while it fits.
+It does not follow a fixed plan: at every step it looks at what LM Studio
 REALLY has loaded and asks the planner what to load next. A skipped stage, a load that fails and a model someone else loads
 then all go through the same code.
 
@@ -294,8 +295,11 @@ class ModelDriver:
             work = [stage - set(self._unavailable) for stage in stages]
             first = next((index for index, stage in enumerate(work) if stage), None)
             here = work[first] if first is not None else frozenset()
-            # Only the current stage's models stay: what it does not use goes, though a later stage may use it.
-            for model in sorted(self._loadable_resident() - here):
+            # What this stage and the next one both use: loaded once, it serves both.
+            shared = (self._demand.stages[first].models & work[first + 1]
+                      if first is not None and first + 1 < len(work) else frozenset())
+            # Otherwise only the current stage's models stay: what it does not use goes, though a later stage may use it.
+            for model in sorted(self._loadable_resident() - here - shared):
                 self._unload(model)
             self._enforce_rule(here)
             if first is None:
@@ -311,9 +315,13 @@ class ModelDriver:
             if wanted:
                 resident = self._loadable_resident()
                 group = planner.stage_rounds(wanted, self._need_bytes, fits, resident)[0]
-                # What is loaded and has work now runs before anything takes its place.
-                if resident & self._usable() <= group:
-                    self._apply(group)
+                finished = (resident & shared) - wanted
+                keep = planner.keeping(group, finished, self._need_bytes, fits)
+                busy = resident & wanted & self._usable()
+                # What is loaded and has work now runs before anything takes its place, and before the next round pushes
+                # out a model the next stage uses: with less left to do here, there may be room for both.
+                if busy <= group and not (busy and finished - keep):
+                    self._apply(keep)
             if (here - set(self._unavailable)) & self._usable():
                 return self._ready()
         raise DriverError("the model plan stopped making progress")

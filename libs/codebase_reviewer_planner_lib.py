@@ -1,7 +1,7 @@
 """Which models to load, and when: the pure half of a review run's model planning.
 
-A STAGE IS PLANNED ON ITS OWN, once the stage before it is complete. Only its models are loaded: nothing is loaded, or kept
-loaded, for a later stage. When a stage's models do not all fit at once they are split into the FEWEST ROUNDS that do (load
+A STAGE IS PLANNED ON ITS OWN, once the stage before it is complete. Only its models are loaded: nothing is loaded for a
+later stage. A model of it that the next stage uses too stays loaded after its work is done, while it fits (`keeping`). When a stage's models do not all fit at once they are split into the FEWEST ROUNDS that do (load
 a round, run its work, unload it, load the next). It does no I/O: sizes and the rule come from
 `codebase_reviewer_memory_lib`, and `codebase_reviewer_models_lib` carries the answer out.
 
@@ -46,7 +46,6 @@ class Phase:
 class Plan:
     phases: tuple
     bytes_loaded: int
-    already: tuple  # the `(stage index, model)` work that what was resident to begin with serves, before the first phase
 
     @property
     def loads(self) -> int:
@@ -119,25 +118,30 @@ def stage_rounds(models: Iterable[str], sizes: Mapping[str, int], fits: Fits, re
     return sorted(best, key=lambda group: (-held(group), -sum(sizes.get(m, 0) for m in group), sorted(group)))
 
 
-def plan_loads(stages: Sequence[Iterable[str]], sizes: Mapping[str, int], fits: Fits,
-               resident: Iterable[str] = ()) -> Plan:
-    """The loads and unloads that serve `stages` (the loadable models each one needs, in stage order) one after the other,
-    starting with `resident` loaded. A stage with no loadable model unloads what is there. `sizes` gives each model's bytes,
-    as whole numbers.
+def keeping(group: Iterable[str], finished: Iterable[str], sizes: Mapping[str, int], fits: Fits) -> frozenset:
+    """`group`, plus each of `finished` that still fits beside it, the largest first. `finished` is what is loaded, has no
+    work left in this stage and is used by the next one too: keeping it saves loading it again."""
+    kept = frozenset(group)
+    for model in sorted(frozenset(finished) - kept, key=lambda name: (-sizes.get(name, 0), name)):
+        if fits(kept | {model}):
+            kept |= {model}
+    return kept
 
-    `resident` may itself break the rule (something else took memory); it is then unloaded before anything is loaded.
-    Raises PlanError."""
+
+def plan_loads(stages: Sequence[Iterable[str]], sizes: Mapping[str, int], fits: Fits) -> Plan:
+    """The loads and unloads that serve `stages` (the loadable models each one needs, in stage order) one after the other,
+    starting with none of them loaded. A stage with no loadable model unloads what is there. `sizes` gives each model's
+    bytes, as whole numbers. Raises PlanError."""
     wanted = [frozenset(stage) for stage in stages]
-    held = frozenset(resident)
+    held: frozenset = frozenset()
     needed: frozenset = frozenset().union(*wanted)
-    unsized = sorted(model for model in needed | held if model not in sizes)
+    unsized = sorted(model for model in needed if model not in sizes)
     if unsized:
         raise PlanError(f"no size for: {', '.join(unsized)}")
     for model in sorted(needed):
         if not fits(frozenset({model})):
             raise PlanError(f"{model} does not fit even when it is the only loadable model resident")
     phases: list = []
-    already: list = []
     loaded_bytes = 0
 
     def change(index: int, group: frozenset, serves: frozenset) -> None:
@@ -148,14 +152,13 @@ def plan_loads(stages: Sequence[Iterable[str]], sizes: Mapping[str, int], fits: 
             loaded_bytes += sum(sizes[model] for model in group - held)
             phases.append(Phase(index, tuple(sorted(held - group)), tuple(sorted(group - held)), group, work))
             held = group
-        elif phases:
+        else:  # nothing changes: the work runs from what the last phase left loaded
             last = phases[-1]
             phases[-1] = Phase(last.stage, last.unload, last.load, last.resident, last.serves + work)
-        else:
-            already.extend(work)
 
     for index, stage in enumerate(wanted):
-        if not stage and needed and held:
+        shared = stage & wanted[index + 1] if index + 1 < len(wanted) else frozenset()
+        if not stage and held:
             change(index, frozenset(), frozenset())
         pending = stage
         while pending:
@@ -164,6 +167,6 @@ def plan_loads(stages: Sequence[Iterable[str]], sizes: Mapping[str, int], fits: 
             keep = held & pending
             if not keep <= group and fits(keep):
                 group = keep
-            change(index, group, group & pending)
+            change(index, keeping(group, (held & shared) - pending, sizes, fits), group & pending)
             pending = pending - group
-    return Plan(tuple(phases), loaded_bytes, tuple(already))
+    return Plan(tuple(phases), loaded_bytes)

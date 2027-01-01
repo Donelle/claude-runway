@@ -153,7 +153,7 @@ an example with one reviewer of each kind and one rubric entry:
 
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
-| `caller` | The model Pi calls the review tool with, an object: `model` (required), `contextLength` (what it is loaded with and what Pi is told its window is; a reviewer on the same model that asks for more wins) and `promptFile` (a `.md` file, relative to the config's folder, with what the calling model is told: [Caller model prompt files](prompts/README.md#caller-model-prompt-files)) and `temperature` (a number of 0 or more, no maximum, written into Pi's model entry as `samplingParams.temperature`), and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules, written into `samplingParams` as `top_k`, `top_p`, `repeat_penalty` and `presence_penalty`; one left out is not sent), and `thinking` and `reasoningEffort` (the reviewers' rules, written into `samplingParams` as `reasoning_effort`, which the check made of the model before the run sends too), and `mcpServers` ([more MCP servers](#more-mcp-servers-for-the-calling-model) whose tools it may use); any other key is refused | required; `contextLength` 16384, `promptFile` the driver's own prompt, `temperature` none sent, so LM Studio's own setting applies and the report says "default" |
+| `caller` | The model Pi calls the review tool with, an object: `model` (required), `contextLength` (what it is loaded with and what Pi is told its window is; a reviewer on the same model that asks for more wins) and `promptFile` (a `.md` file, relative to the config's folder, with what the calling model is told: [Caller model prompt files](prompts/README.md#caller-model-prompt-files)) and `temperature` (a number of 0 or more, no maximum, written into Pi's model entry as `samplingParams.temperature`), and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules, written into `samplingParams` as `top_k`, `top_p`, `repeat_penalty` and `presence_penalty`; one left out is not sent), and `thinking` and `reasoningEffort` (the reviewers' rules, written into `samplingParams` as `reasoning_effort`), and `mcpServers` ([more MCP servers](#more-mcp-servers-for-the-calling-model) whose tools it may use); any other key is refused | required; `contextLength` 16384, `promptFile` the driver's own prompt, `temperature` none sent, so LM Studio's own setting applies and the report says "default" |
 | `changes` | The changes of [the change set](../README.md#the-change-set) to review | every change in `change_set.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it. A model asked at temperature 0 gives the same answers each time, so repeats show variance only for a model asked above 0 (a reasoning or verifier reviewer's `temperature`; a classifier's does not change its answer) or a calling model not set to 0 | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
@@ -281,10 +281,9 @@ the change, not the model.
   change set and is in every rubric as an entry a classifier must reject. The classifier is asked about only those.
 - **Judge.** A change with a defect lists it in `testing.judge.findings`; a clean change lists none, because the key is
   refused for a clean change.
-- **Cost.** A run takes the models through the stages for its one review. On a machine where they do not all fit at once
-  (`orchestrate.py run <config> --plan-only` says which), one run for each change loads each model every time, where one run of all
-  changes would load it about once. Use these for a quick check of one change. Not
-  measured; read from `harness/orchestrator/plan_check.py`.
+- **Cost.** A run takes the models through the stages for its one review. A run of all changes does that once for every
+  change too, so what one run for each change mainly adds is loading the calling model each time. Use these for a quick
+  check of one change. Not measured; read from `libs/codebase_reviewer_pipeline_lib.py`.
 
 ## The understand stage
 

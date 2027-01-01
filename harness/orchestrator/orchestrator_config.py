@@ -677,20 +677,6 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
                     output_limits=output_limits, caller_mcp_servers=caller.mcp_servers)
 
 
-def remembering(estimator: Callable) -> Callable:
-    """`estimator`, asked once for each model and context: listing every config would otherwise run `lms` for the same
-    model many times. A model that cannot be estimated is asked about again."""
-    answers: dict = {}
-
-    def estimate(model: str, context: Optional[int], size_bytes: Optional[int]) -> object:
-        key = (model, context, size_bytes)
-        if key not in answers:
-            answers[key] = estimator(model, context, size_bytes)
-        return answers[key]
-
-    return estimate
-
-
 def model_problems(test: LiveTest, listed: Mapping, budget: memory.Budget, estimator: Callable) -> list:
     """Why this machine cannot run `test` as things stand: a model that is not downloaded or does not fit in the budget,
     one already loaded (or required to be) in a way that will not do, or a calling model that does not report `tool_use`.

@@ -1,9 +1,8 @@
 """A stand-in for LM Studio's REST API, for the orchestrator's tests. It tracks what is loaded, so that the tests
 run the REAL `ModelLoader` against it, and it can be told to fail. Not a test module itself.
 
-It also watches for the things the model driver must never do: unload an instance the driver did not load, send a chat
-request to a model that is not loaded (real LM Studio would silently load it with its own settings), and ask again for a
-model while an earlier request for it has had no answer.
+It also watches for the things the model driver must never do: unload an instance the driver did not load, load a model
+that is already loaded, and ask again for a model while an earlier request for it has had no answer.
 """
 
 import io

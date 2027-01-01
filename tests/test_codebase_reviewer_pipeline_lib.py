@@ -1175,6 +1175,22 @@ class WithTheRealModelDriver(Base):
         self.assertEqual(self.sessions.stages_run(),
                          ["reasoning"] * 2 + ["verifier", "classifier"] + ["reasoning"] * 2 + ["verifier", "classifier"])
 
+    def test_a_model_two_stages_use_is_loaded_once_when_one_session_runs_at_a_time(self):
+        reviewers = doc(("r1", "reasoning", {"model": "llama"}), ("r2", "reasoning", {"model": "deepseek"}),
+                        ("check", "verifier", {"model": "llama"}))
+        studio = fake.FakeLMStudio(self.SIZES)
+        demand = demand_of(reviewers, "gemma")
+        inventory = memory.survey(demand, memory.Budget(fake.gib(31), "test"), memory.list_models(fake.URL, studio),
+                                  fake.estimator)
+        self.sessions.world = World(findings={"llama": [raised("x is wrong", "x = 1")]})
+        driver = models.ModelDriver(inventory, fake.URL, record_path=self.root / "record.jsonl",
+                                    estimator=fake.estimator, stop=self.stop, http=studio)
+        with driver:
+            pipeline.run_pipeline([pipeline.Review("a")], reviewers, demand, driver, self.sessions, self.findings_dir,
+                                  stop=self.stop)
+        self.assertEqual(self.sessions.stages_run(), ["reasoning", "reasoning", "verifier"])
+        self.assertEqual(studio.loads(), ["gemma", "deepseek", "llama"])  # `llama` once
+
     def test_no_model_is_loaded_for_a_skipped_stage(self):
         outcome, studio, loads_at_session = self.go(World())
         self.assertEqual(outcome.status, "complete")

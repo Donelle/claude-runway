@@ -2,8 +2,7 @@
 """Tests for libs/codebase_reviewer_models_lib.py: carrying a model load plan out.
 
 The driver runs the REAL `ModelLoader` against a fake LM Studio that tracks what is loaded, can be told to fail, and
-records the two things the driver must never do (unload an instance it did not load; send a request to a model that is
-not loaded).
+records what the driver must never do (unload an instance it did not load, say).
 
 Stdlib-only (unittest, no pytest).
 
@@ -143,6 +142,47 @@ class TheWorkedExample(unittest.TestCase):
         run = Run(self, TOGETHER, budget=32)
         run.finish()
         self.assertEqual(run.studio.loads(), ["gemma", "deepseek", "llama", "llama"])  # `deepseek` verifies too
+        run.safe()
+
+    def test_a_shared_model_stays_when_its_sessions_end_before_the_stage_does(self):
+        reviewers = [("a", "alpha", "reasoning"), ("b", "beta", "reasoning"), ("v", "alpha", "verifier")]
+        run = Run(self, reviewers, {"gemma": 1, "alpha": 1, "beta": 1}, budget=1)
+        with run.driver() as driver:
+            remaining = run.remaining()
+            driver.next_ready(remaining)
+            remaining[0].remove("alpha")
+            driver.next_ready(remaining)
+            run.work(driver, remaining)
+        self.assertEqual(run.studio.loads(), ["gemma", "alpha", "beta"])
+        run.safe()
+
+    def test_a_shared_model_goes_when_the_stage_needs_its_room(self):
+        reviewers = [("a", "alpha", "reasoning"), ("b", "beta", "reasoning"), ("v", "alpha", "verifier")]
+        run = Run(self, reviewers, {"gemma": 1, "alpha": 1, "beta": 1}, budget=None)  # one reviewer model at a time
+        with run.driver() as driver:
+            remaining = run.remaining()
+            driver.next_ready(remaining)
+            remaining[0].remove("alpha")
+            self.assertEqual(driver.next_ready(remaining).models, frozenset({"gemma", "beta"}))
+            run.work(driver, remaining)
+        self.assertEqual(run.studio.loads(), ["gemma", "alpha", "beta", "alpha"])
+        run.safe()
+
+    def test_the_next_round_waits_rather_than_push_out_a_shared_model(self):
+        reviewers = [("a", "alpha", "reasoning"), ("b", "beta", "reasoning"), ("c", "delta", "reasoning"),
+                     ("v", "alpha", "verifier")]
+        sizes = {"gemma": gib(1), "alpha": gib(2), "beta": gib(2), "delta": gib(2)}
+        run = Run(self, reviewers, sizes, budget=5)  # two of the three fit beside the calling model
+        _names, plan = m.preview(run.inventory)
+        with run.driver() as driver:
+            remaining = run.remaining()
+            driver.next_ready(remaining)
+            remaining[0].remove("alpha")
+            self.assertEqual(driver.next_ready(remaining).models, frozenset({"gemma", "alpha", "beta"}))
+            remaining[0].remove("beta")
+            self.assertEqual(driver.next_ready(remaining).models, frozenset({"gemma", "alpha", "delta"}))
+            run.work(driver, remaining)
+        self.assertEqual(run.studio.loads()[1:], [model for phase in plan.phases for model in phase.load])
         run.safe()
 
     def test_with_no_budget_only_one_reviewer_model_is_ever_loaded_beside_the_caller(self):

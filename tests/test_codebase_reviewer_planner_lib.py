@@ -39,14 +39,14 @@ def fewest(models, fits) -> int:
     return 1 + min(fewest(models - group, fits) for group in groups if fits(group))
 
 
-def replay(test, plan, wanted, sizes, fits, resident=frozenset()):
+def replay(test, plan, wanted, sizes, fits):
     """Carries `plan` out on paper and asserts that it is a valid schedule: one stage at a time; after each phase only the
     current stage's models are resident and they fit; only loaded models are unloaded; every stage's work is served once,
     in order; no stage takes more loading rounds than its models need; and the plan's own totals are right."""
     wanted = [frozenset(stage) for stage in wanted]
-    held = frozenset(resident)
+    held: frozenset = frozenset()
     loaded_bytes = loads = 0
-    served = list(plan.already)
+    served: list = []
     for phase in plan.phases:
         test.assertTrue(set(phase.unload) <= held, "unloads something that is not loaded")
         held = held - set(phase.unload)
@@ -127,9 +127,9 @@ class AWholePlan(unittest.TestCase):
     def test_every_plan_is_a_valid_schedule(self):
         rng = random.Random(2230)
         for number in range(600):
-            wanted, sizes, fits, resident = random_case(rng)
-            with self.subTest(case=number, wanted=[sorted(s) for s in wanted], sizes=sizes, resident=sorted(resident)):
-                replay(self, p.plan_loads(wanted, sizes, fits, resident), wanted, sizes, fits, resident)
+            wanted, sizes, fits, _resident = random_case(rng)
+            with self.subTest(case=number, wanted=[sorted(s) for s in wanted], sizes=sizes):
+                replay(self, p.plan_loads(wanted, sizes, fits), wanted, sizes, fits)
 
     def test_a_later_stages_model_is_not_loaded_early_when_everything_fits(self):
         sizes = {"verifier": 7, "verifier-2": 9, "classifier": 8}
@@ -145,23 +145,18 @@ class AWholePlan(unittest.TestCase):
         self.assertEqual(plan.loads, 2)
         self.assertEqual([(phase.unload, phase.load) for phase in plan.phases], [((), ("a", "b")), (("b",), ())])
 
-    def test_what_is_loaded_and_has_work_runs_before_it_is_unloaded(self):
-        sizes = {"a": 1, "b": 1}
-        plan = p.plan_loads([{"a", "b"}], sizes, p.one_at_a_time_fits(), resident={"b"})
-        self.assertEqual(plan.already, ((0, "b"),))
-        self.assertEqual([(phase.unload, phase.load) for phase in plan.phases], [(("b",), ("a",))])
+    def test_a_model_the_next_stage_uses_is_kept_through_a_later_round(self):
+        sizes = {"a": 2, "b": 2, "c": 2}
+        plan = p.plan_loads([{"a", "b", "c"}, {"a"}], sizes, p.budget_fits(sizes, 4))
+        replay(self, plan, [{"a", "b", "c"}, {"a"}], sizes, p.budget_fits(sizes, 4))
+        self.assertEqual([(phase.unload, phase.load) for phase in plan.phases], [((), ("a", "b")), (("b",), ("c",)),
+                                                                                (("c",), ())])
 
     def test_a_stage_with_no_model_of_its_own_unloads_what_is_there(self):
         sizes = {"a": 1}
         plan = p.plan_loads([{"a"}, set(), {"a"}], sizes, p.budget_fits(sizes, 5))
         self.assertEqual([(phase.stage, phase.unload, phase.load) for phase in plan.phases],
                          [(0, (), ("a",)), (1, ("a",), ()), (2, (), ("a",))])
-
-    def test_a_starting_set_that_breaks_the_rule_is_unloaded(self):
-        sizes = {"a": 5, "b": 5, "c": 5}
-        fits = p.budget_fits(sizes, 10)  # something else took memory: all three no longer fit
-        plan = p.plan_loads([{"a", "b", "c"}], sizes, fits, resident={"a", "b", "c"})
-        replay(self, plan, [{"a", "b", "c"}], sizes, fits, resident=frozenset({"a", "b", "c"}))
 
     def test_a_set_that_failed_to_load_together_is_never_resident_again(self):
         sizes = {"a": 1, "b": 1}

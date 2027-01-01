@@ -225,7 +225,7 @@ def command_list(setup: Setup) -> int:
     except memory.InventoryError as exc:
         listed = None
         setup.out(f"models not looked up, so a config shown as runnable may still lack a model: {exc}")
-    estimator = configs.remembering(setup.estimator())
+    estimator = setup.estimator()
     found = configs.discover(setup.configs_dir)
     runnable = 0
     for path in found:
