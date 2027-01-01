@@ -225,7 +225,7 @@ class LiveTest:
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
         config = validate_reviewers(json.loads(json.dumps(self.reviewers_doc)), path=str(self.path))
-        return memory.demand_from_config(config, self.caller, self.stages, self.caller_context, self.caller_effort)
+        return memory.demand_from_config(config, self.caller, self.stages, self.caller_context)
 
     def reviews(self, run_folder_name: str) -> list:
         """One review for each change and run, in that order. The key names its folder under the findings folder, and

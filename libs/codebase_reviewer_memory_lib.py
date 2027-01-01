@@ -5,15 +5,15 @@ Everything here happens BEFORE any model is loaded:
   * the DEMAND (`demand_from_config`): each distinct model the calling model and the reviewers need, once, however many roles
     use it, because it is one loaded copy;
   * what LM Studio has (`list_models`): downloaded, loaded or not, and with how much context;
-  * an ESTIMATE of each model's memory (`estimate_model`): LM Studio's own (`lms load --estimate-only`), else its file size
-    times FALLBACK_FACTOR;
+  * an ESTIMATE of each model's memory (`estimate_model`): the size LM Studio lists for it, plus an allowance for its
+    context;
   * the BUDGET (`resolve_budget`): the memory the models may use;
   * the SURVEY (`survey`): which models stay loaded whatever happens (PINNED) and which the run may load and unload, with
     every reason the run cannot work listed at once.
 
-HOW FAR TO TRUST AN ESTIMATE: not far. On the MLX builds measured on a MacBook, LM Studio's estimate was 1.4 times the file
-size with "Confidence: LOW", and did not change with the context length in the models tried. Nothing here measures what
-other programs use either. The budget is the real protection against over-committing a machine, which is why a detected one
+HOW FAR TO TRUST AN ESTIMATE: not far. The context allowance is a rule of thumb, while what a context really takes depends
+on the model's layers and attention heads, which LM Studio does not list. Nothing here measures what other programs use
+either. The budget is the real protection against over-committing a machine, which is why a detected one
 is deliberately cautious.
 
 Standard library only, apart from the sibling libs. Commands and HTTP are arguments, so the tests need neither `lms`,
@@ -23,7 +23,6 @@ Standard library only, apart from the sibling libs. Commands and HTTP are argume
 import json
 import math
 import platform
-import re
 import shutil
 import subprocess
 import time
@@ -53,16 +52,13 @@ BUDGET_ENV_VAR = "CLAUDE_RUNWAY_REVIEW_MODEL_MEMORY_GB"
 MAC_SHARE = (2, 3)  # of Apple Silicon's unified memory, which the OS and every other program also use
 NVIDIA_HEADROOM_BYTES = 2 * GIB  # left free on the largest NVIDIA card
 
-# When `lms` cannot estimate, a model is taken to need its file size times this: what LM Studio's own estimate came to for
-# every MLX build tried.
-FALLBACK_FACTOR = 1.4
-FALLBACK_SOURCE = f"file size x {FALLBACK_FACTOR}"
-LMS_SOURCE = "lms estimate"
-
+# A model's context is taken to need 1 GiB for each this many tokens.
+CONTEXT_TOKENS_PER_GIB = 16384
 COMMAND_TIMEOUT_SECONDS = 60
 LIST_TIMEOUT_SECONDS = 15.0
 LIST_PATH = "/api/v0/models"  # the list that says which models are loaded
-# How often that list is asked for while LM Studio answers with a server error (HTTP 5xx), and the pause before each new
+SIZES_PATH = "/api/v1/models"  # the list that gives each model's size
+# How often either list is asked for while LM Studio answers with a server error (HTTP 5xx), and the pause before each new
 # try. A real LM Studio answered 500 to a list asked for just as a load started, and was well again a moment later.
 LIST_ATTEMPTS = 3
 LIST_RETRY_PAUSE_SECONDS = 0.5
@@ -131,11 +127,11 @@ def error_detail(exc: BaseException) -> str:
 
 
 def listing_retried(http: Http) -> Http:
-    """`http`, except that a request for the model list that LM Studio answers with a server error is made again. Only that
-    one: it changes nothing, so asking twice is safe. Everything else, a load above all, is sent once. Without this, one
+    """`http`, except that a request for a model list that LM Studio answers with a server error is made again. Only those:
+    they change nothing, so asking twice is safe. Everything else, a load above all, is sent once. Without this, one
     such answer ends the run, and on the loader's look before a load it passes for a refused load."""
     def ask(method: str, url: str, body: Optional[dict], timeout: float) -> object:
-        attempts = LIST_ATTEMPTS if method == "GET" and url.endswith(LIST_PATH) else 1
+        attempts = LIST_ATTEMPTS if method == "GET" and url.endswith((LIST_PATH, SIZES_PATH)) else 1
         for _ in range(attempts - 1):
             try:
                 return http(method, url, body, timeout)
@@ -170,8 +166,6 @@ class ModelNeed:
     roles: tuple  # CALLER first when it is the calling model, then the reviewer roles in stage order
     load_on_demand: bool  # False: its reviewers say it must already be loaded
     context: Optional[int]  # the context it must have; None leaves it to LM Studio's default
-    # Each distinct (role, `reasoning_effort` sent) among its uses, None where a use sends none; the model checks ask with them.
-    efforts: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -192,18 +186,16 @@ class Demand:
 
 
 def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLES,
-                       caller_context: int = CALLER_CONTEXT, caller_effort: Optional[str] = None) -> Demand:
+                       caller_context: int = CALLER_CONTEXT) -> Demand:
     """What a run of `config`'s active reviewers in the stages of `roles`, called by `caller`, needs loaded. The grouping by
     stage and model is the scheduler's own (`plan_stages`); how and when to load is not. `caller_context` is what the
-    calling model is asked to be loaded with; a reviewer on the same model that asks for more wins. `caller_effort` is the
-    `reasoning_effort` the calling model is asked with, None for none."""
+    calling model is asked to be loaded with; a reviewer on the same model that asks for more wins."""
     if not caller or not caller.strip():
         raise ValueError("a calling model is required")
     stages = []
     uses: dict = {caller: [CALLER]}
     contexts: dict = {caller: [caller_context]}
     on_demand: dict = {caller: True}
-    efforts: dict = {caller: [(CALLER, caller_effort)]}
     for stage in plan_stages(config, roles):
         reviewers = []
         for reviewer in stage.reviewers():
@@ -211,9 +203,6 @@ def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLE
             model_roles = uses.setdefault(reviewer.model, [])
             if stage.role not in model_roles:
                 model_roles.append(stage.role)
-            sent = efforts.setdefault(reviewer.model, [])
-            if (stage.role, reviewer.effort_sent()) not in sent:
-                sent.append((stage.role, reviewer.effort_sent()))
             if reviewer.context_length is not None:
                 contexts.setdefault(reviewer.model, []).append(reviewer.context_length)
             # The calling model is loaded by the run whatever its reviewers say, so their `loadOnDemand: false` is satisfied.
@@ -225,8 +214,7 @@ def demand_from_config(config: ReviewersConfig, caller: str, roles: tuple = ROLE
         raise ValueError(f"no reviewer is active in the stage(s) {', '.join(roles)}")
     needs = {
         # The largest context any use asks for: one loaded copy serves them all.
-        model: ModelNeed(model, tuple(model_roles), on_demand[model], max(contexts.get(model, []), default=None),
-                         tuple(efforts[model]))
+        model: ModelNeed(model, tuple(model_roles), on_demand[model], max(contexts.get(model, []), default=None))
         for model, model_roles in uses.items()
     }
     return Demand(caller, needs, tuple(stages))
@@ -255,8 +243,9 @@ def _positive_int(value: object) -> Optional[int]:
 
 def list_models(base_url: str, http: Http = urllib_http) -> dict:
     """Every model LM Studio has downloaded, by id. Which are loaded comes from its `/api/v0/models` (what the reviewer's own
-    loader reads); file sizes come from `/api/v1/models`, matched by exactly the same id. A size that cannot be had is left
-    unknown, never borrowed from another build of the model, which can be twice the size. Raises InventoryError.
+    loader reads); file sizes come from `/api/v1/models`, matched by exactly the same id. A model with no size there is left
+    unknown, never given that of another build of the model, which can be twice the size. Raises InventoryError, also when
+    the sizes cannot be asked for: every estimate rests on them.
 
     It is the first request of a survey and of every pass of the model driver, ahead of anything the model loader asks, so
     it is also where a URL that must not be used is refused."""
@@ -264,6 +253,7 @@ def list_models(base_url: str, http: Http = urllib_http) -> dict:
     root = rest_root(base_url)
     try:
         payload = listing_retried(http)("GET", f"{root}{LIST_PATH}", None, LIST_TIMEOUT_SECONDS)
+        detailed = listing_retried(http)("GET", f"{root}{SIZES_PATH}", None, LIST_TIMEOUT_SECONDS)
     except Exception as exc:
         raise InventoryError(
             f"cannot list LM Studio's models at {root} ({error_detail(exc)}); is LM Studio's server running?"
@@ -272,14 +262,12 @@ def list_models(base_url: str, http: Http = urllib_http) -> dict:
     if not isinstance(data, list):
         raise InventoryError(f"LM Studio's model list at {root} has an unexpected shape")
     sizes: dict = {}
-    try:
-        detailed = http("GET", f"{root}/api/v1/models", None, LIST_TIMEOUT_SECONDS)
-        entries = detailed.get("models") if isinstance(detailed, dict) else None
-        for entry in entries if isinstance(entries, list) else []:
-            if isinstance(entry, dict) and isinstance(entry.get("key"), str):
-                sizes[entry["key"]] = _positive_int(entry.get("size_bytes"))
-    except Exception:
-        pass  # only the fallback estimate needs sizes, and it says so when it has none
+    entries = detailed.get("models") if isinstance(detailed, dict) else None
+    if not isinstance(entries, list):
+        raise InventoryError(f"LM Studio's list of model sizes at {root} has an unexpected shape")
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("key"), str):
+            sizes[entry["key"]] = _positive_int(entry.get("size_bytes"))
     models = {}
     for entry in data:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
@@ -302,70 +290,15 @@ def list_models(base_url: str, http: Http = urllib_http) -> dict:
 @dataclass(frozen=True)
 class Estimate:
     bytes: int
-    source: str  # LMS_SOURCE or FALLBACK_SOURCE
-    confidence: str = ""  # LM Studio's own word for its estimate
-    note: str = ""  # why the fallback was used
 
 
-_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
-# "Total" and not "GPU": the same on a Mac, and the larger of the two where part of a model stays off the GPU.
-_TOTAL_MEMORY = re.compile(r"Estimated Total Memory:\s*([0-9][0-9,]*(?:\.[0-9]+)?)\s*([KMGT]iB)\b")
-_CONFIDENCE = re.compile(r"Confidence:\s*([A-Za-z]+)")
-_UNITS = {"KiB": 1024, "MiB": 1024 ** 2, "GiB": GIB, "TiB": 1024 ** 4}
-
-
-def parse_estimate(text: str) -> Optional[tuple]:
-    """`(bytes, confidence)` from the output of `lms load --estimate-only`, or None when it holds no total this can read."""
-    clean = _ANSI.sub("", text)
-    found = _TOTAL_MEMORY.search(clean)
-    if not found:
-        return None
-    amount = int(float(found.group(1).replace(",", "")) * _UNITS[found.group(2)])
-    if amount <= 0:
-        return None
-    confidence = _CONFIDENCE.search(clean)
-    return amount, confidence.group(1) if confidence else ""
-
-
-def estimate_model(model: str, context: Optional[int], *, size_bytes: Optional[int], lms: Optional[str],
-                   run: Run = run_command) -> Estimate:
-    """The memory `model` is expected to take with `context` tokens. `lms` is the path of LM Studio's command line tool, or
-    None when it must not be asked: not installed, or LM Studio is on another computer, which a local `lms` would not
-    describe. It prints its estimate on stderr. Whenever it gives no readable estimate, the file size times FALLBACK_FACTOR
-    is used and the estimate says why. Raises EstimateError when there is no file size either."""
-    why = "lms is not available for this LM Studio"
-    if lms and model.startswith("-"):
-        # A model id is the person's own text, and `lms` would read this one as an option.
-        why = 'lms was not asked: it would read an id that starts with "-" as an option'
-    elif lms:
-        command = [lms, "load", model, "--estimate-only", "-y"]
-        if context:
-            command += ["--context-length", str(context)]
-        done = run(command, COMMAND_TIMEOUT_SECONDS)
-        if done is None:
-            why = f"lms did not run, or did not answer within {COMMAND_TIMEOUT_SECONDS} s"
-        elif done.returncode != 0:
-            lines = _ANSI.sub("", done.stderr or done.stdout or "").strip().splitlines()
-            why = f"lms exited {done.returncode}: {display_safe(lines[0]) if lines else 'no message'}"
-        else:
-            parsed = parse_estimate(f"{done.stderr}\n{done.stdout}")
-            if parsed:
-                return Estimate(parsed[0], LMS_SOURCE, parsed[1])
-            why = "lms printed no estimate this can read"
-    if size_bytes:
-        return Estimate(math.ceil(size_bytes * FALLBACK_FACTOR), FALLBACK_SOURCE, note=why)
-    raise EstimateError(f"cannot estimate the memory of {model!r}: {why}, and LM Studio gives no file size for it")
-
-
-def make_estimator(base_url: str, *, which: Callable[[str], Optional[str]] = shutil.which,
-                   run: Run = run_command) -> Callable[[str, Optional[int], Optional[int]], Estimate]:
-    """`estimator(model, context, size_bytes)` for the LM Studio at `base_url`."""
-    lms = None if lmstudio_host(base_url) else which("lms")
-
-    def estimator(model: str, context: Optional[int], size_bytes: Optional[int]) -> Estimate:
-        return estimate_model(model, context, size_bytes=size_bytes, lms=lms, run=run)
-
-    return estimator
+def estimate_model(model: str, context: Optional[int], size_bytes: Optional[int]) -> Estimate:
+    """The memory `model` is expected to take with `context` tokens: `size_bytes`, the size LM Studio lists for it, plus
+    1 GiB for every CONTEXT_TOKENS_PER_GIB tokens. A context that is not known counts as that many. Nothing is loaded.
+    Raises EstimateError when LM Studio lists no size."""
+    if not size_bytes:
+        raise EstimateError(f"cannot estimate the memory of {model!r}: LM Studio gives no size for it")
+    return Estimate(size_bytes + (context or CONTEXT_TOKENS_PER_GIB) * GIB // CONTEXT_TOKENS_PER_GIB)
 
 
 # ---------------------------------------------------------------------------
@@ -519,11 +452,7 @@ def survey(demand: Demand, budget: Budget, listed: Mapping[str, ModelInfo], esti
             inventory.loaded_estimates[model] = estimator(model, context, listed[model].size_bytes)
         except EstimateError as exc:
             problems.append(str(exc))
-    loadable = inventory.loadable()
-    if len(loadable) > planner.MAX_MODELS:
-        problems.append(f"the run would load and unload {len(loadable)} models, and the planner takes at most "
-                        f"{planner.MAX_MODELS}")
-    problems.extend(_budget_problems(inventory, loadable))
+    problems.extend(_budget_problems(inventory, inventory.loadable()))
     if problems:
         raise PlanRefused(problems)
     return inventory

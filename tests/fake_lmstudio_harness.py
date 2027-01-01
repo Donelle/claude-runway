@@ -42,11 +42,9 @@ class FakeLMStudio:
         self.history: list = []  # ("load", model, context) and ("unload", model)
         self.requested: list = []  # every load request, whatever became of it
         self.pending: dict = {}  # model -> context: asked for, never answered and not loaded (yet): see `finish_load`
-        self.chats: list = []  # (model, max_tokens)
         self.violations: list = []
         self.load_faults: dict = {}  # model -> a list, one entry used per attempt: see `_load`
         self.unload_faults: set = set()  # models whose unload fails
-        self.finish_reasons: dict = {}  # model -> what a chat request's finish_reason is (default "stop")
         # model -> the `capabilities` its listing carries, or None for a listing with no such key. Default: ["tool_use"].
         self.capabilities: dict = {}
         self.before_request = lambda method, url, body: None
@@ -97,8 +95,6 @@ class FakeLMStudio:
             return self._load(body)
         if method == "POST" and url.endswith("/api/v1/models/unload"):
             return self._unload(body)
-        if method == "POST" and url.endswith("/v1/chat/completions"):
-            return self._chat(body)
         raise AssertionError(f"unexpected request: {method} {url}")
 
     def _listing(self, model: str) -> dict:
@@ -156,19 +152,11 @@ class FakeLMStudio:
                 return {}
         raise OSError(f"no instance {instance!r}")
 
-    def _chat(self, body: dict) -> dict:
-        model = body["model"]
-        if model not in self.loaded:
-            self.violations.append(f"sent a chat request to {model}, which is not loaded")
-        self.chats.append((model, body["max_tokens"]))
-        return {"choices": [{"finish_reason": self.finish_reasons.get(model, "stop"), "message": {"content": "ok"}}]}
-
-
 def estimator(model: str, context, size_bytes):
     """An estimate that is simply the fake's file size, so a test's numbers are the plan's numbers."""
     if not size_bytes:
         raise memory.EstimateError(f"cannot estimate the memory of {model!r}")
-    return memory.Estimate(size_bytes, "fake")
+    return memory.Estimate(size_bytes)
 
 
 def reviewers_data(reviewers: list) -> dict:

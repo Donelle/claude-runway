@@ -622,7 +622,6 @@ class ReviewRun:
     outcome: Optional[pipeline.PipelineOutcome]  # None when the pipeline gave none; the saved session files still hold what ran
     database: DatabaseCheck
     error: str = ""
-    check_failures: tuple = ()  # the models that failed their check
     reasons: tuple = ()  # what is wrong besides the reviews: a model that may be left loaded, the database
     loaded_before: tuple = ()
     loaded_after: Optional[tuple] = None  # None when LM Studio could not be asked
@@ -678,7 +677,7 @@ def _loaded_now(base_url: str, http: Optional[memory.Http]) -> Optional[tuple]:
 def run_review(folder: Path, *, reviews: Sequence, reviewers_doc: dict, inventory: memory.Inventory, base_url: str,
                estimator: Callable, run_session: Callable, database: Path, containers: Callable[[], tuple],
                recorded_as: recovery.RecordedAs, stop: threading.Event, tell: Callable[[str], None], max_running: int = 1,
-               reader_for: Optional[Callable] = None, checker: Optional[Callable] = None,
+               reader_for: Optional[Callable] = None,
                http: Optional[memory.Http] = None, supplied: Optional[Callable] = None) -> ReviewRun:
     """One whole run in `folder`: the pipeline with its model driver, which is closed however the run ends, then the
     database check. The state file says `running` until it ends. Everything it calls the model driver from is the
@@ -693,19 +692,16 @@ def run_review(folder: Path, *, reviews: Sequence, reviewers_doc: dict, inventor
     write_state(folder, RUNNING, pid=os.getpid(), started=time.time(), loaded_before=list(before))
     outcome: Optional[pipeline.PipelineOutcome] = None
     error = ""
-    check_failures: tuple = ()
     closed = models.CloseReport()
     try:
         driver = models.ModelDriver(inventory, base_url, record_path=folder / RECORD_FILE, estimator=estimator,
-                                    checker=checker, stop=stop, http=http, on_event=tell)
+                                    stop=stop, http=http, on_event=tell)
         try:
             outcome = pipeline.run_pipeline(reviews, reviewers_doc, inventory.demand, driver, ledger,
                                             folder / FINDINGS_FOLDER, max_running=max_running, stop=stop, on_event=tell,
                                             reader_for=reader_for, supplied=supplied)
         finally:
             closed = _close(driver, tell)
-    except models.CheckFailed as exc:
-        error, check_failures = "model checks failed", tuple(exc.problems)
     except (models.DriverError, ValueError) as exc:
         error = str(exc)
     except Exception as exc:  # a fault in this code itself: the report must still say what happened
@@ -733,7 +729,7 @@ def run_review(folder: Path, *, reviews: Sequence, reviewers_doc: dict, inventor
                     unloaded=list(closed.unloaded), left=dict(closed.left))
     except OSError as exc:
         tell(f"warning: could not save the run's state ({exc})")
-    return ReviewRun(status, outcome, checked, error, check_failures, reasons, before, after, tuple(closed.unloaded),
+    return ReviewRun(status, outcome, checked, error, reasons, before, after, tuple(closed.unloaded),
                      dict(closed.left), ledger.notes, recovered)
 
 

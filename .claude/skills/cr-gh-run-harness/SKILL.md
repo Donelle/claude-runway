@@ -36,7 +36,7 @@ A run takes minutes and loads real models into LM Studio, so this skill never st
    PYTHON=$(if [ -f .venv/Scripts/python.exe ]; then echo .venv/Scripts/python.exe; else echo .venv/bin/python; fi)
    $PYTHON harness/orchestrator/orchestrate.py list # --porcelain
    ```
-   A `runnable` entry is followed by its stages, changes, run count and calling model. A `not runnable` entry is followed by every reason. Offer only the runnable ones, and say in a line why the others are not (a model that is not downloaded, usually). Never download a model without the person's approval. If the first line says model checks were skipped, LM Studio is not answering: say so.
+   A `runnable` entry is followed by its stages, changes, run count and calling model. A `not runnable` entry is followed by every reason. Offer only the runnable ones, and say in a line why the others are not (a model that is not downloaded, usually). Never download a model without the person's approval. If the first line says models were not looked up, LM Studio is not answering: say so.
 
 2. **Choose.** If the person named a config in the arguments, use that one. Otherwise ask with AskUserQuestion which config to run, offering runnable configs only. Do not guess: the choice decides which models get loaded and how long it takes. Pass a run count only when the person gave one; otherwise the config's own applies, so say what it is. A config with a classifier and no reasoning stage compares its averages between runs: if the person gave it 1 run, say before starting that this check will then not be made.
 

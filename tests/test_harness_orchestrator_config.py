@@ -753,7 +753,7 @@ class ModelProblemTests(Base):
             lm.load_by_hand(model, context)
         found = configs.model_problems(self.load(data or a_config()), memory.list_models(fake.URL, lm),
                                        memory.Budget(fake.gib(budget), "test"), estimator)
-        self.assertEqual((lm.requested, lm.chats), ([], []), "listing must load nothing and ask no model anything")
+        self.assertEqual(lm.requested, [], "listing must load nothing and ask no model anything")
         return found
 
     def test_a_machine_that_can_run_it(self):

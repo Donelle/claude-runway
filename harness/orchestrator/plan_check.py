@@ -5,16 +5,15 @@
     .venv/bin/python harness/orchestrator/plan_check.py REVIEWERS_FILE --caller <model id> --apply      # carry it out
 
 (.venv/Scripts/python.exe on Windows.) The PREVIEW prints the memory budget and where it came from, each model's estimate
-and where that came from, and every load and unload the plan makes. It loads nothing and sends no model a request; it asks
-LM Studio what it has and asks `lms` for estimates. `--apply` runs the real model driver through the whole plan, model
-checks included, with NO review sessions, and after each step compares what LM Studio has loaded with what the driver
+and where that came from, and every load and unload the plan makes. It loads nothing and sends no model a request; it only
+asks LM Studio what it has. `--apply` runs the real model driver through the whole plan, with NO review sessions, and after each step compares what LM Studio has loaded with what the driver
 believes. At the end only what was loaded before it started should be loaded.
 
 REVIEWERS_FILE is in the codebase-reviewer's own format (`libs/codebase_reviewer_config_lib.py`). Model ids are LM Studio's
 (`lms ls`). Nothing is downloaded.
 
 A development tool, not product code; `tests/test_harness_orchestrator_plan_check.py` covers its logic with no LM Studio.
-Exit code: 0 = fine; 1 = a model check failed, or what happened did not match (what LM Studio had loaded, the loads the
+Exit code: 0 = fine; 1 = what happened did not match (what LM Studio had loaded, the loads the
 preview planned, or what was left at the end); 2 = it refused the run or could not run; 3 = it was stopped.
 """
 
@@ -46,32 +45,27 @@ def _listed(names) -> str:
 
 
 def work_by_phase(inventory: memory.Inventory, plan: planner.Plan) -> list:
-    """What runs while each set is loaded, as lists of `(stage index, model)` in stage order, stage 0 being the model checks:
-    first what needs no load, then one list for each of the plan's phases. To the plan's own work it adds the work of the
-    models that stay loaded, which runs when its stage comes up."""
+    """What runs while each set is loaded, as lists of `(stage index, model)` in stage order: first what needs no load, then
+    one list for each of the plan's phases. To the plan's own work it adds the work of the models that stay loaded, which
+    runs when its stage comes up."""
     loadable = inventory.loadable()
-    stages = [frozenset(inventory.demand.needs), *(stage.models for stage in inventory.demand.stages)]
     sets = [list(plan.already), *(list(phase.serves) for phase in plan.phases)]
     planned = [{stage for stage, _model in work} for work in sets]  # the stages each set serves, as the planner has it
-    for index, wanted in enumerate(stages):
+    for index, stage in enumerate(inventory.demand.stages):
         # The first set the stage has work in; with none, the one still loaded when the stage comes up.
         here = next((number for number, served in enumerate(planned) if index in served), None)
         if here is None:
-            here = max((number for number, served in enumerate(planned) if any(stage < index for stage in served)),
-                       default=0)
-        sets[here].extend((index, model) for model in wanted - loadable)
+            here = max((number for number, phase in enumerate(plan.phases, start=1) if phase.stage <= index), default=0)
+        sets[here].extend((index, model) for model in stage.models - loadable)
     return [sorted(work) for work in sets]
 
 
 def _runs(inventory: memory.Inventory, work: list) -> list:
-    """One line for each stage in `work`: the models checked, or the sessions one review runs."""
+    """One line for each stage in `work`: the sessions one review runs."""
     lines = []
     for index in sorted({stage for stage, _model in work}):
         models_here = {model for stage, model in work if stage == index}
-        if index == 0:
-            lines.append(f"       runs: model checks of {_listed(models_here)}")
-            continue
-        stage = inventory.demand.stages[index - 1]
+        stage = inventory.demand.stages[index]
         reviewers = [(name, model) for name, model in stage.reviewers if model in models_here]
         named = ", ".join(f"{name} on {model}" for name, model in reviewers)
         lines.append(f"       runs: {len(reviewers)} {stage.role} session(s): {named}")
@@ -84,37 +78,29 @@ def describe_preview(inventory: memory.Inventory, stage_names: list, plan: plann
     lines = [f"budget: {memory.gib(budget.bytes) if budget.bytes is not None else 'none'} ({budget.source})",
              f"calling model: {demand.caller} (loaded first and held for the whole run)", "", "models the run needs:"]
     for model, need in demand.needs.items():
-        estimate = inventory.need_estimates[model]
-        source = estimate.source + (f", {estimate.confidence} confidence" if estimate.confidence else "")
         why = inventory.pinned_reason(model)
         loaded = " (loaded now)" if model in inventory.loaded_before else ""
-        lines.append(f"  {model}: {memory.gib(estimate.bytes)} ({source}); {', '.join(need.roles)}; "
+        lines.append(f"  {model}: {memory.gib(inventory.need_estimates[model].bytes)}; {', '.join(need.roles)}; "
                      f"context {need.context or 'LM Studio default'}; "
                      f"{'stays loaded: ' + why if why else 'loaded and unloaded by the plan'}{loaded}")
-        if estimate.note:
-            lines.append(f"      estimate note: {estimate.note}")
     others = {model: held for model, held in inventory.loaded_estimates.items() if model not in demand.needs}
     if others:
         lines.append("loaded now and not used by the run (counted against the budget, never unloaded):")
-        lines.extend(f"  {model}: {memory.gib(estimate.bytes)} ({estimate.source})" for model, estimate in others.items())
+        lines.extend(f"  {model}: {memory.gib(estimate.bytes)}" for model, estimate in others.items())
     lines += ["", "plan (the models it loads and unloads, and the sessions of one review; the calling model and others that stay "
               "are not part of it):"]
     before, *during = work_by_phase(inventory, plan)
     if not plan.phases:
-        # With any load at all, `before` is empty: the checks need every loadable model, so work starts with the first one.
         lines.append("  nothing to load: every model it needs stays loaded")
-        lines.extend(_runs(inventory, before))
+    lines.extend(_runs(inventory, before))
     for number, (phase, work) in enumerate(zip(plan.phases, during, strict=True), start=1):
-        changes = ([f"unload {_listed(phase.unload)}"] if phase.unload else []) + [f"load {', '.join(phase.load)}"]
+        changes = ([f"unload {_listed(phase.unload)}"] if phase.unload else []) + (
+            [f"load {', '.join(phase.load)}"] if phase.load else [])
         lines.append(f"  {number}. before {stage_names[phase.stage]}: {'; '.join(changes)}")
         lines.extend(_runs(inventory, work))
-    lines.append(f"{plan.loads} load(s), {memory.gib(plan.bytes_loaded)} loaded in all, for the model checks and the first review")
-    if plan.all_fit:
-        lines.append("everything fits at once: each review runs through all its stages before the next review starts, "
-                     "and a model with nothing left to do in a review is unloaded and loaded again for the next one")
-    else:
-        lines.append("not everything fits at once: each review runs through all its stages before the next review starts, "
-                     "and the models its stages need are loaded again for each review")
+    lines.append(f"{plan.loads} load(s), {memory.gib(plan.bytes_loaded)} loaded in all, for the first review")
+    lines.append("each stage has only its own models loaded, and each review runs through all its stages before the next "
+                 "review starts")
     sessions = ", ".join(f"{stage.role} {len(stage.reviewers) * reviews}" for stage in demand.stages)
     lines.append(f"sessions for {reviews} review(s): {sessions}")
     return "\n".join(lines)
@@ -122,7 +108,7 @@ def describe_preview(inventory: memory.Inventory, stage_names: list, plan: plann
 
 def apply_plan(driver: models.ModelDriver, inventory: memory.Inventory, loaded_now: Callable[[], frozenset],
                out: Callable[[str], None]) -> bool:
-    """Takes the driver through the model checks and every stage with no sessions. False when LM Studio ever had something
+    """Takes the driver through every stage with no sessions. False when LM Studio ever had something
     other loaded than the driver believed."""
     remaining = [set(stage.models) for stage in inventory.demand.stages]
     matched = True
@@ -136,8 +122,6 @@ def apply_plan(driver: models.ModelDriver, inventory: memory.Inventory, loaded_n
             matched = False
             out(f"  {after}: MISMATCH: LM Studio has {_listed(there)}; the driver believes {_listed(believed)}")
 
-    driver.prepare(remaining)
-    compare("after the model checks")
     while any(remaining):
         ready = driver.next_ready(remaining)
         index = next((i for i, stage in enumerate(remaining) if stage), None)
@@ -168,7 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[list] = None, *, env: Optional[Mapping[str, str]] = None, http: Optional[memory.Http] = None,
-         which: Callable = shutil.which, run: memory.Run = memory.run_command, checker: Optional[Callable] = None,
+         which: Callable = shutil.which, run: memory.Run = memory.run_command,
          system: Optional[str] = None, machine: Optional[str] = None, stop: Optional[threading.Event] = None,
          out: Callable[[str], None] = lambda line: print(line, flush=True)) -> int:
     args = build_parser().parse_args(argv)
@@ -188,7 +172,7 @@ def main(argv: Optional[list] = None, *, env: Optional[Mapping[str, str]] = None
     def loaded_now() -> frozenset:
         return frozenset(model for model, info in listed().items() if info.loaded)
 
-    estimator = memory.make_estimator(base_url, which=which, run=run)
+    estimator = memory.estimate_model
     try:
         config = load_reviewers_file(str(args.reviewers_file))
         demand = memory.demand_from_config(config, args.caller)
@@ -217,16 +201,11 @@ def main(argv: Optional[list] = None, *, env: Optional[Mapping[str, str]] = None
     code = EXIT_FINE
     try:
         driver = models.ModelDriver(
-            inventory, base_url, record_path=record, estimator=estimator, checker=checker, stop=stop, http=http,
+            inventory, base_url, record_path=record, estimator=estimator, stop=stop, http=http,
             on_event=lambda message: out(f"  {message}"))
         with driver:
             if not apply_plan(driver, inventory, loaded_now, out):
                 code = EXIT_MISMATCH
-    except models.CheckFailed as exc:
-        out("model checks failed:")
-        for problem in exc.problems:
-            out(f"  - {problem}")
-        code = EXIT_MISMATCH
     except (models.Stopped, KeyboardInterrupt):
         out("stopped")
         code = EXIT_STOPPED

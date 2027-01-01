@@ -640,9 +640,8 @@ def _model_data(inventory: memory.Inventory, stage_names: Sequence[str], plan, f
         events = [{"event": "unreadable", "model": "", "error": str(exc)}]
     return {
         "budget": {"bytes": inventory.budget.bytes, "source": inventory.budget.source},
-        "estimates": {model: {"bytes": estimate.bytes, "source": estimate.source, "confidence": estimate.confidence}
-                      for model, estimate in inventory.need_estimates.items()},
-        "planned": {"all_fit": plan.all_fit, "loads": plan.loads, "bytes_loaded": plan.bytes_loaded,
+        "estimates": {model: {"bytes": estimate.bytes} for model, estimate in inventory.need_estimates.items()},
+        "planned": {"loads": plan.loads, "bytes_loaded": plan.bytes_loaded,
                     "phases": [{"before": stage_names[phase.stage], "unload": list(phase.unload),
                                 "load": list(phase.load)} for phase in plan.phases]},
         "actual": events,
@@ -656,7 +655,7 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
           reviews: Sequence, started: float, ended: float, session_limit: float, session_limit_source: str) -> dict:
     """The report of `run` (a `codebase_reviewer_control_lib.ReviewRun`). `preview` is `codebase_reviewer_models_lib.preview`'s answer,
     `change_set` the change list's changes, and `reviews` the reviews the run was to make. A run that gave no outcome (it was refused at
-    the model checks, or ended in an error) is reported from what was saved, and nothing of it is scored."""
+    the start, or ended in an error) is reported from what was saved, and nothing of it is scored."""
     demand = inventory.demand
     by_id = {change.change_id: change for change in change_set}
     chosen = [by_id[change] for change in test.changes]
@@ -710,7 +709,7 @@ def build(test: LiveTest, run, folder: Path, *, inventory: memory.Inventory, pre
                               "sha256": hashlib.sha256(test.caller_prompt.encode("utf-8")).hexdigest()}
             if test.caller_prompt else None,
         },
-        "error": run.error, "check_failures": list(run.check_failures), "reasons": list(run.reasons),
+        "error": run.error, "reasons": list(run.reasons),
         "report_problems": unreadable,
         "checks": checks,
         "counts": _counts(listed, sessions),
@@ -909,7 +908,7 @@ def render(report: dict) -> str:
              f"Every session runs on the calling model ({one_line(run['caller'])}), which calls the review tool. The tool "
              "then asks the reviewer's own model. So a tool call that was refused is the calling model's, even where the "
              "error is listed under a reviewer."]
-    wrong =[report["error"], *report["check_failures"], *report["reasons"], *report["report_problems"], *_server_lines(added)]
+    wrong =[report["error"], *report["reasons"], *report["report_problems"], *_server_lines(added)]
     if any(wrong):
         lines += ["", "## What went wrong", *(f"- {one_line(item, 600)}" for item in wrong if item)]
     fixed = STAGE_REASONING not in run["stages"]
@@ -983,10 +982,10 @@ def render(report: dict) -> str:
     lines += ["", "## Models",
               f"- Budget: {memory.gib(budget['bytes']) if budget['bytes'] is not None else 'none'} "
               f"({one_line(budget['source'])})",
-              f"- Planned, for the model checks and the first review: {loads['planned']['loads']} load(s), "
+              f"- Planned, for the first review: {loads['planned']['loads']} load(s), "
               f"{memory.gib(loads['planned']['bytes_loaded'])}"]
     lines += [f"  - before {phase['before']}: unload {', '.join(phase['unload']) or 'nothing'}; load "
-              f"{', '.join(phase['load'])}" for phase in loads["planned"]["phases"]]
+              f"{', '.join(phase['load']) or 'nothing'}" for phase in loads["planned"]["phases"]]
     lines.append("- What happened: " + ("; ".join(one_line(f"{e['event']} {e['model']}") for e in loads["actual"])
                                         or "nothing was loaded"))
     after = "LM Studio could not be asked" if loads["loaded_after"] is None else ", ".join(loads["loaded_after"]) or "nothing"

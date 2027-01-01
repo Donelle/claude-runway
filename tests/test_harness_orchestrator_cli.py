@@ -216,7 +216,6 @@ class Base(unittest.TestCase):
         self.database = self.root / "logs" / "db" / pi_session_lib.DB_FILE_NAME
         self.sessions = Sessions(self.database)
         self.said: list = []
-        self.checked_models: list = []
         (self.root / "configs").mkdir()
         self.config("three")
 
@@ -234,7 +233,7 @@ class Base(unittest.TestCase):
             cache=self.cache, change_list=self.change_list, lock_path=self.root / "harness.lock", lmstudio_url=fake.URL, env={}, http=self.lm,
             findings_dir=self.root / "findings",
             which=lambda name: None, system="Darwin", machine="arm64", process=self.docker, session=self.sessions,
-            checker=lambda model, need: self.checked_models.append(model), out=self.said.append)
+            out=self.said.append)
         values.update(over)
         return orchestrate.Setup(**values)
 
@@ -297,7 +296,6 @@ class CompleteRunTests(Base):
         self.assertGreater(report["models"]["planned"]["loads"], 0)
         self.assertIn("loaded", [event["event"] for event in report["models"]["actual"]])
         self.assertEqual(report["baselines"], {"compared": False, "why": "the config has no baselines file"})
-        self.assertEqual(sorted(set(self.checked_models)), ["deepseek", "gemma", "llama"])
         text = self.markdown()
         for words in ("**complete** (exit 0)", "After verification", "the real bug", "## Reviewers", "## Database",
                       "Counts: 2 combined finding(s) from reasoning; 0 dropped as ungrounded",
@@ -411,13 +409,11 @@ class CompleteRunTests(Base):
         self.assertEqual({row["max_output_tokens"] for row in self.report()["reviewers"]}, {None})
         self.assertNotIn("Output limits", self.markdown())
 
-    def test_a_callers_thinking_settings_reach_each_session_and_its_check_and_the_report_names_them(self):
-        path = self.config("hush", {"caller": {"model": "gemma", "thinking": False, "topK": 20}})
+    def test_a_callers_thinking_settings_reach_each_session_and_the_report_names_them(self):
+        self.config("hush", {"caller": {"model": "gemma", "thinking": False, "topK": 20}})
         self.assertEqual(self.run_config("hush"), 0, self.text())
         self.assertEqual([dict(spec.caller_sampling) for spec in self.sessions.specs],
                          [{"top_k": 20, "reasoning_effort": "none"}] * len(self.sessions.specs))
-        loaded = orchestrate.configs.load(path, change_list=None)
-        self.assertEqual(loaded.demand().needs["gemma"].efforts[0], ("caller", "none"))
         report = self.report()["run"]
         self.assertEqual((report["caller_thinking"], report["caller_sampling"]), ({"thinking": False}, {"topK": 20}))
         self.assertIn("Calling model: gemma (temperature default, topK: 20, thinking: false).", self.markdown())
@@ -473,7 +469,6 @@ class CompleteRunTests(Base):
         self.sessions.findings["general"] = []
         self.assertEqual(self.run_command("run", "three", "--memory-gb", "30"), 0, self.text())
         report = self.report()
-        self.assertFalse(report["models"]["planned"]["all_fit"])
         self.assertEqual([item["key"] for item in report["reviews"]],
                          ["change-02/run-1", "change-02/run-2", "change-06/run-1", "change-06/run-2"])
         self.assertEqual(report["totals"]["before"]["runs"], 2)
@@ -591,15 +586,6 @@ class NotCleanRunTests(Base):
         self.assertEqual(state.get("status"), control.INCOMPLETE)
         self.assertIn("the report could not be made", state.get("error", ""))
         self.assertEqual(state.get("left"), {})
-        self.assert_ran_cleanly()
-
-    def test_failed_model_checks_could_not_start_and_still_leave_a_report(self):
-        self.assertEqual(self.run_config(checker=lambda model, need: f"{model} cannot end a turn"), 2, self.text())
-        report = self.report()
-        self.assertEqual((report["run"]["status"], self.sessions.specs), ("could-not-start", []))
-        self.assertEqual(len(report["check_failures"]), 3)
-        self.assertFalse(report["reviews"][0]["scores"]["before"]["scored"])
-        self.assertIn("cannot end a turn", self.markdown())
         self.assert_ran_cleanly()
 
     def test_an_unexpected_error_still_leaves_a_report_with_what_was_saved(self):
@@ -970,7 +956,7 @@ class PlanOnlyTests(Base):
         self.assertEqual(code, 0, self.text())
         for words in ("budget: 30.00 GiB (--memory-gb)", "plan (", "sessions for 1 review(s)", "nothing was loaded"):
             self.assertIn(words, self.text())
-        self.assertEqual((self.docker.commands, self.lm.requested, self.lm.chats), ([], [], []))
+        self.assertEqual((self.docker.commands, self.lm.requested), ([], []))
         self.assertFalse((self.root / "logs").exists())
 
     def test_the_detected_budget_is_shown_with_its_source(self):
@@ -1017,7 +1003,7 @@ class ListTests(Base):
             raise OSError("refused")
 
         self.assertEqual(self.run_command("list", http=down), 0)
-        self.assertIn("model checks skipped", self.text())
+        self.assertIn("models not looked up", self.text())
         self.assertIn("runnable      three (models not checked)", self.text())
 
     def test_every_config_in_the_repository_gets_an_answer(self):

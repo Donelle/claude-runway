@@ -178,7 +178,6 @@ class Setup:
     session: Callable = pi_driver.run_session
     # `(LM Studio URL, model, timeout, context length, max reply tokens or 0, temperature, sampling settings)` -> the judge's `ask`
     judge_asker: Callable = make_judge_ask
-    checker: Optional[Callable] = None  # None: the model driver's own checks
     system: Optional[str] = None
     machine: Optional[str] = None
     docker: str = "docker"
@@ -186,7 +185,7 @@ class Setup:
     out: Callable[[str], None] = _print
 
     def estimator(self) -> Callable:
-        return memory.make_estimator(self.lmstudio_url, which=self.which, run=self.run_command)
+        return memory.estimate_model
 
     def listed(self) -> dict:
         return memory.list_models(self.lmstudio_url, self.http)
@@ -225,7 +224,7 @@ def command_list(setup: Setup) -> int:
         setup.out(f"memory budget: {memory.gib(budget.bytes) if budget.bytes is not None else 'none'} ({budget.source})")
     except memory.InventoryError as exc:
         listed = None
-        setup.out(f"model checks skipped, so a config shown as runnable may still lack a model: {exc}")
+        setup.out(f"models not looked up, so a config shown as runnable may still lack a model: {exc}")
     estimator = configs.remembering(setup.estimator())
     found = configs.discover(setup.configs_dir)
     runnable = 0
@@ -524,8 +523,6 @@ def _report(setup: Setup, test: configs.LiveTest, result, folder: Path, **about)
         setup.out(f"MAY BE LEFT LOADED: {model}: {reports.one_line(why, 600)}")
     setup.out(f"the run is {status} (exit {code})" + (f": {reports.one_line(result.error, 600)}"
                                                             if result.error else ""))
-    for problem in result.check_failures:
-        setup.out(f"  - {reports.one_line(problem, 600)}")
     return code
 
 
@@ -552,7 +549,7 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
         lock.name_run(folder)
         setup.out(f"run folder: {folder}")
         setup.out(f"{len(reviews)} review(s) of {', '.join(test.changes)}; stages: {', '.join(test.stages)}; "
-                  f"{preview[1].loads} planned load(s) for the model checks and the first review. `stop` or Ctrl+C ends it")
+                  f"{preview[1].loads} planned load(s) for the first review. `stop` or Ctrl+C ends it")
         stop = threading.Event()
         tell = control.Progress(setup.out)
         started = time.time()
@@ -561,7 +558,7 @@ def command_run(setup: Setup, wanted: str, *, only_plan: bool, memory_gb: Option
                 folder, reviews=reviews, reviewers_doc=test.reviewers_doc, inventory=inventory,
                 base_url=setup.lmstudio_url, estimator=estimator, run_session=run_session, database=setup.database,
                 containers=setup.containers, recorded_as=setup.recorded_as(), stop=stop, tell=tell, max_running=test.max_running,
-                reader_for=reader_for, checker=setup.checker, http=setup.http, supplied=supplier(test)),
+                reader_for=reader_for, http=setup.http, supplied=supplier(test)),
             folder, stop, tell)
         assert isinstance(result, control.ReviewRun)
         # Still holding the lock, so `stop` returns only once the report is there; and a late Ctrl+C must not lose it.
