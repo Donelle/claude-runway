@@ -42,7 +42,7 @@ python tools/setup_project.py init /path/to/project --codebase-reviewer --review
     { "name": "quoting", "model": "<served model id>", "prompt": "...", "active": true,
       "type": ["reasoning", "verifier"], "loadOnDemand": false },
     { "name": "classifier", "model": "<served model id>", "promptFile": "classifier.md", "active": true,
-      "type": ["classifier"], "loadOnDemand": true, "contextLength": 32768 },
+      "type": ["classifier"], "contextLength": 32768 },
     { "name": "odd-format", "model": "<served model id>", "promptFile": "odd-format.md", "active": true,
       "type": ["reasoning"], "loadOnDemand": false, "replyFormat": "lines", "translator": "odd-format-to-lines.py" }
   ]
@@ -68,7 +68,7 @@ The relay of a containerised review stops a reply that goes in circles. The file
 - `translator` (optional, reasoning reviewers): the path (relative to the reviewers file) of a script that turns the model's reply into the `replyFormat` format, for a model whose own format is neither. It is run once per reply: a `.py` file under the server's Python, any other file directly (it must be executable). It receives the model's reply on its standard input (UTF-8) and must print the findings in the `replyFormat` format on its standard output (UTF-8). It runs with no shell, in its own directory, with only `PATH`, `HOME`, `LANG`, `LC_ALL`, `SYSTEMROOT`, `TEMP`, `TMP` and `TMPDIR` in its environment (so the server's own settings, such as `QDRANT_API_KEY`, are not passed to it), for at most 30 seconds and 1 MB of output. A translator that exits with an error, times out, writes too much, writes nothing or writes something that is not UTF-8 is reported as a problem for that request, and there is no fallback to the model's raw reply. **It runs with your privileges, so point it only at a script you trust.** It is read only from the reviewers file, never from the repository under review.
 - `active`: turn a reviewer on or off.
 - `type`: one or more of `reasoning` (produces findings), `verifier` (confirms or drops each finding) and `classifier` (checks whether a verified finding falls under each rubric entry's definition).
-- `loadOnDemand`: `true` when the server should load the model itself.
+- `loadOnDemand` (optional, `true` or `false`, default `true`): `true` when the server should load the model itself and unload it afterwards; `false` when the model must already be loaded.
 - `contextLength` (optional): the context the model is loaded with; used only when `loadOnDemand` is `true`.
 - `tools` (optional, default none): **your own** tools, added to the ones the server always gives a reasoning, verifier or understand reviewer. A list of definitions, each an object with a `name`, a `description` and `parameters` (a JSON schema object). Only that shape is checked, and a name one of the server's tools uses is refused. See [Letting a reviewer call tools](#letting-a-reviewer-call-tools).
 - `contextShare` (optional, above 0 and at most 1, default 0.25): the share of the reviewer's room (its context after its prompt and its reply reserve) kept for its tool conversation: what its tool calls return, and what the model writes in it, its thinking included. The diff chunks are cut smaller to leave it, and smaller again by the size of the tool definitions every request carries, your own included, which are taken off the room before this share is. A classifier sends no tools.

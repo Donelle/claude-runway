@@ -121,6 +121,13 @@ class ValidFile(unittest.TestCase):
         self.assertEqual(classifier.context_length, 32768)
         self.assertTrue(classifier.load_on_demand)
 
+    def test_a_reviewer_without_load_on_demand_is_loaded_on_demand(self):
+        data = _valid()
+        del data["reviewers"][1]["loadOnDemand"]
+        config = validate_reviewers(data)
+        self.assertTrue(config.reviewers[1].load_on_demand)
+        self.assertIn("model model-b (loaded on demand, context 32768)", describe_config(config))
+
     def test_roles_are_normalised_to_stage_order(self):
         data = _valid()
         data["reviewers"][0]["type"] = ["verifier", "reasoning"]
@@ -215,16 +222,22 @@ class SchemaErrors(unittest.TestCase):
                     data["reviewers"][0][key] = value
                     self.assertTrue(any(f"'{key}' is required" in p for p in _problems(data)))
 
-    def test_active_and_load_on_demand_must_be_booleans(self):
-        for key in ("active", "loadOnDemand"):
-            for value in ("true", 1, None):
-                with self.subTest(key=key, value=value):
-                    data = _valid()
-                    data["reviewers"][0][key] = value
-                    self.assertTrue(any(f"'{key}' is required and must be true or false" in p for p in _problems(data)))
-            data = _valid()
-            del data["reviewers"][0][key]
-            self.assertTrue(any(f"'{key}' is required" in p for p in _problems(data)))
+    def test_active_must_be_there_and_a_boolean(self):
+        for value in ("true", 1, None):
+            with self.subTest(value=value):
+                data = _valid()
+                data["reviewers"][0]["active"] = value
+                self.assertTrue(any("'active' is required and must be true or false" in p for p in _problems(data)))
+        data = _valid()
+        del data["reviewers"][0]["active"]
+        self.assertTrue(any("'active' is required" in p for p in _problems(data)))
+
+    def test_load_on_demand_must_be_a_boolean_when_it_is_there(self):
+        for value in ("true", 1, None):
+            with self.subTest(value=value):
+                data = _valid()
+                data["reviewers"][0]["loadOnDemand"] = value
+                self.assertEqual(_problems(data), [f"reviewers[0] ('quoting'): 'loadOnDemand' must be true or false (got {value!r})"])
 
     def test_type_must_be_a_non_empty_list_of_known_roles(self):
         for bad in ("reasoning", [], None, 3):
@@ -283,6 +296,14 @@ class SchemaErrors(unittest.TestCase):
     def test_reviewers_sharing_a_model_must_agree_on_load_on_demand(self):
         data = _valid()
         data["reviewers"][1]["model"] = "model-a"
+        problems = _problems(data)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("share model 'model-a' but disagree on 'loadOnDemand'", problems[0])
+
+    def test_leaving_load_on_demand_out_disagrees_with_false_on_a_shared_model(self):
+        data = _valid()
+        data["reviewers"][1]["model"] = "model-a"
+        del data["reviewers"][1]["loadOnDemand"]
         problems = _problems(data)
         self.assertEqual(len(problems), 1)
         self.assertIn("share model 'model-a' but disagree on 'loadOnDemand'", problems[0])
