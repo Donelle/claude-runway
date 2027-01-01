@@ -55,6 +55,8 @@ would not be read as meant is an error, never an empty answer:
   * `\\<` and `\\>` are refused in both: PCRE reads them as a literal `<` and `>`.
   * `{,n}` is refused in both: not every regex library reads it as a repeat, and one that does not looks for the text.
   * A backspace character is refused: it is what a single-backslash `\\b` in a JSON request decodes to.
+  * A `$` that something must follow, or a `^` that text comes before, is refused: it means the end or the start of a line,
+    so the pattern can never match, and the model meant the character (`\\$`, `\\^`).
 
 One limit: whether `\\w`, `\\b`, `\\d` and `\\s` count a character outside ASCII depends on the locale of the process that
 runs git.
@@ -137,6 +139,30 @@ _ESCAPE = re.compile(r"\\(.)")
 _NO_PCRE = b"USE_LIBPCRE"
 # A repeat count with no lower bound, `{,3}`. Only that whole shape: `[({,]` is an ordinary set of characters.
 _NO_LOWER_BOUND = re.compile(r"\{ *, *\d+ *\}")
+
+# Finding a `$` or `^` that can never match (`_misplaced_anchor`). The pattern is first reduced: what takes one character
+# without being that character (a class, `.`, `\w`) becomes _ANY_CHAR, and an escape that may take none (`\b`, `\A`) or that
+# is not worth reading (`\x41`) becomes _UNREAD, which neither check counts as text.
+_ANY_CHAR = "\x01"
+_UNREAD = "\x02"
+# A character class, escapes already reduced: `[^x]`, `[$]`, `[]$]`, `[[:digit:]$]`.
+_CLASS = re.compile(r"\[\^?\]?(?:\[:\^?[a-z]+:\]|[^\]])*\]")
+# What opens a group: `(?:`, `(?=`, `(?<name>`, `(?i:`, `(*atomic:`. Its punctuation is not text in front of a `^`.
+_GROUP_OPENER = re.compile(r"\(\?(?:[=!>|]|<[=!]|P?<\w+>|'\w+'|[a-zA-Z^-]*:)|\(\*[A-Za-z_]*:")
+# Where an anchor cannot be judged, so the pattern is searched as it is: a comment, or a flag that has spaces and comments
+# ignored, changes what is next to what; and inside a group that must NOT match, never matching is what lets the rest match.
+_NOT_JUDGED = re.compile(r"\(\?(?:#|<?!|[a-zA-Z^-]*x)|\(\*n(?:la|lb|egative_)")
+# A `$` with something after it that must take a character: text, any one character, a group of nothing but text (`$(HOME)`),
+# or a `{` that is not a repeat count (`${HOME}`). Not when `?`, `*` or `{` may make it take none.
+_TEXT_AFTER_END = re.compile(
+    r"\$(?:"
+    r"[^\\^$.|?*+()\[{\x02](?![?*{])"
+    r"|\.(?![?*{])"
+    r"|\([^\\^$.|?*+()\[\]{}\x01\x02]+\)(?![?*{])"
+    r"|(?!\{ *(?:\d+ *(?:, *\d* *)?|, *\d+ *)\})\{(?![?*{])"
+    r")"
+)
+_TEXT_BEFORE_START = re.compile(r"[^\\^$.|?*+()\[\]{}\x01\x02]\^")
 
 
 @dataclass(frozen=True)
@@ -1211,6 +1237,38 @@ def _misread_in_any_mode(pattern: str) -> Optional[str]:
     # Escapes are blanked first, so the literal text `\{,3}` is not taken for a repeat count.
     if _NO_LOWER_BOUND.search(_ESCAPE.sub("_", pattern)):
         return "grep does not take {,n}: write {0,n}"
+    return _misplaced_anchor(pattern)
+
+
+def _reduced_escape(match: re.Match) -> str:
+    escaped = match.group(1)
+    if escaped in "wWdDsS":
+        return _ANY_CHAR
+    # A backslash before anything else that is not a letter or a digit is that character itself.
+    return _UNREAD if escaped.isalnum() else "a"
+
+
+def _misplaced_anchor(pattern: str) -> Optional[str]:
+    """Why a `$` or a `^` in `pattern` can never match, or None. grep reads one line at a time, so nothing can follow the end of a
+    line or come before its start, and a model that meant the character would be told the text is absent. One in a branch or group
+    of a pattern that can match another way is refused too: "matches" for the rest would still hide it. Where it is not certain,
+    the pattern is searched as it is."""
+    if "Q" in _ESCAPE.findall(pattern):  # after \Q the characters are literal text
+        return None
+    reduced = _CLASS.sub(_ANY_CHAR, _ESCAPE.sub(_reduced_escape, pattern))
+    if _NOT_JUDGED.search(reduced):
+        return None
+    reduced = _GROUP_OPENER.sub("|", reduced)
+    if _TEXT_AFTER_END.search(reduced):
+        return (
+            "$ means end of line, so nothing can follow it and this can never match; for the character itself write \\$ "
+            "(in JSON, \\\\$ with two backslashes)"
+        )
+    if _TEXT_BEFORE_START.search(reduced):
+        return (
+            "^ means start of line, so nothing can come before it and this can never match; for the character itself write \\^ "
+            "(in JSON, \\\\^ with two backslashes)"
+        )
     return None
 
 

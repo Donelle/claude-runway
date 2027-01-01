@@ -404,6 +404,53 @@ class RegexSyntax(unittest.TestCase):
             result = self.ex.run(GREP, {"pattern": pattern})
             self.assertFalse(result.error, f"{pattern!r}: {result.text}")
 
+    # Each line holds the text a model would be looking for with the pattern it got wrong.
+    ANCHORS = "a $in b\ny = x^2\necho ${HOME} $(PWD) $name $5 a.$b\ntotal cost\ndef f(x):\ntotal price\n"
+
+    def anchors_executor(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        return tools.ToolExecutor(root, build_repo_with(root, {"a.txt": self.ANCHORS}))
+
+    def assert_anchor_refused(self, patterns, needle):
+        self.ex = self.anchors_executor()
+        for pattern in patterns:
+            self.assert_refused(pattern, needle, "can never match")
+            self.assertEqual(self.ex.run(GREP, {"pattern": pattern}).refused_for, "arguments", pattern)
+
+    def test_an_end_of_line_with_something_after_it_is_refused(self):
+        self.assert_anchor_refused(
+            (
+                "'$in':", "$in", "a $in", "$$in", "$in?", "$in|zzz", "zzz|$in", "(?:$in)", "$ b", r"$\.b", r"$\{HOME\}",
+                "$5", "$}", "$]", "${HOME}", "${name}", "$(PWD)", r"$\w+", r"$\d", "$[a-z]+", "$[$]", "$.", "$.+",
+            ),
+            r"write \$",
+        )
+
+    def test_a_start_of_line_with_text_before_it_is_refused(self):
+        self.assert_anchor_refused(("x^2", "a ^b", r"\.^b", "a|x^2", "(x^2)", "[$]x^2"), r"write \^")
+
+    def test_an_anchor_that_can_match_is_searched_as_before(self):
+        ex = self.anchors_executor()
+        for pattern, number in (
+            (r"\$in", 1), ("[$]in", 1), ("'?[$]in", 1), (r"x\^2", 2), (r"\$\{HOME\}", 3), (r"\$\(PWD\)", 3),
+            ("cost$", 4), ("cost$|zzz", 4), ("(cost$)", 4), ("(?:cost)$", 4), ("cost$$", 4),
+            ("^def", 5), ("zzz|^def", 5), ("(^def)", 5), ("(?:^def)", 5), ("(?i)^DEF", 5), ("(?i:^DEF)", 5),
+            ("(?<word>^def)", 5), ("(*atomic:^def)", 5), ("z*^def", 5), ("[^x]ef", 5), ("[^]x]ef", 5),
+            ("[[:alpha:]^]ef", 5), (r"\b^def", 5),
+            # What follows the `$` may be nothing.
+            ("cost$x?", 4), ("cost$z*", 4), (r"cost$\s*", 4), ("cost$[a-z]*", 4), ("cost$.{0,2}", 4), ("cost$(x)?", 4),
+            ("cost$(?=)", 4), (r"cost$\b", 4),
+            # A group that must not match.
+            ("(?!a^)total cost", 4), ("total(?!$x) cost", 4), ("(?<!a^)total cost", 4), ("(*nla:a^)total cost", 4),
+            # Layout that changes what is next to what.
+            ("(?x) cost$ # the end", 4), ("cost$(?#x$y)", 4), (r"\Q$in\E", 1),
+        ):
+            result = ex.run(GREP, {"pattern": pattern})
+            self.assertFalse(result.error, f"{pattern!r}: {result.text}")
+            self.assertIn(f"a.txt:{number}:", result.text, pattern)
+
     def test_a_bad_pattern_holding_gits_build_flag_does_not_switch_pcre_off(self):
         # git repeats a pattern that does not compile in its error, so the words are there on a git that has PCRE2.
         self.assert_refused("(USE_LIBPCRE", "grep failed")
