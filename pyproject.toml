@@ -112,6 +112,9 @@ pythonVersion = "3.12"
 # for those sibling imports.
 extraPaths = ["libs", "tools", "mcpservers", "hooks"]
 include = ["libs", "tools", "mcpservers", "hooks"]
+# Off: scripts put more folders on sys.path at run time (harness/ does, for its own modules), which the editor cannot see.
+reportMissingImports = false
+
 
 [project.scripts]
 # libs/tools/mcpservers/hooks/templates/skills are no longer
