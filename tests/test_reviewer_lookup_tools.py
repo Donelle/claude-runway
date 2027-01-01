@@ -732,6 +732,7 @@ class WhatACallIsRefusedFor(ChangeSet):
                  (GREP, {}), (GREP, {"pattern": ""}), (GREP, {"pattern": 3}), (GREP, {"pattern": "x" * 501}), (GREP, {"pattern": "x", "path": "y"}),
                  (GREP, {"pattern": "\\<x"}), (GREP, {"pattern": "x", "path_glob": "../*"}), (GREP, {"pattern": "x", "path_glob": 1}),
                  (GREP, {"pattern": "x", "version": "old"}), (READ, {"path": path, "version": ["before"]})]
+        cases += [(GREP, {"pattern": "x", "path_glob": glob}) for glob in (0, False, [], {})]  # empty, but not a string
         for name in (READ, COMPARE, HISTORY):
             cases += [(name, args) for args in (
                 {}, {"path": ""}, {"path": 7}, {"path": "/etc/passwd"}, {"path": "../x"}, {"path": "."}, {"path": "a\0b"}, {"path": path, "line_start": 1},
@@ -754,8 +755,9 @@ class WhatACallIsRefusedFor(ChangeSet):
                 result = ex.run(name, args)
                 self.assertEqual((result.error, result.ran, result.refused_for), (True, True, ""), result.text)
 
-    def test_a_null_line_number_is_one_that_was_not_given(self):
+    def test_a_null_line_number_or_glob_is_one_that_was_not_given(self):
         self.assertEqual(self.ok(READ, {"path": "data.csv", "start_line": None, "end_line": None}), self.ok(READ, {"path": "data.csv"}))
+        self.assertEqual(self.ok(GREP, {"pattern": "price", "path_glob": None}), self.ok(GREP, {"pattern": "price"}))
 
     def test_has_file_knows_the_files_of_both_versions(self):
         self.assertEqual([self.ex.has_file(p) for p in ("added.txt", "legacy.css", "there", "description", "", None)],

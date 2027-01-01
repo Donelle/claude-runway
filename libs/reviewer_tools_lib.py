@@ -527,7 +527,8 @@ class ToolExecutor:
         commit, stamp, problem = self._version(REVIEWER_GREP, args)
         if problem:
             return _bad_version(args, problem)
-        pattern, glob = args.get("pattern"), args.get("path_glob") or ""
+        pattern, glob = args.get("pattern"), args.get("path_glob")
+        glob = "" if glob is None else glob  # null is "not given"; any other value that is not a string is refused below
         if not isinstance(pattern, str) or not pattern:
             return _refused("grep needs a non-empty 'pattern'")
         if len(pattern) > MAX_GREP_PATTERN_CHARS or "\0" in pattern or "\n" in pattern:
