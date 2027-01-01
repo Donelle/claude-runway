@@ -55,7 +55,15 @@ python tools/setup_project.py init /path/to/project --codebase-reviewer --review
       "model": "<served model id>",
       "prompt": "...",
       "active": true,
-      "type": ["reasoning", "verifier"],
+      "type": "reasoning",
+      "loadOnDemand": false
+    },
+    {
+      "name": "checker",
+      "model": "<served model id>",
+      "prompt": "...",
+      "active": true,
+      "type": "verifier",
       "loadOnDemand": false
     },
     {
@@ -63,7 +71,7 @@ python tools/setup_project.py init /path/to/project --codebase-reviewer --review
       "model": "<served model id>",
       "promptFile": "classifier.md",
       "active": true,
-      "type": ["classifier"],
+      "type": "classifier",
       "contextLength": 32768
     },
     {
@@ -71,7 +79,7 @@ python tools/setup_project.py init /path/to/project --codebase-reviewer --review
       "model": "<served model id>",
       "promptFile": "odd-format.md",
       "active": true,
-      "type": ["reasoning"],
+      "type": "reasoning",
       "loadOnDemand": false,
       "replyFormat": "lines",
       "translator": "odd-format-to-lines.py"
@@ -98,7 +106,7 @@ The relay of a containerised review stops a reply that goes in circles. The file
 - `replyFormat` (optional, reasoning reviewers): how the server reads the model's reply, `lines` (the default) or `json`. `lines` is plain `key: value` lines in `FINDING` ... `END` blocks (or the single word `NONE`, alone or as the last line after an explanation, which the review's warnings then point out), which small models write reliably: the `quote` field carries code, which is full of `"` and `\`, and models often fail to escape those inside a JSON string. `json` is the older format, one JSON object with a `findings` list. The reader for each is strict on purpose: it does not try to guess other formats (see `translator`). Verifiers always reply in JSON, and a classifier's answer is read from the model's token probabilities, not from a reply format, whatever this says.
 - `translator` (optional, reasoning reviewers): the path (relative to the reviewers file) of a script that turns the model's reply into the `replyFormat` format, for a model whose own format is neither. It is run once per reply: a `.py` file under the server's Python, any other file directly (it must be executable). It receives the model's reply on its standard input (UTF-8) and must print the findings in the `replyFormat` format on its standard output (UTF-8). It runs with no shell, in its own directory, with only `PATH`, `HOME`, `LANG`, `LC_ALL`, `SYSTEMROOT`, `TEMP`, `TMP` and `TMPDIR` in its environment (so the server's own settings, such as `QDRANT_API_KEY`, are not passed to it), for at most 30 seconds and 1 MB of output. A translator that exits with an error, times out, writes too much, writes nothing or writes something that is not UTF-8 is reported as a problem for that request, and there is no fallback to the model's raw reply. **It runs with your privileges, so point it only at a script you trust.** It is read only from the reviewers file, never from the repository under review.
 - `active`: turn a reviewer on or off.
-- `type`: one or more of `reasoning` (produces findings), `verifier` (confirms or drops each finding) and `classifier` (checks whether a verified finding falls under each rubric entry's definition).
+- `type`: the reviewer's one role, written as a string: `understand` (works out what the change did, before the review; see [Understanding a change](#understanding-a-change)), `reasoning` (produces findings), `verifier` (confirms or drops each finding) or `classifier` (checks whether a verified finding falls under each rubric entry's definition). To use one model in two roles, give each role its own entry.
 - `loadOnDemand` (optional, `true` or `false`, default `true`): `true` when the server should load the model itself and unload it afterwards; `false` when the model must already be loaded.
 - `contextLength` (optional): the context the model is loaded with; used only when `loadOnDemand` is `true`.
 - `tools` (optional, default none): **your own** tools, added to the ones the server always gives a reasoning, verifier or understand reviewer. A list of definitions, each an object with a `name`, a `description` and `parameters` (a JSON schema object). Only that shape is checked, and a name one of the server's tools uses is refused. See [Letting a reviewer call tools](#letting-a-reviewer-call-tools).
@@ -110,7 +118,7 @@ The relay of a containerised review stops a reply that goes in circles. The file
 - `maxOutputTokens` (optional, a whole number of 1 or more, no maximum): the most one request of this reviewer may generate, thinking included. It can only lower the limit worked out from the context, and it changes nothing for a classifier. See [How much a model may write in reply](#how-much-a-model-may-write-in-reply).
 - `timeoutSeconds` (optional, a number above 0): how long one request of this reviewer may take, whatever its `type`. Without it, `CLAUDE_RUNWAY_CODEBASE_REVIEWER_REQ_TIMEOUT_SECS` applies to the request (600 seconds by default).
 
-Validation reports every problem in the file at once, not just the first: unknown keys (a misspelt `loadOnDemand` would otherwise silently mean something else), an unknown `level`, duplicate `name`s, a `score` that is not a probability above 0 and at most 1 (the old 1 to 5 scores are refused), an unreadable `definitionFile`, and reviewers that share a model but disagree on `loadOnDemand` or `contextLength` (they are scheduled as one group, so they must agree). An active classifier with an empty rubric is also an error.
+Validation reports every problem in the file at once, not just the first: unknown keys (a misspelt `loadOnDemand` would otherwise silently mean something else), a `type` that is not one of the four roles written as a string (a list is refused), an unknown `level`, duplicate `name`s, a `score` that is not a probability above 0 and at most 1 (the old 1 to 5 scores are refused), an unreadable `definitionFile`, and reviewers that share a model but disagree on `loadOnDemand` or `contextLength` (they are scheduled as one group, so they must agree). An active classifier with an empty rubric is also an error.
 
 ## Model loading
 
@@ -118,7 +126,7 @@ When `loadOnDemand` is `true`, the server loads the model through LM Studio's RE
 
 ## Scheduling
 
-Stages run in order: every reasoning reviewer, then every verifier, then every classifier. A reviewer with several roles takes part in each of its stages, and a stage nobody is active in is skipped. Within a stage:
+Stages run in order: every reasoning reviewer, then every verifier, then every classifier. A stage nobody is active in is skipped. Within a stage:
 
 - reviewers run in parallel up to `MAX_REVIEWERS`;
 - reviewers sharing a model are grouped, so a `loadOnDemand` model loads once per stage and stays loaded when the next stage uses it;
@@ -220,12 +228,11 @@ The loop, not the policy, enforces what must always hold. Each step runs at most
 
 ### A `promptFile` replaces the reply instructions
 
-A reviewer that has a `promptFile` is not given the built-in instructions for how to reply (a verifier too, when `verifier` is its only type; see below). The file (merged after any inline `prompt` text, as above) says how the model replies, so it has to describe the format `replyFormat` selects, because the reader is strict. This is what lets the prompt change per model as you learn what suits it, with no change to the server and no restart: the file is read again on every review. The rules from the repository, the description of how a change is shown and the explanation of its metadata are still added, after the file.
+A reasoning or verifier reviewer that has a `promptFile` is not given the built-in instructions for how to reply (see below for a verifier); an understand or classifier reviewer still gets its built-in instructions after the file. The file (merged after any inline `prompt` text, as above) says how the model replies, so it has to describe the format `replyFormat` selects, because the reader is strict. This is what lets the prompt change per model as you learn what suits it, with no change to the server and no restart: the file is read again on every review. The rules from the repository, the description of how a change is shown and the explanation of its metadata are still added, after the file.
 
 - With no `promptFile` the server ends the prompt with its own reply instructions for `replyFormat`, so a reviewer that only has a lens works as it stands.
 - An existing reasoning reviewer whose `promptFile` holds only a lens, and which relied on the server adding the reply instructions, needs the reply instructions added to the file (or its lens moved to the inline `prompt`); until then its replies cannot be read. `list_reviewers` and `doctor` say which reviewers this affects.
-- A reviewer that has both the `reasoning` and `verifier` types shares the file, but the verifier still adds its own JSON verdict instructions after it, so keep reply instructions out of a shared file: give the model two reviewer entries, one per type (reviewers that share a model load it once).
-- A reviewer whose **only** type is `verifier` and that has a `promptFile` gets the file (after any inline `prompt`) and nothing else: no built-in verifier steps, no built-in reply format. The file has to say how to verify and has to describe the JSON verdict the reader accepts (`verdict` `confirmed` or `rejected`, `failing_input`, `wrong_result`, `reasoning`; a `confirmed` without a failing input and the wrong result is not counted). A verifier without a `promptFile`, or one that shares its file with a reasoning role, is as it always was.
+- A verifier that has a `promptFile` gets the file (after any inline `prompt`) and nothing else: no built-in verifier steps, no built-in reply format. The file has to say how to verify and has to describe the JSON verdict the reader accepts (`verdict` `confirmed` or `rejected`, `failing_input`, `wrong_result`, `reasoning`; a `confirmed` without a failing input and the wrong result is not counted). A verifier without a `promptFile` gets its `prompt` followed by the built-in instructions.
 - `harness/live-tests/prompts/` in this repository has ready-made files for the plain-lines format, a worked example, and a table of what has been measured for which model.
 - A model whose natural format is neither `lines` nor `json` can be given a `translator` instead of a prompt that fights it.
 
@@ -245,7 +252,7 @@ What a reviewer finds depends mostly on how much its prompt asks it to cover at 
 
 A reviewer that reads only a diff cannot tell what the change did to the code around it. The **understand** stage answers four questions before any defect is looked for, by reading the repository with tools: what the changed code did **before**; what it does **now** that it did not (a numbered list of differences, at most 8 for each group of files); whether each difference was **intended** (only the author's own texts, the description, the issue and the commit messages, count as a source); and whether anything **relied on** the old behaviour (the model is told to trace where the values a changed condition tests are set, through the callers that hand them over, and to look for removed or renamed names; the message then ends with a separate question, which values those names can actually hold, to be answered first; once it has answered, the same conversation asks it to follow each of those values through every changed condition, and those answers replace the earlier ones; between the two, the tool shows the model the lines its searches found and asks only for a search of each other name the value is handed over under, again for as long as that finds new lines; each of these questions renews the lookups, and when the request for one fails, the answers saved before it are kept and the failure is listed as a problem). For a group of only deleted files, which has no condition left, that question is only whether anything still uses the deleted file, answered from the lines the change list shows, and nothing about values is asked. It works on any language: it reads files, lines and quotes, never syntax.
 
-**Turning it on.** Give a reviewer `"type": ["understand"]`. It is given the [lookup tools](#letting-a-reviewer-call-tools) without naming them, and its model has to be able to call tools. A second one is optional (see [Two reviewers](#two-reviewers)). The reviewers file is refused when more than two understand reviewers are active, or when `understand` is combined with another type in one entry.
+**Turning it on.** Give a reviewer `"type": "understand"`. It is given the [lookup tools](#letting-a-reviewer-call-tools) without naming them, and its model has to be able to call tools. A second one is optional (see [Two reviewers](#two-reviewers)). The reviewers file is refused when more than two understand reviewers are active.
 
 **Running it.** `review(type="understand")` runs the stage alone and returns a "Differences" report. Every other type runs it first when an understand reviewer is active; with none, a review is what it always was. A change of several files is first split into at most 8 groups by one overview request (one file costs no request), and each group is asked the four questions in turn, so a change set costs at most 1 + 4 × 8 conversations for each understand reviewer. `maxToolCalls` applies to each question of a conversation: the further questions of *relied on* renew it, and the room for tool results (`contextShare`) is what limits the whole conversation.
 
@@ -319,7 +326,7 @@ Small models report a lot of code that is not there (a bare `except` at the line
 
 With no verifier active the findings are *grounded but not verified*, and the result says that, so they are never mistaken for checked ones.
 
-**Setting it up.** Give a reviewer `"type": ["verifier"]` in the reviewers file. A reasoning-distilled model (for example DeepSeek-R1-Distill-Qwen-7B) suits the role; see `harness/README.md` for the models that were tried and `harness/live-tests/README.md` for running a verifier against known findings. A reviewer may have several roles. The resident verifier models are checked before the reasoning stage starts, so a missing one is reported at once and not after minutes of reasoning.
+**Setting it up.** Give a reviewer `"type": "verifier"` in the reviewers file. A reasoning-distilled model (for example DeepSeek-R1-Distill-Qwen-7B) suits the role; see `harness/README.md` for the models that were tried and `harness/live-tests/README.md` for running a verifier against known findings. The resident verifier models are checked before the reasoning stage starts, so a missing one is reported at once and not after minutes of reasoning.
 
 **Limits.** At most 100 findings are verified per review (each costs one request per verifier); the rest come back unchecked with a warning. A model with both the reasoning and the verifier role, set `loadOnDemand`, is loaded again between the two stages.
 
@@ -401,7 +408,7 @@ The findings come back grouped by class, each with the entry's name, its level a
 
 The run's `review` event in the shared `metrics.db` carries the counts only: findings per level (`classified_low`, `classified_moderate`, `classified_high`), `unclassified` and `overlaps`. A review without a classifier stage has none of these keys. Rubric entry names and definitions are your own text and stay in the local database.
 
-**Setting it up.** Give a reviewer `"type": ["classifier"]` in the reviewers file, and a `rubric` (an active classifier with an empty rubric is refused). Use a model that returns token probabilities; `harness/README.md` lists the builds that have been measured. `harness/live-tests/README.md` says what a classifier run checks today: that the code works, not how accurate the model is. To get an average from several models, activate several classifiers. A reviewer may have several roles. The resident classifier models are checked before the reasoning stage starts.
+**Setting it up.** Give a reviewer `"type": "classifier"` in the reviewers file, and a `rubric` (an active classifier with an empty rubric is refused). Use a model that returns token probabilities; `harness/README.md` lists the builds that have been measured. `harness/live-tests/README.md` says what a classifier run checks today: that the code works, not how accurate the model is. To get an average from several models, activate several classifiers. The resident classifier models are checked before the reasoning stage starts.
 
 **Limits.** At most 100 findings are classified per review (each costs one request per rubric entry per classifier, each of one token); the rest come back without a rubric level and with a warning.
 

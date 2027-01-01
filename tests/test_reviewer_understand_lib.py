@@ -55,8 +55,8 @@ FAQ_LINE = "Ask about the 30 days refund window."
 STATED_QUOTE = "Because finance asked for 14 days."
 
 
-def reviewer(name="u", tools=(), roles=("understand",), active=True) -> Reviewer:
-    return Reviewer(name=name, model="model-a", prompt="understand it", active=active, roles=tuple(roles), load_on_demand=False,
+def reviewer(name="u", tools=(), role="understand", active=True) -> Reviewer:
+    return Reviewer(name=name, model="model-a", prompt="understand it", active=active, role=role, load_on_demand=False,
                     context_length=None, reply_format=None, tools=tuple(tools), context_share=0.25, max_tool_calls=12, prompt_file="")
 
 

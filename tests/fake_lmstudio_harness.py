@@ -163,7 +163,7 @@ def reviewers_data(reviewers: list) -> dict:
     entries = []
     for item in reviewers:
         name, model, role, *extra = item
-        entry = {"name": name, "model": model, "prompt": "review", "active": True, "type": [role],
+        entry = {"name": name, "model": model, "prompt": "review", "active": True, "type": role,
                  "loadOnDemand": True, "contextLength": 8192}
         entry.update(extra[0] if extra else {})
         entries.append(entry)

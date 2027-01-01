@@ -41,7 +41,7 @@ RUBRIC = (RubricEntry("injection", "high", "input reaches a shell", 0.6), Rubric
 
 
 def reviewer(name, model, role) -> Reviewer:
-    return Reviewer(name=name, model=model, prompt="look at it", active=True, roles=(role,), load_on_demand=False, context_length=None,
+    return Reviewer(name=name, model=model, prompt="look at it", active=True, role=role, load_on_demand=False, context_length=None,
                     reply_format="json")
 
 

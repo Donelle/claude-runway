@@ -66,7 +66,7 @@ def doc(*reviewers):
     entries = []
     for item in reviewers:
         name, role, *extra = item
-        entry = {"name": name, "model": f"m-{name}", "prompt": "look", "active": True, "type": [role],
+        entry = {"name": name, "model": f"m-{name}", "prompt": "look", "active": True, "type": role,
                  "loadOnDemand": True, "contextLength": 8192, "replyFormat": "json"}
         entry.update(extra[0] if extra else {})
         entries.append(entry)
@@ -366,21 +366,6 @@ class WhatASessionIsGiven(Base):
                 validate_reviewers(copy.deepcopy(request.reviewers))
                 self.assertEqual(request.model, f"m-{request.reviewer}")
                 self.assertEqual(request.review.review_id, "change-6-run-1")
-
-    def test_a_reviewer_of_several_types_is_given_each_session_typed_for_that_stage_alone(self):
-        # With the full rubric kept out of a verifier session, an entry still typed ["verifier", "classifier"] would be an
-        # active classifier with nothing to classify against, and the review tool would refuse the session.
-        both = doc(("r1", "reasoning"), ("vc", "verifier", {"type": ["verifier", "classifier"]}))
-        world = World(findings={"m-r1": [raised("alpha adds too much", "x = 1")]})
-        outcome = self.run_it(both, world=world)
-        self.assertEqual(self.sessions.stages_run(), ["reasoning", "verifier", "classifier"])
-        self.assertEqual(outcome.status, "complete")
-        for request in self.sessions.requests:
-            with self.subTest(stage=request.stage):
-                (entry,) = request.reviewers["reviewers"]
-                self.assertEqual(entry["type"], [request.stage])
-                self.assertEqual(request.reviewers["rubric"], RUBRIC if request.stage == "classifier" else [])
-                validate_reviewers(copy.deepcopy(request.reviewers))
 
     def test_each_stages_input_file(self):
         self.run_it(SEVERAL, world=SEVERAL_WORLD)

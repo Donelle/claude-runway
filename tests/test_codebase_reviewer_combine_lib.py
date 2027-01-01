@@ -57,7 +57,7 @@ def counts(requests=1, replies=1, unreadable=0) -> ReplyCount:
 
 
 def outcome(role, name, value=None, error=None) -> ReviewerOutcome:
-    reviewer = Reviewer(name=name, model="m", prompt="p", active=True, roles=(role,), load_on_demand=False)
+    reviewer = Reviewer(name=name, model="m", prompt="p", active=True, role=role, load_on_demand=False)
     return ReviewerOutcome(role=role, reviewer=reviewer, value=value, error=error)
 
 

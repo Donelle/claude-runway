@@ -44,10 +44,10 @@ The demand it is given (what each stage needs loaded, which the model driver pla
 same reviewers file: one with a reviewer of a stage missing, added or out of order is refused. **A demand that leaves out
 a whole stage is accepted**, because that is how stages are selected, so the caller has to mean it.
 
-- **Each session** gets a reviewers file with that one reviewer as written, but typed for its stage alone and with
-  `loadOnDemand: false` (the model driver loads the models, so the review tool in the container only checks). Only a
-  classifier session is given the rubric. A verifier or classifier session also gets its stage's findings file, and a
-  reasoning or verifier session the understanding file when there is one.
+- **Each session** gets a reviewers file with that one reviewer as written, but with `loadOnDemand: false` (the model
+  driver loads the models, so the review tool in the container only checks). Only a classifier session is given the
+  rubric. A verifier or classifier session also gets its stage's findings file, and a reasoning or verifier session the
+  understanding file when there is one.
 - **Order.** One review at a time, in the order given: a review goes through all its stages before the next one starts.
   The model driver is asked for the models of the review being run only, so a model that the review is done with is
   unloaded and the next review loads it again, even when every model would fit at once.
@@ -154,8 +154,8 @@ The pipeline's tests use the review tool itself with only the model calls stubbe
 ## Why plan the loads
 
 Some machines cannot hold every model a review run needs. The planner takes **one stage at a time**, once the stage before
-it is complete, and works out which of that stage's models to load together. A model used by several roles (a reasoning
-reviewer that is also the classifier, say) is one loaded copy.
+it is complete, and works out which of that stage's models to load together. A model used by several roles (by a reasoning
+reviewer and a classifier, say) is one loaded copy.
 
 - **Stay loaded while the run works, and are counted against the budget:** the calling model (every session needs it),
   any model that was loaded before the run, and reviewers with `loadOnDemand: false`, which must already be loaded.

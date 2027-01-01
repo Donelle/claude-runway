@@ -74,14 +74,14 @@ def parse_findings(text, reviewer, default_file="", reply_format="json"):
     return _parse_findings(text, reviewer, default_file, reply_format)
 
 
-def rv(name="quoting", model="model-a", roles=("reasoning",), *, prompt="look at quoting", prompt_file="",
+def rv(name="quoting", model="model-a", role="reasoning", *, prompt="look at quoting", prompt_file="",
        active=True, on_demand=False, context=None, reply_format="json", translator="") -> Reviewer:
     return Reviewer(
         name=name,
         model=model,
         prompt=prompt,
         active=active,
-        roles=tuple(r for r in ("reasoning", "verifier", "classifier") if r in roles),
+        role=role,
         load_on_demand=on_demand,
         context_length=context,
         prompt_file=prompt_file,
@@ -1163,7 +1163,7 @@ class RunReasoningReview(ReviewCase):
         config = cfg(
             rv("on", "model-a"),
             rv("off", "model-a", active=False),
-            rv("judge", "model-b", roles=("classifier",)),
+            rv("judge", "model-b", role="classifier"),
         )
         result, stub, _ = self._run(config, lambda *a: reply())
         self.assertEqual(result.reviewers_run, ["on"])
@@ -1281,7 +1281,7 @@ class RunReasoningReview(ReviewCase):
 
     def test_no_active_reasoning_reviewer_is_an_error(self):
         with self.assertRaises(ReviewError) as caught:
-            self._run(cfg(rv(roles=("classifier",))), lambda *a: reply())
+            self._run(cfg(rv(role="classifier")), lambda *a: reply())
         self.assertIn("no active reasoning reviewer", str(caught.exception))
 
     def test_an_empty_diff_is_an_error(self):

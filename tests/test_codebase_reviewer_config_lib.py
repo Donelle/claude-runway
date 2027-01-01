@@ -48,7 +48,7 @@ def _valid() -> dict:
                 "model": "model-a",
                 "prompt": "look at quoting",
                 "active": True,
-                "type": ["reasoning", "verifier"],
+                "type": "reasoning",
                 "loadOnDemand": False,
             },
             {
@@ -56,7 +56,7 @@ def _valid() -> dict:
                 "model": "model-b",
                 "prompt": "classify",
                 "active": True,
-                "type": ["classifier"],
+                "type": "classifier",
                 "loadOnDemand": True,
                 "contextLength": 32768,
             },
@@ -115,7 +115,7 @@ class ValidFile(unittest.TestCase):
         self.assertEqual(config.rubric[1].level, "high")
         self.assertEqual(config.rubric[1].score, 0.8)
         quoting, classifier = config.reviewers
-        self.assertEqual(quoting.roles, ("reasoning", "verifier"))
+        self.assertEqual((quoting.role, classifier.role), ("reasoning", "classifier"))
         self.assertFalse(quoting.load_on_demand)
         self.assertIsNone(quoting.context_length)
         self.assertEqual(classifier.context_length, 32768)
@@ -128,15 +128,10 @@ class ValidFile(unittest.TestCase):
         self.assertTrue(config.reviewers[1].load_on_demand)
         self.assertIn("model model-b (loaded on demand, context 32768)", describe_config(config))
 
-    def test_roles_are_normalised_to_stage_order(self):
-        data = _valid()
-        data["reviewers"][0]["type"] = ["verifier", "reasoning"]
-        self.assertEqual(validate_reviewers(data).reviewers[0].roles, ("reasoning", "verifier"))
-
     def test_active_reviewers_filters_by_role_and_active_flag(self):
         data = _valid()
         data["reviewers"].append(
-            {"name": "off", "model": "model-c", "prompt": "p", "active": False, "type": ["reasoning"], "loadOnDemand": False}
+            {"name": "off", "model": "model-c", "prompt": "p", "active": False, "type": "reasoning", "loadOnDemand": False}
         )
         config = validate_reviewers(data)
         self.assertEqual([r.name for r in config.active_reviewers()], ["quoting", "classifier"])
@@ -157,7 +152,7 @@ class ValidFile(unittest.TestCase):
         text = describe_config(validate_reviewers(_valid()))
         self.assertIn("misleading-content [low, min average probability 0.4]", text)
         self.assertIn("classifier: active, classifier, model model-b (loaded on demand, context 32768)", text)
-        self.assertIn("quoting: active, reasoning/verifier, model model-a (must already be loaded)", text)
+        self.assertIn("quoting: active, reasoning, model model-a (must already be loaded)", text)
 
 
 class SchemaErrors(unittest.TestCase):
@@ -239,17 +234,32 @@ class SchemaErrors(unittest.TestCase):
                 data["reviewers"][0]["loadOnDemand"] = value
                 self.assertEqual(_problems(data), [f"reviewers[0] ('quoting'): 'loadOnDemand' must be true or false (got {value!r})"])
 
-    def test_type_must_be_a_non_empty_list_of_known_roles(self):
-        for bad in ("reasoning", [], None, 3):
+    def test_type_is_one_role_written_as_a_string(self):
+        for role in ROLES:
+            with self.subTest(type=role):
+                data = _valid()
+                data["reviewers"][0]["type"] = role
+                self.assertEqual(validate_reviewers(data).reviewers[0].role, role)
+
+    def test_a_missing_or_unknown_type_is_refused(self):
+        expected = f"reviewers[0] ('quoting'): 'type' is required and must be one of {', '.join(ROLES)} (got {{!r}})"
+        for bad in ("judge", "", None, 3, {}):
             with self.subTest(type=bad):
                 data = _valid()
                 data["reviewers"][0]["type"] = bad
-                self.assertTrue(any("'type' is required and must be a non-empty list" in p for p in _problems(data)))
+                self.assertEqual(_problems(data), [expected.format(bad)])
         data = _valid()
-        data["reviewers"][0]["type"] = ["reasoning", "judge"]
-        self.assertTrue(any("unknown role(s) ['judge']" in p for p in _problems(data)))
-        data["reviewers"][0]["type"] = ["reasoning", "reasoning"]
-        self.assertTrue(any("more than once" in p for p in _problems(data)))
+        del data["reviewers"][0]["type"]
+        self.assertEqual(_problems(data), [expected.format(None)])
+
+    def test_a_list_is_refused_and_the_message_says_how_to_write_it(self):
+        for bad in (["verifier"], [], ["reasoning", "verifier"], ["understand", "reasoning"], ["reasoning", "reasoning"]):
+            with self.subTest(type=bad):
+                data = _valid()
+                data["reviewers"][0]["type"] = bad
+                self.assertEqual(_problems(data), [
+                    f"reviewers[0] ('quoting'): 'type' must be a string, not a list (got {bad!r}): write one of "
+                    f"{', '.join(ROLES)}. A reviewer has one type, so give each role its own entry"])
 
     def test_context_length_must_be_a_positive_whole_number(self):
         for bad in (0, -5, 1.5, "4096", True):
@@ -281,7 +291,7 @@ class SchemaErrors(unittest.TestCase):
         data["rubric"][1]["name"] = "misleading-content"
         data["rubric"][1]["score"] = 9  # not a probability
         data["reviewers"][0]["model"] = ""
-        data["reviewers"][1]["type"] = ["judge"]
+        data["reviewers"][1]["type"] = "judge"
         data["reviewers"][1]["loadOnDemand"] = "yes"
         with self.assertRaises(ConfigError) as ctx:
             validate_reviewers(data, path="/x/reviewers.json")
@@ -764,13 +774,18 @@ class ReplyFormatAndTranslator(unittest.TestCase):
     def test_no_prompt_file_no_such_advisory(self):
         self.assertFalse(any("promptFile" in n for n in advisories(self._config())))
 
+    def test_a_prompt_file_on_a_verifier_gets_an_advisory_naming_the_verdict(self):
+        (self.dir / "lens.md").write_text("A lens that says how to reply.\n", encoding="utf-8")
+        notes = advisories(self._config(type="verifier", promptFile="lens.md"))
+        self.assertTrue(any("'quoting' is a verifier with a 'promptFile'" in n and "JSON verdict" in n for n in notes), notes)
+
 
 class SamplingIsGone(unittest.TestCase):
     """A classifier is asked once per rubric entry and its token probabilities are read, so there is nothing to sample:
     `samples` is not a setting any more."""
 
     def test_samples_is_an_unknown_key_on_any_reviewer(self):
-        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+        for index in (0, 1):  # a reasoning reviewer and the classifier
             with self.subTest(reviewer=index):
                 data = _valid()
                 data["reviewers"][index]["samples"] = 3
@@ -797,7 +812,7 @@ class Temperature(unittest.TestCase):
         self.assertEqual([r.temperature for r in validate_reviewers(_valid()).reviewers], [0, 0])
 
     def test_any_type_of_reviewer_may_set_it_and_there_is_no_maximum(self):
-        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+        for index in (0, 1):  # a reasoning reviewer and the classifier
             for value in (0, 0.7, 1, 2.5, 100):
                 with self.subTest(reviewer=index, value=value):
                     self.assertEqual(validate_reviewers(self._with(value, index)).reviewers[index].temperature, value)
@@ -811,7 +826,7 @@ class Temperature(unittest.TestCase):
     def test_the_same_model_and_prompt_advisory_needs_both_reviewers_at_0(self):
         def notes(first, second):
             data = _valid()
-            one = {**data["reviewers"][0], "type": ["reasoning"], "temperature": first}
+            one = {**data["reviewers"][0], "type": "reasoning", "temperature": first}
             two = {**one, "name": "again", "temperature": second}
             data["reviewers"] = [one, two]
             return [n for n in advisories(validate_reviewers(data)) if "same prompt" in n]
@@ -840,7 +855,7 @@ class ThinkingSettings(unittest.TestCase):
             self.assertEqual((reviewer.effort_sent(), reviewer.thinking_settings(), reviewer.request_options()), (None, {}, {}))
 
     def test_thinking_false_sends_none_and_an_effort_is_sent_as_written(self):
-        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+        for index in (0, 1):  # a reasoning reviewer and the classifier
             with self.subTest(reviewer=index):
                 self.assertEqual(self._reviewer(index, thinking=False).request_options(), {"reasoning_effort": "none"})
                 for effort in REASONING_EFFORTS:
@@ -886,7 +901,7 @@ class ThinkingSettings(unittest.TestCase):
     def test_reviewers_that_think_differently_do_not_only_repeat_each_other(self):
         def notes(**second):
             data = _valid()
-            one = {**data["reviewers"][0], "type": ["reasoning"]}
+            one = {**data["reviewers"][0], "type": "reasoning"}
             data["reviewers"] = [one, {**one, "name": "again", **second}]
             return [n for n in advisories(validate_reviewers(data)) if "same prompt" in n]
 
@@ -952,7 +967,7 @@ class SamplingSettings(unittest.TestCase):
             self.assertEqual((reviewer.sampling(), reviewer.request_options()), ({}, {}))
 
     def test_any_type_of_reviewer_may_set_them_and_a_request_carries_each(self):
-        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+        for index in (0, 1):  # a reasoning reviewer and the classifier
             with self.subTest(reviewer=index):
                 reviewer = validate_reviewers(self._with(index, **self.ALL, timeoutSeconds=30)).reviewers[index]
                 self.assertEqual(reviewer.request_options(),
@@ -990,7 +1005,7 @@ class SamplingSettings(unittest.TestCase):
     def test_reviewers_with_different_penalties_do_not_only_repeat_each_other(self):
         def notes(**second):
             data = _valid()
-            one = {**data["reviewers"][0], "type": ["reasoning"]}
+            one = {**data["reviewers"][0], "type": "reasoning"}
             data["reviewers"] = [one, {**one, "name": "again", **second}]
             return [n for n in advisories(validate_reviewers(data)) if "same prompt" in n]
 
@@ -1014,7 +1029,7 @@ class RequestTimeout(unittest.TestCase):
             self.assertEqual(one.request_options(), {})
 
     def test_any_type_of_reviewer_may_set_it_and_there_is_no_maximum(self):
-        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+        for index in (0, 1):  # a reasoning reviewer and the classifier
             for value in (0.5, 1, 700, 10**6):
                 with self.subTest(reviewer=index, value=value):
                     one = validate_reviewers(self._with(value, index)).reviewers[index]
@@ -1049,7 +1064,7 @@ class MaxOutputTokens(unittest.TestCase):
         self.assertNotIn("maxOutputTokens", describe_config(validate_reviewers(_valid())))
 
     def test_any_type_of_reviewer_may_set_it_and_there_is_no_maximum(self):
-        for index in (0, 1):  # a reasoning/verifier reviewer and the classifier
+        for index in (0, 1):  # a reasoning reviewer and the classifier
             for value in (1, 10000, 10**12):
                 with self.subTest(reviewer=index, value=value):
                     one = validate_reviewers(self._with(value, index)).reviewers[index]
@@ -1075,7 +1090,7 @@ class UnderstandReviewer(unittest.TestCase):
 
     @staticmethod
     def understander(**changes) -> dict:
-        return {"name": "reader", "model": "model-u", "prompt": "answer", "active": True, "type": ["understand"],
+        return {"name": "reader", "model": "model-u", "prompt": "answer", "active": True, "type": "understand",
                 "loadOnDemand": False, **changes}
 
     def config(self, *understanders):
@@ -1090,10 +1105,6 @@ class UnderstandReviewer(unittest.TestCase):
 
     def test_a_config_with_none_is_what_it_was(self):
         self.assertEqual(validate_reviewers(_valid()).active_reviewers("understand"), [])
-
-    def test_it_cannot_share_an_entry_with_another_type(self):
-        problems = _problems(self.config(self.understander(type=["understand", "reasoning"])))
-        self.assertTrue(any("cannot be combined" in p and "'reader'" in p for p in problems), problems)
 
     def test_two_active_understand_reviewers_are_accepted_in_file_order(self):
         config = validate_reviewers(self.config(self.understander(), self.understander(name="second", model="model-v")))

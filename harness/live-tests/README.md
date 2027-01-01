@@ -70,9 +70,7 @@ an example with one reviewer of each kind and one rubric entry:
       "model": "qwen3-coder-30b-a3b-instruct",
       "promptFile": "../prompts/reasoning-qwen3.md",
       "active": true,
-      "type": [
-        "reasoning"
-      ],
+      "type": "reasoning",
       "loadOnDemand": true,
       "contextLength": 16384,
       "contextShare": 0.6,
@@ -87,9 +85,7 @@ an example with one reviewer of each kind and one rubric entry:
       "model": "qwen2.5-7b-instruct",
       "promptFile": "../prompts/verifier-base.md",
       "active": true,
-      "type": [
-        "verifier"
-      ],
+      "type": "verifier",
       "loadOnDemand": true,
       "contextLength": 16384,
       "contextShare": 0.1
@@ -99,9 +95,7 @@ an example with one reviewer of each kind and one rubric entry:
       "model": "granite-3.3-8b-instruct",
       "prompt": "You check whether a reported defect falls under a category's definition.",
       "active": true,
-      "type": [
-        "classifier"
-      ],
+      "type": "classifier",
       "loadOnDemand": true,
       "contextLength": 16384
     }

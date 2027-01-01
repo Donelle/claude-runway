@@ -176,7 +176,7 @@ class UnderstandStageTests(Base):
     def a_config(self, **over):
         data = a_config(**over)
         data["reviewers"].append({"name": "reads-first", "model": "gpt", "prompt": "p", "active": True,
-                                  "type": ["understand"], "loadOnDemand": True,
+                                  "type": "understand", "loadOnDemand": True,
                                   "contextLength": 32768, "contextShare": 0.6})
         data["stages"] = over.get("stages", ["understand", *STAGES])
         return data
@@ -452,7 +452,7 @@ class NotRunnableTests(Base):
         data["reviewers"][0]["temperature"] = 0.7
         found = self.load(data).temperatures
         self.assertEqual(sorted(found.values()), [0] * (len(data["reviewers"]) - 1) + [0.7])
-        self.assertEqual(found[(data["reviewers"][0]["type"][0], data["reviewers"][0]["name"])], 0.7)
+        self.assertEqual(found[(data["reviewers"][0]["type"], data["reviewers"][0]["name"])], 0.7)
 
     def test_the_temperatures_are_kept_from_loading_so_a_prompt_file_gone_later_does_not_cost_the_report(self):
         # The report is built after the run, which can last hours; a prompt file renamed meanwhile must not stop it.
@@ -466,7 +466,7 @@ class NotRunnableTests(Base):
         with self.assertRaises(configs.ConfigError):
             test.demand()  # reading the reviewers file again does fail now: this is what the report must not do
         kept = test.temperatures
-        self.assertEqual(kept[(data["reviewers"][2]["type"][0], data["reviewers"][2]["name"])], 0.4)
+        self.assertEqual(kept[(data["reviewers"][2]["type"], data["reviewers"][2]["name"])], 0.4)
         self.assertEqual(len(kept), len(data["reviewers"]))
 
     def test_a_callers_context_length_that_is_not_a_whole_number_from_1(self):

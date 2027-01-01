@@ -844,16 +844,11 @@ def tools_enabled(executor: object) -> bool:
     return executor is not None
 
 
-def instructions_from_file(reviewer: Reviewer, role: str) -> bool:
-    """Whether the reviewer's `promptFile` carries `role`'s instructions for how to reply, in place of the built-in ones.
-
-    Always for a reasoning reviewer (its file replaces the built-in reply instructions). For a verifier only when verifier is the
-    reviewer's ONLY type: a reviewer that is also a reasoning reviewer shares its file with that role, whose reply instructions
-    would not suit the verifier, so its verifier keeps the built-in instructions after the file, as it always did. False
-    for a reviewer without a `promptFile`."""
-    if not reviewer.prompt_file:
-        return False
-    return role == STAGE_REASONING or tuple(reviewer.roles) == (STAGE_VERIFIER,)
+def instructions_from_file(reviewer: Reviewer) -> bool:
+    """Whether a reasoning or verifier reviewer's `promptFile` carries the instructions for how to reply, in place of the
+    built-in ones: it does whenever there is one, since the file is written for the reviewer's one role. Not asked of an
+    understand or classifier reviewer, which always gets the built-in instructions after its file."""
+    return bool(reviewer.prompt_file)
 
 
 def with_tool_notice(reviewer: Reviewer, system: str, executor: object) -> str:

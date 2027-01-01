@@ -87,9 +87,9 @@ FINDINGS_JSON = json.dumps({"findings": [
     {"file": "a.py", "line_start": 2, "line_end": 2, "class": "injection", "claim": "shell", "failing_input": "x; y", "quote": QUOTE}]})
 
 
-def reviewer(name="r", roles=("verifier",), tools=(), share=0.25, context=None, reply_format="json", max_calls=cfglib.DEFAULT_MAX_TOOL_CALLS,
+def reviewer(name="r", role="verifier", tools=(), share=0.25, context=None, reply_format="json", max_calls=cfglib.DEFAULT_MAX_TOOL_CALLS,
              prompt_file="", model="model-a") -> Reviewer:
-    return Reviewer(name=name, model=model, prompt="check it", active=True, roles=tuple(roles), load_on_demand=False,
+    return Reviewer(name=name, model=model, prompt="check it", active=True, role=role, load_on_demand=False,
                     context_length=context, reply_format=reply_format, tools=tuple(tools), context_share=share,
                     max_tool_calls=max_calls, prompt_file=prompt_file)
 
@@ -738,13 +738,13 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
         return ToolResult("r" * room)
 
     def test_the_overhead_is_the_definitions_the_reviewer_is_offered_and_nothing_without_an_executor(self):
-        rev = reviewer(roles=("reasoning",))
+        rev = reviewer(role="reasoning")
         self.assertEqual(tool_overhead(rev, StubExecutor()), len(json.dumps(native.tool_definitions(reviewer_tools_lib.TOOL_NAMES))))
-        self.assertGreater(tool_overhead(reviewer(roles=("reasoning",), tools=(USER_TOOL,)), StubExecutor()), tool_overhead(rev, StubExecutor()))
+        self.assertGreater(tool_overhead(reviewer(role="reasoning", tools=(USER_TOOL,)), StubExecutor()), tool_overhead(rev, StubExecutor()))
         self.assertEqual(tool_overhead(rev, None), 0)  # no executor: no tools are offered
 
     def test_the_share_for_results_is_taken_after_the_definitions_and_both_come_out_of_the_diffs_room(self):
-        rev = reviewer(roles=("reasoning",), context=self.CONTEXT, share=0.5)
+        rev = reviewer(role="reasoning", context=self.CONTEXT, share=0.5)
         system = build_system_prompt(rev)
         executor = StubExecutor()
         overhead = tool_overhead(rev, executor)
@@ -757,7 +757,7 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
                 + "".join(f"+value_{i} = compute({i}) + padding_padding_padding_padding\n" for i in range(400)))
 
     def test_a_reasoning_follow_up_with_a_full_set_of_results_and_its_definitions_fits_the_context(self):
-        rev = reviewer(roles=("reasoning",), context=self.CONTEXT)
+        rev = reviewer(role="reasoning", context=self.CONTEXT)
         executor = StubExecutor()
         system = build_system_prompt(rev) + "\n\n" + native.tool_notice(rev)
         executor.results[READ] = self.big_result(rev, system, executor)
@@ -770,7 +770,7 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
             self.assertLessEqual(self.sent_chars(call), self.usable_chars(), self.sent_chars(call))
 
     def test_an_explicit_chunk_size_is_cut_to_leave_room_for_the_definitions_too(self):
-        rev = reviewer(roles=("reasoning",), context=self.CONTEXT)
+        rev = reviewer(role="reasoning", context=self.CONTEXT)
         executor = StubExecutor()
         system = build_system_prompt(rev) + "\n\n" + native.tool_notice(rev)
         executor.results[READ] = self.big_result(rev, system, executor)
@@ -786,7 +786,7 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
             supplied=True, description="d\n" * 1500, issue="i" * 4000, commits=tuple((f"c{n}", "m" * 900) for n in range(3)),
             files={"big.py": FileContext("Python", "Related code:\n" + "    1 : r\n" * 300)},
         )
-        rev = reviewer(roles=("reasoning",), context=self.CONTEXT)
+        rev = reviewer(role="reasoning", context=self.CONTEXT)
         for size in (None, 100_000):
             with self.subTest(chunk_chars=size):
                 executor = StubExecutor()
@@ -822,7 +822,7 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
     def test_a_reasoning_reviewer_with_no_room_for_its_tools_runs_without_them_and_says_so(self):
         # The prompt and the definitions together leave under 500 characters for the diff, but the prompt alone fits: the
         # reviewer is not refused, it runs as one without tools.
-        rev = reviewer(roles=("reasoning",), context=2048)
+        rev = reviewer(role="reasoning", context=2048)
         client = scripted(FINDINGS_JSON)
         review = reason(rev, client, StubExecutor())
         self.assertEqual(len(client.calls), 1)
@@ -832,8 +832,8 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
         self.assertEqual(review.finding_count, 1)
 
     def test_a_reviewer_that_was_given_no_tools_is_sized_like_one_without(self):
-        with_tools = reviewer(roles=("reasoning",), context=2048)
-        without = reviewer(roles=("reasoning",), context=2048)
+        with_tools = reviewer(role="reasoning", context=2048)
+        without = reviewer(role="reasoning", context=2048)
         asked_with, asked_without = scripted("NONE"), scripted("NONE")
         run_reasoning_review(config(with_tools), loader(), asked_with, self.BIG_DIFF, "/unused", 1, executor=StubExecutor())
         run_reasoning_review(config(without), loader(), asked_without, self.BIG_DIFF, "/unused", 1, executor=None)
@@ -853,7 +853,7 @@ class TheToolDefinitionsTakeContext(unittest.TestCase):
                 self.assertEqual([v.status for v in result.verified], [CONFIRMED])
 
     def test_a_reviewer_run_without_tools_is_sized_as_it_always_was(self):
-        rev = reviewer(roles=("reasoning",), context=self.CONTEXT)
+        rev = reviewer(role="reasoning", context=self.CONTEXT)
         system = build_system_prompt(rev)
         client = scripted("NONE")
         run_reasoning_review(config(rev), loader(), client, self.BIG_DIFF, "/unused", 1, executor=None)
@@ -865,12 +865,12 @@ class ReasoningStage(unittest.TestCase):
     def test_the_second_request_holds_the_thinking_the_first_reply_carried(self):
         first = replace(Reply.calling((GREP, {"pattern": "a"})), thinking="who calls it?", thinking_field="reasoning")
         client = scripted(first, FINDINGS_JSON)
-        reason(reviewer(roles=("reasoning",)), client, StubExecutor())
+        reason(reviewer(role="reasoning"), client, StubExecutor())
         self.assertEqual(client.calls[1]["messages"][2]["reasoning"], "who calls it?")
 
     def test_thinking_that_does_not_fit_stops_that_chunk_and_reports_it(self):
         client = scripted(replace(Reply.calling((GREP, {"pattern": "a"})), thinking="t" * 100_000))
-        review = reason(reviewer(roles=("reasoning",)), client, StubExecutor())
+        review = reason(reviewer(role="reasoning"), client, StubExecutor())
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(review.finding_count, 0)
         self.assertTrue(any("chunk 1/1" in e and "its thinking did not fit" in e for e in review.errors))
@@ -878,7 +878,7 @@ class ReasoningStage(unittest.TestCase):
     def test_a_chunk_whose_reply_calls_a_tool_is_continued_with_the_result_and_then_answered(self):
         executor = StubExecutor({READ: ToolResult("   10   def helper(): ...")})
         client = scripted(Reply.calling((READ, {"path": "util.py", "start_line": 1, "end_line": 20})), FINDINGS_JSON)
-        review = reason(reviewer(roles=("reasoning",)), client, executor)
+        review = reason(reviewer(role="reasoning"), client, executor)
         self.assertEqual(len(client.calls), 2)
         self.assertEqual(client.calls[1]["messages"][-1]["content"], native._LABEL + "   10   def helper(): ...")
         self.assertEqual(client.calls[0]["messages"][1], client.calls[1]["messages"][1])  # the chunk, unchanged
@@ -886,7 +886,7 @@ class ReasoningStage(unittest.TestCase):
         self.assertEqual(review.errors, [])
 
     def test_the_system_prompt_gets_the_notice_and_no_lookup_syntax(self):
-        rev = reviewer(roles=("reasoning",), reply_format="lines")
+        rev = reviewer(role="reasoning", reply_format="lines")
         client = scripted("NONE")
         reason(rev, client, StubExecutor())
         system = client.calls[0]["messages"][0]["content"]
@@ -895,7 +895,7 @@ class ReasoningStage(unittest.TestCase):
         self.assertNotIn('{"need"', system)
 
     def test_without_an_executor_the_prompt_is_sent_once_per_chunk_with_no_tools_parameter(self):
-        rev = reviewer(roles=("reasoning",))
+        rev = reviewer(role="reasoning")
         client = scripted(FINDINGS_JSON)
         reason(rev, client, None)
         self.assertEqual(len(client.calls), 1)
@@ -904,7 +904,7 @@ class ReasoningStage(unittest.TestCase):
 
     def test_a_reply_after_the_call_limit_that_is_not_findings_is_a_problem_for_that_chunk(self):
         client = scripted(Reply.calling((GREP, {"pattern": "a"})))
-        review = reason(reviewer(roles=("reasoning",), max_calls=1), client, StubExecutor())
+        review = reason(reviewer(role="reasoning", max_calls=1), client, StubExecutor())
         self.assertEqual(len(client.calls), 2)
         self.assertNotIn("tools", client.calls[1])
         self.assertEqual(review.finding_count, 0)
@@ -914,18 +914,18 @@ class ReasoningStage(unittest.TestCase):
         executor = StubExecutor()
         reply = Reply.calling((GREP, {"pattern": "run("}))
         client = scripted(Reply(reply.content, "maxPredictedTokensReached", "length", None, reply.tool_calls))
-        review = reason(reviewer(roles=("reasoning",), reply_format="lines"), client, executor)
+        review = reason(reviewer(role="reasoning", reply_format="lines"), client, executor)
         self.assertEqual((executor.calls, len(client.calls)), ([], 1))
         self.assertIn("cut off at the output limit", review.errors[0])
 
     def test_without_an_executor_a_reviewer_with_tools_runs_without_tools_and_the_review_says_so(self):
         client = scripted(FINDINGS_JSON)
-        review = reason(reviewer(roles=("reasoning",), tools=(USER_TOOL,)), client, None)
+        review = reason(reviewer(role="reasoning", tools=(USER_TOOL,)), client, None)
         self.assertNotIn("tools", client.calls[0])
         self.assertTrue(any("no tool executor was given" in w for w in review.warnings))
 
     def test_chunks_are_cut_smaller_to_leave_room_for_the_results(self):
-        rev = reviewer(roles=("reasoning",), context=4096, share=0.5)
+        rev = reviewer(role="reasoning", context=4096, share=0.5)
         system = build_system_prompt(rev)
         plain = chunk_chars_for(rev, system)
         self.assertEqual(chunk_chars_for(rev, system, reserve=native.tool_budget(rev, plain)), plain - plain // 2)
@@ -933,7 +933,7 @@ class ReasoningStage(unittest.TestCase):
             chunk_chars_for(reviewer(context=1024), "s" * 100, reserve=2000)
 
     def test_a_follow_up_request_stays_within_what_the_sizing_allows_with_an_explicit_chunk_size(self):
-        rev = reviewer(roles=("reasoning",), context=4096, share=0.5)
+        rev = reviewer(role="reasoning", context=4096, share=0.5)
         system = build_system_prompt(rev) + "\n\n" + native.tool_notice(rev)
         capacity = (4096 - 4096 // 4) * 3
         natural = chunk_chars_for(rev, system)
@@ -948,7 +948,7 @@ class ReasoningStage(unittest.TestCase):
 
 class ConfigKeys(unittest.TestCase):
     def entry(self, **extra):
-        return {"name": "r", "model": "m", "prompt": "p", "active": True, "type": ["verifier"], "loadOnDemand": False, **extra}
+        return {"name": "r", "model": "m", "prompt": "p", "active": True, "type": "verifier", "loadOnDemand": False, **extra}
 
     def load(self, **extra):
         return validate_reviewers({"rubric": [], "reviewers": [self.entry(**extra)]}).reviewers[0]
@@ -1021,7 +1021,7 @@ class ConfigKeys(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "lens.md"
             path.write_text("Check it.\n", encoding="utf-8")
-            cfg = validate_reviewers({"rubric": [], "reviewers": [self.entry(promptFile=str(path), type=["reasoning"])]})
+            cfg = validate_reviewers({"rubric": [], "reviewers": [self.entry(promptFile=str(path), type="reasoning")]})
         self.assertFalse(any("how to ask" in n or "lookups" in n for n in cfglib.advisories(cfg)))
 
     def test_the_two_context_shares_and_two_limits_are_two_recorded_setups_with_tools_and_one_without(self):
@@ -1041,7 +1041,7 @@ FILE_TEXT = "FILE-LENS: you verify one claim. Reply with a verdict, and call a t
 
 
 class PromptFile(unittest.TestCase):
-    """A promptFile carries the instructions, so the server adds none after it (a verifier only when verifier is its only type)."""
+    """A promptFile carries the instructions, so the server adds none after it."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -1053,24 +1053,16 @@ class PromptFile(unittest.TestCase):
         return reviewer(prompt_file=str(self.path), **kw)
 
     def test_which_reviewers_get_their_instructions_from_the_file(self):
-        self.assertFalse(instructions_from_file(reviewer(), "verifier"))
-        self.assertFalse(instructions_from_file(reviewer(roles=("reasoning",)), "reasoning"))
-        self.assertTrue(instructions_from_file(self.rev(), "verifier"))
-        self.assertTrue(instructions_from_file(self.rev(roles=("reasoning",)), "reasoning"))
-        # shared with a reasoning role: its reply instructions would not suit the verifier, so the verifier keeps the built-ins
-        self.assertFalse(instructions_from_file(self.rev(roles=("reasoning", "verifier")), "verifier"))
-        self.assertTrue(instructions_from_file(self.rev(roles=("reasoning", "verifier")), "reasoning"))
-        self.assertFalse(instructions_from_file(self.rev(roles=("verifier", "classifier")), "verifier"))
+        for role in ("reasoning", "verifier"):
+            with self.subTest(role):
+                self.assertFalse(instructions_from_file(reviewer(role=role)))
+                self.assertTrue(instructions_from_file(self.rev(role=role)))
 
-    def test_a_verifier_only_reviewer_with_a_file_gets_its_lens_and_file_and_nothing_built_in(self):
+    def test_a_verifier_with_a_file_gets_its_lens_and_file_and_nothing_built_in(self):
         system = build_verifier_prompt(self.rev())
         self.assertEqual(system, "check it\n\n" + FILE_TEXT)  # inline prompt first, then the file, as always merged
         self.assertNotIn(VERIFY_INSTRUCTIONS, system)
         self.assertNotIn(VERIFY_OUTPUT_FORMAT, system)
-
-    def test_a_verifier_that_shares_its_file_with_a_reasoning_role_is_as_it_always_was(self):
-        system = build_verifier_prompt(self.rev(roles=("reasoning", "verifier")))
-        self.assertEqual(system, "\n\n".join(["check it\n\n" + FILE_TEXT, VERIFY_INSTRUCTIONS, VERIFY_OUTPUT_FORMAT]))
 
     def test_a_verifier_without_a_file_is_as_it_always_was(self):
         self.assertEqual(build_verifier_prompt(reviewer()),
@@ -1106,7 +1098,7 @@ class DoctorThinkingSettings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             reviewers = Path(tmp) / "reviewers.json"
             reviewers.write_text(json.dumps({"rubric": [], "reviewers": [
-                {"name": "r", "model": "model-a", "prompt": "p", "active": True, "type": ["verifier"], "loadOnDemand": False,
+                {"name": "r", "model": "model-a", "prompt": "p", "active": True, "type": "verifier", "loadOnDemand": False,
                  "thinking": False}]}), encoding="utf-8")
             with mock.patch.object(doctor_lib, "ModelLoader") as loader_class:
                 loader_class.return_value.reasoning_options.return_value = {"allowed_options": ["low"]}
@@ -1274,12 +1266,12 @@ class OrchestratorExecutor(unittest.TestCase):
         self.assertIs(orch._executor(state, "verifier"), first)
 
     def test_only_the_role_asked_about_decides(self):
-        state = self.state(reviewer(roles=("verifier",)))
+        state = self.state(reviewer(role="verifier"))
         self.assertIsNone(orch._executor(state, "reasoning"))
 
     def test_the_steps_hand_the_executor_to_the_stages(self):
         stub = StubExecutor()
-        state = self.state(reviewer(roles=("reasoning", "verifier")))
+        state = self.state(reviewer(role="reasoning"), reviewer(role="verifier"))
         state.executor = stub
         with mock.patch.object(orch, "run_reasoning_review") as run_reasoning:
             run_reasoning.return_value = mock.Mock(groups=[])

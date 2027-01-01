@@ -301,10 +301,8 @@ class _Pipeline:
         for stage in demand.stages:
             entries = []
             for position, (name, model) in enumerate(stage.reviewers, start=1):
-                # The containers neither load nor unload: the model driver does, so the review tool only checks. The entry is
-                # typed for this stage alone: a reviewer of several types would otherwise be an active classifier in its
-                # verifier session, which the review tool refuses when the rubric is empty.
-                entry = {**copy.deepcopy(written[name]), "type": [stage.role], "loadOnDemand": False}
+                # The containers neither load nor unload: the model driver does, so the review tool only checks.
+                entry = {**copy.deepcopy(written[name]), "loadOnDemand": False}
                 # Only a classifier session is given the rubric: it is what findings are classified against, and a reasoning or
                 # verifier session must not be steered by it. The review tool accepts an empty rubric until a classifier is
                 # active.

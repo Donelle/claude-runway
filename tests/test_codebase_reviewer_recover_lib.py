@@ -56,7 +56,7 @@ RECORD = [asked(1, 100.0, FIRST, tools=TOOLS), answered(1, 130.0, {"content": ""
 
 
 def reviewers(stage: str = "reasoning", **over) -> dict:
-    return {"rubric": [], "reviewers": [{"name": "r1", "model": "m-1", "type": [stage], "active": True,
+    return {"rubric": [], "reviewers": [{"name": "r1", "model": "m-1", "type": stage, "active": True,
                                          "prompt": "Find defects.", "loadOnDemand": False, **over}]}
 
 
