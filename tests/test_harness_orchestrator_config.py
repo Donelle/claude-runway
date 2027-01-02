@@ -486,6 +486,10 @@ class NotRunnableTests(Base):
         self.write(f"type {{type}} params {{params}} {claim}", "c.md")
         data = a_config({"changes": ["change-02"]}, pi={"model": "gemma", "promptFile": "c.md"})
         self.assertIn("agents.pi.promptFile holds", "\n".join(self.problems(data)))
+        data["agents"]["pi"]["topK"] = 0  # another mistake beside it does not hide it
+        text = "\n".join(self.problems(data))
+        self.assertIn("agents.pi.promptFile holds", text)
+        self.assertIn("'topK'", text)
 
     def test_a_wrong_setting_is_named_with_the_files_other_problems(self):
         data = a_config({"runs": 0}, agents={"pi": {"model": "gemma", "topK": 0}, "pie": {}})

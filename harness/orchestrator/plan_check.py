@@ -10,7 +10,7 @@ and every load and unload the plan makes. It loads nothing and sends no model a 
 Studio has loaded with what the driver believes. At the end only what was loaded before it started should be loaded.
 
 REVIEWERS_FILE is in the codebase-reviewer's own format (`libs/codebase_reviewer_config_lib.py`). Model ids are LM Studio's
-(`lms ls`). Nothing is downloaded.
+(`lms ls`). Nothing is downloaded. When the file's `agents.pi` names the same model as `--caller`, its `contextLength` is used.
 
 A development tool, not product code; `tests/test_harness_orchestrator_plan_check.py` covers its logic with no LM Studio.
 Exit code: 0 = fine; 1 = what happened did not match (what LM Studio had loaded, the loads the
@@ -175,7 +175,10 @@ def main(argv: Optional[list] = None, *, env: Optional[Mapping[str, str]] = None
     estimator = memory.estimate_model
     try:
         config = load_reviewers_file(str(args.reviewers_file))
-        demand = memory.demand_from_config(config, args.caller)
+        # The file's context is for the model the file names: another `--caller` is planned with the default.
+        pi = config.pi
+        context = pi.context_length if pi is not None and pi.model == args.caller else memory.CALLER_CONTEXT
+        demand = memory.demand_from_config(config, args.caller, caller_context=context)
         budget = memory.resolve_budget(args.memory_gb, env, base_url, system=system, machine=machine, which=which, run=run)
         inventory = memory.survey(demand, budget, listed(), estimator,
                                   caller_named_by="agents.pi.model, or --caller of plan_check.py")

@@ -29,7 +29,7 @@ A development tool, not product code: CI does not lint or type-check `harness/`.
 
 On Windows use `.venv\Scripts\python.exe`. `REVIEWERS_FILE` is in the codebase-reviewer's own format
 (`libs/codebase_reviewer_config_lib.py`); a `harness/live-tests/configs/*.json` file is not one, because of its `stages`
-key. Model ids are the ones `lms ls` shows. `--reviews N` only changes the session counts printed. `--lmstudio-url`
+key. Model ids are the ones `lms ls` shows. When the file's `agents.pi` names the same model as `--caller`, its `contextLength` is used. `--reviews N` only changes the session counts printed. `--lmstudio-url`
 defaults to `CLAUDE_RUNWAY_LMSTUDIO_URL`. A URL with a user name or password in it (an `@`) is refused before anything
 is asked of it: nothing here signs in with them, and an error message could repeat the password.
 

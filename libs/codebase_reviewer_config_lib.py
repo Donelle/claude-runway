@@ -907,16 +907,14 @@ def read_prompt_file(
 def validate_agents(
     section: object, base_dir: Path, problems: list, *, file_problem: Callable[[Path], Optional[str]] = lambda source: None,
 ) -> Optional[PiSettings]:
-    """The `agents` section's settings for Pi; None when it has no `pi`, or when something in it is wrong, with every problem
-    recorded. `file_problem` is `read_prompt_file`'s, for a caller that allows a prompt from some folders only."""
+    """The `agents` section's settings for Pi; None when it has no `pi`, or one that is not an object. Every problem is recorded,
+    and the settings that could be read are returned all the same, so that a caller can go on to check those: whether they may be
+    used is for `problems` to say. `file_problem` is `read_prompt_file`'s, for a caller that allows a prompt from some folders only."""
     if not isinstance(section, dict):
         problems.append(f"'agents' must be an object (got {type(section).__name__})")
         return None
-    found: list = []
-    _unknown_keys(section, _AGENT_NAMES, "agents", found)
-    settings = _validate_pi(section["pi"], base_dir, found, file_problem) if "pi" in section else None
-    problems += found
-    return None if found else settings
+    _unknown_keys(section, _AGENT_NAMES, "agents", problems)
+    return _validate_pi(section["pi"], base_dir, problems, file_problem) if "pi" in section else None
 
 
 def _validate_pi(node: object, base_dir: Path, problems: list, file_problem: Callable[[Path], Optional[str]]) -> Optional[PiSettings]:

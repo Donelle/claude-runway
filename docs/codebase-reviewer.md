@@ -103,7 +103,7 @@ The relay of a containerised review stops a reply that goes in circles. The file
 
 - `model` (required): the model Pi calls the `review` tool with. It has to be able to call tools.
 - `contextLength` (optional, default 16384): the context the model is loaded with, and what Pi is told its window is. A reviewer on the same model that asks for more wins.
-- `promptFile` (optional): a file with what the model is told, in place of the built-in prompt. It is relative to the reviewers file's folder, at most 20,000 bytes, and must hold `{type}` and `{params}`, which are filled in for each session.
+- `promptFile` (optional): a file with what the model is told, in place of the built-in prompt. It is relative to the reviewers file's folder, at most 20,000 bytes, and must hold `{type}` and `{params}`, which are filled in for each session. A Pi session takes only a `.md` file that is not under `~/.claude` or `~/.pi`.
 - `temperature`, `topK`, `topP`, `repeatPenalty`, `presencePenalty`, `thinking` and `reasoningEffort` (optional): the rules of a reviewer's keys of the same names, below. One left out is not sent, the temperature included, so LM Studio's own setting for the model applies.
 - `mcpServers` (optional): more MCP servers whose tools the model may use, in the shape of Pi's `mcp.json`: see [More MCP servers for the calling model](../harness/live-tests/README.md#more-mcp-servers-for-the-calling-model).
 

@@ -1083,10 +1083,15 @@ class ReadConfigTests(unittest.TestCase):
         (self.folder / "c.md").write_text("{type} {params}", encoding="utf-8")
         data = {"agents": {"pi": {"model": "m", "promptFile": "c.md"}}, "reviewers": [self.reviewer()]}
         hidden = self.read(data, off_limits=self.folder)
-        self.assertIsNone(hidden.pi)
+        self.assertEqual(hidden.pi.prompt, "")
         self.assertIn("agents.pi.promptFile", hidden.problems[0])
         self.assertIn("a session may take no prompt from", hidden.problems[0])
         self.assertEqual(self.read(data, off_limits=self.folder, prompt_folders=(self.folder,)).problems, ())
+
+    def test_what_could_be_read_of_it_is_returned_beside_its_problems(self):
+        (self.folder / "c.md").write_text("{type} {params}", encoding="utf-8")
+        config = self.read({"agents": {"pi": {"model": "m", "promptFile": "c.md", "topK": 0}}, "reviewers": [self.reviewer()]})
+        self.assertEqual((len(config.problems), config.pi.prompt, dict(config.pi.sampling)), (1, "{type} {params}", {}))
 
     def test_its_problems_are_named_even_when_the_reviewers_cannot_be_read(self):
         said = "\n".join(self.read({"agents": {"pi": {"model": "m", "topK": 0}}, "reviewers": []}).problems)

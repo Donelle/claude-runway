@@ -558,7 +558,7 @@ class ReviewConfig:
     reviewers: Optional[dict]  # the reviewers file a session is given, each `promptFile` absolute; None when it cannot be used
     settings: Optional[ReviewersConfig]  # the same, as the review tool's own validator reads it
     problems: tuple  # every reason the config cannot be used, one line each; () when it can
-    pi: Optional[PiSettings] = None  # `agents.pi`; None when the config has none, or not a usable one
+    pi: Optional[PiSettings] = None  # `agents.pi`; None when the config has none. As far as it could be read, like the rest
 
 
 def read_config_file(path: Path) -> dict:

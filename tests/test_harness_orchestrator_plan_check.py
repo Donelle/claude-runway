@@ -69,6 +69,16 @@ class PlanCheck(unittest.TestCase):
         self.assertIn("1. before reasoning: load llama\n", self.text)
         self.assertIn("3 load(s)", self.text)
 
+    def test_the_files_context_is_used_for_the_calling_model_it_names_and_for_no_other(self):
+        for named, context in ((CALLER, 65536), ("someone-else", memory.CALLER_CONTEXT)):
+            with self.subTest(named=named):
+                self.lines.clear()
+                data = {**fake.reviewers_data(EXAMPLE_REVIEWERS), "agents": {"pi": {"model": named, "contextLength": 65536}}}
+                self.reviewers.write_text(json.dumps(data), encoding="utf-8")
+                self.assertEqual(self.run_it("--memory-gb", "64"), 0, self.text)
+                line = next(line for line in self.text.splitlines() if "stays loaded: calling model" in line)
+                self.assertIn(f"context {context}", line)
+
     def shown_plan(self) -> str:
         """The preview's plan: from its heading to the count of loads."""
         return self.text[self.text.index("plan (the models"):self.text.index(" load(s), ")].split("\n", 1)[1]

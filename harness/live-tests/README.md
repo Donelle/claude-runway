@@ -133,7 +133,7 @@ an example with one reviewer of each kind and one rubric entry:
 
 - **`stages`** (left out: every stage an active reviewer has) are the stages the run goes through.
 - **`agents.pi`** is the model Pi calls the review tool with, and how. A run needs its `model`. Its keys are described in
-  [the reviewers file](../../docs/codebase-reviewer.md#the-reviewers-file). Here its `promptFile` is a `.md` file, and inside the checkout it must be under
+  [the reviewers file](../../docs/codebase-reviewer.md#the-reviewers-file). Inside the checkout its `promptFile` must be under
   `prompts/` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)). The temperature, sampling and thinking settings
   are written into the `samplingParams` of Pi's model entry; with no `temperature` the report says "default". It goes to Pi and
   not into a session's reviewers file. A config with these settings under `testing.caller`, where they used to be, is refused.
