@@ -10,6 +10,7 @@ Stdlib-only (unittest, no pytest).
 
 import http.client
 import http.server
+import io
 import subprocess
 import sys
 import threading
@@ -304,6 +305,30 @@ class TheRealRequest(unittest.TestCase):
             self.assertEqual(m.urllib_http("GET", f"http://127.0.0.1:{server.server_port}/api/v1/models", None, 10), {})
         thread.join()
         self.assertEqual(seen, [None])
+
+    def test_a_get_over_https_does_not_ask_for_it_either(self):
+        class Socket:
+            sent = b""
+
+            def sendall(self, data):
+                self.sent += data
+
+            def makefile(self, *args, **kwargs):
+                return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+
+            def close(self):
+                pass
+
+        sock = Socket()
+
+        def connect(connection):
+            connection.sock = sock
+
+        with mock.patch.object(http.client.HTTPSConnection, "connect", connect), \
+                mock.patch.dict("os.environ", {"NO_PROXY": "model.invalid", "no_proxy": "model.invalid"}):
+            self.assertEqual(m.urllib_http("GET", "https://model.invalid/api/v1/models", None, 10), {})
+        self.assertIn(b"GET /api/v1/models", sock.sent)
+        self.assertNotIn(b"connection:", sock.sent.lower())
 
 
 class TheDemand(unittest.TestCase):

@@ -118,9 +118,16 @@ class _LeftOpenConnection(http.client.HTTPConnection):
             super().putheader(header, *values)
 
 
-class _LeftOpenHandler(urllib.request.HTTPHandler):
+class _LeftOpenSecureConnection(_LeftOpenConnection, http.client.HTTPSConnection):
+    pass
+
+
+class _LeftOpenHandler(urllib.request.HTTPHandler, urllib.request.HTTPSHandler):
     def http_open(self, req):
         return self.do_open(_LeftOpenConnection, req)
+
+    def https_open(self, req):
+        return self.do_open(_LeftOpenSecureConnection, req)
 
 
 def urllib_http(method: str, url: str, body: Optional[dict], timeout: float) -> object:
