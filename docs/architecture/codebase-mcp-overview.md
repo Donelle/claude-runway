@@ -196,7 +196,7 @@ sequenceDiagram
 In order:
 
 1. [orchestrate.py](../../harness/orchestrator/orchestrate.py) reads a config from [configs/](../../harness/live-tests/configs/). The config says which stages run and which reviewers each has.
-2. Before each stage, it loads that stage's models into LM Studio and unloads the ones the stage does not use. The calling model stays loaded. Models that do not all fit are loaded in rounds.
+2. Before each stage, it loads that stage's models into LM Studio and unloads the ones the stage does not use. A model whose reviewers have finished is unloaded while the others go on, unless the next stage uses it. The calling model stays loaded. Models that do not all fit are loaded in rounds.
 3. For one reviewer in one stage, [pi_driver.py](../../harness/pi/pi_driver.py) starts a Pi container, through [pi_session_lib.py](../../libs/pi_session_lib.py), which runs the session. It gets a reviewers file holding **only that reviewer**, and a prompt that says to call `review` with one `type` and its parameters.
 4. The calling model in Pi reads the prompt and calls `review` over MCP.
 5. The reviewer server in the container sends the requests to the reviewer model. That model is not inside the container: it runs in LM Studio on the host.
@@ -219,7 +219,7 @@ All of this repeats for each change and each run in the config. A judge model th
 
 ### Giving the calling model more MCP servers
 
-A config adds them with `testing.caller.mcpServers`: see [More MCP servers for the calling model](../../harness/live-tests/README.md#more-mcp-servers-for-the-calling-model). How it works:
+A config adds them with `agents.pi.mcpServers`: see [More MCP servers for the calling model](../../harness/live-tests/README.md#more-mcp-servers-for-the-calling-model). How it works:
 
 - Pi starts only the servers in the `mcp.json` a session is given (`mcp_file` in [pi_session_lib.py](../../libs/pi_session_lib.py)).
 - A server's tools are offered only if Pi's `--tools` argument lists `mcp__<server>__*` (`pi_arguments` in the same file). Registering the server is not enough. Its `exposure` has to be `direct` as well. A session writes all three for each server.

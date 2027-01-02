@@ -1,21 +1,13 @@
 """What the orchestrator needs to know about a live test, read from its config file, or every reason it cannot run.
 
-A config is a reviewers file (`reviewers`, `rubric`) with the keys the server would refuse: `stages`, which of the review's
-stages to run (left out: every stage an active reviewer has), and `testing`:
+A config is a reviewers file (`agents`, `reviewers`, `rubric`) with the keys the server would refuse: `stages`, which of the
+review's stages to run (left out: every stage an active reviewer has), and `testing`:
 
     "testing": {
         "changes": ["change-02"],
         "runs": 1,
         "maxRunning": 1,
         "sessionTimeoutSeconds": 900,
-        "caller": {
-            "model": "<model id>",
-            "contextLength": 16384,
-            "promptFile": "../prompts/<file>.md",
-            "temperature": 0.2,
-            "topK": 20,
-            "topP": 0.95
-        },
         "judge": {
             "model": "<model id>",
             "contextLength": 8192,
@@ -24,25 +16,21 @@ stages to run (left out: every stage an active reviewer has), and `testing`:
         }
     }
 
-`caller` is the model Pi calls the review tool with and how: `model`, which is required, the `contextLength` it is loaded
-with and `promptFile`, both optional. The rest default to every change in the change list, 1 run, 1 session at a time, a
-context of 16384 (`codebase_reviewer_memory_lib.CALLER_CONTEXT`) and the driver's own prompt. The memory budget belongs to the
-machine, so it is not a setting here. `sessionTimeoutSeconds`, optional, is how long one session may take, a whole number
-of 1 or more; it replaces the command line's `--timeout`, and with neither it is the reviewer's request timeout
-(`codebase_reviewer_config_lib.read_request_timeout`). `caller.promptFile`, relative to the config's folder, is what the calling model is
-told instead of that prompt; it must hold `{type}` and `{params}`, which are filled in for each session. `caller.mcpServers`,
-optional, names more MCP servers for that model, in the shape of Pi's `mcp.json` (`pi_session_lib.mcp_servers_problems` says
-what is refused); every session of the run has them.
+`agents.pi` is the model Pi calls the review tool with and how (`codebase_reviewer_config_lib` says what it holds). A run needs
+it, and a config that still has it at its old place, `testing.caller`, is refused. `testing`'s keys default to every change in
+the change list, 1 run and 1 session at a time. The memory budget belongs to the machine, so it is not a setting here.
+`sessionTimeoutSeconds`, optional, is how long one session may take, a whole number of 1 or more; it replaces the command
+line's `--timeout`, and with neither it is the reviewer's request timeout (`codebase_reviewer_config_lib.read_request_timeout`).
 `judge` is the model that judges a finished
 run (`orchestrate.py judge`, `orchestrator_judge.py`) and how: `model`, the `contextLength` it is loaded with
-and `promptFile`, in the same way as the caller's but with no placeholders, the prompt it is given. These three are
+and `promptFile`, in the same way as the calling model's but with no placeholders, the prompt it is given. These three are
 required when `judge` is there. The most tokens one reply may take is worked out for each request from the context, as the
 reviewers' is (`reasoning_reviewer_lib.output_limit_for`): a model that thinks before it answers (the common case) spends
 most of its reply thinking, and a fixed number would cut off whatever it thinks longest about. `maxReplyTokens`, optional,
 replaces that limit. `timeoutSeconds`, optional, is how long one request may take (a model that loops while thinking is
 ended by it and its finding is "not judged"); the command line's `--timeout` replaces it, and with neither the command's
 own limit applies. A run never loads the judge, so none of it is part of what a run needs; each machine and format names
-its own model, as it does `caller.model`.
+its own model, as it does `agents.pi.model`.
 
 `judge.findings`, optional, says which defects the run is expected to find, so `judge.json` and `judge.md` can say for each
 whether it was found: `"all"` (every change the run reviews, every known defect of each) or a list of `{"key": "change-13",
@@ -50,13 +38,12 @@ whether it was found: `"all"` (every change the run reviews, every known defect 
 of that change; a change not listed has no expectation and the judge skips its findings. `"None"` says that nothing is expected to be found, for a config that reviews only clean changes. It is read here, on the host, and
 never reaches a session. It works with or without a reasoning stage.
 
-`caller.temperature` and `judge.temperature`, both optional, are held to the reviewers' rule (a number of 0 or more, no
-maximum). With none the judge is asked at 0, and Pi sends the calling model no temperature, so it runs at what LM Studio
-has for it.
+`judge.temperature`, optional, is held to the reviewers' rule (a number of 0 or more, no maximum). With none the judge is
+asked at 0.
 
-`caller` and `judge` also take `topK`, `topP`, `repeatPenalty` and `presencePenalty`, held to the reviewers' rules
-(`codebase_reviewer_config_lib.validate_sampling`). One that is set is sent with that model's requests; one that is not is
-not sent. They take `thinking` and `reasoningEffort` as a reviewer does too (`validate_thinking`), sent the same way.
+`judge` also takes `topK`, `topP`, `repeatPenalty` and `presencePenalty`, held to the reviewers' rules
+(`codebase_reviewer_config_lib.validate_sampling`). One that is set is sent with its requests; one that is not is not sent.
+It takes `thinking` and `reasoningEffort` as a reviewer does too (`validate_thinking`), sent the same way.
 
 THE UNDERSTAND STAGE is run like the others when `stages` selects it (or is left out and a reviewer has that type). It needs
 the reasoning stage. `load(..., understand=False)` leaves it and its model out and changes nothing else, so that one config can
@@ -91,7 +78,7 @@ for _directory in (REPO_ROOT / "libs", HERE, REPO_ROOT / "harness" / "pi", HERE 
     if str(_directory) not in sys.path:
         sys.path.insert(0, str(_directory))
 
-from runway_defaults import MCP_SERVERS_KEY, STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
+from runway_defaults import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_VERIFIER  # noqa: E402
 import change_set_lib as changesets  # pyright: ignore[reportMissingImports] # noqa: E402
 import understanding_set_lib as understanding  # noqa: E402  # pyright: ignore[reportMissingImports]
 import codebase_reviewer_memory_lib as memory  # noqa: E402
@@ -99,7 +86,7 @@ import codebase_reviewer_pipeline_lib as pipeline  # noqa: E402
 import pi_driver  # noqa: E402  # pyright: ignore[reportMissingImports]
 import pi_session_lib  # noqa: E402
 from codebase_reviewer_config_lib import (ROLES, SAMPLING_SETTINGS, UNDERSTAND_ROLE, ConfigError, effort_of,  # noqa: E402
-                                          read_settings, thinking_keys, validate_reviewers, validate_sampling,
+                                          read_prompt_file, read_settings, thinking_keys, validate_reviewers, validate_sampling,
                                           validate_temperature, validate_thinking)
 from reasoning_reviewer_lib import ReviewError  # noqa: E402
 from reviewer_files_lib import read_findings_file  # noqa: E402
@@ -109,10 +96,9 @@ CONFIGS = changesets.LIVE_TESTS / "configs"
 FINDINGS = changesets.LIVE_TESTS / "findings"
 EXPECTED_FILE = "expected.json"
 BASELINES_SUFFIX = ".baselines.json"
-TESTING_KEYS = ("changes", "runs", "caller", "maxRunning", "judge", "sessionTimeoutSeconds")
+TESTING_KEYS = ("changes", "runs", "maxRunning", "judge", "sessionTimeoutSeconds")
 SAMPLING_KEYS = tuple(key for key, _name in SAMPLING_SETTINGS)
 THINKING_KEYS = ("thinking", "reasoningEffort")
-CALLER_KEYS = ("model", "contextLength", "promptFile", "temperature", *SAMPLING_KEYS, *THINKING_KEYS, MCP_SERVERS_KEY)
 JUDGE_KEYS = ("model", "contextLength", "maxReplyTokens", "promptFile", "timeoutSeconds", "temperature", *SAMPLING_KEYS,
               *THINKING_KEYS, "findings")
 FINDINGS_ENTRY_KEYS = ("key", "defects")
@@ -121,13 +107,11 @@ NOTHING = "None"
 # What `testing.judge.findings` says for every change and every known defect.
 ALL = "all"
 OPTIONAL_JUDGE_KEYS = ("maxReplyTokens", "timeoutSeconds")
-# A prompt is passed to Pi as one command-line argument.
-MAX_CALLER_PROMPT_BYTES = 20_000
 # The longest a run folder's name is made (`codebase_reviewer_control_lib.make_run_folder`: date and time, the config's name cut to
 # 80 characters, a number), with room to spare. Review IDs start with it.
 LONGEST_RUN_FOLDER_NAME = 110
 # Where a person chose the calling model, for the refusal of one that cannot call the review tool.
-CALLER_NAMED_BY = "testing.caller.model, or --caller of plan_check.py"
+CALLER_NAMED_BY = "agents.pi.model, or --caller of plan_check.py"
 
 
 class NotRunnable(Exception):
@@ -136,21 +120,6 @@ class NotRunnable(Exception):
     def __init__(self, problems: list):
         super().__init__("\n".join(problems))
         self.problems = list(problems)
-
-
-@dataclass(frozen=True)
-class CallerSettings:
-    """`testing.caller` of a config."""
-
-    model: str = ""  # "" when there is none to be had, which refuses the config
-    context_length: int = memory.CALLER_CONTEXT
-    prompt_file: str = ""  # as written; both empty for the driver's own prompt
-    prompt: str = ""  # its text
-    temperature: Optional[float] = None  # None: not set, so none is sent
-    sampling: Mapping = field(default_factory=dict)  # the sampling settings set, by request argument name
-    thinking: Mapping = field(default_factory=dict)  # `thinking` and `reasoningEffort`, as written
-    effort: Optional[str] = None  # the `reasoning_effort` they send; None: none
-    mcp_servers: Mapping = field(default_factory=dict)  # `mcpServers`, as written
 
 
 @dataclass(frozen=True)
@@ -188,12 +157,12 @@ class LiveTest:
     # first) the claims grounding has to drop.
     supplied: Mapping = field(default_factory=dict)
     must_drop: Mapping = field(default_factory=dict)
-    # `testing.caller.promptFile` as written, and its text; both empty for the driver's own prompt.
+    # `agents.pi.promptFile` as written, and its text; both empty for the driver's own prompt.
     caller_prompt_file: str = ""
     caller_prompt: str = ""
-    # `testing.caller.contextLength`: what the calling model is loaded with, unless a reviewer on it asks for more.
+    # `agents.pi.contextLength`: what the calling model is loaded with, unless a reviewer on it asks for more.
     caller_context: int = memory.CALLER_CONTEXT
-    # `testing.caller.temperature`; None when the config sets none.
+    # `agents.pi.temperature`; None when the config sets none.
     caller_temperature: Optional[float] = None
     # `testing.judge`, empty when the config names none. Not part of `demand`: a run never loads the judge.
     judge: JudgeSettings = field(default_factory=JudgeSettings)
@@ -207,19 +176,19 @@ class LiveTest:
     session_timeout: Optional[int] = None
     # `{reviewer name: timeoutSeconds}` for the active reviewers of a stage in `stages` that set one.
     request_timeouts: Mapping = field(default_factory=dict)
-    # `testing.caller`'s sampling settings, and `{(stage, reviewer name): settings}` for every active reviewer, both by request
+    # `agents.pi`'s sampling settings, and `{(stage, reviewer name): settings}` for every active reviewer, both by request
     # argument name and read when the config was loaded, as the temperatures are.
     caller_sampling: Mapping = field(default_factory=dict)
     samplings: Mapping = field(default_factory=dict)
     # `{(stage, reviewer name): settings}` of the reviewers' thinking settings, as a file spells them, read with the samplings.
     thinkings: Mapping = field(default_factory=dict)
-    # `testing.caller`'s thinking settings, as written, and the `reasoning_effort` they send.
+    # `agents.pi`'s thinking settings, as written, and the `reasoning_effort` they send.
     caller_thinking: Mapping = field(default_factory=dict)
     caller_effort: Optional[str] = None
     # `{(stage, reviewer name): maxOutputTokens}` for the active reviewers that set one, read with the samplings. No classifier
     # is listed: its request asks for a few tokens whatever the setting says.
     output_limits: Mapping = field(default_factory=dict)
-    # `testing.caller.mcpServers`, as written: more MCP servers for the calling model, in every session.
+    # `agents.pi.mcpServers`, as written: more MCP servers for the calling model, in every session.
     caller_mcp_servers: Mapping = field(default_factory=dict)
 
     def demand(self) -> memory.Demand:
@@ -402,7 +371,7 @@ def _judge(data: object, folder: Path, problems: list, change_set: Sequence, cha
             problems.append(f"testing.judge.{key} must be a whole number from 1 (got {value!r})")
             numbers[key] = 0
     if "promptFile" in node:
-        written, text = _prompt_file(node, folder, problems, "promptFile", prefix="testing.judge")
+        written, text = read_prompt_file(node, folder, "testing.judge", problems, file_problem=pi_driver.prompt_file_problem)
     else:
         problems.append("testing.judge.promptFile is required: the judge's prompt is a file, not wording kept in code")
         written, text = "", ""
@@ -441,87 +410,15 @@ def _testing(data: dict, known_changes: tuple, problems: list) -> tuple:
     if not isinstance(testing, dict):
         problems.append(f"testing must be an object (got {type(testing).__name__})")
         testing = {}
-    unknown = sorted(set(testing) - set(TESTING_KEYS))
+    if "caller" in testing:
+        problems.append("testing.caller has moved: put it under agents.pi, at the top level of the config")
+    unknown = sorted(set(testing) - {*TESTING_KEYS, "caller"})
     if unknown:
         problems.append(f"testing: unknown key(s) {', '.join(map(repr, unknown))} (allowed: {', '.join(TESTING_KEYS)})")
     session_timeout = (_whole_number(testing, "sessionTimeoutSeconds", problems)
                        if "sessionTimeoutSeconds" in testing else None)
     return (_changes(testing, known_changes, problems), _whole_number(testing, "runs", problems),
             _whole_number(testing, "maxRunning", problems), session_timeout)
-
-
-def _caller(data: dict, folder: Path, problems: list) -> CallerSettings:
-    """`testing.caller` of a config's content. `model` is required and `contextLength`, `promptFile`, `temperature`, the
-    sampling settings and `mcpServers` are optional; a problem is added for each key that is missing or wrong."""
-    testing = data.get("testing")
-    if not isinstance(testing, dict) or "caller" not in testing:
-        problems.append("no testing.caller.model: the config must name the model Pi calls the review tool with")
-        return CallerSettings()
-    node = testing["caller"]
-    if not isinstance(node, dict):
-        problems.append(f"testing.caller must be an object (got {type(node).__name__})")
-        return CallerSettings()
-    unknown = sorted(set(node) - set(CALLER_KEYS))
-    if unknown:
-        problems.append(f"testing.caller: unknown key(s) {', '.join(map(repr, unknown))} "
-                        f"(allowed: {', '.join(CALLER_KEYS)})")
-    model = node.get("model")
-    if not isinstance(model, str) or not model.strip():
-        problems.append(f"testing.caller.model must be a model id (a non-empty string) (got {model!r})")
-        model = ""
-    context = node.get("contextLength", memory.CALLER_CONTEXT)
-    if not isinstance(context, int) or isinstance(context, bool) or context < 1:
-        problems.append(f"testing.caller.contextLength must be a whole number from 1 (got {context!r})")
-        context = memory.CALLER_CONTEXT
-    written, text = _prompt_file(node, folder, problems, "promptFile", pi_session_lib.CALLER_PROMPT_PLACEHOLDERS,
-                                 prefix="testing.caller")
-    temperature = validate_temperature(node, "testing.caller", problems) if "temperature" in node else None
-    sampling = validate_sampling(node, "testing.caller", problems)
-    thinking = validate_thinking(node, "testing.caller", problems) or {}
-    servers = node.get(MCP_SERVERS_KEY, {})
-    wrong = pi_session_lib.mcp_servers_problems(servers)
-    problems += [f"testing.caller.{MCP_SERVERS_KEY}: {problem}" for problem in wrong]
-    return CallerSettings(model.strip(), context, written, text, temperature, sampling or {}, thinking_keys(thinking),
-                          effort_of(thinking.get("thinking"), thinking.get("reasoning_effort")), {} if wrong else servers)
-
-
-def _prompt_file(section: object, folder: Path, problems: list, key: str, placeholders: tuple = (),
-                 prefix: str = "testing") -> tuple:
-    """`(<prefix>.<key> as written, its text)`, both "" when there is none or it cannot be used. `section` is the object
-    that holds the key. The file is held to the same rule on where it may be as a reviewer's `promptFile`: it must not hand a
-    model the change list. `placeholders` are words the text must hold, which are filled in for each session."""
-    if not isinstance(section, dict) or key not in section:
-        return "", ""
-    written = section[key]
-    if not isinstance(written, str) or not written.strip():
-        problems.append(f"{prefix}.{key} must be a file name (got {written!r})")
-        return "", ""
-    label = f"{prefix}.{key} {written!r}"
-    try:
-        source = folder / os.path.expanduser(written)
-        why = pi_driver.prompt_file_problem(source)
-        if why:
-            problems.append(f"{label} {why}")
-            return "", ""
-        with open(source, "rb") as handle:
-            raw = handle.read(MAX_CALLER_PROMPT_BYTES + 1)
-        # A Windows checkout can hold the file with CRLF line ends. The model must be told the same bytes on every machine,
-        # and the report's hash of the text must name the wording, not the checkout.
-        text = raw.decode("utf-8").replace("\r\n", "\n")
-    except (OSError, ValueError, RuntimeError) as exc:  # RuntimeError: a symlink that loops, before Python 3.13
-        problems.append(f"{label} cannot be read ({type(exc).__name__}: {exc})")
-        return "", ""
-    if len(raw) > MAX_CALLER_PROMPT_BYTES:
-        problems.append(f"{label} is longer than {MAX_CALLER_PROMPT_BYTES} bytes")
-        return "", ""
-    missing = [word for word in placeholders if word not in text]
-    if missing:
-        problems.append(f"{label} must hold {' and '.join(missing)}, which are filled in for each session")
-        return "", ""
-    if "\0" in text:
-        problems.append(f"{label} holds a NUL character, which cannot be passed to Pi")
-        return "", ""
-    return written, text
 
 
 def _fixed_findings(folder: Path, stage: str, changes: tuple, problems: list) -> dict:
@@ -567,7 +464,7 @@ def _must_drop(folder: Path, supplied: Mapping, problems: list) -> dict:
 def _prompt_texts(doc: dict, caller_prompt: str, problems: list) -> list:
     """`(what it is, its text)` for every prompt a session of the config is given. A prompt file that cannot be read cannot
     be checked, so it is a problem."""
-    found = [("testing.caller.promptFile", caller_prompt)]
+    found = [("agents.pi.promptFile", caller_prompt)]
     for entry in doc.get("reviewers", []):
         where = f"reviewer {entry.get('name')!r}"
         found.append((f"{where}: prompt", str(entry.get("prompt") or "")))
@@ -615,7 +512,10 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
         raise NotRunnable([*problems, str(exc)]) from exc
     changes, config_runs, max_running, session_timeout = _testing(data, known, problems)
     runs = config_runs if runs is None else runs
-    caller = _caller(data, path.parent, problems)
+    caller = config.pi
+    testing = data.get("testing")
+    if not (isinstance(testing, dict) and "caller" in testing):  # one that is there is already said to be in the wrong place
+        problems += pi_session_lib.calling_model_problems(config)
 
     stages: tuple = config.stages
     temperatures: dict = {}
@@ -646,7 +546,6 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     # Read whatever else is wrong, as long as the stages are known.
     if stages and STAGE_REASONING not in stages:
         folder = Path(findings_dir) if findings_dir is not None else FINDINGS
-        testing = data.get("testing")
         if not isinstance(testing, dict) or "changes" not in testing:
             # `isfile` and not a listing: only changes of the change list can be reviewed.
             changes = tuple(change for change in known if os.path.isfile(folder / stages[0] / f"{change}.json"))
@@ -662,13 +561,13 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
     reviewed = [by_id[change] for change in changes if change in by_id]
     contexts = _contexts(reviewed, change_list, problems) if STAGE_REASONING in stages else {}
     if doc is not None:
-        for what, text in _prompt_texts(doc, caller.prompt, problems):
+        for what, text in _prompt_texts(doc, caller.prompt if caller else "", problems):
             problems += [f"{what} {leak}" for leak in understanding.leaks(text, reviewed)]
     longest = f"{'x' * LONGEST_RUN_FOLDER_NAME}-{max(changes, key=len, default='')}-r{runs}"
     too_long = _review_id_problem(longest)
     if too_long:
         problems.append(f"its review IDs could be refused: {too_long}")
-    if problems or doc is None:
+    if problems or doc is None or caller is None:
         raise NotRunnable(problems)
     return LiveTest(path.stem, path, stages, doc, changes, runs, caller.model, max_running, supplied, must_drop,
                     caller.prompt_file, caller.prompt, caller.context_length, caller.temperature, judge, temperatures, contexts,

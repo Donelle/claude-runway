@@ -5,6 +5,13 @@
     "verifier",
     "classifier"
   ],
+  "agents": {
+    "pi": {
+      "model": "qwen3-4b-instruct-2507-mlx",
+      "promptFile": "../prompts/caller-qwen3.md",
+      "temperature": 0
+    }
+  },
   "rubric": [
     {
       "name": "setting-gated-on-unrelated-flag",
@@ -32,10 +39,12 @@
       "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
       "active": true,
       "type": "understand",
-      "contextShare": 0.6,
-      "loadOnDemand": true,
-      "contextLength": 131072,
-      "temperature": 0.2
+      "contextShare": 0.8,
+      "contextLength": 65536,
+      "temperature": 1.0,
+      "topP": 1.0,
+      "reasoningEffort": "medium",
+      "repeatPenalty": 1.0
     },
     {
       "name": "understand-2",
@@ -43,28 +52,27 @@
       "prompt": "You work out what a code change does, before anyone looks for mistakes in it. Answer from the code, the old and the new, and look up what you were not shown. What the author says the change is for is a claim to check against the code, not a fact.",
       "active": true,
       "type": "understand",
-      "contextShare": 0.6,
-      "loadOnDemand": true,
-      "contextLength": 131072,
-      "temperature": 0.1,
+      "contextShare": 0.8,
+      "contextLength": 65536,
+      "temperature": 0.6,
       "topK": 20,
-      "topP": 0.95
+      "topP": 0.95,
+      "repeatPenalty": 1.0,
+      "presencePenalty": 0
     },
     {
       "name": "reasoning-1",
-      "model": "qwen/qwen3.8-27b",
+      "model": "google/gemma-4-e4b",
       "prompt": "You review a code change for mistakes it introduces. For each changed line, work out what the code now does: which values reach it, whether every name it uses exists, and what happens with empty, missing, first and last values.",
-      "promptFile": "../prompts/reasoning-qwen3.md",
+      "promptFile": "../prompts/reasoning-gemma-4.md",
       "active": true,
       "type": "reasoning",
       "maxToolCalls": 100,
-      "temperature": 0.2,
+      "temperature": 1.0,
       "topK": 64,
       "topP": 0.95,
-      "reasoningEffort": "low",
-      "loadOnDemand": true,
-      "contextLength": 132768,
-      "contextShare": 0.4
+      "contextLength": 65536,
+      "contextShare": 0.8
     },
     {
       "name": "reasoning-2",
@@ -73,8 +81,7 @@
       "promptFile": "../prompts/reasoning-muse-glimmer.md",
       "active": true,
       "type": "reasoning",
-      "loadOnDemand": true,
-      "contextLength": 128000,
+      "contextLength": 65536,
       "contextShare": 0.4,
       "maxToolCalls": 100,
       "temperature": 1,
@@ -84,33 +91,30 @@
     },
     {
       "name": "verifier-1",
-      "model": "prism-ml/bonsai-27b",
+      "model": "gemma-4-12b-coder-fable5-composer2.5",
       "promptFile": "../prompts/verifier-base.md",
       "active": true,
       "type": "verifier",
-      "loadOnDemand": true,
-      "contextLength": 65536,
-      "temperature": 0.7,
-      "timeoutSeconds": 360,
-      "contextShare": 0.6,
+      "contextLength": 40960,
+      "temperature": 0,
+      "contextShare": 0.8,
       "maxToolCalls": 100,
-      "topK": 20,
+      "topK": 64,
       "topP": 0.95
     },
     {
       "name": "verifier-2",
-      "model": "mellum2.1-12b-a2.5b-thinking",
+      "model": "qwen/qwen3-14b",
       "promptFile": "../prompts/verifier-base.md",
       "active": true,
       "type": "verifier",
       "maxToolCalls": 100,
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 65536,
-      "temperature": 0.8,
-      "topK": 100,
-      "topP": 0.95,
-      "timeoutSeconds": 360
+      "contextLength": 40960,
+      "temperature": 0.6,
+      "topK": 20,
+      "topP": 0.95
     },
     {
       "name": "classifier",
@@ -129,17 +133,12 @@
     "runs": 1,
     "maxRunning": 2,
     "sessionTimeoutSeconds": 900,
-    "caller": {
-      "model": "qwen3-4b-instruct-2507-mlx",
-      "promptFile": "../prompts/caller-qwen3.md",
-      "temperature": 0
-    },
     "judge": {
       "model": "google/gemma-4-12b",
       "temperature": 1.0,
       "topK": 64,
       "topP": 0.95,
-      "contextLength": 132768,
+      "contextLength": 65536,
       "timeoutSeconds": 180,
       "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [

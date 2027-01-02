@@ -219,10 +219,11 @@ class Base(unittest.TestCase):
         (self.root / "configs").mkdir()
         self.config("three")
 
-    def config(self, name, testing=None, stages=("reasoning", "verifier", "classifier"), reviewers=REVIEWERS):
+    def config(self, name, testing=None, stages=("reasoning", "verifier", "classifier"), reviewers=REVIEWERS, pi=None):
         data = fake.reviewers_data(reviewers)
         data["stages"] = list(stages)
-        data["testing"] = {"caller": {"model": "gemma"}, "changes": ["change-02"], **(testing or {})}
+        data["agents"] = {"pi": pi or {"model": "gemma"}}
+        data["testing"] = {"changes": ["change-02"], **(testing or {})}
         path = self.root / "configs" / f"{name}.json"
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
@@ -322,8 +323,8 @@ class CompleteRunTests(Base):
         self.assertTrue(Path(self.sessions.specs[2].findings_file).is_relative_to(folder))
 
     def test_a_configs_caller_context_is_what_the_model_is_loaded_with_and_each_session_is_told(self):
-        # More than any reviewer on the same model asks for, so the number can only have come from `testing.caller`.
-        self.config("wide", {"caller": {"model": "gemma", "contextLength": 32768}})
+        # More than any reviewer on the same model asks for, so the number can only have come from `agents.pi`.
+        self.config("wide", pi={"model": "gemma", "contextLength": 32768})
         self.assertEqual(self.run_config("wide"), 0, self.text())
         self.assertEqual({context for kind, model, *rest in self.lm.history if kind == "load" and model == "gemma"
                           for context in rest}, {32768})
@@ -331,7 +332,7 @@ class CompleteRunTests(Base):
 
     def test_a_configs_caller_prompt_is_what_each_session_is_told_and_the_report_names_it(self):
         (self.root / "configs" / "caller.md").write_text("type={type} params={params}", encoding="utf-8")
-        self.config("prompted", {"caller": {"model": "gemma", "promptFile": "caller.md"}})
+        self.config("prompted", pi={"model": "gemma", "promptFile": "caller.md"})
         self.assertEqual(self.run_config("prompted"), 0, self.text())
         for spec in self.sessions.specs:
             self.assertEqual(spec.prompt, pi_session_lib.caller_prompt("type={type} params={params}", spec.review_type))
@@ -345,7 +346,7 @@ class CompleteRunTests(Base):
         self.assertNotIn("Caller prompt:", self.markdown())
 
     def test_a_configs_caller_temperature_reaches_each_session_and_the_report_names_it(self):
-        self.config("warm", {"caller": {"model": "gemma", "temperature": 0.4}})
+        self.config("warm", pi={"model": "gemma", "temperature": 0.4})
         self.assertEqual(self.run_config("warm"), 0, self.text())
         self.assertEqual({spec.caller_temperature for spec in self.sessions.specs}, {0.4})
         self.assertEqual(self.report()["run"]["caller_temperature"], 0.4)
@@ -358,7 +359,7 @@ class CompleteRunTests(Base):
         self.assertIn("Calling model: gemma (temperature default).", self.markdown())
 
     def test_a_configs_sampling_settings_reach_each_session_and_the_report_names_them(self):
-        path = self.config("tuned", {"caller": {"model": "gemma", "topK": 20, "topP": 0.95}})
+        path = self.config("tuned", pi={"model": "gemma", "topK": 20, "topP": 0.95})
         data = json.loads(path.read_text(encoding="utf-8"))
         tuned = data["reviewers"][0]
         tuned["repeatPenalty"] = 1.1
@@ -410,7 +411,7 @@ class CompleteRunTests(Base):
         self.assertNotIn("Output limits", self.markdown())
 
     def test_a_callers_thinking_settings_reach_each_session_and_the_report_names_them(self):
-        self.config("hush", {"caller": {"model": "gemma", "thinking": False, "topK": 20}})
+        self.config("hush", pi={"model": "gemma", "thinking": False, "topK": 20})
         self.assertEqual(self.run_config("hush"), 0, self.text())
         self.assertEqual([dict(spec.caller_sampling) for spec in self.sessions.specs],
                          [{"top_k": 20, "reasoning_effort": "none"}] * len(self.sessions.specs))
@@ -420,7 +421,7 @@ class CompleteRunTests(Base):
 
     def test_the_callers_mcp_servers_reach_each_session_and_the_report_says_which_never_reached_the_model(self):
         servers = {"notes": {"command": "npx", "env": {"TOKEN": "s3cret"}}, "gone": {"command": "no-such-program"}}
-        self.config("more", {"caller": {"model": "gemma", "mcpServers": servers}})
+        self.config("more", pi={"model": "gemma", "mcpServers": servers})
         self.sessions.not_offered = [["gone"], None, ["gone"]]
         self.assertEqual(self.run_config("more"), 0, self.text())  # a server that is missing does not fail the run
         ran = len(self.sessions.specs)
@@ -436,7 +437,7 @@ class CompleteRunTests(Base):
         self.assertNotIn("s3cret", said + json.dumps(self.report()))
 
     def test_a_server_no_session_could_tell_about_is_said_not_passed_over(self):
-        self.config("blind", {"caller": {"model": "gemma", "mcpServers": {"notes": {"command": "x"}}}})
+        self.config("blind", pi={"model": "gemma", "mcpServers": {"notes": {"command": "x"}}})
         self.sessions.not_offered = [None] * 10
         self.assertEqual(self.run_config("blind"), 0, self.text())
         ran = len(self.sessions.specs)
@@ -857,7 +858,8 @@ class SessionLimitTests(Base):
         by_name["classifier"]["timeoutSeconds"] = 301  # longer, but its stage is not run
         by_name["off"].update(timeoutSeconds=999, active=False)
         data["stages"] = ["reasoning", "verifier"]
-        data["testing"] = {"caller": {"model": "gemma"}, "changes": ["change-02"], "sessionTimeoutSeconds": 300}
+        data["agents"] = {"pi": {"model": "gemma"}}
+        data["testing"] = {"changes": ["change-02"], "sessionTimeoutSeconds": 300}
         (self.root / "configs" / "warned.json").write_text(json.dumps(data), encoding="utf-8")
         self.assertEqual(self.run_command("run", "warned", "--plan-only", "--memory-gb", "64"), 0, self.text())
         warned = [line for line in self.said if line.startswith("WARNING: reviewer")]
@@ -927,10 +929,10 @@ class CouldNotStartTests(Base):
             with self.subTest(capabilities=capabilities):
                 self.lm.capabilities["gemma"] = capabilities
                 self.said.clear()
-                self.assert_nothing_ran(self.run_config(), "refused", "the calling model 'gemma' (testing.caller.model", "tool_use")
+                self.assert_nothing_ran(self.run_config(), "refused", "the calling model 'gemma' (agents.pi.model", "tool_use")
                 self.said.clear()
                 self.assert_nothing_ran(self.run_command("run", "three", "--plan-only", "--memory-gb", "64"),
-                                        "the calling model 'gemma' (testing.caller.model")
+                                        "the calling model 'gemma' (agents.pi.model")
 
     def test_a_calling_model_that_reports_tool_use_is_not_refused(self):
         self.lm.capabilities["gemma"] = ["tool_use"]
@@ -981,18 +983,18 @@ class ListTests(Base):
         self.assertEqual((self.lm.requested, self.docker.commands), ([], []))
 
     def test_a_calling_model_without_tool_use_is_not_runnable_and_the_line_names_it(self):
-        self.config("other-caller", testing={"caller": {"model": "llama"}})
+        self.config("other-caller", pi={"model": "llama"})
         self.lm.capabilities["gemma"] = []
         self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_REVIEW_MODEL_MEMORY_GB": "64"}), 0)
         text = self.text()
         self.assertIn("not runnable  three", text)
-        self.assertIn("the calling model 'gemma' (testing.caller.model, or --caller of plan_check.py) does not report 'tool_use'", text)
+        self.assertIn("the calling model 'gemma' (agents.pi.model, or --caller of plan_check.py) does not report 'tool_use'", text)
         self.assertIn("runnable      other-caller", text)  # its caller still reports it
         self.assertIn("1 of 2 config(s) runnable", text)
         self.assertEqual((self.lm.requested, self.docker.commands), ([], []))
 
     def test_a_calling_model_that_is_not_downloaded_gets_only_that_problem(self):
-        self.config("gone", testing={"caller": {"model": "nobody"}})
+        self.config("gone", pi={"model": "nobody"})
         self.assertEqual(self.run_command("list", env={"CLAUDE_RUNWAY_REVIEW_MODEL_MEMORY_GB": "64"}), 0)
         text = self.text()
         self.assertIn("nobody is not downloaded", text)
@@ -1408,8 +1410,8 @@ class JudgeCommandTests(JudgeBase):
 
     def test_the_calling_model_is_not_refused_as_judge_because_it_writes_no_finding(self):
         self.lm.sizes["caller-only"] = fake.gib(6)
-        testing = {"caller": {"model": "caller-only"}, "judge": self.judge_node("caller-only")}
-        self.config("three", testing=testing, stages=("reasoning", "verifier", "classifier"))
+        testing = {"judge": self.judge_node("caller-only")}
+        self.config("three", testing=testing, pi={"model": "caller-only"}, stages=("reasoning", "verifier", "classifier"))
         self.assertEqual(self.run_config(), 0, self.text())
         folder = self.run_folder()
         self.assertEqual(json.loads((folder / "report.json").read_text(encoding="utf-8"))["run"]["caller"], "caller-only")

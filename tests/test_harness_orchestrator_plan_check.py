@@ -69,6 +69,35 @@ class PlanCheck(unittest.TestCase):
         self.assertIn("1. before reasoning: load llama\n", self.text)
         self.assertIn("3 load(s)", self.text)
 
+    def test_the_files_context_is_used_for_the_calling_model_it_names_and_for_no_other(self):
+        for named, context in ((CALLER, 65536), ("someone-else", memory.CALLER_CONTEXT)):
+            with self.subTest(named=named):
+                self.lines.clear()
+                data = {**fake.reviewers_data(EXAMPLE_REVIEWERS), "agents": {"pi": {"model": named, "contextLength": 65536}}}
+                self.reviewers.write_text(json.dumps(data), encoding="utf-8")
+                self.assertEqual(self.run_it("--memory-gb", "64"), 0, self.text)
+                line = next(line for line in self.text.splitlines() if "stays loaded: calling model" in line)
+                self.assertIn(f"context {context}", line)
+
+    def test_without_caller_the_files_calling_model_is_planned(self):
+        data = {**fake.reviewers_data(EXAMPLE_REVIEWERS), "agents": {"pi": {"model": CALLER, "contextLength": 65536}}}
+        self.reviewers.write_text(json.dumps(data), encoding="utf-8")
+        code = plan_check.main([str(self.reviewers), "--lmstudio-url", URL, "--memory-gb", "64"], env={}, http=self.studio,
+                               which=lambda name: None, run=lambda command, timeout: None, out=self.lines.append)
+        text = "\n".join(self.lines)
+        self.assertEqual(code, 0, text)
+        self.assertIn(f"calling model: {CALLER} (loaded first and held for the whole run)", text)
+        line = next(line for line in text.splitlines() if "stays loaded: calling model" in line)
+        self.assertIn("context 65536", line)
+
+    def test_with_no_caller_given_or_in_the_file_it_says_so_and_asks_lm_studio_nothing(self):
+        def http(*arguments, **options):
+            self.fail("LM Studio was asked")
+
+        code = plan_check.main([str(self.reviewers), "--lmstudio-url", URL], env={}, http=http, out=self.lines.append)
+        self.assertEqual(code, 2, self.lines)
+        self.assertEqual(self.lines, ["error: no calling model: give --caller, or name one in the file's agents.pi.model"])
+
     def shown_plan(self) -> str:
         """The preview's plan: from its heading to the count of loads."""
         return self.text[self.text.index("plan (the models"):self.text.index(" load(s), ")].split("\n", 1)[1]
@@ -249,7 +278,7 @@ class PlanCheck(unittest.TestCase):
     def test_a_calling_model_without_tool_use_is_refused_with_where_it_was_chosen(self):
         self.studio.capabilities[CALLER] = []
         self.assertEqual(self.run_it("--memory-gb", "22"), 2, self.text)
-        self.assertIn(f"{CALLER!r} (testing.caller.model, or --caller of plan_check.py) does not report 'tool_use'", self.text)
+        self.assertIn(f"{CALLER!r} (agents.pi.model, or --caller of plan_check.py) does not report 'tool_use'", self.text)
 
     def test_bad_input_could_not_run(self):
         self.record.write_text("old\n", encoding="utf-8")

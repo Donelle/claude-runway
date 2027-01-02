@@ -5,6 +5,13 @@
     "verifier",
     "classifier"
   ],
+  "agents": {
+    "pi": {
+      "model": "gemma-4-12b-coder-fable5-composer2.5",
+      "promptFile": "../prompts/caller-gemma-4.md",
+      "temperature": 0.1
+    }
+  },
   "rubric": [
     {
       "name": "removed-code-still-used-elsewhere",
@@ -86,11 +93,6 @@
       "change-17"
     ],
     "runs": 1,
-    "caller": {
-      "model": "gemma-4-12b-coder-fable5-composer2.5",
-      "promptFile": "../prompts/caller-gemma-4.md",
-      "temperature": 0.1
-    },
     "judge": {
       "model": "google/gemma-4-12b",
       "contextLength": 16384,

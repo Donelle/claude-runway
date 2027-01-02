@@ -3,6 +3,13 @@
     "understand",
     "reasoning"
   ],
+  "agents": {
+    "pi": {
+      "model": "qwen3-4b-instruct-2507-mlx",
+      "promptFile": "../prompts/caller-qwen3.md",
+      "temperature": 0
+    }
+  },
   "rubric": [],
   "reviewers": [
     {
@@ -42,11 +49,6 @@
     ],
     "runs": 1,
     "sessionTimeoutSeconds": 900,
-    "caller": {
-      "model": "qwen3-4b-instruct-2507-mlx",
-      "promptFile": "../prompts/caller-qwen3.md",
-      "temperature": 0
-    },
     "judge": {
       "model": "google/gemma-4-12b",
       "temperature": 1.0,

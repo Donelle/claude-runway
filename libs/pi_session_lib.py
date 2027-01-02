@@ -29,7 +29,6 @@ import json
 import os
 import posixpath
 import queue
-import re
 import shutil
 import sqlite3
 import stat
@@ -45,8 +44,9 @@ from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional, Sequence, Union
 
 import pi_relay as relay
-from codebase_reviewer_config_lib import (MACHINE_URL_ENV_VAR, REQUEST_TIMEOUT_ENV_VAR, ROLES, ConfigError,
-                                          ReviewersConfig, read_request_timeout, read_settings, validate_reviewers)
+from codebase_reviewer_config_lib import (DEFAULT_PI_CONTEXT, MACHINE_URL_ENV_VAR, MCP_SERVER_NAME, REQUEST_TIMEOUT_ENV_VAR, ROLES,
+                                          ConfigError, PiSettings, ReviewersConfig, mcp_servers_problems, read_request_timeout,
+                                          read_settings, tool_prefix, validate_agents, validate_reviewers)
 from runway_defaults import MCP_SERVERS_KEY, STAGE_CLASSIFIER, STAGE_REASONING, STAGE_UNDERSTAND, STAGE_VERIFIER
 
 # What the container calls the host. Docker Desktop provides the name; on Linux `--add-host ...:host-gateway` does.
@@ -59,7 +59,7 @@ LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 # needs is for the model to decide, and calls that never end run out of time.
 DEFAULT_MAX_TURNS = 10
 
-DEFAULT_CONTEXT_LENGTH = 16384
+DEFAULT_CONTEXT_LENGTH = DEFAULT_PI_CONTEXT
 
 # Where things are inside the container. Nothing here is a host path.
 C_REVIEWER = "/opt/reviewer"  # `libs/` and `mcpservers/`, the reviewer's code, read-only
@@ -94,10 +94,6 @@ REMOVE_PAUSE_SECONDS = 1.0
 CLIENT_EXIT_SECONDS = 10  # how long a killed `docker` client is given to be gone (it takes milliseconds)
 
 PROVIDER = "lmstudio"
-MCP_SERVER_NAME = "reviewer"
-# What Pi takes as an MCP server's name, and as the `type` of an entry that gives one (its docs/mcp.md, 1.6.0).
-_MCP_SERVER_NAME_RULE = re.compile(r"[A-Za-z0-9_-]+")
-_MCP_SERVER_TYPES = ("stdio", "http", "streamable-http")
 # Pi names an MCP tool mcp__<server>__<tool>; --tools takes the pattern to expose the server's tools and nothing else MCP.
 REVIEW_TOOL = f"mcp__{MCP_SERVER_NAME}__review"
 # How the review tool words a refusal: `review()` in mcpservers/codebase_reviewer_mcp_server.py returns "Error: ..." as a normal
@@ -129,8 +125,6 @@ UNDERSTAND_PROMPT = (
     "An MCP tool named review is available. Call it once with type \"understand\" and params {params}. Then list what it "
     "returns. Do not edit any file."
 )
-# What a caller prompt of one's own must hold, so that one text serves every stage.
-CALLER_PROMPT_PLACEHOLDERS = ("{type}", "{params}")
 
 
 def params_template(review_type: str, *, context: bool = False, understanding: bool = False) -> str:
@@ -552,7 +546,7 @@ def container_lacks(reviewers: object, rubric: object, where: str) -> None:
 
 
 # The keys of a config that every caller reads the same way: the reviewers file's own, and `stages`.
-SHARED_CONFIG_KEYS = ("reviewers", "rubric", "stuckCheck", "stages")
+SHARED_CONFIG_KEYS = ("agents", "reviewers", "rubric", "stuckCheck", "stages")
 
 
 @dataclass(frozen=True)
@@ -564,6 +558,7 @@ class ReviewConfig:
     reviewers: Optional[dict]  # the reviewers file a session is given, each `promptFile` absolute; None when it cannot be used
     settings: Optional[ReviewersConfig]  # the same, as the review tool's own validator reads it
     problems: tuple  # every reason the config cannot be used, one line each; () when it can
+    pi: Optional[PiSettings] = None  # `agents.pi`; None when the config has none. As far as it could be read, like the rest
 
 
 def read_config_file(path: Path) -> dict:
@@ -630,8 +625,11 @@ def _config_reviewers(data: dict, path: Path, off_limits: Optional[Path], prompt
 
 def read_config(path: Path, off_limits: Optional[Path] = None, prompt_folders: Sequence[Path] = (),
                 own_keys: Sequence[str] = ()) -> ReviewConfig:
-    """Reads the config file at `path`: the review tool's reviewers file (`reviewers`, `rubric`, `stuckCheck`) and `stages`,
-    the review types to run, which is every type an active reviewer has when left out.
+    """Reads the config file at `path`: the review tool's reviewers file (`agents`, `reviewers`, `rubric`, `stuckCheck`) and
+    `stages`, the review types to run, which is every type an active reviewer has when left out.
+
+    `agents.pi` comes back as `ReviewConfig.pi` and is not in `ReviewConfig.reviewers`: the calling model goes to Pi, not into a
+    session's reviewers file. It may be missing here; `calling_model_problems` is for a caller that starts sessions with it.
 
     `own_keys` are the further keys the caller reads itself, from `ReviewConfig.data`; any other key is a problem, since a
     misspelt one would otherwise be ignored without a word. `off_limits` and `prompt_folders` say where a `promptFile` may come
@@ -646,6 +644,13 @@ def read_config(path: Path, off_limits: Optional[Path] = None, prompt_folders: S
         problems.append(f"invalid: unknown key(s) {', '.join(map(repr, unknown))} (allowed: {', '.join(allowed)})")
     written = _written_stages(data, problems)
     stages = written or ()
+    # Read apart from the reviewers, so that its problems are named even when those cannot be read.
+    pi: Optional[PiSettings] = None
+    if "agents" in data:
+        wrong: list = []
+        pi = validate_agents(data["agents"], path.resolve().parent, wrong,
+                             file_problem=lambda source: prompt_file_problem(source, Path.home(), off_limits, prompt_folders))
+        problems += [f"invalid: {problem}" for problem in wrong]
     reviewers: Optional[dict] = None
     settings: Optional[ReviewersConfig] = None
     try:
@@ -660,7 +665,16 @@ def read_config(path: Path, off_limits: Optional[Path] = None, prompt_folders: S
         if not active:
             problems.append(f"invalid: {path} has no active reviewer")
         problems += [f"stage {role!r} is selected, but no active reviewer has that type" for role in stages if role not in active]
-    return ReviewConfig(data, stages, reviewers, settings, tuple(problems))
+    return ReviewConfig(data, stages, reviewers, settings, tuple(problems), pi)
+
+
+def calling_model_problems(config: ReviewConfig) -> list:
+    """Why Pi cannot be started from `config` for want of a calling model; empty when it has one, or when `config.problems`
+    already says what is wrong with the one it has."""
+    agents = config.data.get("agents", {})
+    if config.pi is not None or not isinstance(agents, dict) or "pi" in agents:
+        return []
+    return ["no agents.pi.model: the config must name the model Pi calls the review tool with"]
 
 
 def has_active(reviewers: dict, review_type: str) -> bool:
@@ -709,11 +723,6 @@ def models_file(model: str, context_length: int, lmstudio_url: str, temperature:
     }
 
 
-def tool_prefix(server: str) -> str:
-    """How Pi starts the name of each tool of `server`: it writes a `-` in a server's name as `_`."""
-    return f"mcp__{server.replace('-', '_')}__"
-
-
 def servers_without_a_tool(servers: Iterable[str], tools: Iterable[str]) -> list:
     """The `servers` none of whose tools is among `tools`, in the order given. A tool is its server's with the longest prefix it
     starts with: `mcp__a__b__ping` is a tool of `a__b`, not of `a`."""
@@ -721,40 +730,6 @@ def servers_without_a_tool(servers: Iterable[str], tools: Iterable[str]) -> list
     owners = {max((name for name in names if tool.startswith(tool_prefix(name))), key=lambda name: len(tool_prefix(name)), default=None)
               for tool in tools}
     return [name for name in names[1:] if name not in owners]
-
-
-def mcp_servers_problems(servers: object) -> list:
-    """What is wrong with the MCP servers a caller adds to a session, `{name: entry}` in the shape of Pi's `mcp.json`; empty when
-    they can be written. Pi drops an entry it cannot use without a word, so the usual mistakes are said here, before anything
-    starts. It is not all of Pi's rules: `RunResult.servers_not_offered` names a server it dropped for another reason. No line
-    repeats a value, since `env`, `headers` and a URL can hold a secret."""
-    if not isinstance(servers, Mapping):
-        return [f"must be an object that maps a server's name to its entry (got {type(servers).__name__})"]
-    problems = []
-    seen: dict = {}
-    for name, entry in servers.items():
-        if not isinstance(name, str) or not _MCP_SERVER_NAME_RULE.fullmatch(name):
-            problems.append(f"{name!r} is not a server name: Pi takes letters, digits, '_' and '-'")
-            continue
-        if name == MCP_SERVER_NAME:
-            problems.append(f"{name!r} is the review server's own name: call this one something else")
-        other = seen.setdefault(tool_prefix(name), name)
-        if other != name:
-            problems.append(f"{other!r} and {name!r} are one server to Pi, which reads '-' and '_' as the same: rename one")
-        if not isinstance(entry, Mapping):
-            problems.append(f"{name!r} must be an object (got {type(entry).__name__})")
-            continue
-        given = [key for key in ("command", "url") if key in entry]
-        if len(given) != 1:
-            problems.append(f"{name!r} must have either a command or a url" + (", not both" if given else ""))
-        problems += [f"{name!r}: {key} must be a non-empty string" for key in given
-                     if not isinstance(entry[key], str) or not entry[key].strip()]
-        args = entry.get("args", [])
-        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
-            problems.append(f"{name!r}: args must be a list of strings")
-        if "type" in entry and entry["type"] not in _MCP_SERVER_TYPES:
-            problems.append(f"{name!r}: type must be one of {', '.join(_MCP_SERVER_TYPES)}")
-    return problems
 
 
 def pi_arguments(model: str, prompt: str, mcp_servers: Iterable[str] = ()) -> list:

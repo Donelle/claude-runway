@@ -4,6 +4,12 @@
     "verifier",
     "classifier"
   ],
+  "agents": {
+    "pi": {
+      "model": "google/gemma-4-e2b",
+      "promptFile": "../prompts/caller-gemma-4.md"
+    }
+  },
   "rubric": [
     {
       "name": "off-by-one-growing-a-sequence",
@@ -86,10 +92,6 @@
       "change-13"
     ],
     "runs": 1,
-    "caller": {
-      "model": "google/gemma-4-e2b",
-      "promptFile": "../prompts/caller-gemma-4.md"
-    },
     "judge": {
       "model": "google/gemma-4-12b",
       "contextLength": 16384,

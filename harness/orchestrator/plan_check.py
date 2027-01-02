@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Show, and optionally try out, the model load plan for a reviewers file on this machine.
 
-    .venv/bin/python harness/orchestrator/plan_check.py REVIEWERS_FILE --caller <model id>              # preview
-    .venv/bin/python harness/orchestrator/plan_check.py REVIEWERS_FILE --caller <model id> --apply      # carry it out
+    .venv/bin/python harness/orchestrator/plan_check.py REVIEWERS_FILE                                  # preview
+    .venv/bin/python harness/orchestrator/plan_check.py REVIEWERS_FILE --apply                          # carry it out
 
 (.venv/Scripts/python.exe on Windows.) The PREVIEW prints the memory budget and where it came from, each model's estimate,
 and every load and unload the plan makes. It loads nothing and sends no model a request; it only asks LM Studio what it has.
@@ -10,7 +10,8 @@ and every load and unload the plan makes. It loads nothing and sends no model a 
 Studio has loaded with what the driver believes. At the end only what was loaded before it started should be loaded.
 
 REVIEWERS_FILE is in the codebase-reviewer's own format (`libs/codebase_reviewer_config_lib.py`). Model ids are LM Studio's
-(`lms ls`). Nothing is downloaded.
+(`lms ls`). Nothing is downloaded. The calling model is the file's `agents.pi.model`; `--caller <model id>` names one instead,
+and is required when the file has none. When the two are the same model, the file's `contextLength` is used.
 
 A development tool, not product code; `tests/test_harness_orchestrator_plan_check.py` covers its logic with no LM Studio.
 Exit code: 0 = fine; 1 = what happened did not match (what LM Studio had loaded, the loads the
@@ -141,7 +142,8 @@ def apply_plan(driver: models.ModelDriver, inventory: memory.Inventory, loaded_n
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Preview, and optionally carry out, the model load plan for a reviewers file.")
     parser.add_argument("reviewers_file", type=Path, help="a reviewers file, in the codebase-reviewer's format")
-    parser.add_argument("--caller", required=True, help="the model Pi would call the review tool with, as LM Studio lists it")
+    parser.add_argument("--caller", help="the model Pi would call the review tool with, as LM Studio lists it "
+                        "(default: the file's agents.pi.model)")
     parser.add_argument("--reviews", type=int, default=1, help="how many reviews (changes x runs) the preview counts sessions for")
     parser.add_argument("--memory-gb", type=float, help=f"the memory the models may use, in GiB (default: {memory.BUDGET_ENV_VAR}, "
                         "else a cautious figure detected on this machine)")
@@ -175,10 +177,17 @@ def main(argv: Optional[list] = None, *, env: Optional[Mapping[str, str]] = None
     estimator = memory.estimate_model
     try:
         config = load_reviewers_file(str(args.reviewers_file))
-        demand = memory.demand_from_config(config, args.caller)
+        pi = config.pi
+        caller = args.caller or (pi.model if pi is not None else None)
+        if not caller:
+            out("error: no calling model: give --caller, or name one in the file's agents.pi.model")
+            return EXIT_CANNOT_RUN
+        # The file's context is for the model the file names: another `--caller` is planned with the default.
+        context = pi.context_length if pi is not None and pi.model == caller else memory.CALLER_CONTEXT
+        demand = memory.demand_from_config(config, caller, caller_context=context)
         budget = memory.resolve_budget(args.memory_gb, env, base_url, system=system, machine=machine, which=which, run=run)
         inventory = memory.survey(demand, budget, listed(), estimator,
-                                  caller_named_by="testing.caller.model, or --caller of plan_check.py")
+                                  caller_named_by="agents.pi.model, or --caller of plan_check.py")
         stage_names, plan = models.preview(inventory)
     except memory.PlanRefused as exc:
         out("the run is refused; nothing was loaded:")
