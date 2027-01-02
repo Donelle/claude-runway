@@ -46,14 +46,14 @@ python tools/setup_project.py init /path/to/project --codebase-reviewer --review
       "name": "misleading-content",
       "level": "low",
       "definition": "a misleading message, comment or doc; nothing breaks.",
-      "score": 2
+      "score": 0.5
     },
     {
       "name": "data-loss",
       "level": "high",
       "definition": "...",
       "definitionFile": "data-loss.md",
-      "score": 4
+      "score": 1.0
     }
   ],
   "reviewers": [

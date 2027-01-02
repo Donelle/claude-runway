@@ -27,7 +27,7 @@ part cannot live in the env block):
         {"name": "misleading-content", "level": "low",
          "definition": "a misleading message, comment or doc; nothing breaks.",
          "definitionFile": "optional/path/to/a/longer/definition.md",
-         "score": 2}
+         "score": 0.5}
       ],
       "reviewers": [
         {"name": "quoting", "model": "<served model id>", "prompt": "...",
