@@ -167,14 +167,16 @@ reviewer and a classifier, say) is one loaded copy.
   memory. A model the stage uses that is already loaded stays. One that the next stage uses too stays after its sessions
   end, while it fits beside what the stage still needs, so it is not loaded twice.
 - **When a stage's models do not all fit**, they are split into the fewest rounds that do, and a round's models are loaded
-  together. A model whose sessions are finished is unloaded, and the next round's model is loaded as soon as it fits,
-  which can be before the rest of the round has finished. The plan is for one review: the pipeline runs each review through
+  together. The next round's models are loaded only once every session of the round has ended, and the models no longer
+  needed are unloaded then. The plan is for one review: the pipeline runs each review through
   all its stages before the next, so a run of several reviews loads again for each of them, and a review that has finished
   is complete whatever becomes of the next.
 - **A reviewer's model that cannot fit** beside the models that stay refuses the run before anything is loaded, with the
   figures and the ways out.
 - **A calling model that does not report `tool_use`** in LM Studio's model list (or lists no `capabilities`) refuses the run
   before anything is loaded, because the calling model has to call the `review` tool.
+- **More than 10 models for the plan to load and unload** are refused, because the search for the fewest rounds is exact
+  and grows quickly with that number. Models that stay loaded do not count towards it.
 
 The driver does not follow a fixed plan: before every step it looks at what LM Studio really has loaded and asks again.
 A skipped stage, a failed load and a model something else loaded all go through that one path.

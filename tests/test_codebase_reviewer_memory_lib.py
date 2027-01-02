@@ -474,6 +474,19 @@ class TheSurvey(unittest.TestCase):
         self.assertIn("stay loaded need 38.95 GiB", problems[0])
         self.assertIn("unload what the run does not use", problems[0])
 
+    def test_more_models_to_load_than_the_planner_takes_are_refused(self):
+        def run_of(loadable):
+            names = [f"m{number}" for number in range(loadable)]
+            studio = fake.FakeLMStudio({name: gib(1) for name in (CALLER, *names)})
+            return studio, [(name, name, "reasoning") for name in (CALLER, *names)]
+
+        studio, reviewers = run_of(m.planner.MAX_MODELS)  # the calling model stays loaded, so it is not counted
+        self.survey(studio, budget_gib=100, reviewers=reviewers)
+        studio, reviewers = run_of(m.planner.MAX_MODELS + 1)
+        (problem,) = self.refusal(studio, budget_gib=100, reviewers=reviewers)
+        self.assertIn("the planner takes at most", problem)
+        self.assertEqual(studio.history, [])
+
     def test_with_no_budget_nothing_is_refused_for_memory(self):
         inventory = self.survey(fake.FakeLMStudio(EXAMPLE_SIZES), budget_gib=None)
         self.assertTrue(inventory.fits()(frozenset({"llama"})))

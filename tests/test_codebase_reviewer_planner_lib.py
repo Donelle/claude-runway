@@ -170,6 +170,15 @@ class AWholePlan(unittest.TestCase):
         with self.assertRaisesRegex(p.PlanError, "a does not fit"):
             p.plan_loads([{"a"}], sizes, p.budget_fits(sizes, 10))
 
+    def test_more_models_than_the_planner_takes_are_refused(self):
+        names = [f"m{number}" for number in range(p.MAX_MODELS + 1)]
+        sizes = {name: gib(1) for name in names}
+        fits = p.budget_fits(sizes, gib(100))
+        p.plan_loads([set(names[:-1])], sizes, fits)
+        # Counted over the whole plan, not per stage.
+        with self.assertRaisesRegex(p.PlanError, "more than the planner takes"):
+            p.plan_loads([set(names[:-1]), {names[-1]}], sizes, fits)
+
     def test_a_model_with_no_size_is_refused(self):
         with self.assertRaisesRegex(p.PlanError, "no size for: a"):
             p.plan_loads([{"a"}], {}, p.one_at_a_time_fits())

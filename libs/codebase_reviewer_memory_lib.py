@@ -487,7 +487,11 @@ def survey(demand: Demand, budget: Budget, listed: Mapping[str, ModelInfo], esti
             inventory.loaded_estimates[model] = estimator(model, context, listed[model].size_bytes)
         except EstimateError as exc:
             problems.append(str(exc))
-    problems.extend(_budget_problems(inventory, inventory.loadable()))
+    loadable = inventory.loadable()
+    if len(loadable) > planner.MAX_MODELS:
+        problems.append(f"the run would load and unload {len(loadable)} models, and the planner takes at most "
+                        f"{planner.MAX_MODELS}")
+    problems.extend(_budget_problems(inventory, loadable))
     if problems:
         raise PlanRefused(problems)
     return inventory

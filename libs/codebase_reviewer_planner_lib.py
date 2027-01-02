@@ -18,6 +18,10 @@ Standard library only.
 from dataclasses import dataclass
 from typing import Callable, Iterable, Mapping, Sequence
 
+# The most loadable models one plan may involve. The split of a stage into rounds is exact and its size grows quickly with
+# the number of models. Real configs name a handful, so more is refused rather than planned by some weaker rule.
+MAX_MODELS = 10
+
 # Whether a set of loadable models may be resident together. Must be monotone (see the module docstring).
 Fits = Callable[[frozenset], bool]
 
@@ -82,8 +86,8 @@ def stage_rounds(models: Iterable[str], sizes: Mapping[str, int], fits: Fits, re
     the same number of sets, the one whose first set holds the most bytes already `resident`, so less is loaded again; that
     set comes first. Equal inputs give the same answer.
 
-    Every way of grouping them is tried, cutting off one as soon as it has more sets than the best so far: a stage has only a
-    handful of models."""
+    Every way of grouping them is tried, cutting off one as soon as it has more sets than the best so far: `plan_loads` takes
+    at most MAX_MODELS."""
     resident = frozenset(resident)
     # Largest first: a poor grouping is then cut off early.
     ordered = sorted(frozenset(models), key=lambda model: (-sizes.get(model, 0), model))
@@ -135,6 +139,8 @@ def plan_loads(stages: Sequence[Iterable[str]], sizes: Mapping[str, int], fits: 
     wanted = [frozenset(stage) for stage in stages]
     held: frozenset = frozenset()
     needed: frozenset = frozenset().union(*wanted)
+    if len(needed) > MAX_MODELS:
+        raise PlanError(f"{len(needed)} loadable models are more than the planner takes ({MAX_MODELS})")
     unsized = sorted(model for model in needed if model not in sizes)
     if unsized:
         raise PlanError(f"no size for: {', '.join(unsized)}")
