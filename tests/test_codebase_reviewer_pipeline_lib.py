@@ -166,20 +166,13 @@ class Driver:
     """A fake model driver. It says every model that still has work is ready, or one model of the earliest stage with
     work (`one_at_a_time`)."""
 
-    def __init__(self, sessions=None, one_at_a_time=False, unavailable=None, prepare_error=None, ready_errors=None):
+    def __init__(self, sessions=None, one_at_a_time=False, unavailable=None, ready_errors=None):
         self.sessions = sessions
         self.one_at_a_time = one_at_a_time
         self.unavailable = unavailable or {}
-        self.prepare_error = prepare_error
         self.ready_errors = ready_errors or {}  # call number (from 1) -> what that call raises
-        self.prepared: list = []
         self.calls: list = []  # each call's `remaining`
         self.called_while_running: list = []
-
-    def prepare(self, remaining):
-        if self.prepare_error:
-            raise self.prepare_error
-        self.prepared = [set(stage) for stage in remaining]
 
     def next_ready(self, remaining):
         self.calls.append([set(stage) for stage in remaining])
@@ -678,12 +671,12 @@ class TheOrderOfSessions(Base):
 
     def test_what_the_driver_is_told_is_what_the_review_being_run_has_left(self):
         self.order(Driver(one_at_a_time=True))
-        self.assertEqual(self.driver.prepared, [{"m-r1", "m-r2"}, {"m-v1"}])
-        self.assertEqual(self.driver.calls[0], self.driver.prepared)
+        whole = [{"m-r1", "m-r2"}, {"m-v1"}]
+        self.assertEqual(self.driver.calls[0], whole)
         self.assertEqual(self.driver.calls[1], [{"m-r2"}, {"m-v1"}])
         # `a` is done with m-r1 and m-r2, and `b` is not counted: it starts when `a` is over
         self.assertEqual(self.driver.calls[2], [set(), {"m-v1"}])
-        self.assertEqual(self.driver.calls[3], self.driver.prepared)  # `b` starts from the beginning
+        self.assertEqual(self.driver.calls[3], whole)  # `b` starts from the beginning
         self.assertEqual(self.driver.calls[-1], [set(), {"m-v1"}])
 
     def test_a_review_that_ends_early_lets_the_next_one_start(self):
@@ -844,9 +837,10 @@ class Stopping(Base):
         self.on_event = on_event
         self.assertEqual(self.run_it(doc(("r1", "reasoning"))).status, "complete")
 
-    def test_the_driver_stopping_during_its_checks_or_a_load(self):
-        for driver in (Driver(prepare_error=models.Stopped("stop")), Driver(ready_errors={2: models.Stopped("stop")})):
-            with self.subTest(driver=driver.prepare_error or driver.ready_errors):
+    def test_the_driver_stopping_during_a_load(self):
+        for call in (1, 2):  # before the first session, and after it
+            driver = Driver(ready_errors={call: models.Stopped("stop")})
+            with self.subTest(call=call):
                 self.sessions = Sessions(self.root, ONE_FINDING)
                 outcome = self.run_it(ALL_STAGES, driver=driver)
                 self.assertEqual(outcome.status, "stopped")
@@ -881,12 +875,10 @@ class AModelThatCannotBeHad(Base):
 
 
 class ErrorsThatEndTheRun(Base):
-    def test_the_drivers_checks_failing_are_the_callers_and_nothing_runs(self):
-        for error in (models.CheckFailed(["m-r1 did not end its turn"]), models.DriverError("no LM Studio")):
-            with self.subTest(error=error):
-                with self.assertRaises(type(error)):
-                    self.run_it(ALL_STAGES, driver=Driver(prepare_error=error))
-                self.assertEqual(self.sessions.requests, [])
+    def test_a_driver_error_before_the_first_session_is_the_callers_and_nothing_runs(self):
+        with self.assertRaisesRegex(models.DriverError, "no LM Studio"):
+            self.run_it(ALL_STAGES, driver=Driver(ready_errors={1: models.DriverError("no LM Studio")}))
+        self.assertEqual(self.sessions.requests, [])
 
     def test_a_driver_error_later_keeps_what_was_done(self):
         outcome = self.run_it(ALL_STAGES, world=ONE_FINDING,
@@ -979,7 +971,7 @@ class ArgumentsThatCannotWork(Base):
         with self.assertRaises(ValueError) as caught:
             self.run_it(reviewers, **over)
         self.assertIn(words, str(caught.exception))
-        self.assertEqual((self.sessions.requests, self.driver.prepared), ([], []))
+        self.assertEqual((self.sessions.requests, self.driver.calls), ([], []))
 
     def test_reviews(self):
         self.refused("no review to run", reviews=())
@@ -1149,7 +1141,7 @@ class WithTheRealModelDriver(Base):
         self.sessions.world, self.sessions.before = world, before
         driver = models.ModelDriver(
             inventory, fake.URL, record_path=self.root / "record.jsonl", estimator=fake.estimator, stop=self.stop,
-            http=studio, checker=lambda model, need: None)
+            http=studio)
         with driver:
             outcome = pipeline.run_pipeline(
                 [pipeline.Review(key) for key in reviews], reviewers, demand, driver, self.sessions, self.findings_dir,
@@ -1162,19 +1154,35 @@ class WithTheRealModelDriver(Base):
         world = World(findings={"gemma": [raised("x is wrong", "x = 1")]})
         outcome, studio, _ = self.go(world)
         self.assertEqual(outcome.status, "complete")
-        # The checks load `deepseek` and `llama`, and end holding `llama`, which review `a` reasons with. It then loads
-        # `deepseek` to verify and `llama` to classify. Review `b` starts with `llama` still loaded, and loads the same two.
-        self.assertEqual(studio.loads(), ["gemma", "deepseek", "llama", "deepseek", "llama", "deepseek", "llama"])
+        # Review `a` loads `llama` to reason, `deepseek` to verify and `llama` to classify. Review `b` starts with `llama`
+        # still loaded, and loads the other two again.
+        self.assertEqual(studio.loads(), ["gemma", "llama", "deepseek", "llama", "deepseek", "llama"])
         self.assertEqual(self.sessions.stages_run(),
                          ["reasoning"] * 2 + ["verifier", "classifier"] + ["reasoning"] * 2 + ["verifier", "classifier"])
+
+    def test_a_model_two_stages_use_is_loaded_once_when_one_session_runs_at_a_time(self):
+        reviewers = doc(("r1", "reasoning", {"model": "llama"}), ("r2", "reasoning", {"model": "deepseek"}),
+                        ("check", "verifier", {"model": "llama"}))
+        studio = fake.FakeLMStudio(self.SIZES)
+        demand = demand_of(reviewers, "gemma")
+        inventory = memory.survey(demand, memory.Budget(fake.gib(31), "test"), memory.list_models(fake.URL, studio),
+                                  fake.estimator)
+        self.sessions.world = World(findings={"llama": [raised("x is wrong", "x = 1")]})
+        driver = models.ModelDriver(inventory, fake.URL, record_path=self.root / "record.jsonl",
+                                    estimator=fake.estimator, stop=self.stop, http=studio)
+        with driver:
+            pipeline.run_pipeline([pipeline.Review("a")], reviewers, demand, driver, self.sessions, self.findings_dir,
+                                  stop=self.stop)
+        self.assertEqual(self.sessions.stages_run(), ["reasoning", "reasoning", "verifier"])
+        self.assertEqual(studio.loads(), ["gemma", "deepseek", "llama"])  # `llama` once
 
     def test_no_model_is_loaded_for_a_skipped_stage(self):
         outcome, studio, loads_at_session = self.go(World())
         self.assertEqual(outcome.status, "complete")
         self.assertEqual(self.sessions.stages_run(), ["reasoning"] * 4)
-        # The checks load every model once; after the last session nothing more is loaded.
+        # Nothing was found, so the verifier's model is never loaded.
         self.assertEqual(studio.loads(), loads_at_session[-1][1])
-        self.assertEqual(studio.loads(), ["gemma", "deepseek", "llama"])
+        self.assertEqual(studio.loads(), ["gemma", "llama"])
 
 
 # ---------------------------------------------------------------------------

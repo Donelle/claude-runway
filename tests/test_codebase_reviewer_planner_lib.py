@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """Tests for libs/codebase_reviewer_planner_lib.py: which models to load, and when.
 
-The planner takes shortcuts (it loads only what the current stage needs and evicts only to make room), so the main tests
-compare it with an INDEPENDENT search that takes none: any model may be loaded or unloaded at any time. They must agree on
-the cheapest cost, and every plan the planner returns is replayed step by step.
+`stage_rounds` is compared with an INDEPENDENT count that tries every way of grouping the models, and every plan
+`plan_loads` returns is replayed step by step.
 
 Stdlib-only (unittest, no pytest).
 
     .venv/bin/python -m unittest discover -s tests
 """
 
-import heapq
 import itertools
 import random
 import sys
@@ -31,88 +29,41 @@ def gib(value: float) -> int:
     return int(value * GIB)
 
 
-def exhaustive_cost(wanted, sizes, fits, resident=frozenset(), reviews=1):
-    """`(bytes, loads)` of the cheapest schedule found by trying EVERY move: load any model, unload any model, run any work
-    whose model is resident and whose review has finished its earlier stages. No shortcut of the planner's is assumed."""
+def fewest(models, fits) -> int:
+    """The fewest groups that each fit, found by trying every group that holds the first model, then the rest."""
+    models = frozenset(models)
+    if not models:
+        return 0
+    first, *rest = sorted(models)
+    groups = (frozenset({first, *others}) for count in range(len(rest) + 1) for others in itertools.combinations(rest, count))
+    return 1 + min(fewest(models - group, fits) for group in groups if fits(group))
+
+
+def replay(test, plan, wanted, sizes, fits):
+    """Carries `plan` out on paper and asserts that it is a valid schedule: one stage at a time; after each phase only the
+    current stage's models are resident and they fit; only loaded models are unloaded; every stage's work is served once,
+    in order; no stage takes more loading rounds than its models need; and the plan's own totals are right."""
     wanted = [frozenset(stage) for stage in wanted]
-    everything = sorted(frozenset().union(*wanted) | frozenset(resident))
-
-    def settle(stage, served):
-        while stage < len(wanted) and served == wanted[stage]:
-            stage, served = stage + 1, frozenset()
-        return stage, served
-
-    start = (tuple(settle(0, frozenset()) for _ in range(reviews)), frozenset(resident))
-    best = {start: (0, 0)}
-    order = itertools.count()
-    queue = [(0, 0, next(order), start)]
-    while queue:
-        loaded_bytes, loads, _, state = heapq.heappop(queue)
-        if (loaded_bytes, loads) > best[state]:
-            continue
-        progress, held = state
-        if all(stage == len(wanted) for stage, _served in progress):
-            return loaded_bytes, loads
-        moves = []
-        for model in everything:
-            if model in held:
-                moves.append(((progress, held - {model}), 0, 0))
-            elif fits(held | {model}):
-                moves.append(((progress, held | {model}), sizes[model], 1))
-        for index, (stage, served) in enumerate(progress):
-            if stage < len(wanted):
-                for model in (wanted[stage] - served) & held:
-                    changed = progress[:index] + (settle(stage, served | {model}),) + progress[index + 1:]
-                    moves.append(((changed, held), 0, 0))
-        for after, more_bytes, more_loads in moves:
-            cost = (loaded_bytes + more_bytes, loads + more_loads)
-            if after not in best or cost < best[after]:
-                best[after] = cost
-                heapq.heappush(queue, (cost[0], cost[1], next(order), after))
-    return None
-
-
-def replay(test, plan, wanted, sizes, fits, resident=frozenset()):
-    """Carries `plan` out on paper, as a caller would, and asserts that it is a valid schedule: a stage's resident work runs
-    first; every phase belongs to the stage that is current; everything resident fits after every load; only loaded models
-    are unloaded; every stage is served; each phase says exactly which work its resident set serves; and the plan's own
-    totals are right."""
-    wanted = [frozenset(stage) for stage in wanted]
-    held = frozenset(resident)
+    held: frozenset = frozenset()
     loaded_bytes = loads = 0
-
-    def settle(stage, served):
-        """As far as what is resident takes it: the new position, and the work served on the way."""
-        done = []
-        while stage < len(wanted):
-            new = (wanted[stage] & held) - served
-            done.extend((stage, model) for model in new)
-            served = served | new
-            if served != wanted[stage]:
-                break
-            stage, served = stage + 1, frozenset()
-        return stage, served, sorted(done)
-
-    stage, served, work = settle(0, frozenset())
-    test.assertEqual(sorted(plan.already), work, "what needs no load")
-    everything = list(plan.already)
+    served: list = []
     for phase in plan.phases:
-        test.assertEqual(phase.stage, stage if stage < len(wanted) else None, "a phase for a stage that is not current")
         test.assertTrue(set(phase.unload) <= held, "unloads something that is not loaded")
         held = held - set(phase.unload)
-        for model in phase.load:
-            test.assertNotIn(model, held, "loads what is already loaded")
-            held = held | {model}
-            test.assertTrue(fits(held), f"does not fit after loading {model}: {sorted(held)}")
-            loaded_bytes += sizes[model]
-            loads += 1
+        test.assertFalse(set(phase.load) & held, "loads what is already loaded")
+        held = held | set(phase.load)
         test.assertEqual(phase.resident, held)
-        stage, served, work = settle(stage, served)
-        test.assertEqual(sorted(phase.serves), work, "what a phase says it serves")
-        test.assertEqual([s for s, _model in phase.serves], sorted(s for s, _model in phase.serves), "in stage order")
-        everything.extend(phase.serves)
-    test.assertEqual(stage, len(wanted), "not every stage was served")
-    test.assertEqual(sorted(everything), sorted((index, model) for index, stage in enumerate(wanted) for model in stage))
+        test.assertTrue(held <= wanted[phase.stage], f"holds a model stage {phase.stage} does not use: {sorted(held)}")
+        test.assertTrue(fits(held), f"does not fit: {sorted(held)}")
+        test.assertTrue({model for _stage, model in phase.serves} <= held, "serves a model that is not loaded")
+        loaded_bytes += sum(sizes[model] for model in phase.load)
+        loads += len(phase.load)
+        served.extend(phase.serves)
+    test.assertEqual(sorted(served), sorted((index, model) for index, stage in enumerate(wanted) for model in stage))
+    test.assertEqual([s for s, _model in served], sorted(s for s, _model in served), "in stage order")
+    for index, stage in enumerate(wanted):
+        rounds = sum(1 for phase in plan.phases if phase.stage == index and phase.load)
+        test.assertLessEqual(rounds, fewest(stage, fits), f"stage {index} takes more rounds than its models need")
     test.assertEqual((plan.bytes_loaded, plan.loads), (loaded_bytes, loads))
 
 
@@ -120,7 +71,7 @@ def random_case(rng):
     """A small problem: models with sizes, up to four stages, one of the three kinds of rule, perhaps a starting set."""
     names = ["a", "b", "c", "d", "e"][: rng.randint(2, 5)]
     sizes = {name: rng.randint(1, 9) for name in names}
-    wanted = [frozenset(rng.sample(names, rng.randint(0, min(3, len(names))))) for _ in range(rng.randint(1, 4))]
+    wanted = [frozenset(rng.sample(names, rng.randint(0, len(names)))) for _ in range(rng.randint(1, 4))]
     kind = rng.choice(["budget", "budget", "budget-with-bad-sets", "one"])
     if kind == "one":
         fits = p.one_at_a_time_fits()
@@ -137,108 +88,81 @@ def random_case(rng):
     return wanted, sizes, fits, resident
 
 
-class AgainstEveryPossibleSchedule(unittest.TestCase):
-    def test_the_planner_matches_an_exhaustive_search_on_many_small_cases(self):
-        rng = random.Random(2230)
-        not_trivial = 0
+class TheRoundsOfOneStage(unittest.TestCase):
+    def test_there_are_never_more_than_the_fewest_that_fit(self):
+        rng = random.Random(340)
+        several = 0
         for number in range(600):
             wanted, sizes, fits, resident = random_case(rng)
-            with self.subTest(case=number, wanted=[sorted(s) for s in wanted], sizes=sizes, resident=sorted(resident)):
-                plan = p.plan_loads(wanted, sizes, fits, resident)
-                replay(self, plan, wanted, sizes, fits, resident)
-                self.assertEqual((plan.bytes_loaded, plan.loads), exhaustive_cost(wanted, sizes, fits, resident))
-                not_trivial += not plan.all_fit
-        # Guards the comparison itself: cases where everything fits would prove nothing about the search.
-        self.assertGreater(not_trivial, 200)
+            stage = wanted[0]
+            with self.subTest(case=number, stage=sorted(stage), sizes=sizes, resident=sorted(resident)):
+                groups = p.stage_rounds(stage, sizes, fits, resident)
+                self.assertEqual(len(groups), fewest(stage, fits))
+                self.assertTrue(all(fits(group) for group in groups))
+                self.assertEqual(sorted(m for group in groups for m in group), sorted(stage))  # each model once
+                several += len(groups) > 1
+        self.assertGreater(several, 150)  # cases where everything fits together would prove nothing
 
-    def test_a_starting_set_that_breaks_the_rule_is_unloaded_before_anything_is_loaded(self):
-        sizes = {"a": 5, "b": 5, "c": 5}
-        fits = p.budget_fits(sizes, 10)
-        resident = frozenset({"a", "b", "c"})  # something else took memory: all three no longer fit
-        wanted = [{"a"}, {"b"}, {"c"}]
-        plan = p.plan_loads(wanted, sizes, fits, resident)
-        self.assertEqual(plan.loads, 0)  # they are loaded already, so each stage's work runs from them
-        self.assertEqual((plan.bytes_loaded, plan.loads), exhaustive_cost(wanted, sizes, fits, resident))
+    def test_a_split_filling_the_first_round_greedily_would_miss_is_found(self):
+        sizes = {"a": 4, "b": 16, "c": 11, "d": 9, "e": 8}
+        groups = p.stage_rounds(sizes, sizes, p.budget_fits(sizes, 25))
+        self.assertEqual(sorted(sorted(group) for group in groups), [["a", "c", "e"], ["b", "d"]])
 
-    def test_interleaving_reviews_never_loads_less_than_the_best_plan_for_one(self):
-        rng = random.Random(224)
-        compared = 0
-        for number in range(200):
+    def test_the_round_with_what_is_already_loaded_comes_first(self):
+        sizes = {"a": 5, "b": 5}
+        for resident in ("a", "b"):
+            with self.subTest(resident):
+                self.assertEqual(p.stage_rounds(sizes, sizes, p.budget_fits(sizes, 5), {resident})[0], {resident})
+
+    def test_equal_inputs_give_the_same_answer(self):
+        rng = random.Random(7)
+        for _ in range(50):
+            wanted, sizes, fits, resident = random_case(rng)
+            again = sorted(wanted[0], reverse=True)
+            self.assertEqual(p.stage_rounds(wanted[0], sizes, fits, resident),
+                             p.stage_rounds(again, dict(reversed(sizes.items())), fits, resident))
+
+
+class AWholePlan(unittest.TestCase):
+    def test_every_plan_is_a_valid_schedule(self):
+        rng = random.Random(2230)
+        for number in range(600):
             wanted, sizes, fits, _resident = random_case(rng)
-            if len(sizes) > 3 or len(wanted) > 3:
-                continue
-            one = p.plan_loads(wanted, sizes, fits)
-            for reviews in (2, 3):
-                with self.subTest(case=number, reviews=reviews):
-                    self.assertEqual((one.bytes_loaded, one.loads), exhaustive_cost(wanted, sizes, fits, reviews=reviews))
-            compared += 1
-        self.assertGreater(compared, 30)
+            with self.subTest(case=number, wanted=[sorted(s) for s in wanted], sizes=sizes):
+                replay(self, p.plan_loads(wanted, sizes, fits), wanted, sizes, fits)
 
+    def test_a_later_stages_model_is_not_loaded_early_when_everything_fits(self):
+        sizes = {"verifier": 7, "verifier-2": 9, "classifier": 8}
+        stages = [{"verifier", "verifier-2"}, {"classifier"}]
+        plan = p.plan_loads(stages, sizes, p.budget_fits(sizes, 27))
+        replay(self, plan, stages, sizes, p.budget_fits(sizes, 27))
+        self.assertEqual([(phase.stage, phase.unload, phase.load) for phase in plan.phases],
+                         [(0, (), ("verifier", "verifier-2")), (1, ("verifier", "verifier-2"), ("classifier",))])
 
-class TheWorkedExample(unittest.TestCase):
-    """The ticket's example. The calling model (also a reasoning reviewer) is pinned, so it is not given to the planner.
-    `llama` is a reasoning reviewer AND the classifier; `deepseek` is the verifier."""
-
-    SIZES = {"llama": gib(11.14), "deepseek": gib(10.57)}
-    CALLER = gib(8.95)
-    STAGES = [{"llama", "deepseek"}, {"llama"}, {"deepseek"}, {"llama"}]  # checks, reasoning, verification, classification
-
-    def plan(self, budget):
-        fits = p.budget_fits(self.SIZES, gib(budget) - self.CALLER)
-        plan = p.plan_loads(self.STAGES, self.SIZES, fits)
-        replay(self, plan, self.STAGES, self.SIZES, fits)
-        return plan
-
-    def test_with_room_for_both_each_is_loaded_once(self):
-        plan = self.plan(32)
-        self.assertTrue(plan.all_fit)
+    def test_a_model_the_next_stage_also_uses_is_not_loaded_again(self):
+        sizes = {"a": 3, "b": 3}
+        plan = p.plan_loads([{"a", "b"}, {"a"}], sizes, p.budget_fits(sizes, 6))
         self.assertEqual(plan.loads, 2)
-        self.assertEqual(len(plan.phases), 1)
-        self.assertEqual(plan.phases[0].unload, ())
-        self.assertEqual(plan.phases[0].serves, ((0, "deepseek"), (0, "llama"), (1, "llama"), (2, "deepseek"), (3, "llama")))
-        self.assertEqual(plan.already, ())
+        self.assertEqual([(phase.unload, phase.load) for phase in plan.phases], [((), ("a", "b")), (("b",), ())])
 
-    def test_with_room_for_one_the_checks_end_on_the_reasoning_model(self):
-        plan = self.plan(21)
-        self.assertFalse(plan.all_fit)
-        self.assertEqual(plan.loads, 4)
-        # Checking `deepseek` first means `llama` is still loaded when reasoning starts. The other order takes five loads.
-        self.assertEqual([phase.load for phase in plan.phases], [("deepseek",), ("llama",), ("deepseek",), ("llama",)])
-        self.assertEqual([phase.stage for phase in plan.phases], [0, 0, 2, 3])
-        self.assertEqual([phase.serves for phase in plan.phases],
-                         [((0, "deepseek"),), ((0, "llama"), (1, "llama")), ((2, "deepseek"),), ((3, "llama"),)])
+    def test_a_model_the_next_stage_uses_is_kept_through_a_later_round(self):
+        sizes = {"a": 2, "b": 2, "c": 2}
+        plan = p.plan_loads([{"a", "b", "c"}, {"a"}], sizes, p.budget_fits(sizes, 4))
+        replay(self, plan, [{"a", "b", "c"}, {"a"}], sizes, p.budget_fits(sizes, 4))
+        self.assertEqual([(phase.unload, phase.load) for phase in plan.phases], [((), ("a", "b")), (("b",), ("c",)),
+                                                                                (("c",), ())])
 
-
-class NamedBehaviour(unittest.TestCase):
-    def test_the_order_inside_a_stage_ends_on_what_the_next_stage_needs(self):
-        sizes = {"a": 1, "b": 1}
-        plan = p.plan_loads([{"a", "b"}, {"a"}], sizes, p.one_at_a_time_fits())
-        self.assertEqual([phase.load for phase in plan.phases], [("b",), ("a",)])
-
-    def test_a_model_is_kept_through_a_stage_that_does_not_use_it_when_it_fits(self):
-        sizes = {"reviewer": 4, "verifier": 4}
-        stages = [{"reviewer"}, {"verifier"}, {"reviewer"}]  # the reasoning model is also the classifier
-        self.assertEqual(p.plan_loads(stages, sizes, p.budget_fits(sizes, 8)).loads, 2)
-        self.assertEqual(p.plan_loads(stages, sizes, p.budget_fits(sizes, 7)).loads, 3)
-
-    def test_the_cheaper_model_is_the_one_that_is_evicted(self):
-        sizes = {"big": 10, "small": 1, "other": 5}
-        # `big` and `small` are needed again; there is room for `other` only by evicting one of them.
-        stages = [{"big", "small"}, {"other"}, {"big", "small"}]
-        plan = p.plan_loads(stages, sizes, p.budget_fits(sizes, 15))
-        self.assertEqual([phase.unload for phase in plan.phases if "other" in phase.load], [("small",)])
-
-    def test_models_that_fit_together_are_loaded_in_one_phase(self):
-        sizes = {"a": 3, "b": 3, "c": 3}
-        plan = p.plan_loads([{"a", "b"}, {"c"}], sizes, p.budget_fits(sizes, 6))
-        self.assertEqual(plan.phases[0].load, ("a", "b"))
+    def test_a_stage_with_no_model_of_its_own_unloads_what_is_there(self):
+        sizes = {"a": 1}
+        plan = p.plan_loads([{"a"}, set(), {"a"}], sizes, p.budget_fits(sizes, 5))
+        self.assertEqual([(phase.stage, phase.unload, phase.load) for phase in plan.phases],
+                         [(0, (), ("a",)), (1, ("a",), ()), (2, (), ("a",))])
 
     def test_a_set_that_failed_to_load_together_is_never_resident_again(self):
         sizes = {"a": 1, "b": 1}
         fits = p.budget_fits(sizes, 100, bad=[frozenset({"a", "b"})])
         plan = p.plan_loads([{"a", "b"}, {"a", "b"}], sizes, fits)
         replay(self, plan, [{"a", "b"}, {"a", "b"}], sizes, fits)
-        self.assertFalse(plan.all_fit)
         self.assertEqual(plan.loads, 3)
 
     def test_a_model_that_cannot_fit_alone_is_refused(self):
@@ -246,43 +170,39 @@ class NamedBehaviour(unittest.TestCase):
         with self.assertRaisesRegex(p.PlanError, "a does not fit"):
             p.plan_loads([{"a"}], sizes, p.budget_fits(sizes, 10))
 
+    def test_more_models_than_the_planner_takes_are_refused(self):
+        names = [f"m{number}" for number in range(p.MAX_MODELS + 1)]
+        sizes = {name: gib(1) for name in names}
+        fits = p.budget_fits(sizes, gib(100))
+        p.plan_loads([set(names[:-1])], sizes, fits)
+        # Counted over the whole plan, not per stage.
+        with self.assertRaisesRegex(p.PlanError, "more than the planner takes"):
+            p.plan_loads([set(names[:-1]), {names[-1]}], sizes, fits)
+
     def test_a_model_with_no_size_is_refused(self):
         with self.assertRaisesRegex(p.PlanError, "no size for: a"):
             p.plan_loads([{"a"}], {}, p.one_at_a_time_fits())
 
-    def test_ten_models_are_planned_and_eleven_are_refused(self):
-        sizes = {f"m{index:02d}": 1 for index in range(11)}
-        names = sorted(sizes)
-        ten = [set(names[:5]), set(names[5:10]), set(names[:5])]
-        fits = p.budget_fits(sizes, 2)
-        replay(self, p.plan_loads(ten, sizes, fits), ten, sizes, fits)
-        with self.assertRaisesRegex(p.PlanError, "11 loadable models"):
-            p.plan_loads([set(names)], sizes, fits)
-
     def test_nothing_to_load_is_an_empty_plan(self):
         for stages in ([], [set(), set()]):
             plan = p.plan_loads(stages, {}, p.one_at_a_time_fits())
-            self.assertEqual((plan.phases, plan.all_fit, plan.bytes_loaded), ((), True, 0))
+            self.assertEqual((plan.phases, plan.bytes_loaded), ((), 0))
 
-    def test_what_is_already_resident_is_not_loaded_again(self):
-        sizes = {"a": 1, "b": 1}
-        plan = p.plan_loads([{"a"}, {"b"}], sizes, p.one_at_a_time_fits(), resident={"a"})
-        self.assertEqual([(phase.stage, phase.unload, phase.load) for phase in plan.phases], [(1, ("a",), ("b",))])
 
-    def test_when_everything_fits_only_what_is_in_the_way_is_unloaded(self):
-        sizes = {"a": 4, "b": 4, "old": 4, "older": 1}
-        fits = p.budget_fits(sizes, 9)
-        plan = p.plan_loads([{"a"}, {"b"}], sizes, fits, resident={"old", "older"})
-        self.assertTrue(plan.all_fit)
-        self.assertEqual(plan.phases[0].unload, ("old",))
-        replay(self, plan, [{"a"}, {"b"}], sizes, fits, resident=frozenset({"old", "older"}))
+class TheWorkedExample(unittest.TestCase):
+    """The calling model (also a reasoning reviewer) is pinned, so it is not given to the planner. `llama` is a reasoning
+    reviewer AND the classifier; `deepseek` is the verifier."""
 
-    def test_equal_inputs_give_the_same_plan(self):
-        rng = random.Random(7)
-        for _ in range(50):
-            wanted, sizes, fits, resident = random_case(rng)
-            again = [frozenset(sorted(stage, reverse=True)) for stage in wanted]
-            self.assertEqual(p.plan_loads(wanted, sizes, fits, resident), p.plan_loads(again, dict(reversed(sizes.items())), fits, resident))
+    SIZES = {"llama": gib(11.14), "deepseek": gib(10.57)}
+    STAGES = [{"llama"}, {"deepseek"}, {"llama"}]  # reasoning, verification, classification
+
+    def test_each_stage_loads_its_own_model_however_much_room_there_is(self):
+        for budget in (21, 32):
+            with self.subTest(budget=budget):
+                fits = p.budget_fits(self.SIZES, gib(budget) - gib(8.95))
+                plan = p.plan_loads(self.STAGES, self.SIZES, fits)
+                replay(self, plan, self.STAGES, self.SIZES, fits)
+                self.assertEqual([phase.load for phase in plan.phases], [("llama",), ("deepseek",), ("llama",)])
 
 
 class TheRules(unittest.TestCase):

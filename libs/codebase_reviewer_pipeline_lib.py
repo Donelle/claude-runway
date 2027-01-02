@@ -155,9 +155,9 @@ def run_pipeline(reviews: Sequence[Review], reviewers_doc: dict, demand, driver,
     reasoning and classifier stages and no verifier stage, where the findings are grounded here. `supplied` is needed for
     a run with no reasoning stage, and refused for one with it; it is asked once for each review, before anything runs.
 
-    Raises ValueError for arguments that cannot work (nothing has run then), the model driver's CheckFailed and
-    DriverError when its checks before the first session fail, and PipelineError when the model driver offers nothing
-    that can run. A stop, and a DriverError later in the run, are reported in the outcome with what was done by then.
+    Raises ValueError for arguments that cannot work (nothing has run then), the model driver's DriverError when it fails
+    before the first session, and PipelineError when the model driver offers nothing that can run. A stop, and a DriverError
+    later in the run, are reported in the outcome with what was done by then.
     The model driver is the caller's to close."""
     pipeline = _Pipeline(reviews, reviewers_doc, demand, driver, run_session, Path(findings_dir), max_running,
                          stop or threading.Event(), on_event or (lambda message: None), reader_for, supplied)
@@ -321,13 +321,10 @@ class _Pipeline:
             self.tell(f"warning: {self.max_running} sessions at once is more than {QUEUE_FREE_SESSIONS}: LM Studio queues "
                       "the extra requests, queue time counts against each session's time limit, and the memory estimates "
                       "do not show what concurrency costs")
-        try:
-            self.driver.prepare(self._remaining())
-        except models.Stopped:
-            return self._outcome(stopped=True)
         if self.supplied is not None:
             self._write_supplied()
         stopped = False
+        ran = False  # whether any session has started
         with ThreadPoolExecutor(max_workers=self.max_running) as pool:
             try:
                 while self._unfinished() and not self.error:
@@ -340,10 +337,13 @@ class _Pipeline:
                         stopped = True
                         break
                     except models.DriverError as exc:
+                        if not ran:
+                            raise
                         self._end_early(str(exc))
                         break
                     failed = self._fail_unavailable(ready.unavailable)
                     started = self._run_batch(pool, ready)
+                    ran = ran or started
                     if not failed and not started and self._unfinished() and not self.error and not self.stop.is_set():
                         raise PipelineError("the model driver made nothing ready that can run")
             except BaseException:

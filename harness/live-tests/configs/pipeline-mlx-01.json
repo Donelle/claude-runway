@@ -28,7 +28,7 @@
       "type": "understand",
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 131072,
+      "contextLength": 65536,
       "temperature": 0.2
     },
     {
@@ -39,7 +39,7 @@
       "type": "understand",
       "contextShare": 0.6,
       "loadOnDemand": true,
-      "contextLength": 131072,
+      "contextLength": 65536,
       "temperature": 0.1,
       "topK": 20,
       "topP": 0.95
@@ -57,7 +57,7 @@
       "topP": 0.95,
       "reasoningEffort": "low",
       "loadOnDemand": true,
-      "contextLength": 132768,
+      "contextLength": 65536,
       "contextShare": 0.4
     },
     {
@@ -68,7 +68,7 @@
       "active": true,
       "type": "reasoning",
       "loadOnDemand": true,
-      "contextLength": 128000,
+      "contextLength": 65536,
       "contextShare": 0.4,
       "maxToolCalls": 100,
       "temperature": 1,
@@ -98,7 +98,7 @@
       "active": true,
       "type": "verifier",
       "maxToolCalls": 100,
-      "contextShare": 0.6,
+      "contextShare": 0.8,
       "loadOnDemand": true,
       "contextLength": 65536,
       "temperature": 0.8,
@@ -133,7 +133,7 @@
       "temperature": 1.0,
       "topK": 64,
       "topP": 0.95,
-      "contextLength": 132768,
+      "contextLength": 65536,
       "timeoutSeconds": 180,
       "promptFile": "../prompts/judge-gemma-4.md",
       "findings": [

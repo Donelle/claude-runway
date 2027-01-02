@@ -753,7 +753,7 @@ class ModelProblemTests(Base):
             lm.load_by_hand(model, context)
         found = configs.model_problems(self.load(data or a_config()), memory.list_models(fake.URL, lm),
                                        memory.Budget(fake.gib(budget), "test"), estimator)
-        self.assertEqual((lm.requested, lm.chats), ([], []), "listing must load nothing and ask no model anything")
+        self.assertEqual(lm.requested, [], "listing must load nothing and ask no model anything")
         return found
 
     def test_a_machine_that_can_run_it(self):
@@ -768,19 +768,6 @@ class ModelProblemTests(Base):
 
     def test_a_loaded_model_with_too_little_context(self):
         self.assertIn("context", self.problems_here(loaded=[("gemma", 2048)])[0])
-
-    def test_estimates_are_asked_for_once_for_each_model_and_context(self):
-        asked = []
-
-        def counting(model, context, size):
-            asked.append((model, context))
-            return fake.estimator(model, context, size)
-
-        remembered = configs.remembering(counting)
-        for _ in range(3):
-            self.problems_here(estimator=remembered)
-        self.assertEqual(len(asked), len(set(asked)))
-        self.assertEqual(len(asked), 3)
 
 
 class FixedFindingsTests(Base):

@@ -25,7 +25,7 @@ docker build -t claude-runway-pi:dev harness/pi                         # once
 
 ## Every reviewer in its own session
 
-An orchestrator, in `libs/`, that runs every reviewer in its own Pi session. It plans which LM Studio models to load, when, and which can stay loaded, within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `orchestrator/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report that lists every finding. It has been run live on a Mac and on Windows. See [Codebase reviewer orchestrator](../docs/architecture/codebase-reviewer-orchestrator.md), [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md).
+An orchestrator, in `libs/`, that runs every reviewer in its own Pi session. It plans which LM Studio models to load, and when, one stage at a time within a memory budget (`orchestrator/plan_check.py` previews that plan with no review sessions); runs each review's sessions in order, combines each stage's results and applies the failure rules; and controls a run so that it can be watched and stopped. `orchestrator/orchestrate.py` is its command line (`list`, `precheck`, `run`, `stop`), and writes a report that lists every finding. It has been run live on a Mac and on Windows. See [Codebase reviewer orchestrator](../docs/architecture/codebase-reviewer-orchestrator.md), [orchestrator/README.md](orchestrator/README.md) and [the commands](live-tests/README.md).
 
 ## The live tests: `live-tests/`
 

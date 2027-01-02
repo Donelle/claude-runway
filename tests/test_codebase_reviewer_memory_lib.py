@@ -8,8 +8,12 @@ Stdlib-only (unittest, no pytest).
     .venv/bin/python -m unittest discover -s tests
 """
 
+import http.client
+import http.server
+import io
 import subprocess
 import sys
+import threading
 import unittest
 import urllib.error
 from pathlib import Path
@@ -28,15 +32,6 @@ from codebase_reviewer_config_lib import validate_reviewers  # noqa: E402
 from fake_lmstudio_harness import CALLER, EXAMPLE_REVIEWERS, EXAMPLE_SIZES, GIB, URL, config, gib  # noqa: E402
 
 REMOTE = "http://gpu-box.example.test:1234/v1"
-# What LM Studio's CLI printed on a MacBook (it writes this to stderr).
-REAL_OUTPUT = """Model: meta-llama-3.1-8b-instruct
-Context Length: 16,384
-Estimated GPU Memory:   11.14 GiB
-Estimated Total Memory: 11.14 GiB
-Confidence: LOW
-
-Estimate: This model may be loaded based on your resource guardrails settings.
-"""
 
 
 def done(returncode=0, stdout="", stderr=""):
@@ -60,65 +55,18 @@ def which_finds(*names):
 
 
 class Estimates(unittest.TestCase):
-    def test_the_real_output_is_read(self):
-        self.assertEqual(m.parse_estimate(REAL_OUTPUT), (int(11.14 * GIB), "LOW"))
+    def test_it_is_the_listed_size_plus_one_gib_for_each_16384_tokens_of_context(self):
+        for context, extra in ((16384, GIB), (65536, 4 * GIB), (8192, GIB // 2), (36384, 36384 * GIB // 16384)):
+            with self.subTest(context=context):
+                self.assertEqual(m.estimate_model("llama", context, gib(8)), m.Estimate(gib(8) + extra))
 
-    def test_other_units_colour_codes_and_thousands_separators_are_read(self):
-        self.assertEqual(m.parse_estimate("Estimated Total Memory: 112.29 MiB")[0], int(112.29 * 1024 ** 2))
-        self.assertEqual(m.parse_estimate("Estimated Total Memory: 1,024.50 MiB")[0], int(1024.5 * 1024 ** 2))
-        self.assertEqual(m.parse_estimate("\x1b[32mEstimated Total Memory:\x1b[0m \x1b[1m2.00 GiB\x1b[0m"), (2 * GIB, ""))
+    def test_a_context_that_is_not_known_counts_as_16384_tokens(self):
+        self.assertEqual(m.estimate_model("llama", None, gib(8)).bytes, gib(9))
 
-    def test_the_total_is_read_and_not_the_gpu_part(self):
-        text = "Estimated GPU Memory: 4.00 GiB\nEstimated Total Memory: 9.00 GiB\n"
-        self.assertEqual(m.parse_estimate(text)[0], 9 * GIB)
-
-    def test_output_with_no_total_it_can_read_is_none(self):
-        for text in ("", "Model not found", "Estimated Total Memory: 3 GB", "Estimated Total Memory: lots",
-                     "Estimated Total Memory: 0.00 GiB", "Estimated GPU Memory: 3.00 GiB"):
-            self.assertIsNone(m.parse_estimate(text), text)
-
-    def test_lms_is_asked_for_an_estimate_only_with_the_context_and_its_stderr_is_read(self):
-        run = Commands(lms=done(stderr=REAL_OUTPUT))
-        estimate = m.estimate_model("llama", 16384, size_bytes=gib(8), lms="/usr/bin/lms", run=run)
-        self.assertEqual((estimate.bytes, estimate.source, estimate.confidence), (int(11.14 * GIB), m.LMS_SOURCE, "LOW"))
-        self.assertEqual(run.asked, [["/usr/bin/lms", "load", "llama", "--estimate-only", "-y", "--context-length", "16384"]])
-
-    def test_with_no_context_none_is_passed(self):
-        run = Commands(lms=done(stderr=REAL_OUTPUT))
-        m.estimate_model("llama", None, size_bytes=gib(8), lms="/usr/bin/lms", run=run)
-        self.assertNotIn("--context-length", run.asked[0])
-
-    def test_every_way_lms_can_fail_falls_back_to_the_file_size_and_says_why(self):
-        cases = {
-            "did not run": None,
-            "lms exited 1: Model not found": done(1, stderr="Model not found\n\nNo model found."),
-            "printed no estimate": done(0, stderr="something else"),
-        }
-        for why, answer in cases.items():
-            with self.subTest(why):
-                run = Commands(lms=answer)
-                estimate = m.estimate_model("llama", 8192, size_bytes=1000, lms="/usr/bin/lms", run=run)
-                self.assertEqual((estimate.bytes, estimate.source), (1400, m.FALLBACK_SOURCE))
-                self.assertIn(why, estimate.note)
-
-    def test_a_model_id_that_looks_like_an_option_is_never_given_to_lms(self):
-        run = Commands(lms=done(stderr=REAL_OUTPUT))
-        estimate = m.estimate_model("--yes", 1, size_bytes=1000, lms="/usr/bin/lms", run=run)
-        self.assertEqual((estimate.source, run.asked), (m.FALLBACK_SOURCE, []))
-        self.assertIn('starts with "-"', estimate.note)  # the reason it was not asked, not that `lms` is missing
-        self.assertIn("not available", m.estimate_model("--yes", 1, size_bytes=1000, lms=None, run=run).note)
-
-    def test_with_neither_lms_nor_a_file_size_it_cannot_be_estimated(self):
-        with self.assertRaisesRegex(m.EstimateError, "no file size"):
-            m.estimate_model("llama", 1, size_bytes=None, lms=None)
-
-    def test_a_remote_lm_studio_is_never_asked_through_the_local_lms(self):
-        run = Commands(lms=done(stderr=REAL_OUTPUT))
-        estimate = m.make_estimator(REMOTE, which=which_finds("lms"), run=run)("llama", 8192, 1000)
-        self.assertEqual(estimate.source, m.FALLBACK_SOURCE)
-        self.assertEqual(run.asked, [])
-        local = m.make_estimator(URL, which=which_finds("lms"), run=run)("llama", 8192, 1000)
-        self.assertEqual(local.source, m.LMS_SOURCE)
+    def test_a_model_with_no_listed_size_cannot_be_estimated(self):
+        for size in (None, 0):
+            with self.subTest(size=size), self.assertRaisesRegex(m.EstimateError, "no size"):
+                m.estimate_model("llama", 8192, size)
 
 
 class TheRealCommandRunner(unittest.TestCase):
@@ -129,21 +77,6 @@ class TheRealCommandRunner(unittest.TestCase):
     def test_a_command_that_does_not_finish_or_start_is_none(self):
         self.assertIsNone(m.run_command([sys.executable, "-c", "import time; time.sleep(30)"], 0.2))
         self.assertIsNone(m.run_command(["/no/such/program-claude-runway"], 5))
-
-
-class TheSettingsEachModelIsAskedWith(unittest.TestCase):
-    def test_each_distinct_role_and_reasoning_effort_of_a_models_reviewers_is_kept(self):
-        def entry(name, kind, **settings):
-            return {"name": name, "model": "a", "prompt": "p", "active": True, "type": kind, "loadOnDemand": True, **settings}
-
-        config = validate_reviewers({
-            "rubric": [{"name": "r", "level": "low", "definition": "d", "score": 0.5}],
-            "reviewers": [entry("one", "reasoning"), entry("two", "reasoning", reasoningEffort="low"),
-                          entry("three", "reasoning"), entry("four", "classifier", thinking=False)],
-        })
-        need = m.demand_from_config(config, "caller").needs
-        self.assertEqual(need["a"].efforts, (("reasoning", None), ("reasoning", "low"), ("classifier", "none")))
-        self.assertEqual(need["caller"].efforts, (("caller", None),))
 
 
 class TheBudget(unittest.TestCase):
@@ -227,13 +160,30 @@ class ListingModels(unittest.TestCase):
         self.assertEqual(listed["b"].capabilities, ("tool_use", "vision"))
         self.assertEqual(listed["c"].capabilities, ())
 
-    def test_without_the_sizes_endpoint_sizes_are_unknown(self):
+    def test_sizes_that_cannot_be_asked_for_are_an_error(self):
         def http(method, url, body, timeout):
             if url.endswith("/api/v1/models"):
-                raise OSError("404")
+                raise OSError("connection reset")
             return {"data": [{"id": "a", "state": "not-loaded"}]}
 
-        self.assertIsNone(m.list_models(URL, http)["a"].size_bytes)
+        with self.assertRaisesRegex(m.InventoryError, "not their sizes .*/api/v1/models: connection reset"):
+            m.list_models(URL, http)
+        with self.assertRaisesRegex(m.InventoryError, "sizes .* unexpected shape"):
+            m.list_models(URL, lambda method, url, *a: {"data": []} if url.endswith("/api/v0/models") else {"models": "x"})
+
+    def test_a_server_error_from_the_sizes_list_is_asked_again(self):
+        answers = [fake.http_error(500), {"models": [{"key": "a", "size_bytes": 7}]}]
+
+        def http(method, url, body, timeout):
+            if url.endswith("/api/v0/models"):
+                return {"data": [{"id": "a"}]}
+            answer = answers.pop(0)
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        with mock.patch("time.sleep"):
+            self.assertEqual(m.list_models(URL, http)["a"].size_bytes, 7)
 
     def test_a_size_is_not_borrowed_from_another_build_of_the_model(self):
         def http(method, url, body, timeout):
@@ -280,16 +230,26 @@ class ListingModels(unittest.TestCase):
         self.assertEqual(len(asked), 3)
 
     def test_any_other_failure_is_not_asked_again(self):
-        for failure in (fake.http_error(404), OSError("connection refused"), TimeoutError("timed out")):
+        for failure in (fake.http_error(404), OSError("no route"), ConnectionRefusedError("refused"),
+                        urllib.error.URLError(ConnectionRefusedError("refused"))):
             with self.subTest(repr(failure)):
                 http, asked = self.answering(failure)
                 with self.assertRaises(m.InventoryError):
                     m.list_models(URL, http)
                 self.assertEqual(len(asked), 1)
 
+    def test_a_request_with_no_complete_reply_is_asked_again(self):
+        for failure in (TimeoutError("timed out"), ConnectionResetError("reset"), http.client.IncompleteRead(b""),
+                        urllib.error.URLError(TimeoutError("timed out"))):
+            with self.subTest(repr(failure)):
+                asking, asked = self.answering(failure, {"data": [{"id": "a"}]})
+                with mock.patch("time.sleep"):
+                    self.assertEqual(list(m.list_models(URL, asking)), ["a"])
+                self.assertEqual(len(asked), 2)
+
     def test_only_the_list_is_ever_asked_for_again(self):
         for method, path in (("POST", "/api/v1/models/load"), ("POST", "/api/v1/models/unload"),
-                             ("POST", "/v1/chat/completions"), ("GET", "/api/v1/models")):
+                             ("POST", "/v1/chat/completions")):
             with self.subTest(path):
                 asked: list = []
 
@@ -320,6 +280,55 @@ class ListingModels(unittest.TestCase):
     def test_an_unexpected_shape_is_an_error(self):
         with self.assertRaisesRegex(m.InventoryError, "unexpected shape"):
             m.list_models(URL, lambda *a: {"data": "x"})
+
+
+class TheRealRequest(unittest.TestCase):
+    def test_a_get_does_not_ask_the_server_to_close_the_connection(self):
+        seen: list = []
+
+        class Answer(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("Connection"))
+                self.send_response(200)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, format, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Answer)
+        self.addCleanup(server.server_close)
+        thread = threading.Thread(target=server.handle_request)
+        thread.start()
+        with mock.patch.dict("os.environ", {"NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
+            self.assertEqual(m.urllib_http("GET", f"http://127.0.0.1:{server.server_port}/api/v1/models", None, 10), {})
+        thread.join()
+        self.assertEqual(seen, [None])
+
+    def test_a_get_over_https_does_not_ask_for_it_either(self):
+        class Socket:
+            sent = b""
+
+            def sendall(self, data):
+                self.sent += data
+
+            def makefile(self, *args, **kwargs):
+                return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+
+            def close(self):
+                pass
+
+        sock = Socket()
+
+        def connect(connection):
+            connection.sock = sock
+
+        with mock.patch.object(http.client.HTTPSConnection, "connect", connect), \
+                mock.patch.dict("os.environ", {"NO_PROXY": "model.invalid", "no_proxy": "model.invalid"}):
+            self.assertEqual(m.urllib_http("GET", "https://model.invalid/api/v1/models", None, 10), {})
+        self.assertIn(b"GET /api/v1/models", sock.sent)
+        self.assertNotIn(b"connection:", sock.sent.lower())
 
 
 class TheDemand(unittest.TestCase):
@@ -490,6 +499,19 @@ class TheSurvey(unittest.TestCase):
         self.assertIn("stay loaded need 38.95 GiB", problems[0])
         self.assertIn("unload what the run does not use", problems[0])
 
+    def test_more_models_to_load_than_the_planner_takes_are_refused(self):
+        def run_of(loadable):
+            names = [f"m{number}" for number in range(loadable)]
+            studio = fake.FakeLMStudio({name: gib(1) for name in (CALLER, *names)})
+            return studio, [(name, name, "reasoning") for name in (CALLER, *names)]
+
+        studio, reviewers = run_of(m.planner.MAX_MODELS)  # the calling model stays loaded, so it is not counted
+        self.survey(studio, budget_gib=100, reviewers=reviewers)
+        studio, reviewers = run_of(m.planner.MAX_MODELS + 1)
+        (problem,) = self.refusal(studio, budget_gib=100, reviewers=reviewers)
+        self.assertIn("the planner takes at most", problem)
+        self.assertEqual(studio.history, [])
+
     def test_with_no_budget_nothing_is_refused_for_memory(self):
         inventory = self.survey(fake.FakeLMStudio(EXAMPLE_SIZES), budget_gib=None)
         self.assertTrue(inventory.fits()(frozenset({"llama"})))
@@ -499,12 +521,6 @@ class TheSurvey(unittest.TestCase):
         inventory = self.survey(fake.FakeLMStudio(EXAMPLE_SIZES), budget_gib=32)
         self.assertTrue(inventory.fits()(frozenset({"llama", "deepseek"})))
         self.assertFalse(self.survey(fake.FakeLMStudio(EXAMPLE_SIZES), budget_gib=21).fits()(frozenset({"llama", "deepseek"})))
-
-    def test_more_models_than_the_planner_takes_is_refused(self):
-        reviewers = [(f"r{n}", f"m{n}", "reasoning") for n in range(11)]
-        studio = fake.FakeLMStudio({CALLER: 1, **{f"m{n}": 1 for n in range(11)}})
-        self.assertIn("11 models", "\n".join(self.refusal(studio, reviewers=reviewers)))
-
 
 if __name__ == "__main__":
     unittest.main()

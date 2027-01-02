@@ -33,17 +33,14 @@ key. Model ids are the ones `lms ls` shows. `--reviews N` only changes the sessi
 defaults to `CLAUDE_RUNWAY_LMSTUDIO_URL`. A URL with a user name or password in it (an `@`) is refused before anything
 is asked of it: nothing here signs in with them, and an error message could repeat the password.
 
-A **preview** asks LM Studio what it has and asks `lms` for estimates. It loads nothing and sends no model a request. It
-shows each load and unload and, under each, the model checks and the number of review sessions that run while that set of
-models is loaded, those of models that stay loaded included.
+A **preview** asks LM Studio what it has. It loads nothing and sends no model a request. It shows each load and unload and,
+under each, the number of review sessions that run while that set of models is loaded, those of models that stay loaded
+included.
 
-**`--apply`** runs the real driver through the whole plan, model checks included, with no review sessions. After each
-step it compares what LM Studio has loaded with what the driver believes, and at the end only what was loaded before
-should be. It writes a record of each load and unload (`--record` names the file). Exit code: 0 fine; 1 a failed model
-check or a mismatch; 2 it refused the run or could not run; 3 stopped (Ctrl+C).
-
-The model checks are the plan's first stage: see
-[The model checks](../../docs/architecture/codebase-reviewer-orchestrator.md#the-model-checks).
+**`--apply`** runs the real driver through the whole plan with no review sessions. After each step it compares what LM
+Studio has loaded with what the driver believes, and at the end only what was loaded before should be. It writes a record
+of each load and unload (`--record` names the file). Exit code: 0 fine; 1 a mismatch; 2 it refused the run or could not
+run; 3 stopped (Ctrl+C).
 
 ## Windows checklist
 
@@ -76,8 +73,7 @@ The config reviews one change once, so `--runs 1` below is what it already does;
 
 **Keep everything else off LM Studio until you are done.** That includes Claude Code sessions with this toolkit's
 compression hook or tools: they send long outputs to the model in `CLAUDE_RUNWAY_LMSTUDIO_MODEL`, and LM Studio loads it
-if it has to. When that model is `google/gemma-4-12b`, it can come up with its full context of 262,144 tokens, which was
-estimated at 47.05 GiB here, and the run is then refused.
+if it has to, possibly with its full context, and the run is then refused for lack of room.
 
 Then the precheck:
 
@@ -129,8 +125,7 @@ lms load llama-3.2-3b-instruct --context-length 4096 -y
 lms ps
 ```
 
-**Pass:** it is the only model listed, with no time in the `TTL` column. (The preview with it loaded counted it at
-2.15 GiB, and everything still fit.)
+**Pass:** it is the only model listed, with no time in the `TTL` column.
 
 ### What "cleaned up" means, for checks 2 to 4
 

@@ -225,7 +225,7 @@ class LiveTest:
     def demand(self) -> memory.Demand:
         """What a run needs loaded. A new one each time: the pipeline and the model driver must be given the same."""
         config = validate_reviewers(json.loads(json.dumps(self.reviewers_doc)), path=str(self.path))
-        return memory.demand_from_config(config, self.caller, self.stages, self.caller_context, self.caller_effort)
+        return memory.demand_from_config(config, self.caller, self.stages, self.caller_context)
 
     def reviews(self, run_folder_name: str) -> list:
         """One review for each change and run, in that order. The key names its folder under the findings folder, and
@@ -675,20 +675,6 @@ def load(path: Path, *, change_list: Optional[Path] = None, findings_dir: Option
                     session_timeout, request_timeouts, caller_sampling=caller.sampling, samplings=samplings,
                     thinkings=thinkings, caller_thinking=caller.thinking, caller_effort=caller.effort,
                     output_limits=output_limits, caller_mcp_servers=caller.mcp_servers)
-
-
-def remembering(estimator: Callable) -> Callable:
-    """`estimator`, asked once for each model and context: listing every config would otherwise run `lms` for the same
-    model many times. A model that cannot be estimated is asked about again."""
-    answers: dict = {}
-
-    def estimate(model: str, context: Optional[int], size_bytes: Optional[int]) -> object:
-        key = (model, context, size_bytes)
-        if key not in answers:
-            answers[key] = estimator(model, context, size_bytes)
-        return answers[key]
-
-    return estimate
 
 
 def model_problems(test: LiveTest, listed: Mapping, budget: memory.Budget, estimator: Callable) -> list:

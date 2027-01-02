@@ -87,7 +87,7 @@
       "active": true,
       "type": "verifier",
       "maxToolCalls": 100,
-      "contextShare": 0.6,
+      "contextShare": 0.8,
       "loadOnDemand": true,
       "contextLength": 65536,
       "temperature": 0.8,

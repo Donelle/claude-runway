@@ -1,14 +1,14 @@
-"""Loads and unloads LM Studio models for a review run, following the planner, and checks each model before it is used.
+"""Loads and unloads LM Studio models for a review run, following the planner.
 
-It does not follow a fixed plan. At every step it looks at what LM Studio REALLY has loaded, asks the planner for the
-cheapest way to serve what is left from there, and carries out only the first part of the answer. A skipped stage, a load
-that fails and a model someone else loads then all go through the same code. When nothing unexpected happens this costs what
-the previewed plan said, because the rest of a cheapest plan is itself a cheapest plan.
+It takes one stage at a time, the earliest with work left, and has only that stage's models loaded (beside those that stay
+for the whole run), in as few rounds as fit. A model the next stage uses too stays after its work is done, while it fits.
+It does not follow a fixed plan: at every step it looks at what LM Studio
+REALLY has loaded and asks the planner what to load next. A skipped stage, a load that fails and a model someone else loads
+then all go through the same code.
 
-HOW A CALLER USES IT (`prepare` once, then `next_ready` until its work is done):
+HOW A CALLER USES IT (`next_ready` until its work is done):
 
     with ModelDriver(inventory, base_url, record_path=path, estimator=estimator, stop=stop) as driver:
-        driver.prepare(remaining)            # loads the calling model and runs every model check
         while any(remaining):
             ready = driver.next_ready(remaining)
             ...run the work whose model is in `ready.models` and whose review has finished its earlier stages...
@@ -31,11 +31,11 @@ WHAT IT HOLDS TO:
   * Every pass through `next_ready` makes a model usable, gives up on one, pins one or learns that a set does not fit, and
     each can happen only so often, so it ends.
 
-WHAT IT CANNOT PROMISE: that the models really fit (estimates are coarse, and other programs are not measured), or that
-nothing else loads a model between its look and its load. See
+WHAT IT CANNOT PROMISE: that the models really fit (estimates are coarse, and other programs are not measured), that
+nothing else loads a model between its look and its load, or that a model works: none is tried before the run uses it. See
 docs/architecture/codebase-reviewer-orchestrator.md.
 
-Standard library only, apart from the sibling libs (the classifier check imports `openai` when it runs).
+Standard library only, apart from the sibling libs.
 """
 
 import json
@@ -47,19 +47,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence
 
-from codebase_reviewer_config_lib import read_request_timeout
-from credential_redaction_lib import display_safe
 from lmstudio_model_loader_lib import ModelLoader, ModelLoadError
 
 import codebase_reviewer_memory_lib as memory
 import codebase_reviewer_planner_lib as planner
-from runway_defaults import STAGE_CLASSIFIER, STAGE_REASONING, STAGE_UNDERSTAND, STAGE_VERIFIER
 
-# The checks ask for one word. A model that thinks before it answers (many reviewers and calling models)
-# cannot do that in a few tokens, so it gets room to think.
-PROBE_TOKENS = 40
-THINKING_PROBE_TOKENS = 2000
-CHECK_TIMEOUT_SECONDS = 90
 # A guard against a loop that stops making progress. Far above what any run needs: each pass changes something that can
 # change only a few times per model.
 MAX_PASSES = 200
@@ -77,14 +69,6 @@ class Stopped(Exception):
 
 class DriverError(Exception):
     """The run cannot go on: LM Studio does not answer, the calling model cannot be had, or the record cannot be written."""
-
-
-class CheckFailed(Exception):
-    """One or more models failed their check. `problems` lists every one."""
-
-    def __init__(self, problems: list):
-        super().__init__("\n".join(problems))
-        self.problems = list(problems)
 
 
 @dataclass(frozen=True)
@@ -165,106 +149,16 @@ def left_behind(path: Path, loaded: Iterable[str]) -> list:
 
 
 # ---------------------------------------------------------------------------
-# Model checks
-# ---------------------------------------------------------------------------
-
-
-def check_ends_turn(base_url: str, model: str, max_tokens: int, http: memory.Http = memory.urllib_http,
-                    reasoning_effort: Optional[str] = None) -> Optional[str]:
-    """Asks `model`, which must already be loaded (LM Studio would otherwise load it itself, with its own settings), for one
-    word. None when it ends its turn, else why that is a problem. A model that never ends its turn (usually a base model
-    rather than the -Instruct build, or a build without its chat template) runs to the context limit on every request.
-    `reasoning_effort`, when given, is sent as the reviewer's own requests send it."""
-    body = {"model": model, "temperature": 0, "max_tokens": max_tokens,
-            "messages": [{"role": "system", "content": "You review code."},
-                         {"role": "user", "content": "Reply with the single word: ok"}]}
-    if reasoning_effort is not None:
-        body["reasoning_effort"] = reasoning_effort
-    try:
-        reply = http("POST", f"{base_url.rstrip('/')}/chat/completions", body, CHECK_TIMEOUT_SECONDS)
-        choice = reply["choices"][0]  # pyright: ignore[reportIndexIssue]  (any other shape is caught just below)
-        finish = choice.get("finish_reason")
-        content = (choice.get("message") or {}).get("content")
-    except Exception as exc:
-        return f"{model}: could not check that it ends its turn ({memory.error_detail(exc)})"
-    if finish == "stop":
-        return None
-    said = display_safe(str(content or ""), 80) or ""
-    return (f"{model} did not end its turn: asked to reply with one word and capped at {max_tokens} tokens, it stopped for "
-            f"{finish!r} after {said!r}. Such a model runs to the context limit on every request and times out. Use its "
-            "-Instruct build, or check its chat template in LM Studio.")
-
-
-def _ask_yes_probability(base_url: str, model: str, system: str, content: str, reasoning_effort: Optional[str] = None) -> tuple:
-    """`(probability or None, (failure kind, detail))`, asked the way the classifier stage asks, and limited as a reviewer's
-    request is."""
-    import openai_lib  # imported here: only a run with a classifier needs the `openai` package
-    from lmstudio_client import build_client
-
-    client = build_client(base_url, timeout=read_request_timeout(os.environ))
-    value = openai_lib.yes_probability(client, model, system, content, reasoning_effort=reasoning_effort)
-    return value, openai_lib.take_failure()
-
-
-def check_yes_no(base_url: str, model: str, ask: Callable = _ask_yes_probability,
-                 reasoning_effort: Optional[str] = None) -> Optional[str]:
-    """Asks a classifier one question with an obvious answer. None when a probability came back, else why it cannot be a
-    classifier. Ending its turn is not enough: a model can begin every yes/no reply with something that is neither.
-    `reasoning_effort`, when given, is sent as the classifier's own requests send it."""
-    sent = {} if reasoning_effort is None else {"reasoning_effort": reasoning_effort}
-    try:
-        value, (kind, detail) = ask(base_url, model, "You check whether a statement is true.",
-                                    "Statement: 2 is greater than 1.\n\nIs the statement true?", **sent)
-    except Exception as exc:  # whatever stops the question (no `openai` package, say) fails this check, not the others
-        return f"{model}: could not ask it a yes/no question ({memory.error_detail(exc)})"
-    if value is not None:
-        return None
-    shown = display_safe(detail)  # the server's text, as sent
-    if kind == "no_probabilities":
-        return (f"{model} returned no token probabilities, which a classifier needs: a model that thinks before it answers "
-                "returns none, so set 'thinking': false on the classifier, or use a model and runtime that return them")
-    if kind == "no_answer":
-        return (f"{model} cannot be a classifier: asked a yes/no question it began its reply with something other than Yes "
-                f"or No (its likeliest first tokens: {shown})")
-    return f"{model}: could not ask it a yes/no question: {kind or 'unknown'}{': ' + shown if shown else ''}"
-
-
-def model_checker(base_url: str, http: memory.Http = memory.urllib_http, ask: Callable = _ask_yes_probability) -> Callable:
-    """`checker(model, need)`: the checks `need`'s roles call for, asked with each `reasoning_effort` its uses send. Returns
-    a problem, or None."""
-
-    def check(model: str, need: memory.ModelNeed) -> Optional[str]:
-        thinks = {memory.CALLER, STAGE_UNDERSTAND, STAGE_REASONING, STAGE_VERIFIER} & set(need.roles)
-        limit = THINKING_PROBE_TOKENS if thinks else PROBE_TOKENS
-        for effort in dict.fromkeys(effort for _role, effort in need.efforts) or (None,):
-            problem = check_ends_turn(base_url, model, limit, http, effort)
-            if problem is not None:
-                return problem
-        if STAGE_CLASSIFIER in need.roles:
-            classifying = dict.fromkeys(effort for role, effort in need.efforts if role == STAGE_CLASSIFIER)
-            for effort in classifying or (None,):
-                problem = check_yes_no(base_url, model, ask, effort)
-                if problem is not None:
-                    return problem
-        return None
-
-    return check
-
-
-# ---------------------------------------------------------------------------
 # The plan, before anything is loaded
 # ---------------------------------------------------------------------------
 
-CHECK_STAGE = "model checks"
-
 
 def preview(inventory: memory.Inventory) -> tuple:
-    """`(stage names, plan)` the driver would follow from where LM Studio is now, if nothing unexpected happened. The first
-    stage is the model checks, which need every model loaded once; the rest are the run's own. The calling model and every
-    other pinned model are not part of the plan. Loads nothing."""
+    """`(stage names, plan)` the driver would follow from where LM Studio is now, if nothing unexpected happened. The calling
+    model and every other pinned model are not part of the plan. Loads nothing."""
     loadable = inventory.loadable()
-    names = [CHECK_STAGE, *(stage.role for stage in inventory.demand.stages)]
-    stages = [loadable, *(stage.models & loadable for stage in inventory.demand.stages)]
+    names = [stage.role for stage in inventory.demand.stages]
+    stages = [stage.models & loadable for stage in inventory.demand.stages]
     sizes = {model: estimate.bytes for model, estimate in inventory.need_estimates.items()}
     return names, planner.plan_loads(stages, sizes, inventory.fits())
 
@@ -278,14 +172,13 @@ class ModelDriver:
     """See the module docstring. A context manager: leaving it unloads what the run loaded, however the run ends."""
 
     def __init__(self, inventory: memory.Inventory, base_url: str, *, record_path: Path, estimator: Callable,
-                 checker: Optional[Callable] = None, stop: Optional[threading.Event] = None,
+                 stop: Optional[threading.Event] = None,
                  http: Optional[memory.Http] = None, on_event: Optional[Callable[[str], None]] = None):
         self._demand = inventory.demand
         self._budget = inventory.budget
         self._base_url = base_url
         self._http = http or memory.urllib_http
         self._estimator = estimator
-        self._checker = checker or model_checker(base_url, self._http)
         self._stop = stop or threading.Event()
         self._tell = on_event or (lambda message: None)
         self._record = RunRecord(record_path)
@@ -324,31 +217,6 @@ class ModelDriver:
     def believed_loaded(self) -> frozenset:
         """What the driver believes LM Studio has loaded: what this run loaded, and what it found there."""
         return frozenset(self._ours) | frozenset(self._others)
-
-    def prepare(self, remaining: Sequence[Iterable[str]]) -> None:
-        """Loads the calling model and checks every model the run needs, each once it is loaded. The checks are planned as a
-        first stage together with `remaining`, so they end holding what comes next. Every model is checked before this
-        raises CheckFailed with all the failures."""
-        stages = self._stages(remaining)
-        unchecked = set(self._demand.needs)
-        failures: list = []
-        while True:
-            for model in sorted(unchecked & set(self._unavailable)):
-                failures.append(f"{model}: {self._unavailable[model]}")
-                unchecked.discard(model)
-            if not unchecked:
-                break
-            ready = self._advance([frozenset(unchecked), *stages])
-            for model in sorted(unchecked & ready.models):
-                self._check_stop()
-                self._tell(f"checking {model}")
-                problem = self._checker(model, self._demand.needs[model])
-                if problem:
-                    failures.append(problem)
-                    self._tell(f"check failed: {problem}")
-                unchecked.discard(model)
-        if failures:
-            raise CheckFailed(failures)
 
     def next_ready(self, remaining: Sequence[Iterable[str]]) -> Ready:
         """Makes models ready for the earliest stage of `remaining` that has work, unloading and loading as the plan says,
@@ -425,42 +293,49 @@ class ModelDriver:
             self._reconcile()
             self._ensure_caller()
             work = [stage - set(self._unavailable) for stage in stages]
-            needed = frozenset().union(*work)
-            # A model with nothing left to do in this review goes at once. The next review may need it again and load it then.
-            for model in sorted(self._loadable_resident() - needed):
-                self._unload(model)
             first = next((index for index, stage in enumerate(work) if stage), None)
-            self._enforce_rule(work[first] if first is not None else frozenset())
+            here = work[first] if first is not None else frozenset()
+            # What this stage and the next one both use: loaded once, it serves both.
+            shared = (self._demand.stages[first].models & work[first + 1]
+                      if first is not None and first + 1 < len(work) else frozenset())
+            # Otherwise only the current stage's models stay: what it does not use goes, though a later stage may use it.
+            for model in sorted(self._loadable_resident() - here - shared):
+                self._unload(model)
+            self._enforce_rule(here)
             if first is None:
                 return self._ready()
             fits = self._fits()
             outside = set(self._others) | self._stuck | {caller}  # loaded whatever the plan does
-            to_plan = [stage - outside for stage in work]
-            too_big = sorted(model for model in frozenset().union(*to_plan) - self._loadable_resident()
-                             if not fits(frozenset({model})))
+            wanted = here - outside
+            too_big = sorted(model for model in wanted - self._loadable_resident() if not fits(frozenset({model})))
             if too_big:
                 for model in too_big:
                     self._give_up(model, self._why_no_room(model))
                 continue
-            plan = planner.plan_loads(to_plan, self._need_bytes, fits, self._loadable_resident())
-            # What is loaded and has work now must run before it can be unloaded. Anything else the plan wants for this
-            # stage can be loaded straight away, so that its work runs beside it.
-            busy = work[first] & self._usable()
-            if plan.phases and plan.phases[0].stage == first and not busy & set(plan.phases[0].unload):
-                self._apply(plan.phases[0])
-            if (work[first] - set(self._unavailable)) & self._usable():
+            if wanted:
+                resident = self._loadable_resident()
+                group = planner.stage_rounds(wanted, self._need_bytes, fits, resident)[0]
+                finished = (resident & shared) - wanted
+                keep = planner.keeping(group, finished, self._need_bytes, fits)
+                busy = resident & wanted & self._usable()
+                # What is loaded and has work now runs before anything takes its place, and before the next round pushes
+                # out a model the next stage uses: with less left to do here, there may be room for both.
+                if busy <= group and not (busy and finished - keep):
+                    self._apply(keep)
+            if (here - set(self._unavailable)) & self._usable():
                 return self._ready()
         raise DriverError("the model plan stopped making progress")
 
     def _ready(self) -> Ready:
         return Ready(self._usable(), dict(self._unavailable))
 
-    def _apply(self, phase: planner.Phase) -> None:
-        """Carries one phase out, and returns early as soon as anything is not as the plan assumed, so it is planned again."""
-        for model in phase.unload:
-            if model in self._loadable_resident() and not self._unload(model):
+    def _apply(self, group: frozenset) -> None:
+        """Makes `group` the run's loaded reviewer models, and returns early as soon as anything is not as the plan assumed,
+        so it is planned again."""
+        for model in sorted(self._loadable_resident() - group):
+            if not self._unload(model):
                 return
-        for model in phase.load:
+        for model in sorted(group):
             if model in self._unavailable or model in self._usable():
                 continue
             if not self._fits()(self._loadable_resident() | {model}):

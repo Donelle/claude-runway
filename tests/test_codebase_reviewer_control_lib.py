@@ -714,14 +714,6 @@ class RunReviewTests(Base):
         result = self.run_it()
         self.assertEqual((result.status, result.database.read), ("incomplete", True))
 
-    def test_a_failed_model_check_means_nothing_ran(self):
-        self.lm.finish_reasons["llama"] = "length"
-        result = self.run_it()
-        self.assertEqual((result.status, result.exit_code, result.outcome), ("could-not-start", 2, None))
-        self.assertIn("llama", result.check_failures[0])
-        self.assertEqual(self.sessions.requests, [])
-        self.assert_cleaned_up(result)
-
     def test_a_stop_before_it_starts_loads_nothing(self):
         self.stop.set()
         result = self.run_it()

@@ -356,16 +356,6 @@ class TheServersTextIsKeptAsSentAndRedactedWhereItIsShown(unittest.TestCase):
             self._assert_safe(text)
         self.assertNotIn(self.SECRET, log)
 
-    def test_the_harness_classifier_check_redacts_it(self):
-        import codebase_reviewer_models_lib
-        error = HttpError(400, {"error": f"too long; the prompt held api_key={self.SECRET}"})
-        with mock.patch("lmstudio_client.build_client", return_value=RecordingClient(error)):
-            problem = codebase_reviewer_models_lib.check_yes_no("http://x/v1", "m")
-        assert problem is not None
-        self.assertNotIn(self.SECRET, problem)
-        self.assertNotIn(self.SECRET[:20], problem)
-        self.assertIn("[REDACTED-CREDENTIAL]", problem)
-
 
 # The files on the reviewer side. None may import the compression library, so a request setting added
 # for a reviewer is never a change to compression (and the reverse).
