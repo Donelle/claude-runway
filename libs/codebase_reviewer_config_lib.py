@@ -20,6 +20,9 @@ The reviewers file is JSON (MCP `env` values must be strings, so the structured
 part cannot live in the env block):
 
     {
+      "agents": {
+        "pi": {"model": "<served model id>", "promptFile": "optional/path/to/a/prompt.md", "temperature": 0}
+      },
       "rubric": [
         {"name": "misleading-content", "level": "low",
          "definition": "a misleading message, comment or doc; nothing breaks.",
@@ -86,15 +89,24 @@ LM Studio lists no such option for it.
 thinking included. A request's output limit is the smaller of it and what the context has left (`reasoning_reviewer_lib.
 output_limit_for`), so it can only lower the limit: it is how a looping model is stopped long before its context is full. It
 is per request, so each round of a tool conversation has its own. A classifier's request asks for a few tokens whatever it says.
+
+`agents` (optional) holds the settings of the agent that calls the review tool, under the agent's name; `pi` is the only one.
+The review tool does not use them: whatever starts Pi sessions does (`pi_session_lib`), and it needs `agents.pi.model`.
+`agents.pi` has `model` (required), `contextLength` (default 16384), `promptFile` (told to the model in place of the built-in
+prompt; it must hold `{type}` and `{params}`), `mcpServers` (more MCP servers for the model, in the shape of Pi's `mcp.json`;
+`mcp_servers_problems` says what is refused), and `temperature`, the sampling settings, `thinking` and `reasoningEffort` under
+the reviewers' rules. Each that is left out is not sent, the temperature included.
 """
 
 import errno
 import json
 import math
 import os
+import re
 import stat
 from dataclasses import dataclass, field
 from runway_defaults import (
+    MCP_SERVERS_KEY,
     REVIEWER_ANSWER_DEFINITION,
     REVIEWER_TOOL_DEFINITIONS,
     STAGE_CLASSIFIER,
@@ -167,11 +179,28 @@ _REVIEWER_KEYS = frozenset(
     }
 )
 # The optional sampling settings of a request, besides the temperature: the key a file spells each with, and the name it has
-# everywhere else (the `Reviewer` field and the request argument). A reviewer and the harness's calling model and judge take them.
+# everywhere else (the `Reviewer` field and the request argument). A reviewer, `agents.pi` and the harness's judge take them.
 SAMPLING_SETTINGS = (
     ("topK", "top_k"), ("topP", "top_p"), ("repeatPenalty", "repeat_penalty"), ("presencePenalty", "presence_penalty"),
 )
-_TOP_LEVEL_KEYS = frozenset({"rubric", "reviewers", "stuckCheck"})
+_TOP_LEVEL_KEYS = frozenset({"agents", "rubric", "reviewers", "stuckCheck"})
+# The agents whose settings `agents` may hold, each under its own name.
+_AGENT_NAMES = frozenset({"pi"})
+_PI_KEYS = frozenset({
+    "model", "contextLength", "promptFile", "temperature", *(key for key, _name in SAMPLING_SETTINGS), "thinking", "reasoningEffort",
+    MCP_SERVERS_KEY,
+})
+# The context Pi's calling model is loaded with, and Pi is told it has, when `agents.pi` sets no `contextLength`.
+DEFAULT_PI_CONTEXT = 16384
+# What a prompt for the calling model must hold, so that one text serves every stage.
+CALLER_PROMPT_PLACEHOLDERS = ("{type}", "{params}")
+# Pi is given its prompt as one command-line argument.
+MAX_PROMPT_FILE_BYTES = 20_000
+# The name the review server has in Pi, and what Pi takes as an MCP server's name and as the `type` of an entry that gives one
+# (its docs/mcp.md, 1.6.0).
+MCP_SERVER_NAME = "reviewer"
+_MCP_SERVER_NAME_RULE = re.compile(r"[A-Za-z0-9_-]+")
+_MCP_SERVER_TYPES = ("stdio", "http", "streamable-http")
 _STUCK_CHECK_KEYS = frozenset({"everyChars", "repeatedShare", "maxRetry", "repeatPenalty"})
 DEFAULT_CHECK_EVERY_CHARS = 7500
 DEFAULT_REPEATED_SHARE = 0.5
@@ -292,12 +321,29 @@ class StuckCheck:
 
 
 @dataclass(frozen=True)
+class PiSettings:
+    """`agents.pi`: the model Pi calls the review tool with, and how."""
+
+    model: str
+    context_length: int = DEFAULT_PI_CONTEXT
+    prompt_file: str = ""  # as written; both empty for the built-in prompt
+    prompt: str = ""  # its text
+    temperature: Optional[float] = None  # None: not set, so none is sent
+    sampling: Mapping = field(default_factory=dict)  # the sampling settings set, by request argument name
+    thinking: Mapping = field(default_factory=dict)  # `thinking` and `reasoningEffort`, as written
+    effort: Optional[str] = None  # the `reasoning_effort` they send; None: none
+    mcp_servers: Mapping = field(default_factory=dict)  # `mcpServers`, as written
+
+
+@dataclass(frozen=True)
 class ReviewersConfig:
     rubric: tuple = ()
     reviewers: tuple = ()
     # The file this was read from ("" when built from data directly).
     path: str = ""
     stuck_check: StuckCheck = StuckCheck()
+    # None when the file has no `agents.pi`: the review tool does not need it, only whatever starts Pi sessions does.
+    pi: Optional[PiSettings] = None
 
     def active_reviewers(self, role: Optional[str] = None) -> list:
         """Active reviewers, in file order, optionally only those with `role`."""
@@ -689,7 +735,7 @@ def _validate_max_tool_calls(raw: dict, where: str, problems: list) -> Optional[
 
 def validate_temperature(raw: dict, where: str, problems: list) -> Optional[float]:
     """`raw`'s `temperature` (0 when the key is absent), or None with a problem recorded. A reviewer entry is held to it,
-    and so are the harness's caller and judge settings.
+    and so are `agents.pi` and the harness's judge settings.
 
     `json` reads `NaN`, `Infinity` and whole numbers too big for a float, none of which can be sent to a server."""
     if "temperature" not in raw:
@@ -716,7 +762,7 @@ def _finite_number(value: object) -> Optional[float]:
 
 def validate_sampling(raw: dict, where: str, problems: list) -> Optional[dict]:
     """`raw`'s sampling settings by request argument name (only the ones it sets), or None with every problem recorded. A
-    reviewer entry is held to it, and so are the harness's caller and judge settings."""
+    reviewer entry is held to it, and so are `agents.pi` and the harness's judge settings."""
     checks = {
         "topK": (lambda value: _int_in_range(value, 1), "a whole number of 1 or more"),
         "topP": (_probability, "a number above 0 and at most 1"),
@@ -752,7 +798,7 @@ def thinking_keys(values: Mapping) -> dict:
 
 def validate_thinking(raw: dict, where: str, problems: list) -> Optional[dict]:
     """`raw`'s `thinking` and `reasoningEffort` by field name (only the ones it sets), or None with every problem recorded. A
-    reviewer entry is held to it, and so are the harness's caller and judge settings."""
+    reviewer entry is held to it, and so are `agents.pi` and the harness's judge settings."""
     found: dict = {}
     ok = True
     if "thinking" in raw:
@@ -776,6 +822,128 @@ def validate_thinking(raw: dict, where: str, problems: list) -> Optional[dict]:
         problems.append(f"{where}: 'thinking' is false, so 'reasoningEffort' cannot be set too: they are one request field")
         ok = False
     return found if ok else None
+
+
+def tool_prefix(server: str) -> str:
+    """How Pi starts the name of each tool of `server`: it writes a `-` in a server's name as `_`."""
+    return f"mcp__{server.replace('-', '_')}__"
+
+
+def mcp_servers_problems(servers: object) -> list:
+    """What is wrong with the MCP servers a caller adds to a session, `{name: entry}` in the shape of Pi's `mcp.json`; empty when
+    they can be written. Pi drops an entry it cannot use without a word, so the usual mistakes are said here, before anything
+    starts. It is not all of Pi's rules: `RunResult.servers_not_offered` names a server it dropped for another reason. No line
+    repeats a value, since `env`, `headers` and a URL can hold a secret."""
+    if not isinstance(servers, Mapping):
+        return [f"must be an object that maps a server's name to its entry (got {type(servers).__name__})"]
+    problems = []
+    seen: dict = {}
+    for name, entry in servers.items():
+        if not isinstance(name, str) or not _MCP_SERVER_NAME_RULE.fullmatch(name):
+            problems.append(f"{name!r} is not a server name: Pi takes letters, digits, '_' and '-'")
+            continue
+        if name == MCP_SERVER_NAME:
+            problems.append(f"{name!r} is the review server's own name: call this one something else")
+        other = seen.setdefault(tool_prefix(name), name)
+        if other != name:
+            problems.append(f"{other!r} and {name!r} are one server to Pi, which reads '-' and '_' as the same: rename one")
+        if not isinstance(entry, Mapping):
+            problems.append(f"{name!r} must be an object (got {type(entry).__name__})")
+            continue
+        given = [key for key in ("command", "url") if key in entry]
+        if len(given) != 1:
+            problems.append(f"{name!r} must have either a command or a url" + (", not both" if given else ""))
+        problems += [f"{name!r}: {key} must be a non-empty string" for key in given
+                     if not isinstance(entry[key], str) or not entry[key].strip()]
+        args = entry.get("args", [])
+        if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
+            problems.append(f"{name!r}: args must be a list of strings")
+        if "type" in entry and entry["type"] not in _MCP_SERVER_TYPES:
+            problems.append(f"{name!r}: type must be one of {', '.join(_MCP_SERVER_TYPES)}")
+    return problems
+
+
+def read_prompt_file(
+    section: dict, base_dir: Path, where: str, problems: list, *, placeholders: Sequence[str] = (),
+    file_problem: Callable[[Path], Optional[str]] = lambda source: None,
+) -> tuple:
+    """`(section's promptFile as written, its text)`, both "" when there is none or, with a problem recorded, it cannot be used.
+    `placeholders` are words the text must hold, which are filled in for each session. `file_problem` says why a file must not
+    be used (where it is, what it is), or None."""
+    if "promptFile" not in section:
+        return "", ""
+    written = section["promptFile"]
+    if not isinstance(written, str) or not written.strip():
+        problems.append(f"{where}.promptFile must be a file name (got {written!r})")
+        return "", ""
+    label = f"{where}.promptFile {written!r}"
+    try:
+        source = _resolve_path(written, base_dir)
+        why = file_problem(source)
+        if why:
+            problems.append(f"{label} {why}")
+            return "", ""
+        with open(source, "rb") as handle:
+            raw = handle.read(MAX_PROMPT_FILE_BYTES + 1)
+        # A Windows checkout can hold the file with CRLF line ends. The model must be told the same bytes on every machine,
+        # and a report's hash of the text must name the wording, not the checkout.
+        text = raw.decode("utf-8").replace("\r\n", "\n")
+    except (OSError, ValueError, RuntimeError) as exc:  # RuntimeError: a symlink that loops, before Python 3.13
+        problems.append(f"{label} cannot be read ({type(exc).__name__}: {exc})")
+        return "", ""
+    if len(raw) > MAX_PROMPT_FILE_BYTES:
+        problems.append(f"{label} is longer than {MAX_PROMPT_FILE_BYTES} bytes")
+        return "", ""
+    missing = [word for word in placeholders if word not in text]
+    if missing:
+        problems.append(f"{label} must hold {' and '.join(missing)}, which are filled in for each session")
+        return "", ""
+    if "\0" in text:
+        problems.append(f"{label} holds a NUL character, which cannot be passed to a model")
+        return "", ""
+    return written, text
+
+
+def validate_agents(
+    section: object, base_dir: Path, problems: list, *, file_problem: Callable[[Path], Optional[str]] = lambda source: None,
+) -> Optional[PiSettings]:
+    """The `agents` section's settings for Pi; None when it has no `pi`, or when something in it is wrong, with every problem
+    recorded. `file_problem` is `read_prompt_file`'s, for a caller that allows a prompt from some folders only."""
+    if not isinstance(section, dict):
+        problems.append(f"'agents' must be an object (got {type(section).__name__})")
+        return None
+    found: list = []
+    _unknown_keys(section, _AGENT_NAMES, "agents", found)
+    settings = _validate_pi(section["pi"], base_dir, found, file_problem) if "pi" in section else None
+    problems += found
+    return None if found else settings
+
+
+def _validate_pi(node: object, base_dir: Path, problems: list, file_problem: Callable[[Path], Optional[str]]) -> Optional[PiSettings]:
+    where = "agents.pi"
+    if not isinstance(node, dict):
+        problems.append(f"{where} must be an object (got {type(node).__name__})")
+        return None
+    _unknown_keys(node, _PI_KEYS, where, problems)
+    model = node.get("model")
+    if not isinstance(model, str) or not model.strip():
+        problems.append(f"{where}.model must be a model id (a non-empty string) (got {model!r})")
+        model = ""
+    context = _int_in_range(node.get("contextLength", DEFAULT_PI_CONTEXT), 1)
+    if context is None:
+        problems.append(f"{where}.contextLength must be a whole number from 1 (got {node['contextLength']!r})")
+        context = DEFAULT_PI_CONTEXT
+    written, text = read_prompt_file(node, base_dir, where, problems, placeholders=CALLER_PROMPT_PLACEHOLDERS, file_problem=file_problem)
+    temperature = validate_temperature(node, where, problems) if "temperature" in node else None
+    sampling = validate_sampling(node, where, problems) or {}
+    thinking = validate_thinking(node, where, problems) or {}
+    servers = node.get(MCP_SERVERS_KEY, {})
+    wrong = mcp_servers_problems(servers)
+    problems += [f"{where}.{MCP_SERVERS_KEY}: {problem}" for problem in wrong]
+    return PiSettings(
+        model=model.strip(), context_length=context, prompt_file=written, prompt=text, temperature=temperature, sampling=sampling,
+        thinking=thinking_keys(thinking), effort=effort_of(thinking.get("thinking"), thinking.get("reasoning_effort")),
+        mcp_servers={} if wrong else servers)
 
 
 def sampling_keys(values: Mapping) -> dict:
@@ -1012,7 +1180,7 @@ def validate_reviewers(data: object, *, base_dir: Union[str, Path, None] = None,
     """Validates parsed reviewers-file content and returns the config.
 
     Raises `ConfigError` listing EVERY problem found, not the first. `base_dir`
-    is what a relative `definitionFile` or `promptFile` resolves against (the reviewers file's
+    is what a relative `definitionFile` or `promptFile` (`agents.pi.promptFile` too) resolves against (the reviewers file's
     own directory when called through `load_reviewers_file`; the current
     directory when omitted). `path` is only used in the error message."""
     base = Path(base_dir) if base_dir is not None else Path.cwd()
@@ -1020,11 +1188,12 @@ def validate_reviewers(data: object, *, base_dir: Union[str, Path, None] = None,
     rubric: list = []
     reviewers: list = []
     stuck_check = StuckCheck()
+    pi: Optional[PiSettings] = None
     if not isinstance(data, dict):
         problems.append(f"the top level must be a JSON object with 'rubric' and 'reviewers' (got {type(data).__name__})")
     else:
         for key in sorted(k for k in data if k not in _TOP_LEVEL_KEYS):
-            problems.append(f"unknown top-level key {key!r} (allowed: rubric, reviewers, stuckCheck)")
+            problems.append(f"unknown top-level key {key!r} (allowed: {', '.join(sorted(_TOP_LEVEL_KEYS))})")
         for required in ("rubric", "reviewers"):
             if required not in data:
                 problems.append(f"missing required key {required!r}")
@@ -1033,10 +1202,12 @@ def validate_reviewers(data: object, *, base_dir: Union[str, Path, None] = None,
         if "reviewers" in data:
             reviewers = _validate_reviewers(data["reviewers"], base, problems)
         stuck_check = _validate_stuck_check(data.get("stuckCheck", {}), problems)
+        if "agents" in data:
+            pi = validate_agents(data["agents"], base, problems)
         _check_cross_references(reviewers, rubric, problems)
     if problems:
         raise ConfigError(_format_problems(path, "is invalid", problems), problems)
-    return ReviewersConfig(rubric=tuple(rubric), reviewers=tuple(reviewers), path=path, stuck_check=stuck_check)
+    return ReviewersConfig(rubric=tuple(rubric), reviewers=tuple(reviewers), path=path, stuck_check=stuck_check, pi=pi)
 
 
 def _format_problems(path: str, what: str, problems: list) -> str:
@@ -1238,6 +1409,15 @@ def reasoning_support_warnings(
     return warnings
 
 
+def _describe_pi(pi: PiSettings) -> str:
+    """The calling model and its settings. MCP servers by name only: an entry can hold a secret."""
+    temperature = [] if pi.temperature is None else [f"temperature: {pi.temperature:g}"]
+    servers = [f"more MCP servers: {', '.join(pi.mcp_servers)}"] if pi.mcp_servers else []
+    extras = [*temperature, *sampling_texts(sampling_keys(pi.sampling)), *thinking_texts(pi.thinking), *servers]
+    return (f"Calling model (agents.pi): {pi.model} (context {pi.context_length}); prompt: {pi.prompt_file or 'built in'}"
+            + "".join(f"; {text}" for text in extras))
+
+
 def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings] = None) -> str:
     """One text summary of a valid config: settings, rubric and reviewers."""
     lines = []
@@ -1253,6 +1433,8 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
         f"already been written, looked at every {config.stuck_check.every_chars} characters; its model is then asked again "
         f"up to {config.stuck_check.max_retry} time(s), with repeat_penalty {config.stuck_check.repeat_penalty:g}"
     )
+    if config.pi is not None:
+        lines.append(_describe_pi(config.pi))
     lines.append(f"Rubric ({len(config.rubric)}):")
     for entry in config.rubric:
         lines.append(f"  - {entry.name} [{entry.level}, min average probability {entry.score:g}]")
@@ -1286,6 +1468,15 @@ def describe_config(config: ReviewersConfig, settings: Optional[ReviewerSettings
 
 __all__ = [
     "StuckCheck",
+    "PiSettings",
+    "DEFAULT_PI_CONTEXT",
+    "CALLER_PROMPT_PLACEHOLDERS",
+    "MAX_PROMPT_FILE_BYTES",
+    "MCP_SERVER_NAME",
+    "tool_prefix",
+    "mcp_servers_problems",
+    "read_prompt_file",
+    "validate_agents",
     "SAMPLING_SETTINGS",
     "validate_sampling",
     "sampling_keys",

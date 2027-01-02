@@ -178,7 +178,7 @@ def main(argv: Optional[list] = None, *, env: Optional[Mapping[str, str]] = None
         demand = memory.demand_from_config(config, args.caller)
         budget = memory.resolve_budget(args.memory_gb, env, base_url, system=system, machine=machine, which=which, run=run)
         inventory = memory.survey(demand, budget, listed(), estimator,
-                                  caller_named_by="testing.caller.model, or --caller of plan_check.py")
+                                  caller_named_by="agents.pi.model, or --caller of plan_check.py")
         stage_names, plan = models.preview(inventory)
     except memory.PlanRefused as exc:
         out("the run is refused; nothing was loaded:")

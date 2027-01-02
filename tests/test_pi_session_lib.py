@@ -1045,7 +1045,7 @@ class ReadConfigTests(unittest.TestCase):
     def test_a_key_of_the_callers_own_is_left_to_it_and_any_other_is_a_problem(self):
         data = {"reviewers": [self.reviewer()], "mine": {"anything": 1}, "stagse": ["reasoning"]}
         (problem,) = self.read(data, own_keys=("mine",)).problems
-        self.assertIn("unknown key(s) 'stagse' (allowed: reviewers, rubric, stuckCheck, stages, mine)", problem)
+        self.assertIn("unknown key(s) 'stagse' (allowed: agents, reviewers, rubric, stuckCheck, stages, mine)", problem)
         self.assertIn("'mine', 'stagse'", self.read(data).problems[0])
 
     def test_every_problem_is_listed_and_not_raised(self):
@@ -1069,6 +1069,39 @@ class ReadConfigTests(unittest.TestCase):
         self.assertEqual(config.reviewers["reviewers"][0]["promptFile"], str(self.folder / "p.md"))
         hidden = self.read({"reviewers": [self.reviewer(promptFile="p.md")]}, off_limits=self.folder)
         self.assertIn("a session may take no prompt from", hidden.problems[0])
+
+    def test_the_calling_model_is_returned_and_left_out_of_what_a_session_is_given(self):
+        (self.folder / "c.md").write_text("{type} {params}", encoding="utf-8")
+        data = {"agents": {"pi": {"model": "m", "promptFile": "c.md"}}, "rubric": [], "reviewers": [self.reviewer()]}
+        config = self.read(data)
+        self.assertEqual((config.problems, config.pi.model, config.pi.prompt), ((), "m", "{type} {params}"))
+        self.assertEqual(sorted(config.reviewers), ["reviewers", "rubric"])
+        self.assertEqual(lib.calling_model_problems(config), [])
+        self.assertEqual(lib.validate_reviewers(data, base_dir=self.folder).pi, config.pi)  # the review tool's reading of the same file
+
+    def test_its_prompt_is_held_to_the_callers_folders(self):
+        (self.folder / "c.md").write_text("{type} {params}", encoding="utf-8")
+        data = {"agents": {"pi": {"model": "m", "promptFile": "c.md"}}, "reviewers": [self.reviewer()]}
+        hidden = self.read(data, off_limits=self.folder)
+        self.assertIsNone(hidden.pi)
+        self.assertIn("agents.pi.promptFile", hidden.problems[0])
+        self.assertIn("a session may take no prompt from", hidden.problems[0])
+        self.assertEqual(self.read(data, off_limits=self.folder, prompt_folders=(self.folder,)).problems, ())
+
+    def test_its_problems_are_named_even_when_the_reviewers_cannot_be_read(self):
+        said = "\n".join(self.read({"agents": {"pi": {"model": "m", "topK": 0}}, "reviewers": []}).problems)
+        self.assertIn("'topK'", said)
+        self.assertIn("no 'reviewers' list", said)
+
+    def test_a_missing_calling_model_is_named_to_whoever_needs_one_and_a_wrong_one_is_not_named_twice(self):
+        for agents in (None, {}, {"Pi": {"model": "m"}}):
+            with self.subTest(agents=agents):
+                config = self.read({"reviewers": [self.reviewer()], **({} if agents is None else {"agents": agents})})
+                self.assertIn("agents.pi.model", lib.calling_model_problems(config)[0])
+        for agents in ({"pi": {}}, [], {"pi": None}):
+            with self.subTest(agents=agents):
+                config = self.read({"reviewers": [self.reviewer()], "agents": agents})
+                self.assertEqual((len(config.problems), lib.calling_model_problems(config)), (1, []))
 
     def test_a_file_with_no_content_to_judge_raises(self):
         for name, text, words in (("gone.json", None, "cannot read"), ("bad.json", "{", "cannot read"), ("list.json", "[]", "not a JSON object")):

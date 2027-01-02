@@ -3,8 +3,8 @@
 A finding's lines say where a model looked, not what it claimed, so a finding on a line the fix changed can still be about
 something else. The judge is a second model that reads the finding beside each known defect (what was wrong, the message of the
 commit that fixed it and the lines that commit changed) and says which defect the finding states, or none. It is the harness's
-own tool: it is not part of a review, and the review tool never sees it. How it runs is `testing.judge` of the run's config, as
-`testing.caller` is, because each machine and format has models of its own: its `model` (`--judge-model` replaces it), the
+own tool: it is not part of a review, and the review tool never sees it. How it runs is `testing.judge` of the run's config, which
+holds `agents.pi` too, because each machine and format has models of its own: its `model` (`--judge-model` replaces it), the
 `contextLength` it is loaded with and its prompt, the file `promptFile`, as the caller may have: no wording is
 kept in code. A reply's token limit is the room the context has left after the request, worked out for each one (a model that
 thinks first spends most of its reply thinking, which counts against the limit; a fixed number left the longest thinker

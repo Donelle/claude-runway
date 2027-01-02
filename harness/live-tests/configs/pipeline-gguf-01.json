@@ -5,6 +5,13 @@
     "verifier",
     "classifier"
   ],
+  "agents": {
+    "pi": {
+      "model": "qwen/qwen3-4b-2507",
+      "promptFile": "../prompts/caller-qwen3.md",
+      "temperature": 0
+    }
+  },
   "rubric": [
     {
       "name": "empty-treated-as-missing",
@@ -112,11 +119,6 @@
     "runs": 1,
     "maxRunning": 2,
     "sessionTimeoutSeconds": 900,
-    "caller": {
-      "model": "qwen/qwen3-4b-2507",
-      "promptFile": "../prompts/caller-qwen3.md",
-      "temperature": 0
-    },
     "judge": {
       "model": "google/gemma-4-12b",
       "temperature": 1.0,

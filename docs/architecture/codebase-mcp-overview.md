@@ -219,7 +219,7 @@ All of this repeats for each change and each run in the config. A judge model th
 
 ### Giving the calling model more MCP servers
 
-A config adds them with `testing.caller.mcpServers`: see [More MCP servers for the calling model](../../harness/live-tests/README.md#more-mcp-servers-for-the-calling-model). How it works:
+A config adds them with `agents.pi.mcpServers`: see [More MCP servers for the calling model](../../harness/live-tests/README.md#more-mcp-servers-for-the-calling-model). How it works:
 
 - Pi starts only the servers in the `mcp.json` a session is given (`mcp_file` in [pi_session_lib.py](../../libs/pi_session_lib.py)).
 - A server's tools are offered only if Pi's `--tools` argument lists `mcp__<server>__*` (`pi_arguments` in the same file). Registering the server is not enough. Its `exposure` has to be `direct` as well. A session writes all three for each server.

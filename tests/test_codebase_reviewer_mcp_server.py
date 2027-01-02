@@ -173,6 +173,13 @@ class ListReviewers(unittest.TestCase):
         self.assertIn("'level' must be one of", out)
         self.assertIn("'active' is required", out)
 
+    def test_the_calling_model_is_shown_when_the_file_has_one_and_is_not_needed(self):
+        for agents, shown in (({}, False), ({"agents": {"pi": {"model": "caller-model"}}}, True)):
+            with self.subTest(agents=agents), self._env(REVIEWERS_FILE=self._file({**_reviewers(), **agents})):
+                out = self.mod.list_reviewers()
+                self.assertFalse(out.startswith("Error:"), out)
+                self.assertEqual("Calling model (agents.pi): caller-model" in out, shown)
+
     def test_a_bad_setting_is_an_error_even_with_a_good_file(self):
         with self._env(REVIEWERS_FILE=self._file(_reviewers()), MAX_REVIEWERS="many"):
             out = self.mod.list_reviewers()

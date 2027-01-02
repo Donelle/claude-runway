@@ -25,6 +25,7 @@ from codebase_reviewer_config_lib import (  # noqa: E402
     REPLY_FORMATS,
     ROLES,
     ConfigError,
+    PiSettings,
     advisories,
     reasoning_support_warnings,
     REASONING_EFFORTS,
@@ -98,6 +99,76 @@ class TheStuckCheckSection(unittest.TestCase):
         for part in ("everyChars must be", "repeatedShare must be", "maxRetry must be", "repeatPenalty must be", "unknown key 'model'"):
             self.assertIn(part, said)
         self.assertIn("must be an object", " | ".join(_problems({**_valid(), "stuckCheck": True})))
+
+
+class AgentsTests(unittest.TestCase):
+    """`agents.pi`: the calling model's settings."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+
+    def config(self, pi):
+        return validate_reviewers({**_valid(), "agents": {"pi": pi}}, base_dir=self.folder)
+
+    def problems(self, agents):
+        with self.assertRaises(ConfigError) as caught:
+            validate_reviewers({**_valid(), "agents": agents}, base_dir=self.folder)
+        return caught.exception.problems
+
+    def test_it_is_optional_and_only_the_model_is_required_in_it(self):
+        self.assertIsNone(validate_reviewers(_valid()).pi)
+        self.assertIsNone(validate_reviewers({**_valid(), "agents": {}}).pi)
+        self.assertEqual(self.config({"model": " m "}).pi, PiSettings("m"))
+        self.assertEqual(PiSettings("m").context_length, 16384)
+        self.assertIsNone(PiSettings("m").temperature)
+
+    def test_every_key_is_read(self):
+        (self.folder / "c.md").write_bytes(b"type {type}\r\nparams {params}")
+        servers = {"notes": {"command": "npx", "env": {"TOKEN": "s3cret"}}}
+        config = self.config({"model": "m", "contextLength": 4096, "promptFile": "c.md", "temperature": 0, "topK": 20, "topP": 0.9,
+                              "repeatPenalty": 1.1, "presencePenalty": 0, "thinking": False, "mcpServers": servers})
+        self.assertEqual(config.pi, PiSettings(
+            model="m", context_length=4096, prompt_file="c.md", prompt="type {type}\nparams {params}", temperature=0,
+            sampling={"top_k": 20, "top_p": 0.9, "repeat_penalty": 1.1, "presence_penalty": 0}, thinking={"thinking": False},
+            effort="none", mcp_servers=servers))
+        text = describe_config(config)
+        self.assertIn("Calling model (agents.pi): m (context 4096); prompt: c.md; temperature: 0; topK: 20; topP: 0.9; "
+                      "repeatPenalty: 1.1; presencePenalty: 0; thinking: false; more MCP servers: notes", text)
+        self.assertNotIn("s3cret", text)
+
+    def test_the_description_names_no_calling_model_without_one(self):
+        self.assertNotIn("Calling model", describe_config(validate_reviewers(_valid())))
+
+    def test_each_wrong_key_is_one_problem_that_names_it(self):
+        (self.folder / "bare.md").write_text("call review", encoding="utf-8")
+        for pi, words in (
+                ({"model": ""}, "agents.pi.model"), ({}, "agents.pi.model"), ("m", "agents.pi must be an object"),
+                ({"model": "m", "minP": 1}, "agents.pi: unknown key 'minP'"),
+                ({"model": "m", "contextLength": 0}, "agents.pi.contextLength"),
+                ({"model": "m", "contextLength": None}, "agents.pi.contextLength"),
+                ({"model": "m", "promptFile": "gone.md"}, "agents.pi.promptFile 'gone.md' cannot be read"),
+                ({"model": "m", "promptFile": "bare.md"}, "must hold {type} and {params}"),
+                ({"model": "m", "temperature": -1}, "agents.pi: 'temperature'"), ({"model": "m", "topK": 0}, "agents.pi: 'topK'"),
+                ({"model": "m", "reasoningEffort": "max"}, "agents.pi: 'reasoningEffort'"),
+                ({"model": "m", "mcpServers": []}, "agents.pi.mcpServers: ")):
+            with self.subTest(pi=pi):
+                (problem,) = self.problems({"pi": pi})
+                self.assertIn(words, problem)
+
+    def test_an_agent_that_is_not_known_and_a_section_that_is_no_object(self):
+        self.assertEqual(self.problems({"Pi": {"model": "m"}}), ["agents: unknown key 'Pi' (allowed: pi)"])
+        for section in (None, [], "pi"):
+            with self.subTest(section=section):
+                self.assertIn("'agents' must be an object", self.problems(section)[0])
+
+    def test_its_problems_come_with_the_files_others(self):
+        data = {**_valid(), "agents": {"pi": {"topK": 0, "minP": 1}, "other": {}}, "extra": 1}
+        data["rubric"][0]["level"] = "huge"
+        said = " | ".join(_problems(data))
+        for part in ("'topK'", "'minP'", "agents.pi.model", "'other'", "'extra' (allowed: agents, reviewers, rubric, stuckCheck)", "'level'"):
+            self.assertIn(part, said)
 
 
 class FixedVocabularies(unittest.TestCase):

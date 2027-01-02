@@ -249,7 +249,7 @@ class PlanCheck(unittest.TestCase):
     def test_a_calling_model_without_tool_use_is_refused_with_where_it_was_chosen(self):
         self.studio.capabilities[CALLER] = []
         self.assertEqual(self.run_it("--memory-gb", "22"), 2, self.text)
-        self.assertIn(f"{CALLER!r} (testing.caller.model, or --caller of plan_check.py) does not report 'tool_use'", self.text)
+        self.assertIn(f"{CALLER!r} (agents.pi.model, or --caller of plan_check.py) does not report 'tool_use'", self.text)
 
     def test_bad_input_could_not_run(self):
         self.record.write_text("old\n", encoding="utf-8")

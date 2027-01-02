@@ -45,7 +45,7 @@ load a model that takes the memory the run needs, and a run is then refused.
 
 ## A config
 
-A config is one JSON file in `configs/`. It holds a reviewers file (`reviewers`, `rubric` and optionally
+A config is one JSON file in `configs/`. It holds a reviewers file (`agents`, `reviewers`, `rubric` and optionally
 [`stuckCheck`](../pi/README.md#stopping-a-reply-that-goes-in-circles)), `stages` and `testing`. This is
 an example with one reviewer of each kind and one rubric entry:
 
@@ -56,6 +56,14 @@ an example with one reviewer of each kind and one rubric entry:
     "verifier",
     "classifier"
   ],
+  "agents": {
+    "pi": {
+      "model": "google/gemma-4-e2b",
+      "promptFile": "../prompts/caller-gemma-4.md",
+      "temperature": 0.2,
+      "topK": 20
+    }
+  },
   "rubric": [
     {
       "name": "setting-gated-on-unrelated-flag",
@@ -106,12 +114,6 @@ an example with one reviewer of each kind and one rubric entry:
     ],
     "runs": 1,
     "sessionTimeoutSeconds": 900,
-    "caller": {
-      "model": "google/gemma-4-e2b",
-      "promptFile": "../prompts/caller-gemma-4.md",
-      "temperature": 0.2,
-      "topK": 20
-    },
     "judge": {
       "model": "google/gemma-4-12b",
       "contextLength": 16384,
@@ -130,6 +132,11 @@ an example with one reviewer of each kind and one rubric entry:
 ```
 
 - **`stages`** (left out: every stage an active reviewer has) are the stages the run goes through.
+- **`agents.pi`** is the model Pi calls the review tool with, and how. A run needs its `model`. Its keys are described in
+  [the reviewers file](../../docs/codebase-reviewer.md#the-reviewers-file). Here its `promptFile` is a `.md` file, and inside the checkout it must be under
+  `prompts/` ([Caller model prompt files](prompts/README.md#caller-model-prompt-files)). The temperature, sampling and thinking settings
+  are written into the `samplingParams` of Pi's model entry; with no `temperature` the report says "default". It goes to Pi and
+  not into a session's reviewers file. A config with these settings under `testing.caller`, where they used to be, is refused.
 - **`reviewers`** are the review tool's own reviewers, described in full in
   [the codebase reviewer's reviewers file](../../docs/codebase-reviewer.md). The main ones: `name`,
   `model`, `prompt` and/or `promptFile`, `active`, `type`, `loadOnDemand`, `contextLength`, `tools` (definitions of extra
@@ -140,14 +147,13 @@ an example with one reviewer of each kind and one rubric entry:
   finding needs to match) and `definition`. **Only a classifier session is given it**; a reasoning or verifier session gets an
   empty one, because its entries describe the defects. A classifier with an empty rubric is refused.
 - **Sampling settings.** `temperature`, `topK`, `topP`, `repeatPenalty` and `presencePenalty` can be set on a reviewer,
-  on `testing.caller` and on `testing.judge`, and so can `thinking` and `reasoningEffort`. The values above only show where they go. What each accepts, and what has no
+  on `agents.pi` and on `testing.judge`, and so can `thinking` and `reasoningEffort`. The values above only show where they go. What each accepts, and what has no
   effect (`topK` and `topP` at temperature 0; `presencePenalty` on the MLX models tried), is in
   [the reviewers file](../../docs/codebase-reviewer.md).
 - **`testing`** is for the orchestrator and never reaches a session:
 
 | Key | Meaning | Default |
 | :--- | :--- | :--- |
-| `caller` | The model Pi calls the review tool with, an object: `model` (required), `contextLength` (what it is loaded with and what Pi is told its window is; a reviewer on the same model that asks for more wins) and `promptFile` (a `.md` file, relative to the config's folder, with what the calling model is told: [Caller model prompt files](prompts/README.md#caller-model-prompt-files)) and `temperature` (a number of 0 or more, no maximum, written into Pi's model entry as `samplingParams.temperature`), and `topK`, `topP`, `repeatPenalty` and `presencePenalty` (the reviewers' rules, written into `samplingParams` as `top_k`, `top_p`, `repeat_penalty` and `presence_penalty`; one left out is not sent), and `thinking` and `reasoningEffort` (the reviewers' rules, written into `samplingParams` as `reasoning_effort`), and `mcpServers` ([more MCP servers](#more-mcp-servers-for-the-calling-model) whose tools it may use); any other key is refused | required; `contextLength` 16384, `promptFile` the driver's own prompt, `temperature` none sent, so LM Studio's own setting applies and the report says "default" |
 | `changes` | The changes of [the change set](../README.md#the-change-set) to review | every change in `change_set.json`; with no reasoning stage, every change that has fixed findings |
 | `runs` | How many times to review each change; `--runs` replaces it. A model asked at temperature 0 gives the same answers each time, so repeats show variance only for a model asked above 0 (a reasoning or verifier reviewer's `temperature`; a classifier's does not change its answer) or a calling model not set to 0 | 1 |
 | `maxRunning` | How many sessions run at once | 1 |
@@ -156,13 +162,13 @@ an example with one reviewer of each kind and one rubric entry:
 
 The memory budget belongs to the machine, so it is not a config setting (see [The memory budget](../../docs/architecture/codebase-reviewer-orchestrator.md#the-memory-budget)). Neither
 `testing` nor `stages` reaches a session's reviewers file. A config is refused with every reason found: an unknown key
-(at the top or under `testing`); a `translator`, `definitionFile` or a `promptFile` the Pi driver will not copy into a
-container; no `caller.model`; a `caller.mcpServers` mistake listed under
+(at the top, or under `agents` or `testing`); a `translator`, `definitionFile` or a `promptFile` the Pi driver will not copy into a
+container; no `agents.pi.model`; an `agents.pi.mcpServers` mistake listed under
 [More MCP servers for the calling model](#more-mcp-servers-for-the-calling-model); an unknown change; a selected stage
 with no active reviewer; fixed findings that are missing or that the review tool would refuse; or anything the review tool's own validator refuses. `list` also says what depends
 on the machine: a model that is not downloaded or does not fit the memory budget, or one already loaded with too little
-context, or a `caller.model` that LM Studio does not list as reporting `tool_use` (the calling model has to call the `review`
-tool; the message names `testing.caller.model` and the model; a model with no `capabilities` listed counts as not reporting
+context, or an `agents.pi.model` that LM Studio does not list as reporting `tool_use` (the calling model has to call the `review`
+tool; the message names `agents.pi.model` and the model; a model with no `capabilities` listed counts as not reporting
 it). `list` loads nothing. `run` refuses the same before it loads anything.
 
 **To add a test**, put a config in `configs/`, name it as [The configs that ship](#the-configs-that-ship) says (to test a new change, see "Adding a change" in [the harness README](../README.md)).
@@ -172,17 +178,19 @@ name.
 
 ### More MCP servers for the calling model
 
-`testing.caller.mcpServers` gives the calling model other tools beside `review`, in every session of the run. It is an object
+`agents.pi.mcpServers` gives the calling model other tools beside `review`, in every session of the run. It is an object
 of servers by name, in the shape of Pi's `mcp.json`. An entry of Claude Desktop, Claude Code or Cursor can be copied as it is; one of VS Code,
 Codex or OpenCode has to be converted first:
 
 ```json
-"caller": {
-  "model": "<model id>",
-  "promptFile": "../prompts/<file>.md",
-  "mcpServers": {
-    "notes": { "command": "npx", "args": ["-y", "<package>"] },
-    "docs": { "url": "https://<host>/mcp" }
+"agents": {
+  "pi": {
+    "model": "<model id>",
+    "promptFile": "../prompts/<file>.md",
+    "mcpServers": {
+      "notes": { "command": "npx", "args": ["-y", "<package>"] },
+      "docs": { "url": "https://<host>/mcp" }
+    }
   }
 }
 ```

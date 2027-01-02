@@ -32,7 +32,7 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Mapping, Optional
 
-from codebase_reviewer_config_lib import ROLES, TOOL_USE_CAPABILITY, ReviewersConfig
+from codebase_reviewer_config_lib import DEFAULT_PI_CONTEXT, ROLES, TOOL_USE_CAPABILITY, ReviewersConfig
 from credential_redaction_lib import display_safe
 from lmstudio_model_loader_lib import rest_root
 from reviewer_db_lib import lmstudio_host
@@ -43,10 +43,8 @@ import codebase_reviewer_planner_lib as planner
 GIB = 1024 ** 3
 
 CALLER = "caller"  # the role of the model Pi calls the review tool with
-# The context the calling model is loaded with when the caller gives none. It is the session
-# library's own default for Pi's model entry (`pi_session_lib.DEFAULT_CONTEXT_LENGTH`; a test keeps the two equal, without this
-# module importing that library).
-CALLER_CONTEXT = 16384
+# The context the calling model is loaded with when the caller gives none: what Pi is told its window is by default.
+CALLER_CONTEXT = DEFAULT_PI_CONTEXT
 
 BUDGET_ENV_VAR = "CLAUDE_RUNWAY_REVIEW_MODEL_MEMORY_GB"
 # A detected budget is a cautious share of the machine: a safety margin that was chosen, not a measured limit.
