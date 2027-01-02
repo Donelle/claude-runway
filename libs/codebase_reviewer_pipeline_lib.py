@@ -21,10 +21,12 @@ binds what this module is not told: which change a review is of, the calling mod
 knows about tests or the change list. The caller also closes the model driver, which unloads what it loaded.
 
 WHAT IT HOLDS TO:
-  * One thread, the caller's, calls the model driver, and only while no session is running, since a call may unload a
-    model. With one session at a time it is asked before every session. With more, a free slot is filled from the same
-    answer until a model runs out of work in a stage or a session fails; the running ones then finish and it is asked
-    again, so it can plan again.
+  * One thread, the caller's, calls the model driver. It is asked what is ready only while no session is running, since
+    that may unload a model and load another. With one session at a time it is asked before every session. With more, a free
+    slot is filled from the same answer until a model runs out of work in a stage or a session fails; the running ones then
+    finish and it is asked again, so it can plan again.
+  * A model that runs out of work in a stage is unloaded at once, while the other sessions go on, unless the next stage uses
+    it.
   * No session starts after the stop signal. Running sessions are given the same signal.
   * No session is retried.
   * Each session's result is saved as soon as it ends, whatever became of it.
@@ -427,11 +429,21 @@ class _Pipeline:
                 # With nothing running the model driver is asked again before anything else starts.
                 if futures and not replan:
                     fill()
+                elif futures and not self.stop.is_set() and not self.error:
+                    self._unload_finished()
         except BaseException:
             self.stop.set()
             self._save_abandoned(futures)
             raise
         return started > 0
+
+    def _unload_finished(self) -> None:
+        """Frees the models that have no work left in the stage while other sessions run. An error ends the run early, once
+        those are done."""
+        try:
+            self.driver.unload_finished(self._remaining())
+        except models.DriverError as exc:
+            self._end_early(str(exc))
 
     def _save_abandoned(self, futures: dict) -> None:
         """On the way out of an unexpected exception: waits for the sessions that were running and saves what each gave. None

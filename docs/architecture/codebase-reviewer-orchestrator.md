@@ -51,10 +51,11 @@ a whole stage is accepted**, because that is how stages are selected, so the cal
 - **Order.** One review at a time, in the order given: a review goes through all its stages before the next one starts.
   The model driver is asked for the models of the review being run only, so a model that the review is done with is
   unloaded and the next review loads it again, even when every model would fit at once.
-- **Several at once** (`max_running`). The model driver is only asked while no session is running, because it may unload
-  a model. With one at a time it is asked before every session. With more, a free slot is filled until a model runs out
-  of work in a stage or a session fails; the running sessions then finish and the driver plans again. More than 4 prints
-  a warning.
+- **Several at once** (`max_running`). The model driver is asked what to load only while no session is running. With one at
+  a time it is asked before every session. With more, a free slot is filled until a model runs out of work in a stage or a
+  session fails; the running sessions then finish and the driver plans again. More than 4 prints a warning.
+- **A model is unloaded as soon as its work in the stage is done,** while the other sessions go on, unless the next stage
+  uses it too. Nothing is loaded in its place until the running sessions have finished.
 - **Stop.** No session starts after the signal, and running ones get the same signal. A stage with a stopped or unstarted
   session is not combined.
 
@@ -167,8 +168,8 @@ reviewer and a classifier, say) is one loaded copy.
   memory. A model the stage uses that is already loaded stays. One that the next stage uses too stays after its sessions
   end, while it fits beside what the stage still needs, so it is not loaded twice.
 - **When a stage's models do not all fit**, they are split into the fewest rounds that do, and a round's models are loaded
-  together. The next round's models are loaded only once every session of the round has ended, and the models no longer
-  needed are unloaded then. The plan is for one review: the pipeline runs each review through
+  together. The next round's models are loaded only once every session of the round has ended. A model whose work in the stage
+  is done has already been unloaded by then, unless the next stage uses it. The plan is for one review: the pipeline runs each review through
   all its stages before the next, so a run of several reviews loads again for each of them, and a review that has finished
   is complete whatever becomes of the next.
 - **A reviewer's model that cannot fit** beside the models that stay refuses the run before anything is loaded, with the
@@ -178,7 +179,7 @@ reviewer and a classifier, say) is one loaded copy.
 - **More than 10 models for the plan to load and unload** are refused, because the search for the fewest rounds is exact
   and grows quickly with that number. Models that stay loaded do not count towards it.
 
-The driver does not follow a fixed plan: before every step it looks at what LM Studio really has loaded and asks again.
+The driver does not follow a fixed plan: before every load it looks at what LM Studio really has loaded and asks again.
 A skipped stage, a failed load and a model something else loaded all go through that one path.
 
 | What happens during a run | What the driver does |

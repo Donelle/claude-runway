@@ -173,6 +173,15 @@ class Driver:
         self.ready_errors = ready_errors or {}  # call number (from 1) -> what that call raises
         self.calls: list = []  # each call's `remaining`
         self.called_while_running: list = []
+        self.unload_calls: list = []  # the `remaining` of each call of `unload_finished`
+        self.unload_error = None
+        self.on_unload = lambda: None
+
+    def unload_finished(self, remaining):
+        self.unload_calls.append([set(stage) for stage in remaining])
+        self.on_unload()
+        if self.unload_error:
+            raise self.unload_error
 
     def next_ready(self, remaining):
         self.calls.append([set(stage) for stage in remaining])
@@ -741,6 +750,32 @@ class SeveralAtOnce(Base):
         self.assertGreater(log.index(("start", "r3")), log.index(("end", "r2")))
         self.assertEqual(self.driver.calls[1], [{"m-r3"}])
 
+    def test_the_driver_is_told_at_once_when_a_model_runs_out_of_work_and_not_when_it_has_more(self):
+        told = threading.Event()  # r2 runs until the driver has been told
+        self.driver.on_unload = told.set
+        self.run_it(THREE, before=lambda request, stop: self.assertTrue(
+            request.reviewer != "r2" or told.wait(WAIT_SECONDS)), max_running=2)
+        self.assertEqual(self.driver.unload_calls, [[{"m-r2", "m-r3"}]])
+        self.driver = Driver(self.sessions)
+        self.sessions.log.clear()
+        self.findings_dir = self.root / "again"
+        self.held(SAME_MODEL, lambda kind, value: kind == "start" and value == "r3")
+        self.assertEqual(self.driver.unload_calls, [])
+
+    def test_an_error_while_unloading_ends_the_run_after_the_running_session(self):
+        self.driver.unload_error = models.DriverError("the record cannot be written")
+        released = threading.Event()
+
+        def before(request, stop):
+            if request.reviewer == "r2":
+                self.assertTrue(released.wait(WAIT_SECONDS))
+
+        self.on_event = lambda message: released.set() if "cannot go on" in message else None
+        outcome = self.run_it(THREE, before=before, max_running=2)
+        self.assertEqual((outcome.status, outcome.error), ("incomplete", "the record cannot be written"))
+        self.assertEqual(self.sessions.started(), [("change-6/run-1", "r1"), ("change-6/run-1", "r2")])
+        self.assertEqual(self.sessions.active, 0)
+
     def test_after_a_failed_session_the_running_ones_finish_before_the_driver_is_asked(self):
         log = self.held(SAME_MODEL, lambda kind, value: kind == "event" and "'r1' failed" in value, fail=("r1",))
         self.assertGreater(log.index(("start", "r3")), log.index(("end", "r2")))
@@ -1175,6 +1210,39 @@ class WithTheRealModelDriver(Base):
                                   stop=self.stop)
         self.assertEqual(self.sessions.stages_run(), ["reasoning", "reasoning", "verifier"])
         self.assertEqual(studio.loads(), ["gemma", "deepseek", "llama"])  # `llama` once
+
+    def test_a_model_that_is_done_is_unloaded_while_another_session_runs_unless_the_next_stage_uses_it(self):
+        for next_model, leaves in (("gemma", True), ("llama", False)):
+            with self.subTest(next_stage_uses=next_model):
+                self.setUp()
+                reviewers = doc(("quick", "reasoning", {"model": "llama"}), ("slow", "reasoning", {"model": "deepseek"}),
+                                ("check", "verifier", {"model": next_model}))
+                studio = fake.FakeLMStudio(self.SIZES)
+                demand = demand_of(reviewers, "gemma")
+                inventory = memory.survey(demand, memory.Budget(fake.gib(40), "test"), memory.list_models(fake.URL, studio),
+                                          fake.estimator)
+                go_on = threading.Event()
+                while_running: list = []
+
+                def before(request, stop, go_on=go_on, studio=studio, while_running=while_running):
+                    if request.reviewer == "slow":
+                        self.assertTrue(go_on.wait(WAIT_SECONDS))
+                        while_running.append(set(studio.loaded_ids()))
+
+                # `slow` is let go by the unload, or, where there must be none, by the start of the next thing said after `quick`.
+                self.on_event = lambda message, go_on=go_on, leaves=leaves: (
+                    go_on.set() if (message == "unloaded llama" if leaves else "'quick' usable" in message) else None)
+                self.sessions.world = World(findings={"llama": [raised("x is wrong", "x = 1")]})
+                self.sessions.before = before
+                driver = models.ModelDriver(inventory, fake.URL, record_path=self.root / "record.jsonl",
+                                            estimator=fake.estimator, stop=self.stop, http=studio, on_event=self._event)
+                with driver:
+                    outcome = pipeline.run_pipeline([pipeline.Review("a")], reviewers, demand, driver, self.sessions,
+                                                    self.findings_dir, max_running=2, stop=self.stop, on_event=self._event)
+                self.assertEqual(outcome.status, "complete")
+                self.assertEqual(while_running, [{"gemma", "deepseek"} if leaves else {"gemma", "llama", "deepseek"}])
+                self.assertEqual(studio.loads().count("llama"), 1)
+                self.assertEqual((studio.violations, studio.loaded_ids()), ([], set()))
 
     def test_no_model_is_loaded_for_a_skipped_stage(self):
         outcome, studio, loads_at_session = self.go(World())

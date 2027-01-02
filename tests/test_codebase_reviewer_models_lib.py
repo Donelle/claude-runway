@@ -168,6 +168,22 @@ class TheWorkedExample(unittest.TestCase):
         self.assertEqual(run.studio.loads(), ["gemma", "alpha", "beta", "alpha"])
         run.safe()
 
+    def test_what_is_finished_is_unloaded_without_loading_anything_and_what_has_work_is_left(self):
+        run = Run(self, TOGETHER, budget=40)
+        with run.driver() as driver:
+            remaining = run.remaining()
+            driver.next_ready(remaining)
+            self.assertEqual(run.studio.loaded_ids(), {"gemma", "llama", "deepseek"})
+            asked = len(run.studio.requested)
+            driver.unload_finished(remaining)
+            self.assertEqual(run.studio.loaded_ids(), {"gemma", "llama", "deepseek"})
+            remaining[0] -= {"llama", "deepseek"}  # the verifier uses `deepseek` next, and only the classifier `llama`
+            driver.unload_finished(remaining)
+            self.assertEqual(run.studio.loaded_ids(), {"gemma", "deepseek"})
+            self.assertEqual(len(run.studio.requested), asked)
+            run.work(driver, remaining)
+        run.safe()
+
     def test_the_next_round_waits_rather_than_push_out_a_shared_model(self):
         reviewers = [("a", "alpha", "reasoning"), ("b", "beta", "reasoning"), ("c", "delta", "reasoning"),
                      ("v", "alpha", "verifier")]

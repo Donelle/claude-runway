@@ -2,7 +2,7 @@
 
 It takes one stage at a time, the earliest with work left, and has only that stage's models loaded (beside those that stay
 for the whole run), in as few rounds as fit. A model the next stage uses too stays after its work is done, while it fits.
-It does not follow a fixed plan: at every step it looks at what LM Studio
+It does not follow a fixed plan: before every load it looks at what LM Studio
 REALLY has loaded and asks the planner what to load next. A skipped stage, a load that fails and a model someone else loads
 then all go through the same code.
 
@@ -15,8 +15,9 @@ HOW A CALLER USES IT (`next_ready` until its work is done):
             ...take finished, skipped and unavailable work out of `remaining`...
 
 `remaining` holds one collection for each stage of `inventory.demand.stages`, in order: the models that still have
-unfinished work in that stage. THE CALLER FINISHES THE WORK IT STARTED BEFORE IT CALLS AGAIN, since a call may unload a
-model. One thread calls the driver.
+unfinished work in that stage, running work included. THE CALLER FINISHES THE WORK IT STARTED BEFORE IT CALLS `next_ready`
+AGAIN, since that may unload a model and load another. While work is still running it may call `unload_finished(remaining)`,
+which only unloads, and only models with no work left. One thread calls the driver.
 
 WHAT IT HOLDS TO:
   * It unloads only models it loaded (each through its own `ModelLoader`, whose rule that is). A load whose outcome is not
@@ -224,6 +225,15 @@ class ModelDriver:
         that can be run. Raises Stopped and DriverError."""
         return self._advance(self._stages(remaining))
 
+    def unload_finished(self, remaining: Sequence[Iterable[str]]) -> None:
+        """Unloads each model this run loaded that has no work left in the current stage, unless the next stage uses it. Safe
+        while the work of other models is running: it loads nothing, and touches no model that is in `remaining` for the
+        stage. One that will not unload is counted as stuck, as at any other step. Raises DriverError when the record cannot
+        be written."""
+        _first, here, shared = self._in_use(self._stages(remaining))
+        for model in sorted(self._loadable_resident() - here - shared):
+            self._unload(model)
+
     def close(self) -> CloseReport:
         """Unloads everything this run loaded, the calling model last, trying each even when another fails. Safe to call
         twice. The report names what is, or may be, still loaded on the run's account."""
@@ -282,6 +292,16 @@ class ModelDriver:
             raise ValueError(f"remaining names models the run does not need: {', '.join(sorted(unknown))}")
         return stages
 
+    def _in_use(self, stages: list) -> tuple:
+        """`(the index of the earliest stage with work that can be run, or None; the models with work in it; what it and the
+        next stage both use)`. What both use is loaded once and serves both. Nothing else stays, though a later stage may use it."""
+        work = [stage - set(self._unavailable) for stage in stages]
+        first = next((index for index, stage in enumerate(work) if stage), None)
+        if first is None:
+            return None, frozenset(), frozenset()
+        shared = self._demand.stages[first].models & work[first + 1] if first + 1 < len(work) else frozenset()
+        return first, work[first], shared
+
     def _check_stop(self) -> None:
         if self._stop.is_set():
             raise Stopped("a stop was asked for")
@@ -292,13 +312,7 @@ class ModelDriver:
             self._check_stop()
             self._reconcile()
             self._ensure_caller()
-            work = [stage - set(self._unavailable) for stage in stages]
-            first = next((index for index, stage in enumerate(work) if stage), None)
-            here = work[first] if first is not None else frozenset()
-            # What this stage and the next one both use: loaded once, it serves both.
-            shared = (self._demand.stages[first].models & work[first + 1]
-                      if first is not None and first + 1 < len(work) else frozenset())
-            # Otherwise only the current stage's models stay: what it does not use goes, though a later stage may use it.
+            first, here, shared = self._in_use(stages)
             for model in sorted(self._loadable_resident() - here - shared):
                 self._unload(model)
             self._enforce_rule(here)
